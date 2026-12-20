@@ -10,7 +10,7 @@
 
 use crate::sync_utils::MutexExt;
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, OnceLock};
 
 use serde::Serialize;
@@ -60,9 +60,34 @@ const MAX_REASON_CHARS: usize = 60;
 pub(crate) const WARN_BELOW_PERCENT: f64 = 20.0;
 
 /// 每个应用行的子菜单句柄，额度更新时就地改标题而不是整菜单重建（整建会关掉 macOS 上
-/// 正开着的菜单）。`create_tray_menu` 每次重建都整表覆盖写入。
+/// 正开着的菜单）。仅在主线程成功应用最新一代托盘菜单后整表覆盖写入。
 static TRAY_SECTION_SUBMENUS: LazyLock<Mutex<HashMap<AppType, Submenu<tauri::Wry>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
+
+/// 全局 `AppHandle`，供不持 `AppHandle` 的后台摘要更新（如 `update_luchikey_summary`）主动通知面板刷新。
+static TRAY_APP_HANDLE: OnceLock<tauri::AppHandle> = OnceLock::new();
+
+/// 单调递增的托盘菜单/样式提交代数：在采集快照前分配，派发到主线程串行提交，过期代数直接丢弃。
+static MENU_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// 已成功应用到平台托盘的样式（`Some(true)` = 原生菜单，`Some(false)` = 面板）。
+static APPLIED_NATIVE_STYLE: Mutex<Option<bool>> = Mutex::new(None);
+
+/// 单调递增的托盘图标/悬停提示提交代数：防止并发的问题区更新与主题切换在主线程乱序覆盖。
+static INDICATOR_GENERATION: AtomicU64 = AtomicU64::new(0);
+
+/// 最新期望的问题区圆点与悬停提示（供主题切换刷新时与最新问题状态合并，避免回退旧圆点）。
+static DESIRED_PROBLEM_INDICATOR: Mutex<Option<(bool, String)>> = Mutex::new(None);
+
+fn is_current_generation(counter: &AtomicU64, generation: u64) -> bool {
+    counter.load(Ordering::Acquire) == generation
+}
+
+/// 启动建好托盘后登记全局 `AppHandle` 和初始菜单样式。
+pub(crate) fn init_app_handle(app: tauri::AppHandle, initial_native_menu: bool) {
+    let _ = TRAY_APP_HANDLE.set(app);
+    *APPLIED_NATIVE_STYLE.lock_recover() = Some(initial_native_menu);
+}
 
 // ─── 文案 ────────────────────────────────────────────────────────────────────
 
@@ -2547,14 +2572,23 @@ fn apply_luchikey_summary_update(
     }
 }
 
-/// 由 `relay_account` 在登录状态或余额刷新后更新托盘展示快照。
+/// 由 `relay_account` 在登录状态或余额刷新后更新托盘展示快照，并在摘要变化时通知已打开的托盘面板刷新。
 pub(crate) fn update_luchikey_summary(
     signed_in: bool,
     account_label: Option<String>,
     balance: Option<f64>,
 ) {
-    let mut guard = LUCHIKEY_TRAY_SUMMARY.lock_recover();
-    apply_luchikey_summary_update(&mut guard, signed_in, account_label, balance);
+    let changed = {
+        let mut guard = LUCHIKEY_TRAY_SUMMARY.lock_recover();
+        let before = guard.clone();
+        apply_luchikey_summary_update(&mut guard, signed_in, account_label, balance);
+        *guard != before
+    };
+    if changed {
+        if let Some(app) = TRAY_APP_HANDLE.get() {
+            crate::tray_panel::notify_changed(app);
+        }
+    }
 }
 
 fn current_luchikey_summary() -> LuchikeyTraySummary {
@@ -3537,11 +3571,17 @@ fn attach_entry(
     }))
 }
 
-/// 创建动态托盘菜单
-pub fn create_tray_menu(
+struct BuiltTrayMenu {
+    menu: Menu<tauri::Wry>,
+    handles: HashMap<AppType, Submenu<tauri::Wry>>,
+    texts: TrayTexts,
+    status: MenuStatus,
+}
+
+fn build_tray_menu_payload(
     app: &tauri::AppHandle,
     app_state: &AppState,
-) -> Result<Menu<tauri::Wry>, AppError> {
+) -> Result<BuiltTrayMenu, AppError> {
     let texts = TrayTexts::current();
     let model = collect_model(app_state, &texts)?;
 
@@ -3568,22 +3608,27 @@ pub fn create_tray_menu(
         };
     }
     let menu = builder.build().map_err(menu_error)?;
-    #[cfg(target_os = "windows")]
-    crate::tray_compat::remember_native_menu(&menu);
-
-    *TRAY_SECTION_SUBMENUS.lock_recover() = handles;
-    update_problem_indicator(app, &texts, &model.status.problems);
-    *LAST_STATUS.lock_recover() = model.status;
-    Ok(menu)
+    Ok(BuiltTrayMenu {
+        menu,
+        handles,
+        texts,
+        status: model.status,
+    })
 }
 
-/// 不挂原生菜单的平台（点图标出托盘面板）：只更新图标圆点、悬停提示和状态记账。
-pub fn sync_tray_status(app: &tauri::AppHandle, app_state: &AppState) -> Result<(), AppError> {
-    let texts = TrayTexts::current();
-    let (_, status) = collect_status(app_state, &texts)?;
-    update_problem_indicator(app, &texts, &status.problems);
-    *LAST_STATUS.lock_recover() = status;
-    Ok(())
+/// 创建初始动态托盘菜单（供启动阶段构造 `TrayIconBuilder` 使用）。
+pub fn create_tray_menu(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+) -> Result<Menu<tauri::Wry>, AppError> {
+    let built = build_tray_menu_payload(app, app_state)?;
+    #[cfg(target_os = "windows")]
+    crate::tray_compat::remember_native_menu(&built.menu);
+
+    *TRAY_SECTION_SUBMENUS.lock_recover() = built.handles;
+    update_problem_indicator(app, &built.texts, &built.status.problems);
+    *LAST_STATUS.lock_recover() = built.status;
+    Ok(built.menu)
 }
 
 // ─── 图标圆点和悬停提示 ───────────────────────────────────────────────────────
@@ -3622,6 +3667,13 @@ fn tray_uses_light_theme() -> bool {
 /// 托盘平时的图标和它是不是 macOS 模板图：macOS 用单色模板图（跟随菜单栏深浅色），Windows
 /// 按系统任务栏深浅主题选用高对比专用图标，读不到时和其它平台一样用应用图标。
 pub fn base_tray_icon(app: &tauri::AppHandle) -> Option<(Image<'static>, bool)> {
+    base_tray_icon_for_theme(app, tray_uses_light_theme())
+}
+
+fn base_tray_icon_for_theme(
+    app: &tauri::AppHandle,
+    #[cfg_attr(not(target_os = "windows"), allow(unused_variables))] light_theme: bool,
+) -> Option<(Image<'static>, bool)> {
     #[cfg(target_os = "macos")]
     {
         static MAC_BASE: OnceLock<Option<Image<'static>>> = OnceLock::new();
@@ -3645,8 +3697,7 @@ pub fn base_tray_icon(app: &tauri::AppHandle) -> Option<(Image<'static>, bool)> 
     {
         static WIN_DARK: OnceLock<Option<Image<'static>>> = OnceLock::new();
         static WIN_LIGHT: OnceLock<Option<Image<'static>>> = OnceLock::new();
-        let light = windows_uses_light_taskbar();
-        let cached = if light {
+        let cached = if light_theme {
             WIN_LIGHT.get_or_init(|| {
                 const ICON_BYTES: &[u8] = include_bytes!("../icons/tray/windows/tray-light.png");
                 Image::from_bytes(ICON_BYTES)
@@ -3762,50 +3813,219 @@ pub fn mark_initial_tray_icon_applied() {
     }
 }
 
-/// 当系统任务栏深浅主题切换（如 Windows `WM_SETTINGCHANGE`）或应用内切主题时，仅在托盘图标明暗状态变化时刷新图标。
-pub fn refresh_tray_theme_if_changed(app: &tauri::AppHandle) {
+fn compute_indicator_diff(
+    applied: &Option<(bool, bool, String)>,
+    has_dot: bool,
+    light_theme: bool,
+    tooltip: &str,
+    tooltip_enabled: bool,
+) -> (bool, bool) {
+    let (prev_dot, prev_light, prev_tip) = match applied.as_ref() {
+        Some((dot, light, tip)) => (*dot, *light, tip.as_str()),
+        None => (
+            false,
+            false,
+            if tooltip_enabled {
+                DEFAULT_TRAY_TOOLTIP
+            } else {
+                ""
+            },
+        ),
+    };
+    if applied.is_some()
+        && prev_dot == has_dot
+        && prev_light == light_theme
+        && prev_tip == tooltip
+    {
+        return (false, false);
+    }
+    let icon_changed = prev_dot != has_dot || prev_light != light_theme;
+    let tooltip_changed = tooltip_enabled && prev_tip != tooltip;
+    (icon_changed, tooltip_changed)
+}
+
+/// 仅提交实际成功的平台托盘变更，失败项保持原记账状态以便下次刷新自动重试。
+#[allow(clippy::too_many_arguments)]
+fn commit_indicator_outcome(
+    applied: &mut Option<(bool, bool, String)>,
+    has_dot: bool,
+    light_theme: bool,
+    tooltip: String,
+    tooltip_enabled: bool,
+    icon_changed: bool,
+    icon_succeeded: bool,
+    tooltip_changed: bool,
+    tooltip_succeeded: bool,
+) {
+    let (prev_dot, prev_light, prev_tip) = match applied.as_ref() {
+        Some((dot, light, tip)) => (*dot, *light, tip.clone()),
+        None => (
+            false,
+            false,
+            if tooltip_enabled {
+                DEFAULT_TRAY_TOOLTIP.to_string()
+            } else {
+                String::new()
+            },
+        ),
+    };
+    let next_dot = if !icon_changed || icon_succeeded {
+        has_dot
+    } else {
+        prev_dot
+    };
+    let next_light = if !icon_changed || icon_succeeded {
+        light_theme
+    } else {
+        prev_light
+    };
+    let next_tip = if !tooltip_changed || tooltip_succeeded {
+        if tooltip_enabled {
+            tooltip
+        } else {
+            String::new()
+        }
+    } else {
+        prev_tip
+    };
+    if applied.is_none()
+        && ((icon_changed && !icon_succeeded) || (tooltip_changed && !tooltip_succeeded))
+        && !((icon_changed && icon_succeeded) || (tooltip_changed && tooltip_succeeded))
+    {
+        return;
+    }
+    *applied = Some((next_dot, next_light, next_tip));
+}
+
+/// 在主线程上执行指定代数的图标与悬停提示更新；过期代数直接忽略，且仅在平台 API 成功后提交记账。
+fn apply_indicator_snapshot_on_main_thread(
+    app: &tauri::AppHandle,
+    generation: u64,
+    has_dot: bool,
+    light_theme: bool,
+    tooltip: String,
+) {
+    if !is_current_generation(&INDICATOR_GENERATION, generation) {
+        return;
+    }
     let Some(tray) = app.tray_by_id(TRAY_ID) else {
         return;
     };
-    let light_theme = tray_uses_light_theme();
-    let has_dot = {
-        let mut applied = APPLIED_INDICATOR.lock_recover();
-        match applied.as_mut() {
-            Some((dot, prev_light, _)) => {
-                if *prev_light == light_theme {
-                    return;
-                }
-                *prev_light = light_theme;
-                *dot
-            }
-            None => {
-                let tooltip = if TRAY_TOOLTIP_ENABLED {
-                    DEFAULT_TRAY_TOOLTIP.to_string()
-                } else {
-                    String::new()
-                };
-                *applied = Some((false, light_theme, tooltip));
-                false
-            }
-        }
+    let (icon_changed, tooltip_changed, needs_init) = {
+        let applied = APPLIED_INDICATOR.lock_recover();
+        let (icon_changed, tooltip_changed) = compute_indicator_diff(
+            &applied,
+            has_dot,
+            light_theme,
+            &tooltip,
+            TRAY_TOOLTIP_ENABLED,
+        );
+        (icon_changed, tooltip_changed, applied.is_none())
     };
-    if let Some((base, template)) = base_tray_icon(app) {
-        let icon = if has_dot {
-            icon_with_problem_dot(&base, template)
-        } else {
-            base
-        };
-        if let Err(e) = tray.set_icon(Some(icon)) {
-            log::warn!("[Tray] 切换主题后更新托盘图标失败: {e}");
+    if !icon_changed && !tooltip_changed {
+        if needs_init && is_current_generation(&INDICATOR_GENERATION, generation) {
+            let mut applied = APPLIED_INDICATOR.lock_recover();
+            if applied.is_none() {
+                *applied = Some((has_dot, light_theme, tooltip));
+            }
         }
-        if template {
-            if let Err(e) = tray.set_icon_as_template(true) {
-                log::warn!("[Tray] 切换主题后恢复模板图标标记失败: {e}");
+        return;
+    }
+
+    let mut icon_succeeded = !icon_changed;
+    if icon_changed {
+        if let Some((base, template)) = base_tray_icon_for_theme(app, light_theme) {
+            let icon = if has_dot {
+                icon_with_problem_dot(&base, template)
+            } else {
+                base
+            };
+            match tray.set_icon(Some(icon)) {
+                Ok(()) => {
+                    // macOS 上 set_icon 会把模板标记清掉，要再设一次，否则深色菜单栏里是黑图标。
+                    if template {
+                        match tray.set_icon_as_template(true) {
+                            Ok(()) => icon_succeeded = true,
+                            Err(e) => log::warn!("[Tray] 恢复模板图标标记失败: {e}"),
+                        }
+                    } else {
+                        icon_succeeded = true;
+                    }
+                }
+                Err(e) => log::warn!("[Tray] 更新托盘图标失败: {e}"),
             }
         }
     }
+
+    let mut tooltip_succeeded = !tooltip_changed;
+    // Linux（AppIndicator）不显示悬停提示，设了也无害。
+    if tooltip_changed {
+        match tray.set_tooltip(Some(&tooltip)) {
+            Ok(()) => tooltip_succeeded = true,
+            Err(e) => log::warn!("[Tray] 更新托盘悬停提示失败: {e}"),
+        }
+    }
+
+    // 主线程串行执行：平台调用已实际生效，无条件按实际成功项记账，
+    // 确保即便后续新代数构建失败，APPLIED_INDICATOR 仍准确反映当前系统托盘状态。
+    let mut applied = APPLIED_INDICATOR.lock_recover();
+    commit_indicator_outcome(
+        &mut applied,
+        has_dot,
+        light_theme,
+        tooltip,
+        TRAY_TOOLTIP_ENABLED,
+        icon_changed,
+        icon_succeeded,
+        tooltip_changed,
+        tooltip_succeeded,
+    );
 }
 
+/// 当系统任务栏深浅主题切换（如 Windows `WM_SETTINGCHANGE`）或应用内切主题时，仅在托盘图标明暗状态变化时刷新图标。
+pub fn refresh_tray_theme_if_changed(app: &tauri::AppHandle) {
+    if app.tray_by_id(TRAY_ID).is_none() {
+        return;
+    }
+    let generation = INDICATOR_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    let light_theme = tray_uses_light_theme();
+    let app_for_main = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || {
+        if !is_current_generation(&INDICATOR_GENERATION, generation) {
+            return;
+        }
+        // 优先结合最新的期望问题区圆点/提示，避免截断尚未执行的问题区更新导致圆点丢失。
+        let desired = DESIRED_PROBLEM_INDICATOR.lock_recover().clone();
+        let (has_dot, tooltip) = match desired {
+            Some((dot, tip)) => (dot, tip),
+            None => {
+                let applied = APPLIED_INDICATOR.lock_recover();
+                match applied.as_ref() {
+                    Some((dot, _, tip)) => (*dot, tip.clone()),
+                    None => (
+                        false,
+                        if TRAY_TOOLTIP_ENABLED {
+                            DEFAULT_TRAY_TOOLTIP.to_string()
+                        } else {
+                            String::new()
+                        },
+                    ),
+                }
+            }
+        };
+        apply_indicator_snapshot_on_main_thread(
+            &app_for_main,
+            generation,
+            has_dot,
+            light_theme,
+            tooltip,
+        );
+    }) {
+        log::warn!("[Tray] 派发托盘主题刷新到主线程失败: {e}");
+    }
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn plan_indicator_update(
     applied: &mut Option<(bool, bool, String)>,
     has_dot: bool,
@@ -3835,14 +4055,11 @@ fn plan_indicator_update(
     (icon_changed, tooltip_changed)
 }
 
-/// 问题区有内容时托盘图标加圆点、悬停提示写第一条问题（macOS 不设提示，见
-/// `TRAY_TOOLTIP_ENABLED`）；问题都消失后换回原图标和提示。只在变了时才动（Linux 每次换图标
-/// 都要写临时文件）。
-fn update_problem_indicator(app: &tauri::AppHandle, texts: &TrayTexts, problems: &[TrayProblem]) {
-    // 启动时第一次建菜单那会儿托盘图标还没建，等下一次重建。
-    let Some(tray) = app.tray_by_id(TRAY_ID) else {
-        return;
-    };
+fn apply_problem_indicator_on_main_thread(
+    app: &tauri::AppHandle,
+    texts: &TrayTexts,
+    problems: &[TrayProblem],
+) {
     let has_dot = !problems.is_empty();
     let light_theme = tray_uses_light_theme();
     let tooltip = if TRAY_TOOLTIP_ENABLED {
@@ -3850,43 +4067,39 @@ fn update_problem_indicator(app: &tauri::AppHandle, texts: &TrayTexts, problems:
     } else {
         String::new()
     };
-    // 只在锁里比对和记账：换图标要回主线程执行，不能拿着锁等。
-    let (icon_changed, tooltip_changed) = {
-        let mut applied = APPLIED_INDICATOR.lock_recover();
-        plan_indicator_update(
-            &mut applied,
-            has_dot,
-            light_theme,
-            tooltip.clone(),
-            TRAY_TOOLTIP_ENABLED,
-        )
+    *DESIRED_PROBLEM_INDICATOR.lock_recover() = Some((has_dot, tooltip.clone()));
+    let generation = INDICATOR_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    apply_indicator_snapshot_on_main_thread(app, generation, has_dot, light_theme, tooltip);
+}
+
+/// 问题区有内容时托盘图标加圆点、悬停提示写第一条问题（macOS 不设提示，见
+/// `TRAY_TOOLTIP_ENABLED`）；问题都消失后换回原图标和提示。只在变了时才动（Linux 每次换图标
+/// 都要写临时文件）。
+fn update_problem_indicator(app: &tauri::AppHandle, texts: &TrayTexts, problems: &[TrayProblem]) {
+    let has_dot = !problems.is_empty();
+    let light_theme = tray_uses_light_theme();
+    let tooltip = if TRAY_TOOLTIP_ENABLED {
+        tray_tooltip(texts, problems)
+    } else {
+        String::new()
     };
-    if !icon_changed && !tooltip_changed {
+    *DESIRED_PROBLEM_INDICATOR.lock_recover() = Some((has_dot, tooltip.clone()));
+    // 启动时第一次建菜单那会儿托盘图标还没建，等下一次重建。
+    if app.tray_by_id(TRAY_ID).is_none() {
         return;
     }
-    if icon_changed {
-        if let Some((base, template)) = base_tray_icon(app) {
-            let icon = if has_dot {
-                icon_with_problem_dot(&base, template)
-            } else {
-                base
-            };
-            if let Err(e) = tray.set_icon(Some(icon)) {
-                log::warn!("[Tray] 更新托盘图标失败: {e}");
-            }
-            // macOS 上 set_icon 会把模板标记清掉，要再设一次，否则深色菜单栏里是黑图标。
-            if template {
-                if let Err(e) = tray.set_icon_as_template(true) {
-                    log::warn!("[Tray] 恢复模板图标标记失败: {e}");
-                }
-            }
-        }
-    }
-    // Linux（AppIndicator）不显示悬停提示，设了也无害。
-    if tooltip_changed {
-        if let Err(e) = tray.set_tooltip(Some(&tooltip)) {
-            log::warn!("[Tray] 更新托盘悬停提示失败: {e}");
-        }
+    let generation = INDICATOR_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    let app_for_main = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || {
+        apply_indicator_snapshot_on_main_thread(
+            &app_for_main,
+            generation,
+            has_dot,
+            light_theme,
+            tooltip,
+        );
+    }) {
+        log::warn!("[Tray] 派发托盘图标更新到主线程失败: {e}");
     }
 }
 
@@ -3928,45 +4141,164 @@ fn update_tray_usage_labels(app: &tauri::AppHandle) {
     }
 }
 
-pub fn refresh_tray_menu(app: &tauri::AppHandle) {
-    if let Some(state) = app.try_state::<AppState>() {
-        if crate::tray_panel::uses_native_menu() {
-            match create_tray_menu(app, state.inner()) {
-                Ok(new_menu) => {
-                    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-                        if let Err(e) = tray.set_menu(Some(new_menu)) {
-                            log::error!("刷新托盘菜单失败: {e}");
-                        }
-                    }
-                }
-                Err(e) => log::error!("创建托盘菜单失败: {e}"),
+enum PreparedTrayUpdate {
+    Native {
+        built: BuiltTrayMenu,
+        force_style: bool,
+    },
+    Panel {
+        texts: TrayTexts,
+        status: MenuStatus,
+        force_style: bool,
+    },
+}
+
+fn prepare_tray_update(
+    app: &tauri::AppHandle,
+    force_style: bool,
+) -> Option<(u64, PreparedTrayUpdate)> {
+    let state = app.try_state::<AppState>()?;
+    // 在读取设置与数据库快照前分配代数，确保更晚开始的构建永远拥有更高代数。
+    let generation = MENU_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
+    let native = crate::tray_panel::uses_native_menu();
+    if native {
+        match build_tray_menu_payload(app, state.inner()) {
+            Ok(built) => Some((generation, PreparedTrayUpdate::Native { built, force_style })),
+            Err(e) => {
+                log::error!("创建托盘菜单失败: {e}");
+                None
             }
-        } else if let Err(e) = sync_tray_status(app, state.inner()) {
-            log::error!("更新托盘状态失败: {e}");
+        }
+    } else {
+        let texts = TrayTexts::current();
+        match collect_status(state.inner(), &texts) {
+            Ok((_, status)) => Some((
+                generation,
+                PreparedTrayUpdate::Panel {
+                    texts,
+                    status,
+                    force_style,
+                },
+            )),
+            Err(e) => {
+                log::error!("更新托盘状态失败: {e}");
+                None
+            }
+        }
+    }
+}
+
+fn commit_tray_update_on_main_thread(
+    app: &tauri::AppHandle,
+    generation: u64,
+    update: PreparedTrayUpdate,
+) -> Result<bool, String> {
+    if !is_current_generation(&MENU_GENERATION, generation) {
+        return Ok(app.tray_by_id(TRAY_ID).is_some());
+    }
+    let Some(tray) = app.tray_by_id(TRAY_ID) else {
+        return Ok(false);
+    };
+
+    match update {
+        PreparedTrayUpdate::Native { built, force_style } => {
+            let style_needs_apply =
+                force_style || *APPLIED_NATIVE_STYLE.lock_recover() != Some(true);
+            if style_needs_apply {
+                crate::tray_panel::hide_panel(app);
+                if let Err(e) = tray.set_show_menu_on_left_click(native_menu_on_left_click(true)) {
+                    log::warn!("设置托盘左键行为失败: {e}");
+                }
+            }
+            #[cfg(target_os = "windows")]
+            let menu_for_compat = built.menu.clone();
+            tray.set_menu(Some(built.menu))
+                .map_err(|e| format!("更新托盘菜单失败: {e}"))?;
+            // 主线程串行执行：`set_menu` 已成功挂到系统托盘，立即同步样式、子菜单句柄与状态记账。
+            #[cfg(target_os = "windows")]
+            crate::tray_compat::remember_native_menu(&menu_for_compat);
+            *APPLIED_NATIVE_STYLE.lock_recover() = Some(true);
+            *TRAY_SECTION_SUBMENUS.lock_recover() = built.handles;
+            *LAST_STATUS.lock_recover() = built.status.clone();
+            apply_problem_indicator_on_main_thread(app, &built.texts, &built.status.problems);
+            Ok(true)
+        }
+        PreparedTrayUpdate::Panel {
+            texts,
+            status,
+            force_style,
+        } => {
+            let style_needs_apply =
+                force_style || *APPLIED_NATIVE_STYLE.lock_recover() != Some(false);
+            if style_needs_apply {
+                if let Err(e) = tray.set_menu(None::<Menu<tauri::Wry>>) {
+                    log::error!("摘掉托盘菜单失败: {e}");
+                }
+                // 菜单没了，旧句柄不再更新标题。
+                TRAY_SECTION_SUBMENUS.lock_recover().clear();
+                if let Err(e) = tray.set_show_menu_on_left_click(native_menu_on_left_click(false))
+                {
+                    log::warn!("设置托盘左键行为失败: {e}");
+                }
+                *APPLIED_NATIVE_STYLE.lock_recover() = Some(false);
+            }
+            *LAST_STATUS.lock_recover() = status.clone();
+            apply_problem_indicator_on_main_thread(app, &texts, &status.problems);
+            Ok(true)
+        }
+    }
+}
+
+fn dispatch_tray_update(app: &tauri::AppHandle, force_style: bool) {
+    if let Some((generation, update)) = prepare_tray_update(app, force_style) {
+        let app_for_main = app.clone();
+        if let Err(e) = app.run_on_main_thread(move || {
+            if let Err(err) = commit_tray_update_on_main_thread(&app_for_main, generation, update) {
+                log::error!("{err}");
+            }
+        }) {
+            log::error!("派发托盘菜单更新到主线程失败: {e}");
         }
     }
     crate::tray_panel::notify_changed(app);
 }
 
+pub(crate) async fn refresh_tray_menu_async(app: &tauri::AppHandle) -> Result<bool, String> {
+    let app_for_build = app.clone();
+    let prepared = tauri::async_runtime::spawn_blocking(move || {
+        prepare_tray_update(&app_for_build, false)
+    })
+    .await
+    .map_err(|e| format!("刷新托盘菜单任务失败: {e}"))?;
+
+    let Some((generation, update)) = prepared else {
+        crate::tray_panel::notify_changed(app);
+        return Ok(false);
+    };
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let app_for_main = app.clone();
+    app.run_on_main_thread(move || {
+        let res = commit_tray_update_on_main_thread(&app_for_main, generation, update);
+        let _ = tx.send(res);
+    })
+    .map_err(|e| format!("派发托盘菜单更新到主线程失败: {e}"))?;
+
+    let result = rx
+        .await
+        .map_err(|_| "托盘菜单更新主线程回调未返回结果".to_string())?;
+    crate::tray_panel::notify_changed(app);
+    result
+}
+
+pub fn refresh_tray_menu(app: &tauri::AppHandle) {
+    dispatch_tray_update(app, false);
+}
+
 /// 设置里切换了原生托盘菜单 / 托盘面板：当场换掉托盘的点击行为，不用重启。
 /// 换成原生菜单时挂上重建的菜单、收起面板；换成面板时摘掉菜单（`refresh_tray_menu` 只更新图标状态）。
 pub fn apply_tray_style(app: &tauri::AppHandle) {
-    let native = crate::tray_panel::uses_native_menu();
-    if let Some(tray) = app.tray_by_id(TRAY_ID) {
-        if native {
-            crate::tray_panel::hide_panel(app);
-        } else {
-            if let Err(e) = tray.set_menu(None::<Menu<tauri::Wry>>) {
-                log::error!("摘掉托盘菜单失败: {e}");
-            }
-            // 菜单没了，旧句柄不再更新标题。
-            TRAY_SECTION_SUBMENUS.lock_recover().clear();
-        }
-        if let Err(e) = tray.set_show_menu_on_left_click(native_menu_on_left_click(native)) {
-            log::warn!("设置托盘左键行为失败: {e}");
-        }
-    }
-    refresh_tray_menu(app);
+    dispatch_tray_update(app, true);
 }
 
 /// 托盘图标的鼠标事件。Windows 第三方托盘下 `tray_compat` 补发的点击也走这里。
@@ -3980,7 +4312,12 @@ pub fn handle_tray_icon_event(tray: &TrayIcon, event: TrayIconEvent) {
     {
         if cfg!(target_os = "windows") && *button == MouseButton::Left {
             crate::tray_panel::hide_panel(tray.app_handle());
-            show_main_window(tray.app_handle());
+            let app = tray.app_handle().clone();
+            if app.get_webview_window("main").is_some() {
+                show_main_window(&app);
+            } else {
+                tauri::async_runtime::spawn_blocking(move || show_main_window(&app));
+            }
         } else if !crate::tray_panel::uses_native_menu() {
             crate::tray_panel::toggle(tray.app_handle(), rect);
             return;
@@ -4482,7 +4819,14 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
     log::info!("处理托盘菜单事件: {event_id}");
 
     match event_id {
-        "show_main" => show_main_window(app),
+        "show_main" => {
+            if app.get_webview_window("main").is_some() {
+                show_main_window(app);
+            } else {
+                let app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || show_main_window(&app));
+            }
+        }
         INSTALL_UPDATE_ID => {
             // 弹窗或关于页已经在装了：这次点击什么都不做
             if crate::app_update::is_installing() {
@@ -4493,33 +4837,44 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
                 if let Err(e) = crate::commands::install_update_and_restart(app.clone()).await {
                     log::error!("托盘安装更新失败: {e}");
                     // 失败原因只有主界面能说清：打开关于页，用户在那里重试会看到报错
-                    navigate(
-                        &app,
-                        TrayNavigation {
-                            section: Some("about".to_string()),
-                            ..Default::default()
-                        },
-                    );
+                    let nav_app = app.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        navigate(
+                            &nav_app,
+                            TrayNavigation {
+                                section: Some("about".to_string()),
+                                ..Default::default()
+                            },
+                        );
+                    })
+                    .await;
                 }
             });
         }
         "open_website" => {
-            let origin = app
-                .try_state::<crate::commands::RelayAccountState>()
-                .and_then(|state| state.effective_origin_opt());
-            let url = crate::edition::map_url_for_host(crate::edition::HOME_URL, origin.as_deref());
-            if let Err(e) = crate::host_open::open_url(app, &url) {
-                log::error!("打开官方网站失败: {e}");
-            }
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let origin = app
+                    .try_state::<crate::commands::RelayAccountState>()
+                    .and_then(|state| state.effective_origin_opt());
+                let url =
+                    crate::edition::map_url_for_host(crate::edition::HOME_URL, origin.as_deref());
+                if let Err(e) = crate::host_open::open_url(&app, &url) {
+                    log::error!("打开官方网站失败: {e}");
+                }
+            });
         }
         "lightweight_mode" => {
-            if crate::lightweight::is_lightweight_mode() {
-                if let Err(e) = crate::lightweight::exit_lightweight_mode(app) {
-                    log::error!("退出轻量模式失败: {e}");
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                if crate::lightweight::is_lightweight_mode() {
+                    if let Err(e) = crate::lightweight::exit_lightweight_mode(&app) {
+                        log::error!("退出轻量模式失败: {e}");
+                    }
+                } else if let Err(e) = crate::lightweight::enter_lightweight_mode(&app) {
+                    log::error!("进入轻量模式失败: {e}");
                 }
-            } else if let Err(e) = crate::lightweight::enter_lightweight_mode(app) {
-                log::error!("进入轻量模式失败: {e}");
-            }
+            });
         }
         "quit" => {
             log::info!("退出应用");
@@ -4528,7 +4883,8 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
         crate::tray_panel::OPEN_PANEL_ID => crate::tray_panel::show_at_cursor(app),
         _ => {
             if let Some(navigation) = parse_nav_id(event_id) {
-                navigate(app, navigation);
+                let app = app.clone();
+                tauri::async_runtime::spawn_blocking(move || navigate(&app, navigation));
                 return;
             }
             if handle_profile_tray_event(app, event_id) {
@@ -4596,126 +4952,140 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
 
     // 与 `create_tray_menu` 保持一致：用户隐藏的 app 不参与外部 API 查询，
     // 避免在未使用的 app 上浪费请求、撞 rate limit 或反复触发鉴权失败日志。
-    let settings = crate::settings::get_settings();
-    let official_manual_only = settings.official_quota_manual_only;
+    // 将同步设置读取与 SQLite 查询移至阻塞线程池，避免在 Tokio 异步工作线程持锁。
+    let db = app_state.db.clone();
+    let targets = match tauri::async_runtime::spawn_blocking(move || {
+        let settings = crate::settings::get_settings();
+        let official_manual_only = settings.official_quota_manual_only;
+        let mut targets = Vec::new();
+        for app_type in shown_tray_apps(&settings) {
+            if !has_current_provider(&app_type) {
+                continue;
+            }
+            let log_name = app_type.display_name();
+            // 解析在用的那家；未设置 / 出错都静默跳过，与 create_tray_menu 的行为保持一致。
+            let current_id = match crate::mode::current::provider_for(
+                &db,
+                &app_type,
+                crate::mode::current::Purpose::InUse,
+            ) {
+                Ok(Some(id)) => id,
+                Ok(None) => continue,
+                Err(e) => {
+                    log::warn!("[Tray] 读取{log_name}当前供应商失败: {e}");
+                    continue;
+                }
+            };
+            // 只需当前 provider —— by-id 查询避免把整个 app 的 provider 列表加载进内存。
+            let current = match db.get_provider_by_id(&current_id, &app_type) {
+                Ok(Some(p)) => p,
+                Ok(None) => continue,
+                Err(e) => {
+                    log::warn!("[Tray] 读取{log_name}当前供应商失败: {e}");
+                    continue;
+                }
+            };
+            if let Some(source) = tray_usage_source(&app_type, &current)
+                .filter(|source| auto_refresh_allowed(source, &current, official_manual_only))
+            {
+                targets.push((app_type, current_id, source));
+            }
+        }
+        targets
+    })
+    .await
+    {
+        Ok(targets) => targets,
+        Err(e) => {
+            log::warn!("[Tray] 收集托盘用量刷新目标失败: {e}");
+            return;
+        }
+    };
 
     let mut usage_futures = Vec::new();
 
-    for app_type in &shown_tray_apps(&settings) {
-        if !has_current_provider(app_type) {
-            continue;
-        }
-
+    for (app_type, current_id, source) in targets {
         let app_type_str = app_type.as_str();
         let log_name = app_type.display_name();
-
-        // 解析在用的那家；未设置 / 出错都静默跳过，与 create_tray_menu 的行为保持一致。
-        let current_id = match crate::mode::current::provider_for(
-            &app_state.db,
-            app_type,
-            crate::mode::current::Purpose::InUse,
-        ) {
-            Ok(Some(id)) => id,
-            Ok(None) => continue,
-            Err(e) => {
-                log::warn!("[Tray] 读取{log_name}当前供应商失败: {e}");
-                continue;
-            }
-        };
-        // 只需当前 provider —— by-id 查询避免把整个 app 的 provider 列表加载
-        // 进内存（每次悬停的热路径）。
-        let current = match app_state.db.get_provider_by_id(&current_id, app_type) {
-            Ok(Some(p)) => p,
-            Ok(None) => continue,
-            Err(e) => {
-                log::warn!("[Tray] 读取{log_name}当前供应商失败: {e}");
-                continue;
-            }
-        };
-
-        if let Some(source) = tray_usage_source(app_type, &current)
-            .filter(|source| auto_refresh_allowed(source, &current, official_manual_only))
-        {
-            let app_clone = app.clone();
-            let state = app.state::<AppState>();
-            let copilot_state = app.state::<CopilotAuthState>();
-            let xai_state = app.state::<crate::commands::XaiOAuthState>();
-            let provider_id = current_id.clone();
-            let app_str = app_type_str.to_string();
-            usage_futures.push(async move {
-                let result = match source {
-                    TrayUsageSource::ManagedCodex(account_id) => {
-                        let codex_state = app.state::<crate::commands::CodexOAuthState>();
-                        crate::commands::get_codex_oauth_quota(
-                            app_clone,
-                            state,
-                            Some(account_id),
-                            codex_state,
-                        )
-                        .await
-                        .map(|_| ())
-                    }
-                    TrayUsageSource::ClaudeAccount(account_id) => {
-                        crate::commands::get_claude_account_quota(app_clone, state, account_id)
-                            .await
-                            .map(|_| ())
-                    }
-                    TrayUsageSource::XaiAccount(account_id) => {
-                        // 托盘不显示套餐，不多问那一次
-                        crate::commands::query_and_cache_xai_account(
-                            &app_clone,
-                            &state,
-                            &xai_state,
-                            Some(account_id),
-                            false,
-                        )
-                        .await
-                        .map(|_| ())
-                    }
-                    TrayUsageSource::AgyAccount(account_id) => {
-                        // 只有 agy 现在登着的号会真的起 agy 查；别的号读切走前最后一次的
-                        let accounts = app.state::<crate::commands::AgyAccountState>();
-                        match crate::commands::agy_quota(
-                            &accounts.0,
-                            Some(&account_id),
-                            AGY_TRAY_QUOTA_REUSE,
-                            false,
-                        )
-                        .await
-                        {
-                            Ok(quota) => {
-                                crate::commands::remember_account_quota(
-                                    &app_clone,
-                                    state.inner(),
-                                    account_id,
-                                    &quota,
-                                );
-                                Ok(())
-                            }
-                            Err(e) => Err(e),
-                        }
-                    }
-                    TrayUsageSource::Subscription => crate::commands::get_subscription_quota(
-                        app_clone, state, app_str, None, None,
-                    )
-                    .await
-                    .map(|_| ()),
-                    TrayUsageSource::Script => crate::commands::queryProviderUsage(
+        let app_clone = app.clone();
+        let state = app.state::<AppState>();
+        let copilot_state = app.state::<CopilotAuthState>();
+        let xai_state = app.state::<crate::commands::XaiOAuthState>();
+        let provider_id = current_id;
+        let app_str = app_type_str.to_string();
+        usage_futures.push(async move {
+            let result = match source {
+                TrayUsageSource::ManagedCodex(account_id) => {
+                    let codex_state = app.state::<crate::commands::CodexOAuthState>();
+                    crate::commands::get_codex_oauth_quota(
                         app_clone,
                         state,
-                        copilot_state,
-                        xai_state,
-                        provider_id.clone(),
-                        app_str,
+                        Some(account_id),
+                        codex_state,
                     )
                     .await
-                    .map(|_| ()),
-                };
-                if let Err(e) = result {
-                    log::debug!("[Tray] 刷新{log_name}供应商 {provider_id} 用量失败: {e}");
+                    .map(|_| ())
                 }
-            });
-        }
+                TrayUsageSource::ClaudeAccount(account_id) => {
+                    crate::commands::get_claude_account_quota(app_clone, state, account_id)
+                        .await
+                        .map(|_| ())
+                }
+                TrayUsageSource::XaiAccount(account_id) => {
+                    // 托盘不显示套餐，不多问那一次
+                    crate::commands::query_and_cache_xai_account(
+                        &app_clone,
+                        &state,
+                        &xai_state,
+                        Some(account_id),
+                        false,
+                    )
+                    .await
+                    .map(|_| ())
+                }
+                TrayUsageSource::AgyAccount(account_id) => {
+                    // 只有 agy 现在登着的号会真的起 agy 查；别的号读切走前最后一次的
+                    let accounts = app.state::<crate::commands::AgyAccountState>();
+                    match crate::commands::agy_quota(
+                        &accounts.0,
+                        Some(&account_id),
+                        AGY_TRAY_QUOTA_REUSE,
+                        false,
+                    )
+                    .await
+                    {
+                        Ok(quota) => {
+                            crate::commands::remember_account_quota(
+                                &app_clone,
+                                state.inner(),
+                                account_id,
+                                &quota,
+                            );
+                            Ok(())
+                        }
+                        Err(e) => Err(e),
+                    }
+                }
+                TrayUsageSource::Subscription => crate::commands::get_subscription_quota(
+                    app_clone, state, app_str, None, None,
+                )
+                .await
+                .map(|_| ()),
+                TrayUsageSource::Script => crate::commands::queryProviderUsage(
+                    app_clone,
+                    state,
+                    copilot_state,
+                    xai_state,
+                    provider_id.clone(),
+                    app_str,
+                )
+                .await
+                .map(|_| ()),
+            };
+            if let Err(e) = result {
+                log::debug!("[Tray] 刷新{log_name}供应商 {provider_id} 用量失败: {e}");
+            }
+        });
     }
 
     join_all(usage_futures).await;
@@ -4772,57 +5142,71 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
     let Some(app_state) = app.try_state::<AppState>() else {
         return;
     };
-    let settings = crate::settings::get_settings();
-    let official_manual_only = settings.official_quota_manual_only;
-    let mut due = Vec::new();
-    for app_type in &shown_tray_apps(&settings) {
-        let rows = match app_state.db.get_provider_rows(app_type) {
-            Ok(rows) => rows.readable,
-            Err(e) => {
-                log::warn!("[Tray] 读取{}供应商失败: {e}", app_type.display_name());
-                continue;
-            }
-        };
-        for (id, provider) in &rows {
-            if !tray_usage_source(app_type, provider).is_some_and(|source| {
-                source == TrayUsageSource::Script
-                    && auto_refresh_allowed(&source, provider, official_manual_only)
-            }) {
-                continue;
-            }
-            let interval_minutes = provider
-                .meta
-                .as_ref()
-                .and_then(|meta| meta.usage_script.as_ref())
-                .and_then(|script| script.auto_query_interval)
-                // Copilot 反代卡没有用量查询配置（入口已隐藏）：照卡片额度的 5 分钟间隔补查
-                .or_else(|| {
-                    is_copilot_proxy(app_type, provider).then_some(COPILOT_PANEL_QUERY_MINUTES)
-                })
-                .unwrap_or(0);
-            if interval_minutes == 0 {
-                continue;
-            }
-            let interval = std::time::Duration::from_secs(interval_minutes * 60);
-            let cached = app_state
-                .usage_cache
-                .with_script(app_type, id, |_, _| ())
-                .is_some();
-            let key = (app_type.clone(), id.clone());
-            let mut queried = PANEL_SCRIPT_QUERIES.lock_recover();
-            let is_due = match queried.get(&key) {
-                Some(at) => at.elapsed() >= interval,
-                // 主界面已经查过（缓存里有）：从现在起算间隔
-                None => !cached,
+    let db = app_state.db.clone();
+    let usage_cache = app_state.usage_cache.clone();
+    let due = match tauri::async_runtime::spawn_blocking(move || {
+        let settings = crate::settings::get_settings();
+        let official_manual_only = settings.official_quota_manual_only;
+        let mut due = Vec::new();
+        for app_type in shown_tray_apps(&settings) {
+            let rows = match db.get_provider_rows(&app_type) {
+                Ok(rows) => rows.readable,
+                Err(e) => {
+                    log::warn!("[Tray] 读取{}供应商失败: {e}", app_type.display_name());
+                    continue;
+                }
             };
-            if is_due || !queried.contains_key(&key) {
-                queried.insert(key, std::time::Instant::now());
-            }
-            if is_due {
-                due.push((app_type.clone(), id.clone()));
+            for (id, provider) in &rows {
+                if !tray_usage_source(&app_type, provider).is_some_and(|source| {
+                    source == TrayUsageSource::Script
+                        && auto_refresh_allowed(&source, provider, official_manual_only)
+                }) {
+                    continue;
+                }
+                let interval_minutes = provider
+                    .meta
+                    .as_ref()
+                    .and_then(|meta| meta.usage_script.as_ref())
+                    .and_then(|script| script.auto_query_interval)
+                    // Copilot 反代卡没有用量查询配置（入口已隐藏）：照卡片额度的 5 分钟间隔补查
+                    .or_else(|| {
+                        is_copilot_proxy(&app_type, provider)
+                            .then_some(COPILOT_PANEL_QUERY_MINUTES)
+                    })
+                    .unwrap_or(0);
+                if interval_minutes == 0 {
+                    continue;
+                }
+                let interval =
+                    std::time::Duration::from_secs(interval_minutes.saturating_mul(60));
+                let cached = usage_cache
+                    .with_script(&app_type, id, |_, _| ())
+                    .is_some();
+                let key = (app_type.clone(), id.clone());
+                let mut queried = PANEL_SCRIPT_QUERIES.lock_recover();
+                let is_due = match queried.get(&key) {
+                    Some(at) => at.elapsed() >= interval,
+                    // 主界面已经查过（缓存里有）：从现在起算间隔
+                    None => !cached,
+                };
+                if is_due || !queried.contains_key(&key) {
+                    queried.insert(key, std::time::Instant::now());
+                }
+                if is_due {
+                    due.push((app_type.clone(), id.clone()));
+                }
             }
         }
-    }
+        due
+    })
+    .await
+    {
+        Ok(due) => due,
+        Err(e) => {
+            log::warn!("[Tray] 收集面板脚本用量刷新目标失败: {e}");
+            return;
+        }
+    };
 
     let queries = due.into_iter().map(|(app_type, provider_id)| {
         let app = app.clone();
@@ -4904,5 +5288,74 @@ mod luchikey_summary_tests {
         assert!(!summary.signed_in);
         assert_eq!(summary.account_label, None);
         assert_eq!(summary.balance, None);
+    }
+
+    #[test]
+    fn indicator_commit_preserves_failed_side_for_retry_and_generation_rejects_stale() {
+        // 1. Initial failure keeps `applied` as None so the next refresh retries everything.
+        let mut applied = None;
+        let (icon_changed, tooltip_changed) =
+            compute_indicator_diff(&applied, true, false, "LuchiKey · Err", true);
+        assert_eq!((icon_changed, tooltip_changed), (true, true));
+        commit_indicator_outcome(
+            &mut applied,
+            true,
+            false,
+            "LuchiKey · Err".to_string(),
+            true,
+            icon_changed,
+            false,
+            tooltip_changed,
+            false,
+        );
+        assert!(applied.is_none());
+
+        // 2. Partial success (tooltip succeeded, icon failed) commits only the tooltip so icon retries.
+        commit_indicator_outcome(
+            &mut applied,
+            true,
+            true,
+            "LuchiKey · Err".to_string(),
+            true,
+            true,
+            false,
+            true,
+            true,
+        );
+        assert_eq!(
+            applied,
+            Some((false, false, "LuchiKey · Err".to_string()))
+        );
+        let (retry_icon, retry_tooltip) =
+            compute_indicator_diff(&applied, true, true, "LuchiKey · Err", true);
+        assert_eq!((retry_icon, retry_tooltip), (true, false));
+
+        // 3. Subsequent icon success completes convergence; repeated diff is a no-op.
+        commit_indicator_outcome(
+            &mut applied,
+            true,
+            true,
+            "LuchiKey · Err".to_string(),
+            true,
+            retry_icon,
+            true,
+            retry_tooltip,
+            true,
+        );
+        assert_eq!(
+            applied,
+            Some((true, true, "LuchiKey · Err".to_string()))
+        );
+        assert_eq!(
+            compute_indicator_diff(&applied, true, true, "LuchiKey · Err", true),
+            (false, false)
+        );
+
+        // 4. Generation guard drops stale updates once a newer generation is issued.
+        let counter = AtomicU64::new(0);
+        let g1 = counter.fetch_add(1, Ordering::AcqRel) + 1;
+        let g2 = counter.fetch_add(1, Ordering::AcqRel) + 1;
+        assert!(!is_current_generation(&counter, g1));
+        assert!(is_current_generation(&counter, g2));
     }
 }

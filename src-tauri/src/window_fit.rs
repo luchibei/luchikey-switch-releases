@@ -149,6 +149,34 @@ pub fn fit_to_work_area<R: Runtime>(window: &WebviewWindow<R>) {
     });
 }
 
+/// Linux 下 WebKitGTK 的字号 DPI 缩放（`layout_scale`）会叠加在 GTK surface 缩放之上，
+/// 逻辑配置尺寸需乘以二者乘积后才能与物理外框做边界比较。
+#[cfg(any(target_os = "linux", test))]
+fn effective_linux_bounds_scale(surface_scale: f64, layout_scale: f64) -> f64 {
+    if layout_scale.is_finite() && layout_scale > 0.0 {
+        surface_scale * layout_scale
+    } else {
+        surface_scale
+    }
+}
+
+/// 窗口未命中 `current_monitor()` 而回退到 `primary_monitor()` 时，目标工作区属于主屏，
+/// 应优先采用目标显示器的缩放比例而非旧屏/未初始化的窗口缩放比例。
+fn resolve_fit_scale(
+    window_scale: Option<f64>,
+    monitor_scale: f64,
+    used_primary_fallback: bool,
+) -> Option<f64> {
+    let valid = |s: f64| s.is_finite() && s > 0.0;
+    let valid_window = window_scale.filter(|s| valid(*s));
+    let valid_monitor = valid(monitor_scale).then_some(monitor_scale);
+    if used_primary_fallback {
+        valid_monitor.or(valid_window)
+    } else {
+        valid_window.or(valid_monitor)
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn fit_linux_window<R: Runtime>(
     window: &Window<R>,
@@ -175,13 +203,14 @@ pub(crate) fn fit_linux_window<R: Runtime>(
     if !scale.is_finite() || scale <= 0.0 {
         return;
     }
+    let layout_scale = crate::linux_window_geometry::layout_scale(gtk_window);
     let (width, height) = gtk_window.size();
     let frame = surface.frame_extents();
     let outer =
         LogicalSize::new(frame.width().max(width), frame.height().max(height)).to_physical(scale);
     let inner = LogicalSize::new(width, height).to_physical(scale);
     fit_window(window, Some((outer, inner)), |s, f| {
-        size_bounds(config, s, f)
+        size_bounds(config, effective_linux_bounds_scale(s, layout_scale), f)
     });
 }
 
@@ -220,13 +249,12 @@ fn fit_window<R: Runtime>(
         };
         (outer, inner)
     };
-    let Some(monitor) = window
-        .current_monitor()
-        .ok()
-        .flatten()
-        .or_else(|| window.primary_monitor().ok().flatten())
-    else {
-        return;
+    let (monitor, used_primary_fallback) = match window.current_monitor().ok().flatten() {
+        Some(monitor) => (monitor, false),
+        None => match window.primary_monitor().ok().flatten() {
+            Some(monitor) => (monitor, true),
+            None => return,
+        },
     };
     let work = monitor.work_area();
     let current = WindowGeometry {
@@ -240,14 +268,13 @@ fn fit_window<R: Runtime>(
         width: work.size.width,
         height: work.size.height,
     };
-    let scale = window
-        .scale_factor()
-        .ok()
-        .filter(|s| s.is_finite() && *s > 0.0)
-        .unwrap_or_else(|| monitor.scale_factor());
-    if !scale.is_finite() || scale <= 0.0 {
+    let Some(scale) = resolve_fit_scale(
+        window.scale_factor().ok(),
+        monitor.scale_factor(),
+        used_primary_fallback,
+    ) else {
         return;
-    }
+    };
     let frame = PhysicalSize::new(
         size.width.saturating_sub(inner.width),
         size.height.saturating_sub(inner.height),
@@ -674,5 +701,25 @@ mod tests {
             widen_by_hidden_border(rect(-1860, 0, 1860, 1080), frame, 1.0),
             rect(-1867, 0, 1874, 1087)
         );
+    }
+
+    #[test]
+    fn linux_bounds_scale_applies_fractional_layout_scale() {
+        assert!((effective_linux_bounds_scale(1.0, 1.25) - 1.25).abs() < 1e-9);
+        assert!((effective_linux_bounds_scale(2.0, 1.25) - 2.5).abs() < 1e-9);
+        assert!((effective_linux_bounds_scale(2.0, f64::NAN) - 2.0).abs() < 1e-9);
+        assert!((effective_linux_bounds_scale(2.0, 0.0) - 2.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn resolve_fit_scale_prefers_monitor_scale_when_falling_back_to_primary() {
+        // Window is on its own monitor -> prefer window's scale factor.
+        assert_eq!(resolve_fit_scale(Some(1.5), 2.0, false), Some(1.5));
+        // Current monitor missing -> fell back to primary monitor; prefer primary monitor's scale.
+        assert_eq!(resolve_fit_scale(Some(1.5), 2.0, true), Some(2.0));
+        // Invalid monitor scale falls back to valid window scale, and vice versa.
+        assert_eq!(resolve_fit_scale(Some(1.5), f64::NAN, true), Some(1.5));
+        assert_eq!(resolve_fit_scale(Some(0.0), 1.25, false), Some(1.25));
+        assert_eq!(resolve_fit_scale(None, 0.0, true), None);
     }
 }

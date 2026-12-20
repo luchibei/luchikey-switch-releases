@@ -316,8 +316,60 @@ fn record_instead_of_opening(log_file: &Path, url: &str) {
     }
 }
 
+#[cfg(any(not(target_os = "macos"), test))]
 fn dir_for_generation(base_dir: &Path, generation: u64) -> PathBuf {
     base_dir.join(format!("{DATA_DIR_NAME}-g{generation}"))
+}
+
+/// 从控制台数据根目录 + 代数派生确定性 RFC 4122 UUID（供 macOS 14+ `WKWebsiteDataStore` 隔离存储）。
+#[cfg(any(target_os = "macos", test))]
+fn console_data_store_identifier(base_dir: &Path, generation: u64) -> [u8; 16] {
+    use sha2::{Digest, Sha256};
+
+    let mut hasher = Sha256::new();
+    hasher.update(b"luchikey-switch:relay-console:wk-data-store:v1\0");
+    hasher.update(base_dir.to_string_lossy().as_bytes());
+    hasher.update(b"\0");
+    hasher.update(generation.to_be_bytes());
+    let digest = hasher.finalize();
+    let mut bytes = [0u8; 16];
+    bytes.copy_from_slice(&digest[..16]);
+    bytes[6] = (bytes[6] & 0x0f) | 0x50;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    bytes
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_major_version(raw: &str) -> Option<u32> {
+    let trimmed = raw.trim().trim_end_matches('\0');
+    let major = trimmed.split('.').next()?;
+    major.parse::<u32>().ok()
+}
+
+/// macOS >= 14 支持 `WKWebsiteDataStore::dataStoreForIdentifier` / `removeDataStoreForIdentifier`；
+/// 低版本回退 `.incognito(true)`，避免和主窗口共用 `defaultDataStore`。
+#[cfg(target_os = "macos")]
+fn macos_supports_data_store_identifier() -> bool {
+    let mut buf = [0u8; 64];
+    let mut len = buf.len();
+    // SAFETY: `kern.osproductversion` 是 macOS 内核只读字符串 sysctl，传入有效 NUL 结尾名与缓冲区指针。
+    let rc = unsafe {
+        libc::sysctlbyname(
+            c"kern.osproductversion".as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if rc != 0 || len == 0 {
+        return false;
+    }
+    let slice = &buf[..len.min(buf.len())];
+    std::str::from_utf8(slice)
+        .ok()
+        .and_then(parse_macos_major_version)
+        .is_some_and(|major| major >= 14)
 }
 
 fn read_generation(base_dir: &Path) -> u64 {
@@ -408,15 +460,16 @@ fn normalize_webview_proxy_url(raw: &str) -> Option<Url> {
     Some(parsed)
 }
 
-fn wait_for_window_destroyed(app: &AppHandle) {
+fn wait_for_window_destroyed(app: &AppHandle) -> bool {
     // `window.destroy()` runs asynchronously on the main UI thread; waiting on this
     // background task prevents label collisions or immediate reopen races.
     for _ in 0..50 {
         if app.get_webview_window(CONSOLE_LABEL).is_none() {
-            return;
+            return true;
         }
         std::thread::sleep(Duration::from_millis(20));
     }
+    false
 }
 
 fn schedule_delayed_sweep(base_dir: PathBuf) {
@@ -481,7 +534,10 @@ pub fn open_with_url(
             let _ = window.destroy();
             drop(window);
             *APPLIED_PROXY.lock().unwrap_or_else(PoisonError::into_inner) = None;
-            wait_for_window_destroyed(app);
+            if !wait_for_window_destroyed(app) {
+                log::warn!("[relay_console] 等待旧控制台窗口销毁超时（代理切换重建）");
+                return Err("等待旧控制台窗口关闭超时，请稍后重试".to_string());
+            }
             proxy_recreated = true;
         } else {
             if let Some(next_title) = title.map(str::trim).filter(|value| !value.is_empty()) {
@@ -511,29 +567,52 @@ pub fn open_with_url(
     if proxy_recreated {
         schedule_delayed_sweep(base_dir.clone());
     }
-    let data_dir = dir_for_generation(&base_dir, generation);
-    let window = build(app, target, title, data_dir, desired_proxy)?;
+    let window = build(app, target, title, &base_dir, generation, desired_proxy)?;
     reveal(&window);
     Ok(())
 }
 
 /// 清除控制台窗口的登录状态和缓存（应用里退出登录、换账号时用）。只清这个窗口自己的数据
-/// 目录，主界面不受影响。不把窗口弹出来：
+/// 目录 / WKWebsiteDataStore，主界面不受影响。不把窗口弹出来：
 ///
-/// - 递增代际目录名（`relay-console-g<N>`），确保下次打开强制使用全新干净目录；
+/// - 递增代际目录名（`relay-console-g<N>`），确保下次打开强制使用全新干净目录 / 独立 DataStore UUID；
 /// - 窗口正开着时清浏览数据并销毁旧窗口；
+/// - macOS 14+ 经 `remove_data_store` 删除旧代 `WKWebsiteDataStore`；
 /// - 尽力清扫历史目录与前代目录，并延时复扫以回收 Windows WebView2 延迟释放的文件锁。
 pub fn clear_data(app: &AppHandle, _title: Option<&str>) -> Result<(), String> {
     let _one_at_a_time = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
     let base_dir = console_base_dir(app)?;
+    let prev_generation = read_generation(&base_dir);
     let next_generation = bump_generation(&base_dir)?;
     if let Some(window) = app.get_webview_window(CONSOLE_LABEL) {
         let _ = window.clear_all_browsing_data();
         let _ = window.destroy();
         drop(window);
-        wait_for_window_destroyed(app);
+        if !wait_for_window_destroyed(app) {
+            log::warn!("[relay_console] 清除控制台数据时等待旧窗口销毁超时");
+        }
     }
     *APPLIED_PROXY.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    #[cfg(target_os = "macos")]
+    if macos_supports_data_store_identifier() {
+        let prev_store_id = console_data_store_identifier(&base_dir, prev_generation);
+        let app_for_rm = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) = app_for_rm.remove_data_store(prev_store_id).await {
+                log::debug!(
+                    "[relay_console] first remove_data_store attempt failed ({err}); retrying after delay"
+                );
+                tokio::time::sleep(Duration::from_millis(800)).await;
+                if let Err(retry_err) = app_for_rm.remove_data_store(prev_store_id).await {
+                    log::debug!(
+                        "[relay_console] delayed remove_data_store failed: {retry_err}"
+                    );
+                }
+            }
+        });
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = prev_generation;
     sweep_old_data_dirs(&base_dir, next_generation);
     schedule_delayed_sweep(base_dir);
     Ok(())
@@ -547,7 +626,8 @@ fn build(
     app: &AppHandle,
     url: Url,
     title: Option<&str>,
-    data_dir: PathBuf,
+    base_dir: &Path,
+    generation: u64,
     proxy_url: Option<Url>,
 ) -> Result<WebviewWindow, String> {
     let title = title
@@ -563,8 +643,20 @@ fn build(
         .min_inner_size(minimum.0, minimum.1)
         .center()
         .visible(false)
-        .data_directory(data_dir)
         .initialization_script(PAGE_FIXES_SCRIPT);
+    #[cfg(target_os = "macos")]
+    {
+        if macos_supports_data_store_identifier() {
+            builder =
+                builder.data_store_identifier(console_data_store_identifier(base_dir, generation));
+        } else {
+            builder = builder.incognito(true);
+        }
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        builder = builder.data_directory(dir_for_generation(base_dir, generation));
+    }
     let recorded_proxy = proxy_url.as_ref().map(|u| u.as_str().to_string());
     if let Some(proxy) = proxy_url {
         builder = builder.proxy_url(proxy);
@@ -646,6 +738,13 @@ fn dispatch_elsewhere(app: &AppHandle, url: &Url, action: NavigationAction) {
             tauri::async_runtime::spawn_blocking(move || import_deeplink(&app, &target));
         }
         NavigationAction::External => {
+            if policy::is_client_scheme(url) && !current_page_is_console(app) {
+                log::warn!(
+                    "[relay_console] 拦截非控制台源站发起的客户端协议跳转: {}",
+                    crate::url_for_log(&target)
+                );
+                return;
+            }
             let admitted = EXTERNAL_OPENS
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
@@ -675,7 +774,7 @@ fn dispatch_elsewhere(app: &AppHandle, url: &Url, action: NavigationAction) {
                         log::warn!(
                             "[relay_console] 用浏览器打开 {} 失败: {}",
                             crate::url_for_log(&target),
-                            crate::error_for_log(&e)
+                            crate::relay_account::redact_open_error_for_log(&e, None)
                         );
                     }
                     Err(e) => {
@@ -1019,5 +1118,27 @@ mod tests {
         );
         assert_eq!(normalize_webview_proxy_url("socks4://127.0.0.1:1080"), None);
         assert_eq!(normalize_webview_proxy_url("not a proxy"), None);
+    }
+
+    #[test]
+    fn macos_data_store_identifier_is_deterministic_rfc4122_and_isolated() {
+        let base_a = Path::new("/Users/alice/.luchikey-switch/webview-console");
+        let base_b = Path::new("/Users/bob/.luchikey-switch/webview-console");
+        let g1_a = console_data_store_identifier(base_a, 1);
+        let g1_a_again = console_data_store_identifier(base_a, 1);
+        let g2_a = console_data_store_identifier(base_a, 2);
+        let g1_b = console_data_store_identifier(base_b, 1);
+
+        assert_eq!(g1_a, g1_a_again);
+        assert_ne!(g1_a, g2_a, "generation bump must produce a fresh store UUID");
+        assert_ne!(g1_a, g1_b, "distinct config dirs must produce distinct store UUIDs");
+        // RFC 4122 version 5 + variant 10xx
+        assert_eq!(g1_a[6] & 0xf0, 0x50);
+        assert_eq!(g1_a[8] & 0xc0, 0x80);
+
+        assert_eq!(parse_macos_major_version("14.5\0"), Some(14));
+        assert_eq!(parse_macos_major_version("15.2.1"), Some(15));
+        assert_eq!(parse_macos_major_version("13.6.9"), Some(13));
+        assert_eq!(parse_macos_major_version(""), None);
     }
 }

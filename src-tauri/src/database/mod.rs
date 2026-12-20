@@ -194,6 +194,12 @@ impl Database {
         self.route_revisions[app.clone() as usize].fetch_add(1, Ordering::AcqRel);
     }
 
+    pub(crate) fn advance_all_route_revisions(&self) {
+        for rev in self.route_revisions.iter() {
+            rev.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     fn configure_connection(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(
             "PRAGMA busy_timeout = 5000;

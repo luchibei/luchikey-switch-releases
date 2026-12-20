@@ -41,16 +41,17 @@ pub const TRAY_PANEL_ALLOWED_COMMANDS: &[&str] = &[
 
 /// 地址是不是应用自己的页面。
 ///
-/// - `tauri://localhost`：macOS、Linux 上的应用页面；
-/// - `http(s)://tauri.localhost`：Windows 上的应用页面（不带端口）；
+/// - `tauri://localhost`：macOS、Linux（以及通用）上的应用页面；
+/// - `http(s)://tauri.localhost`：仅 Windows 上的应用页面（不带端口）；
 /// - `dev_url`：开发模式下前端开发服务器的地址（同源即可），只在开发模式下传入。
 pub fn is_app_origin(url: &Url, dev_url: Option<&Url>) -> bool {
     let host = url.host_str();
     match url.scheme() {
         "tauri" => host == Some("localhost") && url.port().is_none(),
         "http" | "https" => {
-            (host == Some("tauri.localhost") && url.port().is_none())
-                || dev_url.is_some_and(|dev| is_same_web_origin(url, dev))
+            let is_windows_tauri_origin =
+                cfg!(windows) && host == Some("tauri.localhost") && url.port().is_none();
+            is_windows_tauri_origin || dev_url.is_some_and(|dev| is_same_web_origin(url, dev))
         }
         _ => false,
     }
@@ -144,11 +145,14 @@ mod tests {
     fn app_pages_are_trusted() {
         assert!(is_app_origin(&url("tauri://localhost"), None));
         assert!(is_app_origin(&url("tauri://localhost/index.html"), None));
-        assert!(is_app_origin(&url("http://tauri.localhost"), None));
-        assert!(is_app_origin(
-            &url("https://tauri.localhost/tray-panel.html"),
-            None
-        ));
+        assert_eq!(
+            is_app_origin(&url("http://tauri.localhost"), None),
+            cfg!(windows)
+        );
+        assert_eq!(
+            is_app_origin(&url("https://tauri.localhost/tray-panel.html"), None),
+            cfg!(windows)
+        );
     }
 
     #[test]

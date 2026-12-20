@@ -323,13 +323,35 @@ fn read_windows_deeplink_command(scheme: &str) -> Option<String> {
         .and_then(|key| key.get_value::<String, _>("").ok())
 }
 
-#[cfg(any(target_os = "macos", test))]
 fn should_enter_deferred_lightweight_mode(
     startup_deeplink_received: bool,
     setting_lightweight_mode: bool,
     already_lightweight: bool,
 ) -> bool {
     !startup_deeplink_received && setting_lightweight_mode && !already_lightweight
+}
+
+/// 将已迁移的旧 `config.json` 归档为 `config.json.migrated`。
+///
+/// Windows 上 `std::fs::rename` 在目标文件已存在时会报 `AlreadyExists`，导致重复迁移时
+/// `config.json` 滞留；这里优先走 `commit_staged`（Windows `ReplaceFileW` / Unix 原子 `rename`），
+/// 并在 WSL UNC 等不支持替换的路径上回退为先删旧归档再 `rename`。
+fn archive_migrated_config_file(
+    json_path: &std::path::Path,
+    archive_path: &std::path::Path,
+) -> Result<(), AppError> {
+    match crate::config::commit_staged(json_path, archive_path) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            if archive_path.exists() {
+                let _ = std::fs::remove_file(archive_path);
+                std::fs::rename(json_path, archive_path)
+                    .map_err(|e| AppError::io(archive_path, e))
+            } else {
+                Err(err)
+            }
+        }
+    }
 }
 
 fn started_via_autostart() -> bool {
@@ -678,27 +700,9 @@ fn handle_deeplink_url(
 #[tauri::command]
 async fn update_tray_menu(
     app: tauri::AppHandle,
-    state: tauri::State<'_, AppState>,
+    _state: tauri::State<'_, AppState>,
 ) -> Result<bool, String> {
-    if !tray_panel::uses_native_menu() {
-        // 用托盘面板、不挂原生菜单：更新图标状态，通知开着的面板重新取数据。
-        tray::refresh_tray_menu(&app);
-        return Ok(app.tray_by_id(tray::TRAY_ID).is_some());
-    }
-    match tray::create_tray_menu(&app, state.inner()) {
-        Ok(new_menu) => {
-            if let Some(tray) = app.tray_by_id(tray::TRAY_ID) {
-                tray.set_menu(Some(new_menu))
-                    .map_err(|e| format!("更新托盘菜单失败: {e}"))?;
-                return Ok(true);
-            }
-            Ok(false)
-        }
-        Err(err) => {
-            log::error!("创建托盘菜单失败: {err}");
-            Ok(false)
-        }
-    }
+    tray::refresh_tray_menu_async(&app).await
 }
 
 /// 本进程打开文件描述符的软上限目标。macOS 的 `setrlimit` 不接受超过 `OPEN_MAX`（10240）的值。
@@ -843,20 +847,21 @@ pub fn run() {
             if webview.label() == "main"
                 && payload.event() == tauri::webview::PageLoadEvent::Finished
                 && payload.url().scheme() != "about"
-                && !should_start_silently(
-                    &crate::settings::get_settings(),
-                    STARTUP_DEEPLINK.load(Ordering::Acquire),
-                )
-                && !startup_page_handled.swap(true, Ordering::Relaxed)
             {
-                let window = webview.window();
-                if let Some(main) = webview.app_handle().get_webview_window("main") {
-                    window_fit::fit_to_work_area(&main);
+                let settings = crate::settings::get_settings();
+                let startup_deeplink = STARTUP_DEEPLINK.load(Ordering::Acquire);
+                let should_show = !should_start_silently(&settings, startup_deeplink)
+                    && (!settings.lightweight_mode || startup_deeplink);
+                if should_show && !startup_page_handled.swap(true, Ordering::Relaxed) {
+                    let window = webview.window();
+                    if let Some(main) = webview.app_handle().get_webview_window("main") {
+                        window_fit::fit_to_work_area(&main);
+                    }
+                    if window.show().is_ok() {
+                        let _ = window.emit("main-window-visibility-changed", ());
+                    }
+                    log::info!("主页面加载完成，主窗口已显示");
                 }
-                if window.show().is_ok() {
-                    let _ = window.emit("main-window-visibility-changed", ());
-                }
-                log::info!("主页面加载完成，主窗口已显示");
             }
         });
     }
@@ -1156,9 +1161,9 @@ pub fn run() {
                         log::info!("✓ 配置迁移成功");
                         // 标记迁移成功，供前端显示 Toast
                         crate::init_status::set_migration_success();
-                        // 归档旧配置文件（重命名而非删除，便于用户恢复）
+                        // 归档旧配置文件（原子替换或回退重命名，避免 Windows 上已存在 .migrated 时归档失败）
                         let archive_path = json_path.with_extension("json.migrated");
-                        if let Err(e) = std::fs::rename(&json_path, &archive_path) {
+                        if let Err(e) = archive_migrated_config_file(&json_path, &archive_path) {
                             log::warn!("归档旧配置文件失败: {e}");
                         } else {
                             log::info!("✓ 旧配置已归档为 config.json.migrated");
@@ -1388,23 +1393,25 @@ pub fn run() {
                 }
             }
 
-            // 尚未手动选过 WorkBuddy 版本且本机只安装了其中一版时，自动固定为该版本，
-            // 避免非中文界面的老用户升级后按默认语言规则被切到另一版。
-            if let Some(edition) = crate::workbuddy_config::init_edition_from_installed() {
-                log::info!(
-                    "✓ Detected installed WorkBuddy edition: {}",
-                    edition.display_name()
-                );
-            }
-
-            // 1.6 - 4. 非首屏必需的多应用磁盘扫描与首次导入（OpenCode/OpenClaw/Hermes/Pi/OMP/ZCode、
-            // OMO/OMO Slim、MCP、Prompts）移至后台 spawn_blocking 并发执行，完成后刷新托盘并 emit 事件。
+            // 1.6 - 4. 非首屏必需的多应用磁盘扫描与首次导入（WorkBuddy 版本探测、
+            // OpenCode/OpenClaw/Hermes/Pi/OMP/ZCode、OMO/OMO Slim、MCP、Prompts）
+            // 移至后台 spawn_blocking 执行，完成后刷新托盘并 emit 事件。
             {
                 let bg_state = app_state.clone();
                 let bg_app = app.handle().clone();
                 tauri::async_runtime::spawn_blocking(move || {
                     use std::sync::atomic::{AtomicBool, Ordering};
                     let any_changed = AtomicBool::new(false);
+
+                    // 尚未手动选过 WorkBuddy 版本且本机只安装了其中一版时，自动固定为该版本；
+                    // 放在并发导入之前执行，确保后续 WorkBuddy 提示词首次导入命中正确目录，同时不阻塞 .setup()。
+                    if let Some(edition) = crate::workbuddy_config::init_edition_from_installed() {
+                        any_changed.store(true, Ordering::Relaxed);
+                        log::info!(
+                            "✓ Detected installed WorkBuddy edition: {}",
+                            edition.display_name()
+                        );
+                    }
 
                     std::thread::scope(|s| {
                         // 1.6. 自动同步累加模式应用的原生 providers 到数据库
@@ -1595,9 +1602,13 @@ pub fn run() {
                     };
 
                     if should_register {
-                        let reg_result = host_open::with_clean_appimage_env_for_host_tools(|| {
-                            app.deep_link().register_all()
-                        });
+                        let reg_result = match host_open::register_linux_appimage_deeplinks(
+                            app.handle(),
+                            crate::edition::ACCEPTED_DEEPLINK_SCHEMES,
+                        ) {
+                            Some(res) => res,
+                            None => app.deep_link().register_all().map_err(|e| e.to_string()),
+                        };
                         if let Err(e) = reg_result {
                             log::error!("✗ Failed to register deep link schemes: {}", e);
                         } else {
@@ -1740,6 +1751,7 @@ pub fn run() {
             }
 
             let _tray = tray_builder.build(app)?;
+            tray::init_app_handle(app.handle().clone(), native_menu);
             tray::mark_initial_tray_icon_applied();
             #[cfg(target_os = "windows")]
             tray_compat::install(app.handle());
@@ -2049,38 +2061,38 @@ pub fn run() {
                 // 导入对话框，两种都按正常启动处理：上面 get_current 已经显示过窗口，在 Windows /
                 // Linux 上是同步显示的，这里再 hide 就会把导入对话框藏起来。
                 if settings.lightweight_mode && !startup_deeplink {
-                    // macOS 上 `RunEvent::Opened`（深链接冷启）晚于 `setup()` 到达；先隐藏窗口并延迟
-                    // 250ms 再销毁主窗，避免冷启深链接时先销毁再重建主窗闪烁。
+                    // 先隐藏主窗口并把销毁延后到 `.setup()` 之后由后台阻塞线程执行：
+                    // 既避免在主线程阻塞等待销毁（Windows/Linux），也让 macOS 上晚到的
+                    // `RunEvent::Opened`（深链接冷启）有机会在 250ms 内取消轻量模式切换。
+                    let _ = window.hide();
+                    #[cfg(target_os = "windows")]
+                    let _ = window.set_skip_taskbar(true);
                     #[cfg(target_os = "macos")]
-                    {
-                        let _ = window.hide();
-                        tray::apply_tray_policy(app.handle(), false);
-                        let handle = app.handle().clone();
-                        tauri::async_runtime::spawn(async move {
-                            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                    tray::apply_tray_policy(app.handle(), false);
+
+                    let handle = app.handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        #[cfg(target_os = "macos")]
+                        tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                        #[cfg(not(target_os = "macos"))]
+                        tokio::task::yield_now().await;
+
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
                             if should_enter_deferred_lightweight_mode(
                                 STARTUP_DEEPLINK.load(Ordering::Acquire),
                                 crate::settings::get_settings().lightweight_mode,
                                 crate::lightweight::is_lightweight_mode(),
                             ) {
-                                if let Err(e) =
-                                    crate::lightweight::enter_lightweight_mode(&handle)
+                                if let Err(e) = crate::lightweight::enter_lightweight_mode(&handle)
                                 {
                                     log::error!("启动时恢复轻量模式失败: {e}");
                                 } else {
                                     log::info!("上次退出时在轻量模式，启动后已恢复");
                                 }
                             }
-                        });
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        if let Err(e) = crate::lightweight::enter_lightweight_mode(app.handle()) {
-                            log::error!("启动时恢复轻量模式失败: {e}");
-                        } else {
-                            log::info!("上次退出时在轻量模式，启动后已恢复");
-                        }
-                    }
+                        })
+                        .await;
+                    });
                 } else if should_start_silently(&settings, startup_deeplink) {
                     // 静默启动模式：保持窗口隐藏（若由深链接冷启动，仍正常弹出以便确认导入）
                     if window.hide().is_ok() {
@@ -3729,6 +3741,33 @@ MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch-other;
                 "/Applications/LuchiKey.app/Contents/MacOS/luchikey-switch"
             )),
             Some(std::path::PathBuf::from("/Applications/LuchiKey.app"))
+        );
+    }
+
+    #[test]
+    fn archive_migrated_config_file_creates_and_overwrites_existing_archive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let json_path = dir.path().join("config.json");
+        let archive_path = json_path.with_extension("json.migrated");
+
+        // 1. Fresh archive when destination does not exist.
+        std::fs::write(&json_path, r#"{"version":1}"#).expect("write first config");
+        super::archive_migrated_config_file(&json_path, &archive_path)
+            .expect("archive into new destination");
+        assert!(!json_path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&archive_path).expect("read first archive"),
+            r#"{"version":1}"#
+        );
+
+        // 2. Repeated archive overwrites existing config.json.migrated (including on Windows).
+        std::fs::write(&json_path, r#"{"version":2}"#).expect("write second config");
+        super::archive_migrated_config_file(&json_path, &archive_path)
+            .expect("archive overwriting existing destination");
+        assert!(!json_path.exists());
+        assert_eq!(
+            std::fs::read_to_string(&archive_path).expect("read updated archive"),
+            r#"{"version":2}"#
         );
     }
 }

@@ -481,13 +481,14 @@ static ENDPOINTS: &[Endpoint] = &[
         Body::None,
         Access::User,
     ),
-    endpoint(
+    keyed_endpoint(
         "tickets.reply",
         Method::POST,
         "/support-tickets/{id}/messages",
         NO_QUERY,
         Body::Json,
         Access::User,
+        Idempotency::Optional,
     ),
     endpoint(
         "tickets.close",
@@ -1278,7 +1279,10 @@ impl RelayAccount {
     /// 按名字调用白名单里的一个用户接口，回网关信封里的 `data`。
     pub async fn call(&self, name: &str, args: CallArgs) -> Result<Value, RelayError> {
         let endpoint = find(name)?;
-        let request = build_request(endpoint, args)?;
+        let mut request = build_request(endpoint, args)?;
+        if matches!(endpoint.name, "checkin.status" | "checkin.do") {
+            request = request.with_checkin_device_id(self.checkin_device_id().await);
+        }
         match endpoint.access {
             Access::Public => self.client.send(&request, None).await,
             Access::User => self.authed(request).await,

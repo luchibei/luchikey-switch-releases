@@ -31,8 +31,18 @@ const REFRESH_FAILURE_REUSE: Duration = Duration::from_millis(500);
 const LOAD_FAILURE_RETRY: Duration = Duration::from_secs(5);
 const INDEX_FILE: &str = "relay-account.json";
 const INDEX_VERSION: u32 = 1;
+/// 按安装实例持久化的签到设备标识文件（与账号无关，登出或切号不删除）
+const DEVICE_ID_FILE: &str = "relay-device-id";
 /// 访问令牌是 JWT，几百字节；放进请求头前检查一下
 const MAX_ACCESS_TOKEN_LEN: usize = 8 * 1024;
+
+/// 校验签到设备标识是否符合线上合约 `^[A-Za-z0-9._:-]{16,128}$`。
+pub(crate) fn is_valid_checkin_device_id(value: &str) -> bool {
+    (16..=128).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
+}
 
 /// 前端看到的账号状态
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
@@ -153,6 +163,12 @@ pub(crate) struct SessionState {
     last_load_failure: Option<Instant>,
 }
 
+impl SessionState {
+    pub(crate) fn has_transient_load_failure(&self) -> bool {
+        !self.loaded && self.last_load_failure.is_some()
+    }
+}
+
 /// 不打印令牌
 impl std::fmt::Debug for SessionState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -218,6 +234,38 @@ impl SessionStore {
             .unwrap_or_else(|| crate::config::get_app_config_dir().join(INDEX_FILE))
     }
 
+    fn device_id_path(&self) -> PathBuf {
+        match &self.index_path {
+            Some(path) => path
+                .parent()
+                .map(|dir| dir.join(DEVICE_ID_FILE))
+                .unwrap_or_else(|| PathBuf::from(DEVICE_ID_FILE)),
+            None => crate::config::get_app_config_dir().join(DEVICE_ID_FILE),
+        }
+    }
+
+    /// 读取或首次原子生成稳定的安装级签到设备 UUID（与账号无关，`forget()` 不会删除）。
+    pub(crate) fn load_or_create_device_id(&self) -> String {
+        let path = self.device_id_path();
+        if let Ok(raw) = std::fs::read_to_string(&path) {
+            let trimmed = raw.trim();
+            if is_valid_checkin_device_id(trimmed) {
+                return trimmed.to_string();
+            }
+        }
+        let generated = uuid::Uuid::new_v4().to_string();
+        if let Some(parent) = path.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                log::warn!("relay account: cannot create dir for checkin device id: {e}");
+                return generated;
+            }
+        }
+        if let Err(e) = crate::config::atomic_write_private(&path, generated.as_bytes()) {
+            log::warn!("relay account: cannot persist checkin device id: {e}");
+        }
+        generated
+    }
+
     /// 上次记住的登录：索引和凭据都在才算，访问令牌要现刷。
     fn load(&self) -> LoadOutcome {
         let index = match self.read_index() {
@@ -274,6 +322,14 @@ impl SessionStore {
             log::warn!("relay account: refresh token has unexpected characters, not saving it");
             self.forget();
             return false;
+        }
+        // 先确保配置目录已存在，避免 Windows/macOS 首次写凭据时 `canonicalize` 失败导致作用域哈希漂移。
+        if let Some(parent) = self.index_path().parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                log::warn!("relay account: cannot create config dir before saving credentials: {e}");
+                self.forget();
+                return false;
+            }
         }
         if let Err(e) = secrets.write(token) {
             log::warn!("relay account: cannot save the sign-in to the credential store: {e}");
@@ -471,13 +527,15 @@ impl RelayAccount {
         self.ensure_loaded_async().await;
         let _store_guard = self.store_gate.lock().await;
         if let Some(expected) = expected_pending_2fa {
-            let state = self.state.lock().await;
+            let mut state = self.state.lock().await;
             if state.pending_two_factor.as_deref() != Some(expected) {
                 return Err(RelayError::new(
                     RelayErrorKind::TwoFactorExpired,
                     "the sign-in was restarted",
                 ));
             }
+            // 在写凭据库之前原子消费 pending_two_factor，避免过期 2FA 覆盖并误删已有账号凭据。
+            state.pending_two_factor = None;
         }
         let user = tokens.user.clone();
         let next_user_id = user.as_ref().map(|u| u.id);
@@ -491,18 +549,6 @@ impl RelayAccount {
         .unwrap_or(false);
 
         let mut state = self.state.lock().await;
-        if let Some(expected) = expected_pending_2fa {
-            if state.pending_two_factor.as_deref() != Some(expected) {
-                drop(state);
-                if remembered {
-                    self.forget_store_blocking().await;
-                }
-                return Err(RelayError::new(
-                    RelayErrorKind::TwoFactorExpired,
-                    "the sign-in was restarted",
-                ));
-            }
-        }
         let prev_user_id = state
             .session
             .as_ref()
@@ -511,6 +557,8 @@ impl RelayAccount {
         let switched_account = prev_user_id.is_some_and(|pid| Some(pid) != next_user_id);
         if switched_account {
             super::mcp::clear_pending_mcp_authorize_link();
+            crate::commands::clear_saved_invoice_paths();
+            self.mark_console_clear_needed();
         }
         state.loaded = true;
         state.last_load_failure = None;
@@ -539,6 +587,22 @@ impl RelayAccount {
         state.pending_mcp_consents.clear();
         state.last_refresh_failure = None;
         super::mcp::clear_pending_mcp_authorize_link();
+        crate::commands::clear_saved_invoice_paths();
+        crate::tray::update_luchikey_summary(false, None, None);
+    }
+
+    /// 返回当前已登录会话 ID；凭据库临时读取失败时返回 `credential_store_transient`。
+    pub(crate) async fn current_session_id(&self) -> Result<u64, RelayError> {
+        self.ensure_loaded_async().await;
+        let state = self.state.lock().await;
+        if state.has_transient_load_failure() {
+            return Err(RelayError::credential_store_transient());
+        }
+        state
+            .session
+            .as_ref()
+            .map(|s| s.id)
+            .ok_or_else(RelayError::not_signed_in)
     }
 
     async fn forget_store_blocking(&self) {
@@ -557,15 +621,19 @@ impl RelayAccount {
         self.ensure_loaded_async().await;
         let _refresh_guard = self.refresh_gate.lock().await;
         let _store_guard = self.store_gate.lock().await;
-        let refresh_token = {
+        let (refresh_token, had_session) = {
             let mut state = self.state.lock().await;
+            let had_session = state.session.is_some();
             let token = state
                 .session
                 .as_ref()
                 .and_then(|s| s.refresh_token().map(str::to_string));
             Self::clear_session_fields(&mut state);
-            token
+            (token, had_session)
         };
+        if had_session {
+            self.mark_console_clear_needed();
+        }
         self.forget_store_blocking().await;
         refresh_token
     }
@@ -585,6 +653,7 @@ impl RelayAccount {
             same
         };
         if matched {
+            self.mark_console_clear_needed();
             self.forget_store_blocking().await;
         }
         matched
@@ -606,6 +675,7 @@ impl RelayAccount {
             still_current
         };
         if matched {
+            self.mark_console_clear_needed();
             self.forget_store_blocking().await;
         }
     }
@@ -627,6 +697,7 @@ impl RelayAccount {
             same_account
         };
         if matched {
+            self.mark_console_clear_needed();
             self.forget_store_blocking().await;
         }
         matched
@@ -697,7 +768,7 @@ impl RelayAccount {
     }
 
     /// 带访问令牌的二进制下载请求（发票 PDF/原件、用量 CSV 导出）：401 时刷新一次再试一次，
-    /// 访问令牌绝不暴露给前端。
+    /// 访问令牌绝不暴露给前端；同时返回实际承载该请求的 `session_id` 供本地路径白名单隔离。
     pub(crate) async fn authed_binary(
         &self,
         method: reqwest::Method,
@@ -705,7 +776,7 @@ impl RelayAccount {
         query: &[(String, String)],
         max_bytes: usize,
         timeout: Duration,
-    ) -> Result<BinaryResponse, RelayError> {
+    ) -> Result<(BinaryResponse, u64), RelayError> {
         let (token, session_id) = self.access_token_for_session(None).await?;
         match self
             .client
@@ -720,7 +791,7 @@ impl RelayAccount {
             .await
         {
             Err(error) if error.is_unauthorized() => {}
-            other => return other,
+            other => return other.map(|resp| (resp, session_id)),
         }
         let token = self.refresh_after_unauthorized(&token, session_id).await?;
         match self
@@ -736,7 +807,7 @@ impl RelayAccount {
                     ..error
                 })
             }
-            other => other,
+            other => other.map(|resp| (resp, session_id)),
         }
     }
 
@@ -1293,7 +1364,7 @@ mod tests {
             .await
             .unwrap();
 
-        let res = account
+        let (res, sid) = account
             .authed_binary(
                 reqwest::Method::GET,
                 "/invoices/7/files/pdf",
@@ -1303,10 +1374,215 @@ mod tests {
             )
             .await
             .unwrap();
+        assert_eq!(sid, account.session_id_for_test().await.unwrap());
         assert_eq!(res.bytes, b"%PDF-1.7\nok");
         assert_eq!(res.filename.as_deref(), Some("inv-7.pdf"));
         assert_eq!(refresh_hits.load(std::sync::atomic::Ordering::SeqCst), 1);
 
         task.abort();
+    }
+
+    #[test]
+    fn checkin_device_id_is_stable_across_restarts_and_forgets() {
+        let dir = tempfile::tempdir().unwrap();
+        let index_path = dir.path().join("relay-account.json");
+        let store1 = SessionStore::new(
+            Some(index_path.clone()),
+            Some(Box::new(super::super::secrets::memory::MemoryStore::default())),
+            "sub2api.luchikey.com".to_string(),
+        );
+        let id1 = store1.load_or_create_device_id();
+        assert!(is_valid_checkin_device_id(&id1), "invalid id: {id1}");
+        // 登出清理会话不能抹掉安装级设备标识
+        store1.forget();
+        let store2 = SessionStore::new(
+            Some(index_path.clone()),
+            Some(Box::new(super::super::secrets::memory::MemoryStore::default())),
+            "sub2api.luchikey.com".to_string(),
+        );
+        assert_eq!(store2.load_or_create_device_id(), id1);
+        // 文件被破坏成非法短串时自动重建合规标识
+        std::fs::write(dir.path().join(DEVICE_ID_FILE), "bad").unwrap();
+        let regenerated = store2.load_or_create_device_id();
+        assert!(is_valid_checkin_device_id(&regenerated));
+        assert_ne!(regenerated, "bad");
+        assert_eq!(store2.load_or_create_device_id(), regenerated);
+    }
+
+    #[test]
+    fn remember_creates_config_dir_before_writing_secret() {
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+
+        struct CheckDirExistsStore {
+            expected_dir: PathBuf,
+            dir_existed_on_write: Arc<AtomicBool>,
+        }
+        impl SecretStore for CheckDirExistsStore {
+            fn read(&self) -> anyhow::Result<Option<String>> {
+                Ok(None)
+            }
+            fn write(&self, _value: &str) -> anyhow::Result<()> {
+                self.dir_existed_on_write
+                    .store(self.expected_dir.is_dir(), AtomicOrdering::SeqCst);
+                Ok(())
+            }
+            fn delete(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let nested = dir.path().join("uncreated-custom-config");
+        assert!(!nested.exists());
+        let flag = Arc::new(AtomicBool::new(false));
+        let store = SessionStore::new(
+            Some(nested.join("relay-account.json")),
+            Some(Box::new(CheckDirExistsStore {
+                expected_dir: nested.clone(),
+                dir_existed_on_write: Arc::clone(&flag),
+            })),
+            "sub2api.luchikey.com".to_string(),
+        );
+        let user = AccountUser {
+            id: 7,
+            email: "u@example.com".into(),
+            username: "u".into(),
+        };
+        assert!(store.remember(Some(&user), Some("rt_valid_token_123456")));
+        assert!(
+            flag.load(AtomicOrdering::SeqCst),
+            "config dir must exist before secrets.write runs"
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_or_concurrent_2fa_establish_never_wipes_existing_credentials() {
+        use std::sync::Mutex as StdMutex;
+
+        #[derive(Clone, Default)]
+        struct SharedMemStore {
+            inner: Arc<StdMutex<Option<String>>>,
+            write_delay: Option<Duration>,
+        }
+        impl SecretStore for SharedMemStore {
+            fn read(&self) -> anyhow::Result<Option<String>> {
+                Ok(self.inner.lock().unwrap().clone())
+            }
+            fn write(&self, value: &str) -> anyhow::Result<()> {
+                if let Some(delay) = self.write_delay {
+                    std::thread::sleep(delay);
+                }
+                *self.inner.lock().unwrap() = Some(value.to_string());
+                Ok(())
+            }
+            fn delete(&self) -> anyhow::Result<()> {
+                *self.inner.lock().unwrap() = None;
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let index_path = dir.path().join("relay-account.json");
+        let shared = SharedMemStore {
+            inner: Arc::new(StdMutex::new(None)),
+            write_delay: Some(Duration::from_millis(40)),
+        };
+        let store = SessionStore::new(
+            Some(index_path.clone()),
+            Some(Box::new(shared.clone())),
+            "127.0.0.1".to_string(),
+        );
+        let client = crate::relay_account::GatewayClient::new("http://127.0.0.1:9").unwrap();
+        let account = Arc::new(RelayAccount::new(client, store));
+
+        // 账号 A 已登录并落盘
+        account
+            .establish_async(
+                AuthTokens {
+                    access_token: "at-account-a".into(),
+                    refresh_token: Some("rt_account_a_secret".into()),
+                    expires_in: Some(3600),
+                    user: Some(AccountUser {
+                        id: 101,
+                        email: "a@example.com".into(),
+                        username: "a".into(),
+                    }),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            shared.inner.lock().unwrap().as_deref(),
+            Some("rt_account_a_secret")
+        );
+        assert!(index_path.exists());
+
+        // 模拟 2FA 已被新登录覆盖成 temp-2，旧 temp-1 的 establish_async 尝试提交
+        account.state.lock().await.pending_two_factor = Some("temp-2".to_string());
+        let stale_err = account
+            .establish_async(
+                AuthTokens {
+                    access_token: "at-stale-b".into(),
+                    refresh_token: Some("rt_stale_b".into()),
+                    expires_in: Some(3600),
+                    user: Some(AccountUser {
+                        id: 202,
+                        email: "b@example.com".into(),
+                        username: "b".into(),
+                    }),
+                },
+                Some("temp-1"),
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(stale_err.kind, RelayErrorKind::TwoFactorExpired);
+        // 账号 A 的凭据与索引必须完整无损
+        assert_eq!(
+            shared.inner.lock().unwrap().as_deref(),
+            Some("rt_account_a_secret")
+        );
+        assert!(index_path.exists());
+        assert_eq!(
+            account
+                .state
+                .lock()
+                .await
+                .session
+                .as_ref()
+                .and_then(|s| s.user.as_ref())
+                .map(|u| u.id),
+            Some(101)
+        );
+
+        // 两个并发的 establish_async 竞争同一个 pending_two_factor="temp-2"：只能成功一个，且凭据不被清空
+        let a1 = Arc::clone(&account);
+        let a2 = Arc::clone(&account);
+        let tok_c = || AuthTokens {
+            access_token: "at-account-c".into(),
+            refresh_token: Some("rt_account_c_secret".into()),
+            expires_in: Some(3600),
+            user: Some(AccountUser {
+                id: 303,
+                email: "c@example.com".into(),
+                username: "c".into(),
+            }),
+        };
+        let (r1, r2) = tokio::join!(
+            a1.establish_async(tok_c(), Some("temp-2")),
+            a2.establish_async(tok_c(), Some("temp-2")),
+        );
+        assert_eq!(usize::from(r1.is_ok()) + usize::from(r2.is_ok()), 1);
+        let loser = if let Err(err) = r1 {
+            err
+        } else {
+            r2.unwrap_err()
+        };
+        assert_eq!(loser.kind, RelayErrorKind::TwoFactorExpired);
+        assert_eq!(
+            shared.inner.lock().unwrap().as_deref(),
+            Some("rt_account_c_secret")
+        );
+        assert!(index_path.exists());
     }
 }

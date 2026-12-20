@@ -106,6 +106,7 @@ impl SecretStore for SystemStore {
         macos::read(SERVICE, &self.scoped_host())
     }
     fn write(&self, value: &str) -> Result<()> {
+        let _ = std::fs::create_dir_all(crate::config::get_app_config_dir());
         macos::write(SERVICE, &self.scoped_host(), value)
     }
     fn delete(&self) -> Result<()> {
@@ -119,6 +120,7 @@ impl SecretStore for SystemStore {
         wincred::read(&wincred::target(&self.scoped_host()))
     }
     fn write(&self, value: &str) -> Result<()> {
+        let _ = std::fs::create_dir_all(crate::config::get_app_config_dir());
         let scoped = self.scoped_host();
         wincred::write(&wincred::target(&scoped), &scoped, value)
     }

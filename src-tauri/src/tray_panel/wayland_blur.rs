@@ -98,6 +98,7 @@ extern "C" {
     fn wl_proxy_create_wrapper(proxy: *mut Proxy) -> *mut Proxy;
     fn wl_proxy_wrapper_destroy(wrapper: *mut Proxy);
     fn wl_proxy_set_queue(proxy: *mut Proxy, queue: *mut c_void);
+    fn wl_proxy_destroy(proxy: *mut Proxy);
     fn wl_proxy_get_version(proxy: *mut Proxy) -> u32;
     fn wl_proxy_add_listener(
         proxy: *mut Proxy,
@@ -140,23 +141,49 @@ static MANAGER_LISTENER: ManagerListener = ManagerListener { capabilities };
 
 #[derive(Default)]
 struct BlurGlobal {
+    display: WeakRef<gtk::gdk::Display>,
+    registry: Cell<Option<NonNull<Proxy>>>,
     manager: Cell<Option<(u32, NonNull<Proxy>)>>,
+    manager_gen: Cell<u64>,
     can_blur: Cell<bool>,
     panel: WeakRef<gtk::ApplicationWindow>,
 }
 
+impl Drop for BlurGlobal {
+    fn drop(&mut self) {
+        let display_open = self
+            .display
+            .upgrade()
+            .is_some_and(|display| !display.is_closed());
+        if let Some((_, manager)) = self.manager.take() {
+            if display_open {
+                // SAFETY: The display is still open on the GTK thread.
+                unsafe { destroy(manager) };
+            }
+        }
+        if let Some(registry) = self.registry.take() {
+            if display_open {
+                // SAFETY: wl_registry has no protocol destructor; wl_proxy_destroy frees the client proxy.
+                unsafe { wl_proxy_destroy(registry.as_ptr()) };
+            }
+        }
+    }
+}
+
 impl BlurGlobal {
-    fn manager(&self) -> Option<NonNull<Proxy>> {
-        self.manager
-            .get()
-            .and_then(|(_, manager)| self.can_blur.get().then_some(manager))
+    fn manager(&self) -> Option<(u64, NonNull<Proxy>)> {
+        self.manager.get().and_then(|(_, manager)| {
+            self.can_blur
+                .get()
+                .then_some((self.manager_gen.get(), manager))
+        })
     }
 
-    fn set_capability(&self, can_blur: bool) {
-        if self.can_blur.replace(can_blur) == can_blur {
-            return;
-        }
-        // Reapply the cached bounds on recovery even if the layout is unchanged.
+    fn bump_manager_gen(&self) {
+        self.manager_gen.set(self.manager_gen.get().wrapping_add(1));
+    }
+
+    fn sync_panel(&self) {
         if let Some(widget) = self.panel.upgrade().filter(|widget| widget.is_mapped()) {
             // SAFETY: The live widget owns the state installed by attach().
             if let Some(panel) = unsafe { widget.data::<Rc<PanelBlur>>(PANEL_KEY) } {
@@ -165,12 +192,21 @@ impl BlurGlobal {
         }
     }
 
+    fn set_capability(&self, can_blur: bool) {
+        if self.can_blur.replace(can_blur) == can_blur {
+            return;
+        }
+        // Reapply the cached bounds on recovery even if the layout is unchanged.
+        self.sync_panel();
+    }
+
     fn discover(display: &gtk::gdk::Display) -> Option<Box<Self>> {
         let global = Box::new(Self::default());
+        global.display.set(Some(display));
         // SAFETY: Only called for a live Wayland GdkDisplay on the GTK thread.
         // The private queue keeps the initial round trips from dispatching GTK
         // events reentrantly. The registry and its listener survive on GDK's
-        // connection until it closes.
+        // connection until it closes or BlurGlobal drops while display is open.
         unsafe {
             let connection = gdk_wayland_display_get_wl_display(display.to_glib_none().0);
             let queue = NonNull::new(wl_display_create_queue(connection))?;
@@ -189,6 +225,7 @@ impl BlurGlobal {
                 NonNull::new(registry)
             });
             if let Some(registry) = registry {
+                global.registry.set(Some(registry));
                 let data = ptr::from_ref(global.as_ref()).cast_mut().cast();
                 let registry = registry.as_ptr();
                 wl_proxy_add_listener(registry, ptr::from_ref(&REGISTRY_LISTENER).cast(), data);
@@ -232,45 +269,64 @@ unsafe extern "C" fn registry_global(
     interface: *const c_char,
     version: u32,
 ) {
-    let global = &*data.cast::<BlurGlobal>();
-    if version < 1
-        || global.manager.get().is_some()
-        || CStr::from_ptr(interface) != c"ext_background_effect_manager_v1"
-    {
+    if data.is_null() || registry.is_null() || interface.is_null() {
         return;
     }
-    let manager = wl_proxy_marshal_flags(
-        registry,
-        0,
-        &MANAGER,
-        1,
-        0,
-        name,
-        MANAGER.name,
-        1_u32,
-        ptr::null_mut::<Proxy>(),
-    );
-    if let Some(manager) = NonNull::new(manager) {
-        wl_proxy_add_listener(
-            manager.as_ptr(),
-            ptr::from_ref(&MANAGER_LISTENER).cast(),
-            data,
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let global = &*data.cast::<BlurGlobal>();
+        if version < 1
+            || global.manager.get().is_some()
+            || CStr::from_ptr(interface) != c"ext_background_effect_manager_v1"
+        {
+            return;
+        }
+        let manager = wl_proxy_marshal_flags(
+            registry,
+            0,
+            &MANAGER,
+            1,
+            0,
+            name,
+            MANAGER.name,
+            1_u32,
+            ptr::null_mut::<Proxy>(),
         );
-        global.manager.set(Some((name, manager)));
-    }
+        if let Some(manager) = NonNull::new(manager) {
+            wl_proxy_add_listener(
+                manager.as_ptr(),
+                ptr::from_ref(&MANAGER_LISTENER).cast(),
+                data,
+            );
+            global.manager.set(Some((name, manager)));
+            global.bump_manager_gen();
+        }
+    }));
 }
 
 unsafe extern "C" fn registry_remove(data: *mut c_void, _: *mut Proxy, name: u32) {
-    let global = &*data.cast::<BlurGlobal>();
-    if let Some((_, manager)) = global.manager.get().filter(|&(id, _)| id == name) {
-        global.manager.set(None);
-        destroy(manager);
-        global.set_capability(false);
+    if data.is_null() {
+        return;
     }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let global = &*data.cast::<BlurGlobal>();
+        if let Some((_, manager)) = global.manager.get().filter(|&(id, _)| id == name) {
+            global.manager.set(None);
+            global.bump_manager_gen();
+            destroy(manager);
+            global.can_blur.set(false);
+            // 始终同步面板以释放旧 manager 派生的 surface effect，即使 can_blur 原先已为 false。
+            global.sync_panel();
+        }
+    }));
 }
 
 unsafe extern "C" fn capabilities(data: *mut c_void, _: *mut Proxy, flags: u32) {
-    (&*data.cast::<BlurGlobal>()).set_capability(flags & BLUR_CAPABILITY != 0);
+    if data.is_null() {
+        return;
+    }
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        (&*data.cast::<BlurGlobal>()).set_capability(flags & BLUR_CAPABILITY != 0);
+    }));
 }
 
 unsafe fn destroy(proxy: NonNull<Proxy>) {
@@ -349,7 +405,7 @@ impl Bounds {
 
 struct PanelBlur {
     app: AppHandle,
-    effect: Cell<Option<NonNull<Proxy>>>,
+    effect: Cell<Option<(u64, NonNull<Proxy>)>>,
     bounds: Cell<Option<Bounds>>,
 }
 
@@ -360,26 +416,49 @@ impl PanelBlur {
         }
     }
 
+    fn clear(&self, widget: &gtk::ApplicationWindow) {
+        if let Some((_, effect)) = self
+            .effect
+            .take()
+            .filter(|_| !gtk::prelude::WidgetExt::display(widget).is_closed())
+        {
+            // SAFETY: The protocol permits destroying the effect while the display is open.
+            unsafe { destroy(effect) };
+            if widget.is_mapped() {
+                widget.queue_draw();
+            }
+        }
+    }
+
     fn apply(&self, widget: &gtk::ApplicationWindow) -> bool {
         let Some(window) = widget.window() else {
+            self.clear(widget);
             return false;
         };
         let display = gtk::prelude::WidgetExt::display(widget);
         // SAFETY: The display owns the listener state while we use it.
-        let Some(manager) = BlurGlobal::for_display(&display)
+        let Some((manager_gen, manager)) = BlurGlobal::for_display(&display)
             .and_then(|global| unsafe { global.as_ref() }.manager())
         else {
+            self.clear(widget);
             return false;
         };
         let bounds = self.bounds.get();
         // SAFETY: GTK owns the currently mapped wl_surface. Requests are sent on
-        // its thread and the effect is released synchronously when GTK unmaps it.
+        // its thread and the effect is released synchronously when GTK unmaps it
+        // or when the manager generation changes.
         unsafe {
             let surface = gdk_wayland_window_get_wl_surface(window.to_glib_none().0);
             if surface.is_null() {
+                self.clear(widget);
                 return false;
             }
-            let effect = self.effect.get().or_else(|| {
+            if let Some((cached_gen, _)) = self.effect.get() {
+                if cached_gen != manager_gen {
+                    self.clear(widget);
+                }
+            }
+            let effect = self.effect.get().map(|(_, effect)| effect).or_else(|| {
                 let effect = NonNull::new(wl_proxy_marshal_flags(
                     manager.as_ptr(),
                     1,
@@ -389,7 +468,7 @@ impl PanelBlur {
                     ptr::null_mut::<Proxy>(),
                     surface,
                 ));
-                self.effect.set(effect);
+                self.effect.set(effect.map(|proxy| (manager_gen, proxy)));
                 effect
             });
             let Some(effect) = effect else { return false };
@@ -440,13 +519,7 @@ impl PanelBlur {
     fn unmap(&self, widget: &gtk::ApplicationWindow) {
         // SAFETY: The protocol permits destroying the effect after its surface
         // is gone. GTK3 destroys and recreates the wl_surface around each hide.
-        if let Some(effect) = self
-            .effect
-            .take()
-            .filter(|_| !gtk::prelude::WidgetExt::display(widget).is_closed())
-        {
-            unsafe { destroy(effect) };
-        }
+        self.clear(widget);
     }
 }
 

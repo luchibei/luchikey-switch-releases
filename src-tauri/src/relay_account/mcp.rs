@@ -832,6 +832,9 @@ impl RelayAccount {
     async fn require_active_session_identity(&self) -> Result<(u64, String), RelayError> {
         self.ensure_loaded_async().await;
         let state = self.state.lock().await;
+        if state.has_transient_load_failure() {
+            return Err(RelayError::credential_store_transient());
+        }
         let session = state
             .session
             .as_ref()
@@ -887,6 +890,9 @@ impl RelayAccount {
     ) -> Result<FrozenMcpAuthorize, RelayError> {
         self.ensure_loaded_async().await;
         let mut state = self.state.lock().await;
+        if state.has_transient_load_failure() {
+            return Err(RelayError::credential_store_transient());
+        }
         let current_session_id = state
             .session
             .as_ref()
@@ -1235,5 +1241,56 @@ mod unit_tests {
         ] {
             assert!(!is_valid_client_id(bad_client), "{bad_client}");
         }
+    }
+
+    #[tokio::test]
+    async fn mcp_consent_returns_credential_store_transient_when_store_read_fails() {
+        struct FailingStore;
+        impl super::super::secrets::SecretStore for FailingStore {
+            fn read(&self) -> anyhow::Result<Option<String>> {
+                Err(anyhow::anyhow!("keychain locked"))
+            }
+            fn write(&self, _value: &str) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn delete(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let index_path = dir.path().join("relay-account.json");
+        std::fs::write(
+            &index_path,
+            serde_json::json!({
+                "version": 1,
+                "host": "127.0.0.1",
+                "user": { "id": 1, "email": "u@example.com", "username": "u" },
+                "signedInAt": "2026-12-20T00:00:00Z"
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let store = super::super::session::SessionStore::new(
+            Some(index_path),
+            Some(Box::new(FailingStore)),
+            "127.0.0.1".to_string(),
+        );
+        let client = super::super::client::GatewayClient::new("http://127.0.0.1:9").unwrap();
+        let account = RelayAccount::new(client, store);
+
+        let err1 = account.require_active_session_identity().await.unwrap_err();
+        assert_eq!(err1.kind, RelayErrorKind::Local);
+        assert_eq!(
+            err1.reason.as_deref(),
+            Some(RelayError::CREDENTIAL_STORE_TRANSIENT_REASON)
+        );
+
+        let err2 = account.begin_mcp_consent_decision("any-handle").await.unwrap_err();
+        assert_eq!(err2.kind, RelayErrorKind::Local);
+        assert_eq!(
+            err2.reason.as_deref(),
+            Some(RelayError::CREDENTIAL_STORE_TRANSIENT_REASON)
+        );
     }
 }
