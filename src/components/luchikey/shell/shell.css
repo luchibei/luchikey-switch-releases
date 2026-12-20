@@ -265,11 +265,14 @@
 /* ── 导航胶囊尾部的计数 ─────────────────────────────────────────── */
 :root {
   --lk-nav-count-current-bg: rgba(255, 255, 255, 0.16);
+  /* 窄屏图标轨激活角标挂在胶囊右上缘，使用不透明混色确保深浅主题下 >= 9:1 */
+  --lk-nav-count-rail-current-bg: #3b4567;
 }
 
 /* 深色下当前页的胶囊是浅色的，计数底换成淡淡的深色 */
 .dark {
   --lk-nav-count-current-bg: rgba(16, 24, 51, 0.12);
+  --lk-nav-count-rail-current-bg: #cfd3e2;
 }
 
 .lk-nav-count {
@@ -277,9 +280,14 @@
   color: var(--lk-ink-icon);
 }
 
-[aria-current="page"] > .lk-nav-count {
+:is([aria-current="page"], [aria-current="true"]) > .lk-nav-count {
   background: var(--lk-nav-count-current-bg);
-  color: inherit;
+  color: var(--lk-navy-fg);
+}
+
+[data-rail] :is([aria-current="page"], [aria-current="true"]) > .lk-nav-count {
+  background: var(--lk-nav-count-rail-current-bg);
+  color: var(--lk-navy-fg);
 }
 
 /* ── 「接入工具」那排圆钮：官方账号、更多工具、其他工具的描边和图标色 ─ */

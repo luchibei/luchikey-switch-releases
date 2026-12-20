@@ -1286,9 +1286,9 @@ describe("TrayPanel compact quota presentation", () => {
     expect(screen.getByTestId("tray-luchikey-balance")).toHaveTextContent(
       "$42.50",
     );
-    expect(await screen.findByTestId("tray-luchikey-today-cost")).toHaveTextContent(
-      "$1.25",
-    );
+    expect(
+      await screen.findByTestId("tray-luchikey-today-cost"),
+    ).toHaveTextContent("$1.25");
 
     // P2-11: roving tabIndex on config/usage tabs
     const tabs = screen.getAllByRole("tab");
@@ -1323,9 +1323,7 @@ describe("TrayPanel compact quota presentation", () => {
         todayActualCost: 2.22,
         totalActualCost: 2,
       });
-    relaySubscriptionsMock
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([]);
+    relaySubscriptionsMock.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
     vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
     vi.mocked(trayPanelApi.state)
       .mockResolvedValueOnce({
@@ -1350,9 +1348,9 @@ describe("TrayPanel compact quota presentation", () => {
     renderPanel();
 
     expect(await screen.findByText("alice@example.com")).toBeVisible();
-    expect(await screen.findByTestId("tray-luchikey-balance")).toHaveTextContent(
-      "$100.00",
-    );
+    expect(
+      await screen.findByTestId("tray-luchikey-balance"),
+    ).toHaveTextContent("$100.00");
     expect(
       await screen.findByTestId("tray-luchikey-today-cost"),
     ).toHaveTextContent("$1.11");
@@ -1423,9 +1421,9 @@ describe("TrayPanel compact quota presentation", () => {
 
     const { container } = renderPanel();
 
-    expect(await screen.findByTestId("tray-luchikey-balance")).toHaveTextContent(
-      "-$1.50",
-    );
+    expect(
+      await screen.findByTestId("tray-luchikey-balance"),
+    ).toHaveTextContent("-$1.50");
     const fill = await waitFor(() => {
       const el = container.querySelector<HTMLElement>(
         '[data-testid="tray-luchikey-card"] .bg-amber-500',
@@ -1690,5 +1688,74 @@ describe("TrayPanel compact quota presentation", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("renders a visible red track and indicator when subscription quota is 0% exhausted (P2-6)", async () => {
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    vi.mocked(trayPanelApi.state).mockResolvedValue({
+      ...state,
+      luchikey: {
+        signedIn: true,
+        accountLabel: "empty@example.com",
+        balance: 5,
+        todayCost: 2,
+        subscriptionLabel: "Monthly",
+        subscriptionRemainingPercent: 0,
+        quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+      },
+    });
+
+    renderPanel();
+
+    const track = await screen.findByTestId("tray-luchikey-sub-track");
+    const bar = screen.getByTestId("tray-luchikey-sub-bar");
+    expect(track).toHaveAttribute("data-exhausted", "true");
+    expect(track.className).toContain("bg-red-500/25");
+    expect(bar.className).toContain("bg-red-500");
+    // 0% 耗尽态不再退化为 width: 0% 隐形条
+    expect(bar.style.width).toBe("6px");
+  });
+
+  it("cleans up all resolved Tauri listeners without leaking when unmounted mid-registration or on partial listen failure (R4)", async () => {
+    const eventApi = await import("@tauri-apps/api/event");
+    const resolvers: Array<(off: () => void) => void> = [];
+    const rejectors: Array<(err: Error) => void> = [];
+    const unlisteners = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
+
+    vi.spyOn(eventApi, "listen").mockImplementation(
+      () =>
+        new Promise<() => void>((resolve, reject) => {
+          resolvers.push(resolve);
+          rejectors.push(reject);
+        }),
+    );
+
+    const view = renderPanel();
+    expect(resolvers).toHaveLength(4);
+
+    // 前两个 listener 先完成注册，随后组件在剩余两个仍未返回时卸载
+    await act(async () => {
+      resolvers[0](unlisteners[0]);
+      resolvers[1](unlisteners[1]);
+      await Promise.resolve();
+    });
+
+    view.unmount();
+    expect(unlisteners[0]).toHaveBeenCalledTimes(1);
+    expect(unlisteners[1]).toHaveBeenCalledTimes(1);
+
+    // 卸载后第 3 个才 resolve、第 4 个 reject：第 3 个应立刻解绑，前两个不能重复解绑
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await act(async () => {
+      resolvers[2](unlisteners[2]);
+      rejectors[3](new Error("event bridge closed"));
+      await Promise.resolve();
+    });
+
+    expect(unlisteners[0]).toHaveBeenCalledTimes(1);
+    expect(unlisteners[1]).toHaveBeenCalledTimes(1);
+    expect(unlisteners[2]).toHaveBeenCalledTimes(1);
+    expect(unlisteners[3]).not.toHaveBeenCalled();
+    errSpy.mockRestore();
   });
 });

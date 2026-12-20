@@ -93,6 +93,9 @@
   --lk-navy: #16224a;
   --lk-navy-fg: #ffffff;
   --lk-navy-hover: #22306a;
+  /* 禁用态主按钮采用实色柔和底 + 清晰次级字（#5d6682 on #dde2ee = 4.39:1），避免半透明白字融底 */
+  --lk-navy-disabled-bg: #dde2ee;
+  --lk-navy-disabled-fg: #5d6682;
   --lk-link: #2a4fd6;
   --lk-link-hover: #1c3ab0;
   --lk-selected: #e5ecff;
@@ -246,8 +249,9 @@
   --lk-chart-grid: #e1e5ee;
   --lk-chart-axis: #cdd4e2;
 
-  /* 分段开关的轨道（叠在工具色块和白纸上都成立） */
+  /* 分段开关的轨道与滑块（叠在工具色块和白纸上都成立） */
   --lk-seg-track: var(--lk-fill);
+  --lk-seg-thumb: var(--lk-raised);
   --lk-seg-ring: rgba(20, 30, 60, 0.07);
   --lk-seg-hover: rgba(20, 30, 60, 0.05);
 
@@ -313,6 +317,9 @@
   --lk-navy: #e9edfa;
   --lk-navy-fg: #101833;
   --lk-navy-hover: #f7f8fd;
+  /* 深色禁用态主按钮：实色暗蓝胶囊 + 清晰可读次级字（#8892b0 on #252c44 = 4.46:1） */
+  --lk-navy-disabled-bg: #252c44;
+  --lk-navy-disabled-fg: #8892b0;
   --lk-link: #8fa8ff;
   --lk-link-hover: #b3c4ff;
   --lk-selected: #1e2a52;
@@ -405,6 +412,7 @@
   --lk-chart-axis: #3a4363;
 
   --lk-seg-track: var(--lk-page);
+  --lk-seg-thumb: #2d3654;
   --lk-seg-ring: rgba(255, 255, 255, 0.08);
   --lk-seg-hover: rgba(255, 255, 255, 0.06);
 
@@ -585,6 +593,30 @@
   --lk-raised: #2f3857;
 }
 
+/* 嵌套在 .lk-panel / .lk-row 内部的子卡片与子行（抽奖奖品、发票记录、第三方绑定）：
+   浅色用纯白纸底悬浮在灰面板之上，深色抬升一档避免 1.00–1.04:1 融合与层级倒挂 */
+:root :is(.lk-panel, .lk-row) :is(.lk-panel, .lk-row) {
+  --lk-panel: var(--lk-page);
+  --lk-panel-2: var(--lk-page);
+}
+
+:root :is(.lk-panel, .lk-row) .lk-panel {
+  box-shadow: inset 0 0 0 1px var(--lk-line-soft);
+}
+
+.dark :is(.lk-panel, .lk-row) :is(.lk-panel, .lk-row) {
+  --lk-panel: #232a42;
+  --lk-panel-2: #232a42;
+}
+
+.dark
+  :is([role="dialog"], [role="alertdialog"])
+  :is(.lk-panel, .lk-row)
+  :is(.lk-panel, .lk-row) {
+  --lk-panel: #2a3350;
+  --lk-panel-2: #2a3350;
+}
+
 /* 深色下套件分段开关（.lk-seg）轨道保持沉底、选中项亮一档，无论放在页面、面板还是弹窗里都成立 */
 .dark .lk-seg {
   --lk-seg-track: var(--lk-page);
@@ -594,22 +626,52 @@
   background: var(--lk-fill-hover);
 }
 
-/* 深色下分段控件轨道保持沉底、选中滑块亮一档，避免轨道比滑块更亮 */
+/* 深色下上游分段控件与 ModeTabs：轨道采用窗口深底 + 细描边避免融入 .lk-sheet (#151a2b)，
+   选中滑块抬升至 --lk-seg-thumb (#2d3654，与轨道 1.59:1，主文字 10.52:1) 并高于 reskin.css 权重 */
+:root.dark[data-lk-shell="on"]
+  :is(.lk-sheet, [role="dialog"], [role="alertdialog"])
+  [role="group"]:not(.bg-surface):has(
+    > span[aria-hidden="true"] + button[aria-pressed]
+  ),
 .dark
   :is(.lk-sheet, [role="dialog"], [role="alertdialog"])
   [role="group"]:not(.bg-surface):has(
     > span[aria-hidden="true"] + button[aria-pressed]
   ) {
-  background-color: var(--lk-page);
+  background-color: var(--lk-window);
+  box-shadow: inset 0 0 0 1px var(--lk-line);
 }
 
+:root.dark[data-lk-shell="on"]
+  :is(.lk-sheet, [role="dialog"], [role="alertdialog"])
+  [role="group"]:not(.bg-surface):has(
+    > span[aria-hidden="true"] + button[aria-pressed]
+  )
+  > span[aria-hidden="true"],
 .dark
   :is(.lk-sheet, [role="dialog"], [role="alertdialog"])
   [role="group"]:not(.bg-surface):has(
     > span[aria-hidden="true"] + button[aria-pressed]
   )
   > span[aria-hidden="true"] {
-  background-color: var(--lk-fill-hover);
+  background-color: var(--lk-seg-thumb);
+  box-shadow: var(--lk-shadow-chip);
+}
+
+:root.dark[data-lk-shell="on"]
+  :is(.lk-sheet, [role="dialog"], [role="alertdialog"])
+  [role="group"].bg-surface:has(
+    > span[aria-hidden="true"] + button[aria-pressed]
+  )
+  > span[aria-hidden="true"],
+.dark
+  :is(.lk-sheet, [role="dialog"], [role="alertdialog"])
+  [role="group"].bg-surface:has(
+    > span[aria-hidden="true"] + button[aria-pressed]
+  )
+  > span[aria-hidden="true"] {
+  background-color: var(--lk-seg-thumb);
+  box-shadow: var(--lk-shadow-chip);
 }
 
 /* ── 全局：字体 ──────────────────────────────────────────────────── */

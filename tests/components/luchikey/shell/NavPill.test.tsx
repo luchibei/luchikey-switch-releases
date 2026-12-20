@@ -107,4 +107,27 @@ describe("NavPill new-item dot", () => {
     );
     expect(screen.getByText("99+")).toBeInTheDocument();
   });
+
+  it.each([true, false])(
+    "applies inverted navy foreground on active pill with count badge (rail=%s)",
+    (rail) => {
+      render(
+        <ShellRailContext.Provider value={rail}>
+          <NavPill
+            label="API Key"
+            icon={Sparkles}
+            tone="blue"
+            current
+            onClick={vi.fn()}
+            count={7}
+          />
+        </ShellRailContext.Provider>,
+      );
+      const pill = screen.getByRole("button", { name: "API Key" });
+      expect(pill.className).toContain("text-[var(--lk-navy-fg)]");
+      const badge = pill.querySelector(".lk-nav-count");
+      expect(badge).not.toBeNull();
+      expect(badge).toHaveTextContent("7");
+    },
+  );
 });

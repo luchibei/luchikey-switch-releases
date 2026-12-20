@@ -2,49 +2,16 @@ import { isTauri } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { focusManager } from "@tanstack/react-query";
 
-const HEARTBEAT_INTERVAL_MS = 3000;
-const HEARTBEAT_DIM_MS = 300;
-
 let initialized = false;
-let heartbeatInterval: number | undefined;
-let heartbeatReset: number | undefined;
 const windowFocusListeners = new Set<() => void>();
-
-function stopHeartbeat() {
-  if (heartbeatInterval !== undefined) {
-    window.clearInterval(heartbeatInterval);
-    heartbeatInterval = undefined;
-  }
-  if (heartbeatReset !== undefined) {
-    window.clearTimeout(heartbeatReset);
-    heartbeatReset = undefined;
-  }
-  delete document.documentElement.dataset.statusHeartbeat;
-}
-
-function startHeartbeat() {
-  stopHeartbeat();
-  heartbeatInterval = window.setInterval(() => {
-    document.documentElement.dataset.statusHeartbeat = "true";
-    heartbeatReset = window.setTimeout(() => {
-      delete document.documentElement.dataset.statusHeartbeat;
-      heartbeatReset = undefined;
-    }, HEARTBEAT_DIM_MS);
-  }, HEARTBEAT_INTERVAL_MS);
-}
 
 function setWindowActive(active: boolean) {
   const previous = document.documentElement.dataset.windowActive;
   if (previous === String(active)) return;
   document.documentElement.dataset.windowActive = String(active);
 
-  if (active) {
-    startHeartbeat();
-    if (previous === "false") {
-      windowFocusListeners.forEach((listener) => listener());
-    }
-  } else {
-    stopHeartbeat();
+  if (active && previous === "false") {
+    windowFocusListeners.forEach((listener) => listener());
   }
 }
 
@@ -173,7 +140,6 @@ export function initializeWindowActivity() {
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       unlisteners.forEach((off) => off());
-      stopHeartbeat();
       delete document.documentElement.dataset.windowActive;
     };
   });

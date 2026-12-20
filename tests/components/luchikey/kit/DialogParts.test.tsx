@@ -22,14 +22,17 @@ describe("DialogActions", () => {
     expect(order[0]).toBe(alert);
   });
 
-  it("renders only the buttons when there is no error", () => {
-    render(
+  it("renders only the buttons when there is no error and includes a top hairline divider", () => {
+    const { container } = render(
       <DialogActions error={null}>
         <button type="button">取消</button>
       </DialogActions>,
     );
     expect(screen.queryByRole("alert")).toBeNull();
     expect(screen.getByRole("button", { name: "取消" })).toBeInTheDocument();
+    const footer = container.firstElementChild as HTMLElement;
+    expect(footer.className).toContain("border-t");
+    expect(footer.className).toContain("border-[var(--lk-line)]");
   });
 });
 

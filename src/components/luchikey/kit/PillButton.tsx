@@ -23,7 +23,7 @@ export type PillSize = "sm" | "md" | "lg";
 
 const VARIANT_CLASS: Record<PillVariant, string> = {
   primary:
-    "lk-shadow-navy bg-[var(--lk-navy)] font-bold text-[var(--lk-navy-fg)] hover:bg-[var(--lk-navy-hover)]",
+    "lk-shadow-navy bg-[var(--lk-navy)] font-bold text-[var(--lk-navy-fg)] hover:bg-[var(--lk-navy-hover)] disabled:opacity-100 disabled:bg-[var(--lk-navy-disabled-bg)] disabled:text-[var(--lk-navy-disabled-fg)] disabled:hover:bg-[var(--lk-navy-disabled-bg)]",
   soft: "bg-[var(--lk-soft)] font-bold text-[var(--lk-soft-fg)] hover:bg-[var(--lk-soft-hover)]",
   outline:
     "lk-shadow-outline bg-[var(--lk-page)] font-bold text-[var(--lk-ink-1)] hover:bg-[var(--lk-fill)]",
@@ -124,7 +124,7 @@ export const PillButton = forwardRef<HTMLButtonElement, PillButtonProps>(
           // lk-pill-button：Windows 对比度主题里补边框（kit.css）
           "lk-pill-button inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap rounded-full",
           "disabled:cursor-not-allowed disabled:opacity-45",
-          "motion-safe:transition-[background-color,color,box-shadow,transform] motion-safe:duration-150 motion-safe:active:scale-[0.97] [&[aria-haspopup]]:active:scale-100",
+          "motion-safe:transition-[background-color,color,box-shadow,transform] motion-safe:duration-150 motion-safe:enabled:active:scale-[0.97] [&[aria-haspopup]]:active:scale-100",
           SIZE_CLASS[size],
           VARIANT_CLASS[variant],
           badge && !loading ? BADGE_PAD[size] : lead ? ICON_PAD[size] : null,
