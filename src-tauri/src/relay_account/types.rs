@@ -408,6 +408,9 @@ pub struct CreateKeyInput {
     /// 多少天后过期，不给是长期有效
     #[serde(default)]
     pub expires_in_days: Option<u32>,
+    /// 精确过期时间（RFC3339 UTC，未来 10 年内），与 `expires_in_days` 互补；不给或空串 = 不设
+    #[serde(default)]
+    pub expires_at: Option<String>,
     /// 这一次新建的幂等键（UUID）：同一份表单重试时前端给同一个，网关不会建两把
     #[serde(default)]
     pub request_id: Option<String>,
@@ -449,6 +452,7 @@ impl std::fmt::Debug for CreateKeyInput {
             .field("group_ids", &self.group_ids)
             .field("quota", &self.quota)
             .field("expires_in_days", &self.expires_in_days)
+            .field("expires_at", &self.expires_at)
             .field("has_request_id", &self.request_id.is_some())
             .field(
                 "openai_default_service_tier",
