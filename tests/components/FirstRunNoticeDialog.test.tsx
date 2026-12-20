@@ -120,7 +120,7 @@ describe("FirstRunNoticeDialog", () => {
         />,
       ),
     );
-    expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
+    expect(await screen.findByText("firstRunNotice.title")).toBeInTheDocument();
     // 首次启动不切页面：设置是异步读到的，那时切会把用户刚点开的页面拽回去
     expect(onBeforeOpen).not.toHaveBeenCalled();
     expect(onNavigatePage).not.toHaveBeenCalled();
@@ -172,7 +172,7 @@ describe("FirstRunNoticeDialog", () => {
 
   it("records the tour as seen when skipped", async () => {
     render(withClient(<FirstRunNoticeDialog />));
-    fireEvent.click(screen.getByRole("button", { name: "tutorial.skip" }));
+    fireEvent.click(await screen.findByRole("button", { name: "tutorial.skip" }));
     await waitFor(() =>
       expect(mocks.save).toHaveBeenCalledWith(
         expect.objectContaining({ onboardingTourSeen: true }),
@@ -188,7 +188,7 @@ describe("FirstRunNoticeDialog", () => {
       whatsNewSeenVersion: "4.0.20",
     };
     render(withClient(<FirstRunNoticeDialog />));
-    fireEvent.click(screen.getByRole("button", { name: "tutorial.skip" }));
+    fireEvent.click(await screen.findByRole("button", { name: "tutorial.skip" }));
     await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
     expect(mocks.save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -201,7 +201,7 @@ describe("FirstRunNoticeDialog", () => {
   it("records the update summary as seen for 3.x upgraders", async () => {
     mocks.settings = { firstRunNoticeConfirmed: true };
     render(withClient(<FirstRunNoticeDialog />));
-    fireEvent.click(screen.getByRole("button", { name: "tutorial.skip" }));
+    fireEvent.click(await screen.findByRole("button", { name: "tutorial.skip" }));
     await waitFor(() =>
       expect(mocks.save).toHaveBeenCalledWith(
         expect.objectContaining({
@@ -214,31 +214,32 @@ describe("FirstRunNoticeDialog", () => {
 
   it("records the tour as seen when dismissed with Escape", async () => {
     render(withClient(<FirstRunNoticeDialog />));
-    fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });
+    fireEvent.keyDown(await screen.findByRole("dialog"), { key: "Escape" });
     await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("goes back a step", () => {
+  it("goes back a step", async () => {
     render(withClient(<FirstRunNoticeDialog />));
+    await screen.findByRole("button", { name: "tutorial.next" });
     next();
     fireEvent.click(screen.getByRole("button", { name: "tutorial.back" }));
     expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
   });
 
-  it("moves between steps with the arrow keys", () => {
+  it("moves between steps with the arrow keys", async () => {
     render(withClient(<FirstRunNoticeDialog />));
-    const dialog = screen.getByRole("dialog");
+    const dialog = await screen.findByRole("dialog");
     fireEvent.keyDown(dialog, { key: "ArrowRight" });
     expect(screen.getByText(TOUR_STEPS[1].titleKey)).toBeInTheDocument();
     fireEvent.keyDown(dialog, { key: "ArrowLeft" });
     expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
   });
 
-  it("shows once to users who dismissed the old welcome dialog", () => {
+  it("shows once to users who dismissed the old welcome dialog", async () => {
     mocks.settings = { firstRunNoticeConfirmed: true };
     render(withClient(<FirstRunNoticeDialog />));
-    expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
+    expect(await screen.findByText("firstRunNotice.title")).toBeInTheDocument();
   });
 
   it("stays hidden once the tour was seen", () => {
@@ -263,7 +264,7 @@ describe("FirstRunNoticeDialog", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 
     act(() => startOnboardingTour());
-    expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
+    expect(await screen.findByText("firstRunNotice.title")).toBeInTheDocument();
     expect(onBeforeOpen).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole("button", { name: "tutorial.skip" }));

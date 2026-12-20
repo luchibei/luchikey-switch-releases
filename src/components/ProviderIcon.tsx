@@ -1,14 +1,17 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import {
-  getIcon,
-  hasIcon,
-  getIconMetadata,
-  getIconUrl,
-  isUrlIcon,
-  isDarkInk,
   adaptSvgToTheme,
+  ensureIconCatalogLoaded,
+  getIconMetadata,
+  getLoadedIcon,
+  getLoadedIconUrl,
+  hasLoadedIcon,
+  isDarkInk,
+  isLoadedUrlIcon,
   isTileIcon,
-} from "@/icons/extracted";
+  mayExistInIconCatalog,
+  useIconCatalogLoaded,
+} from "@/icons/extracted/core";
 import { cn } from "@/lib/utils";
 import { isCustomIcon } from "@/utils/customIcon";
 
@@ -50,16 +53,34 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
   showFallback = true,
   fallbackClassName,
 }) => {
+  const catalogLoaded = useIconCatalogLoaded();
+
+  useEffect(() => {
+    if (
+      !catalogLoaded &&
+      icon &&
+      !isCustomIcon(icon) &&
+      mayExistInIconCatalog(icon)
+    ) {
+      void ensureIconCatalogLoaded();
+    }
+  }, [catalogLoaded, icon]);
+
   // 获取内联 SVG 字符串
   const { svg: iconSvg, adapted } = useMemo(() => {
-    if (icon && !isCustomIcon(icon) && !isUrlIcon(icon) && hasIcon(icon)) {
-      const raw = getIcon(icon);
+    if (
+      icon &&
+      !isCustomIcon(icon) &&
+      !isLoadedUrlIcon(icon) &&
+      hasLoadedIcon(icon)
+    ) {
+      const raw = getLoadedIcon(icon);
       // tile 图标自带底色，里面的深色是底，不能换成文字色
       const themed = isTileIcon(icon) ? raw : adaptSvgToTheme(raw);
       return { svg: themed, adapted: themed !== raw };
     }
     return { svg: "", adapted: false };
-  }, [icon]);
+  }, [icon, catalogLoaded]);
 
   // 获取图标 URL：内置的大图（URL_ICONS 列表中的 SVG / 光栅图片），或用户上传的 PNG。
   // 自定义图标只认我们自己编码的 PNG data URI，从不把外链地址当图标加载
@@ -67,11 +88,11 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
     if (isCustomIcon(icon)) {
       return icon;
     }
-    if (icon && isUrlIcon(icon)) {
-      return getIconUrl(icon);
+    if (icon && isLoadedUrlIcon(icon)) {
+      return getLoadedIconUrl(icon);
     }
     return "";
-  }, [icon]);
+  }, [icon, catalogLoaded]);
 
   // 解码失败的图片（截断、损坏的自定义图标）记下来，退回首字母，不显示破图
   const [brokenUrl, setBrokenUrl] = useState<string>();

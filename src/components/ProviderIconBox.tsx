@@ -1,5 +1,9 @@
 import { ProviderIcon } from "@/components/ProviderIcon";
-import { isTileIcon, needsLightBacking } from "@/icons/extracted";
+import {
+  isTileIcon,
+  needsLoadedLightBacking,
+  useIconCatalogLoaded,
+} from "@/icons/extracted/core";
 import { cn } from "@/lib/utils";
 import { isCustomIcon } from "@/utils/customIcon";
 
@@ -33,10 +37,12 @@ export function ProviderIconBox({
   iconClassName,
   fallbackClassName,
 }: ProviderIconBoxProps) {
+  // 订阅图标目录懒加载状态：非核心图标加载后同步更新浅色衬底判定
+  useIconCatalogLoaded();
   // 用户上传的图标在编码时已经按 tile / 透明 logo 留好了白，统一铺满整框
   const tile = isCustomIcon(icon) || isTileIcon(icon);
   // 透明底的位图 / 上传图标、适配后仍带近黑笔画的图标：深色下垫浅色衬底，否则看不见
-  const lightBacking = isCustomIcon(icon) || needsLightBacking(icon);
+  const lightBacking = isCustomIcon(icon) || needsLoadedLightBacking(icon);
   return (
     <span
       aria-hidden="true"

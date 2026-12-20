@@ -191,14 +191,22 @@ export function useRelaySignedIn(): boolean {
   return useRelayStatus().data?.signedIn === true;
 }
 
-export function useRelayDashboard() {
+export interface PollOptions {
+  /**
+   * 定时轮询：TanStack Query 每个观察者各自跑 refetchInterval，仅在常驻单点开启 `poll: true`，
+   * 其余组件共享同一份查询缓存，避免页面挂出多份错峰定时器。
+   */
+  poll?: boolean;
+}
+
+export function useRelayDashboard({ poll = false }: PollOptions = {}) {
   const signedIn = useRelaySignedIn();
   return useQuery({
     queryKey: relayQueryKeys.dashboard,
     queryFn: () => relayAccountApi.dashboard(),
     enabled: signedIn,
     staleTime: DASHBOARD_STALE_MS,
-    refetchInterval: DASHBOARD_REFRESH_MS,
+    refetchInterval: poll ? DASHBOARD_REFRESH_MS : false,
     refetchOnWindowFocus: true,
     retry: retryTransient,
     placeholderData: keepPreviousData,
@@ -206,14 +214,14 @@ export function useRelayDashboard() {
 }
 
 /** 近 7 天花费图的数据：和余额一样多久算新鲜，「今天」那根柱子才跟得上「今日花费」 */
-export function useRelayUsageTrend() {
+export function useRelayUsageTrend({ poll = false }: PollOptions = {}) {
   const signedIn = useRelaySignedIn();
   return useQuery({
     queryKey: relayQueryKeys.usageTrend,
     queryFn: () => relayAccountApi.usageTrend(),
     enabled: signedIn,
     staleTime: DASHBOARD_STALE_MS,
-    refetchInterval: DASHBOARD_REFRESH_MS,
+    refetchInterval: poll ? DASHBOARD_REFRESH_MS : false,
     refetchOnWindowFocus: true,
     retry: retryTransient,
     placeholderData: keepPreviousData,

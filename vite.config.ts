@@ -2,6 +2,7 @@ import path from "node:path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { codeInspectorPlugin } from "code-inspector-plugin";
+import { luchikeyBrandLocalePlugin } from "./luchikey/vite/brandLocalePlugin.mjs";
 
 export default defineConfig(({ command }) => ({
   root: "src",
@@ -10,6 +11,7 @@ export default defineConfig(({ command }) => ({
       codeInspectorPlugin({
         bundler: "vite",
       }),
+    luchikeyBrandLocalePlugin(__dirname),
     react(),
   ].filter(Boolean),
   base: "./",

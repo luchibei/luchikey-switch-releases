@@ -6,10 +6,11 @@ import React, {
   useCallback,
   useMemo,
   useRef,
+  useSyncExternalStore,
 } from "react";
 import i18n from "i18next";
 import { listen } from "@tauri-apps/api/event";
-import { EDITION } from "../config/edition";
+import { EDITION } from "../config/editionCore";
 import type { DownloadProgress, ReadyUpdate, UpdateInfo } from "../lib/updater";
 import {
   UPDATE_DOWNLOAD_PROGRESS_EVENT,
@@ -105,9 +106,37 @@ function isVersionDismissed(version: string): boolean {
   return true;
 }
 
+interface DownloadProgressStore {
+  getSnapshot: () => DownloadProgress | null;
+  set: (next: DownloadProgress | null) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+function createDownloadProgressStore(): DownloadProgressStore {
+  let current: DownloadProgress | null = null;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => current,
+    set: (next) => {
+      if (current === next) return;
+      current = next;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
+const NOOP_SUBSCRIBE = () => () => {};
+const GET_NULL_PROGRESS = () => null;
+
 const UpdateContext = createContext<UpdateContextValue | undefined>(undefined);
-const UpdateDownloadProgressContext = createContext<
-  DownloadProgress | null | undefined
+const UpdateDownloadProgressStoreContext = createContext<
+  DownloadProgressStore | undefined
 >(undefined);
 
 export function UpdateProvider({
@@ -133,8 +162,8 @@ export function UpdateProvider({
   const [backendDownloading, setBackendDownloading] = useState(false);
   const [downloadRequested, setDownloadRequested] = useState(false);
   const [isInstalling, setIsInstalling] = useState(false);
-  const [downloadProgress, setDownloadProgress] =
-    useState<DownloadProgress | null>(null);
+  // 下载进度放入独立外部 store：字节进度事件不再触发 UpdateProvider 重渲染
+  const progressStore = useMemo(() => createDownloadProgressStore(), []);
 
   const effectiveVersion =
     updateInfo?.availableVersion ?? readyUpdate?.version ?? null;
@@ -146,8 +175,8 @@ export function UpdateProvider({
   }, [effectiveVersion]);
 
   const clearDownloadProgress = useCallback(() => {
-    setDownloadProgress(null);
-  }, []);
+    progressStore.set(null);
+  }, [progressStore]);
 
   const refreshAutoUpdate = useCallback(async () => {
     if (!enabled) return;
@@ -160,12 +189,12 @@ export function UpdateProvider({
       setReadyUpdate(status.ready);
       setRoutingInUse(status.routingInUse);
       if (!status.downloading) {
-        setDownloadProgress(null);
+        progressStore.set(null);
       }
     } catch (err) {
       console.error("读取自动更新状态失败:", err);
     }
-  }, [enabled]);
+  }, [enabled, progressStore]);
 
   const downloadInFlightRef = useRef(false);
   const startAutoDownload = useCallback(async () => {
@@ -202,7 +231,7 @@ export function UpdateProvider({
       const next = event.payload ?? null;
       setReadyUpdate(next);
       setBackendDownloading(false);
-      setDownloadProgress(null);
+      progressStore.set(null);
       if (!next) {
         setHasUpdate(false);
         setUpdateInfo(null);
@@ -218,7 +247,7 @@ export function UpdateProvider({
     listen<DownloadProgress>(UPDATE_DOWNLOAD_PROGRESS_EVENT, (event) => {
       if (event.payload) {
         setBackendDownloading(true);
-        setDownloadProgress(event.payload);
+        progressStore.set(event.payload);
       }
     })
       .then((fn) => {
@@ -232,7 +261,7 @@ export function UpdateProvider({
       unlistenReady?.();
       unlistenProgress?.();
     };
-  }, [enabled, refreshAutoUpdate]);
+  }, [enabled, refreshAutoUpdate, progressStore]);
 
   const isCheckingRef = useRef(false);
   const lastCheckOkAtRef = useRef(0);
@@ -365,8 +394,8 @@ export function UpdateProvider({
     setError(null);
     setIsDismissed(false);
     setReadyUpdate(null);
-    setDownloadProgress(null);
-  }, []);
+    progressStore.set(null);
+  }, [progressStore]);
 
   // 应用启动时自动检查更新
   useEffect(() => {
@@ -418,15 +447,18 @@ export function UpdateProvider({
 
   // 后端手里有下好的包，就算有更新：离线、或主窗口重建后联网检查还没成功，
   // 侧栏红点和关于页的安装按钮也要在（安装命令离线时会直接装缓存的包）
-  const effectiveUpdateInfo: UpdateInfo | null =
-    updateInfo ??
-    (readyUpdate
-      ? {
-          currentVersion: "",
-          availableVersion: readyUpdate.version,
-          notes: readyUpdate.notes ?? undefined,
-        }
-      : null);
+  const effectiveUpdateInfo = useMemo<UpdateInfo | null>(
+    () =>
+      updateInfo ??
+      (readyUpdate
+        ? {
+            currentVersion: "",
+            availableVersion: readyUpdate.version,
+            notes: readyUpdate.notes ?? undefined,
+          }
+        : null),
+    [updateInfo, readyUpdate],
+  );
 
   const autoUpdateDownloading = downloadRequested || backendDownloading;
   const effectiveHasUpdate = hasUpdate || !!readyUpdate;
@@ -478,20 +510,23 @@ export function UpdateProvider({
 
   return (
     <UpdateContext.Provider value={value}>
-      <UpdateDownloadProgressContext.Provider value={downloadProgress}>
+      <UpdateDownloadProgressStoreContext.Provider value={progressStore}>
         {children}
-      </UpdateDownloadProgressContext.Provider>
+      </UpdateDownloadProgressStoreContext.Provider>
     </UpdateContext.Provider>
   );
 }
 
 /** 仅消费安装包字节下载进度，避免下载期间带动整个外壳重渲染。 */
 export function useUpdateDownloadProgress(): DownloadProgress | null {
-  const progress = useContext(UpdateDownloadProgressContext);
+  const store = useContext(UpdateDownloadProgressStoreContext);
   const optionalUpdate = useContext(UpdateContext);
-  return progress !== undefined
-    ? progress
-    : (optionalUpdate?.downloadProgress ?? null);
+  const storeValue = useSyncExternalStore(
+    store ? store.subscribe : NOOP_SUBSCRIBE,
+    store ? store.getSnapshot : GET_NULL_PROGRESS,
+    store ? store.getSnapshot : GET_NULL_PROGRESS,
+  );
+  return store ? storeValue : (optionalUpdate?.downloadProgress ?? null);
 }
 
 export function useOptionalUpdate(): UpdateContextValue | undefined {

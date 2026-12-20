@@ -25,7 +25,7 @@ import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
 import { formatUsd } from "@/lib/luchikey/format";
 import { clearStoredPayments } from "@/lib/luchikey/paymentStore";
-import { setPreferredRelayOrigin } from "@/lib/luchikey/relay";
+import { setPreferredRelayOrigin } from "@/lib/luchikey/preferredRelayOrigin";
 import { stopSubscriptionWatch } from "@/lib/luchikey/subscriptionWatch";
 import {
   isSignedOutError,
@@ -358,10 +358,14 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     lastMirrorSignatureRef.current = signature;
   }, [status, currentEffectiveOrigin, currentPreferredOrigin, queryClient]);
 
-  // 切回前台、网络恢复或系统休眠唤醒时，自动刷新登录状态与通道健康
+  // 切回前台、网络恢复或系统休眠唤醒时，自动刷新登录状态与通道健康；
+  // visibilitychange 设最小 15s 冷却，避免高频 Alt+Tab 触发冗余系统凭据库 IPC 与网关请求风暴。
+  const lastVisibleRefreshAtRef = useRef(0);
   useEffect(() => {
+    const VISIBLE_REFRESH_COOLDOWN_MS = 15_000;
     const refreshOnResume = () => {
       if (typeof document !== "undefined" && document.hidden) return;
+      lastVisibleRefreshAtRef.current = Date.now();
       void queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.channelStatus,
@@ -369,6 +373,10 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     };
     const onVisibilityChange = () => {
       if (typeof document !== "undefined" && !document.hidden) {
+        const now = Date.now();
+        if (now - lastVisibleRefreshAtRef.current < VISIBLE_REFRESH_COOLDOWN_MS) {
+          return;
+        }
         refreshOnResume();
       }
     };

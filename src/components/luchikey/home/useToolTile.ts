@@ -54,12 +54,12 @@ interface ToolRelayState {
   proxyRunning: boolean | undefined;
 }
 
-/** 首页提升的共享本地代理状态查询（避免三张工具卡各挂一个 2s 轮询观察者） */
+/** 首页提升的共享本地代理状态查询（复用根组件 App 的 2s 轮询，不额外挂轮询定时器） */
 export function useSharedProxyRunning(): boolean | undefined {
   const { data } = useQuery({
     queryKey: proxyKeys.status,
     queryFn: () => proxyApi.getProxyStatus(),
-    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    refetchInterval: false,
     placeholderData: (previousData) => previousData,
     select: (status) => status.running,
   });
@@ -78,7 +78,7 @@ export function useToolRelayState(
     queryKey: proxyKeys.status,
     queryFn: () => proxyApi.getProxyStatus(),
     enabled: proxyRunningOverride === undefined,
-    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    refetchInterval: false,
     placeholderData: (previousData) => previousData,
     select: (status) => status.running,
   });

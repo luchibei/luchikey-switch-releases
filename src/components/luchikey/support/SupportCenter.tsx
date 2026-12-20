@@ -1,7 +1,7 @@
 import {
-  createContext,
+  Suspense,
+  lazy,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -26,24 +26,21 @@ import {
   TICKET_THREAD_POLL_MS,
   useTicketsEnabled,
 } from "../account/supportQueries";
-import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { focusReturnTarget } from "./focusReturn";
+import {
+  SupportCenterContext,
+  useSupportCenter,
+  type SupportCenter,
+} from "./SupportCenterContext";
 import type { TicketPrefill } from "./ticketDraft";
-import { TicketsDialog } from "./TicketsDialog";
+
+export { useSupportCenter };
+
+const TicketsDialog = lazy(() =>
+  import("./TicketsDialog").then((m) => ({ default: m.TicketsDialog })),
+);
 
 const MAX_HIDDEN_POLL_BACKOFF_MS = 15 * 60_000;
-
-interface SupportCenter {
-  /**
-   * 打开「我的工单」。带 `prefill` 时直接进「提交工单」并把标题、内容（和分类）预先填好
-   * （从失败的请求、订单过来时用）。
-   */
-  openTickets: (prefill?: TicketPrefill) => void;
-  /** 网关开了工单（没开时各处不显示工单的入口） */
-  enabled: boolean;
-}
-
-const SupportCenterContext = createContext<SupportCenter | null>(null);
 
 async function focusMainWindow() {
   if (typeof window !== "undefined") {
@@ -77,6 +74,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     ticketId: number | null;
     session: number;
   }>({ open: false, prefill: null, ticketId: null, session: 0 });
+  const [everOpened, setEverOpened] = useState(false);
   const currentOwner = signedIn ? userId : null;
   const lastOwnerRef = useRef<number | null>(currentOwner);
   const lastUnreadCountRef = useRef<number | null>(null);
@@ -96,6 +94,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
 
   const openTicketThread = useCallback((ticketId?: number | null) => {
     returnFocus.current = focusReturnTarget(document.activeElement);
+    setEverOpened(true);
     setState((current) => ({
       open: true,
       prefill: null,
@@ -108,6 +107,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     () => ({
       openTickets: (prefill) => {
         returnFocus.current = focusReturnTarget(document.activeElement);
+        setEverOpened(true);
         setState((current) => ({
           open: true,
           prefill: prefill ?? null,
@@ -351,32 +351,24 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     event.preventDefault();
     target.focus();
   }, []);
+  const ticketsOpen = state.open && signedIn;
   return (
     <SupportCenterContext.Provider value={value}>
       {children}
-      <TicketsDialog
-        key={state.session}
-        open={state.open && signedIn}
-        prefill={state.prefill}
-        initialTicketId={state.ticketId}
-        onOpenChange={(open) => setState((current) => ({ ...current, open }))}
-        onCloseAutoFocus={restoreFocus}
-      />
+      {(ticketsOpen || everOpened) && (
+        <Suspense fallback={null}>
+          <TicketsDialog
+            key={state.session}
+            open={ticketsOpen}
+            prefill={state.prefill}
+            initialTicketId={state.ticketId}
+            onOpenChange={(open) =>
+              setState((current) => ({ ...current, open }))
+            }
+            onCloseAutoFocus={restoreFocus}
+          />
+        </Suspense>
+      )}
     </SupportCenterContext.Provider>
-  );
-}
-
-/**
- * 工单的入口。外面没有 `SupportCenterProvider` 时（单独渲染的测试）退回网页控制台的工单页。
- */
-export function useSupportCenter(): SupportCenter {
-  const center = useContext(SupportCenterContext);
-  const openConsole = useOpenRelayConsole();
-  const enabled = useTicketsEnabled();
-  return (
-    center ?? {
-      openTickets: () => void openConsole("supportTickets"),
-      enabled,
-    }
   );
 }

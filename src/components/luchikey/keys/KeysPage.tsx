@@ -107,9 +107,8 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     () => unreadyApps.map((app) => APP_DISPLAY_NAME[app]),
     [unreadyApps],
   );
-  // 风险提醒：页面顶上的提醒卡自己取同一份；这里要每把 Key 有几条（Key 卡上的「风险」），
-  // 页头「刷新」时也一起重取
-  const keyRisks = useOpenKeyRisks();
+  // 风险提醒：页面级作为唯一轮询拥有者（顶部提醒卡与 Key 列表共享同一份缓存）
+  const keyRisks = useOpenKeyRisks({ poll: true });
   const { applying, applyKeyTo } = useApplyKeyTo(groups);
   const [listRef, compact] = useCompactRows<HTMLDivElement>();
   const [createOpen, setCreateOpen] = useState(false);
@@ -334,7 +333,8 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       const eff = effectiveKeyStatus(key, now);
       return eff === "quota_exhausted" || eff === "expired";
     });
-    const eligible = selectedKeys.filter((key) => !skipped.includes(key));
+    const skippedSet = new Set(skipped);
+    const eligible = selectedKeys.filter((key) => !skippedSet.has(key));
     if (skipped.length > 0) {
       toast.info(
         t("luchikey.keyTools.bulk.enableSkipped", { n: skipped.length }),

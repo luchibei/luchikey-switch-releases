@@ -38,6 +38,9 @@ import {
   type QuotaPaceStatus,
 } from "./quotaPace";
 import { useShowQuotaPace } from "./useQuotaPaceDisplay";
+import { useNow } from "./useNow";
+
+export { useNow };
 
 /** 沿用 v3 的绿 / 橙 / 红：全灰时几档额度看不出差别（用户反馈） */
 export const TONE_TEXT: Record<QuotaTone, string> = {
@@ -143,48 +146,7 @@ function RowTextCells({
   );
 }
 
-/** 每 30 秒刷新一次「x 分钟前」和重置倒计时；窗口隐藏时跳过 tick，回到前台时立即补刷并重启周期 */
-export function useNow(active: boolean) {
-  const isActive = Boolean(active);
-  const [tick, setTick] = useState(() => ({
-    active: isActive,
-    now: Date.now(),
-  }));
-  let now = tick.now;
-  if (tick.active !== isActive) {
-    now = Date.now();
-    setTick({ active: isActive, now });
-  }
-  useEffect(() => {
-    if (!isActive) return;
-    let timer: ReturnType<typeof setInterval> | null = null;
-    const startTimer = () => {
-      if (timer !== null) clearInterval(timer);
-      timer = setInterval(() => {
-        if (typeof document === "undefined" || !document.hidden) {
-          setTick({ active: true, now: Date.now() });
-        }
-      }, 30_000);
-    };
-    const onVisibilityChange = () => {
-      if (!document.hidden) {
-        setTick({ active: true, now: Date.now() });
-        startTimer();
-      }
-    };
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
-    }
-    startTimer();
-    return () => {
-      if (timer !== null) clearInterval(timer);
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisibilityChange);
-      }
-    };
-  }, [isActive]);
-  return isActive ? now : Date.now();
-}
+// `useNow` 已拆至 `./useNow` 并在文件顶部重导出，避免 `useBonusClock` 把整份 QuotaLines 拉入启动包。
 
 /** 一行里最早到点的那次重置（合并行几档各有各的，写最近的那个）；都没有或都过了为 null */
 function rowCountdown(row: QuotaLine[], now: number) {

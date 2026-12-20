@@ -1,4 +1,6 @@
 import {
+  Suspense,
+  lazy,
   useCallback,
   useContext,
   useEffect,
@@ -38,9 +40,7 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { relayQueryKeys } from "../account/queries";
 import { requestAccountSection } from "../accountPage/accountSections";
-import { CheckinDialog } from "../checkin/CheckinDialog";
 import { requestCreateKey } from "../keys/createKeyIntent";
-import { NetworkSelfCheckPanel } from "../NetworkSelfCheckPanel";
 import { NoticeCenterDialog } from "../notices/NoticeCenterDialog";
 import {
   requestPriceView,
@@ -54,13 +54,32 @@ import {
   useRelaySwitch,
   useToggleCodexImageGeneration,
 } from "../useRelayActions";
-import { AffiliateDialog } from "../wallet/AffiliateDialog";
-import { BillingLedgerDialog } from "../wallet/BillingLedgerDialog";
 import { requestCouponsView } from "../wallet/coupons/couponsIntent";
 import { openShop as openShopExternal } from "../wallet/openShop";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
 import type { HubAction, HubFeature } from "./hubTypes";
+
+const CheckinDialog = lazy(() =>
+  import("../checkin/CheckinDialog").then((m) => ({
+    default: m.CheckinDialog,
+  })),
+);
+const AffiliateDialog = lazy(() =>
+  import("../wallet/AffiliateDialog").then((m) => ({
+    default: m.AffiliateDialog,
+  })),
+);
+const BillingLedgerDialog = lazy(() =>
+  import("../wallet/BillingLedgerDialog").then((m) => ({
+    default: m.BillingLedgerDialog,
+  })),
+);
+const NetworkSelfCheckPanel = lazy(() =>
+  import("../NetworkSelfCheckPanel").then((m) => ({
+    default: m.NetworkSelfCheckPanel,
+  })),
+);
 
 export type HubNavigate = (page: GlobalPage | "settings") => void;
 
@@ -114,6 +133,12 @@ export function useHubRunner(
   const toggleCodexImageAction = useToggleCodexImageGeneration();
   const queryClient = useContext(QueryClientContext);
   const [dialog, setDialog] = useState<HubDialog>(null);
+  const [openedDialogs, setOpenedDialogs] = useState<
+    Partial<Record<Exclude<HubDialog, null>, true>>
+  >({});
+  if (dialog && !openedDialogs[dialog]) {
+    setOpenedDialogs((prev) => ({ ...prev, [dialog]: true }));
+  }
   const [signingOut, setSigningOut] = useState(false);
   const closeAccountDialog = useCallback(() => {
     setDialog((current) =>
@@ -333,47 +358,63 @@ export function useHubRunner(
 
   const dialogs = (
     <>
-      <CheckinDialog
-        key={`checkin-${owner ?? "guest"}`}
-        open={dialog === "checkin" && signedIn}
-        onOpenChange={setOpen("checkin")}
-      />
-      <AffiliateDialog
-        open={dialog === "affiliate" && signedIn}
-        onOpenChange={setOpen("affiliate")}
-      />
+      {(dialog === "checkin" || openedDialogs.checkin) && (
+        <Suspense fallback={null}>
+          <CheckinDialog
+            key={`checkin-${owner ?? "guest"}`}
+            open={dialog === "checkin" && signedIn}
+            onOpenChange={setOpen("checkin")}
+          />
+        </Suspense>
+      )}
+      {(dialog === "affiliate" || openedDialogs.affiliate) && (
+        <Suspense fallback={null}>
+          <AffiliateDialog
+            open={dialog === "affiliate" && signedIn}
+            onOpenChange={setOpen("affiliate")}
+          />
+        </Suspense>
+      )}
       <NoticeCenterDialog
         open={dialog === "notices" && signedIn}
         onOpenChange={setOpen("notices")}
       />
-      <BillingLedgerDialog
-        open={dialog === "billingLedger" && signedIn}
-        onOpenChange={setOpen("billingLedger")}
-      />
-      <Dialog
-        open={dialog === "networkSelfCheck"}
-        onOpenChange={setOpen("networkSelfCheck")}
-      >
-        <DialogContent
-          className={NARROW_DIALOG_CLASS}
-          data-testid="lk-hub-network-self-check-dialog"
-        >
-          <DialogHeading
-            icon={Activity}
-            tone="green"
-            title={t("luchikey.networkSelfCheck.title", {
-              defaultValue: "网络与代理自检",
-            })}
-            description={t("luchikey.networkSelfCheck.description", {
-              defaultValue:
-                "检测 LuchiKey 多域连通性、本地代理端口、系统代理与 WebSocket 状态。",
-            })}
+      {(dialog === "billingLedger" || openedDialogs.billingLedger) && (
+        <Suspense fallback={null}>
+          <BillingLedgerDialog
+            open={dialog === "billingLedger" && signedIn}
+            onOpenChange={setOpen("billingLedger")}
           />
-          <div className="max-h-[70vh] overflow-y-auto px-2 pb-4">
-            <NetworkSelfCheckPanel variant="inline" />
-          </div>
-        </DialogContent>
-      </Dialog>
+        </Suspense>
+      )}
+      {(dialog === "networkSelfCheck" || openedDialogs.networkSelfCheck) && (
+        <Dialog
+          open={dialog === "networkSelfCheck"}
+          onOpenChange={setOpen("networkSelfCheck")}
+        >
+          <DialogContent
+            className={NARROW_DIALOG_CLASS}
+            data-testid="lk-hub-network-self-check-dialog"
+          >
+            <DialogHeading
+              icon={Activity}
+              tone="green"
+              title={t("luchikey.networkSelfCheck.title", {
+                defaultValue: "网络与代理自检",
+              })}
+              description={t("luchikey.networkSelfCheck.description", {
+                defaultValue:
+                  "检测 LuchiKey 多域连通性、本地代理端口、系统代理与 WebSocket 状态。",
+              })}
+            />
+            <div className="max-h-[70vh] overflow-y-auto px-2 pb-4">
+              <Suspense fallback={null}>
+                <NetworkSelfCheckPanel variant="inline" />
+              </Suspense>
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
       <ConfirmDialog
         isOpen={dialog === "signOut" && signedIn}
         title={t("luchikey.nav.signOutTitle")}

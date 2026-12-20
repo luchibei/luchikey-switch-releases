@@ -96,7 +96,8 @@ export function HomePage({
   const groupsQuery = useRelayGroups();
   const groupRatesQuery = useGroupRates();
   const dashboardQuery = useRelayDashboard();
-  const trendQuery = useRelayUsageTrend();
+  // 首页作为近 7 天花费趋势的唯一轮询拥有者（SpendChart 共享同一份缓存）
+  const trendQuery = useRelayUsageTrend({ poll: true });
   const settings = usePublicSettings();
   const queryClient = useQueryClient();
   const subscriptionsQuery = useSubscriptions();

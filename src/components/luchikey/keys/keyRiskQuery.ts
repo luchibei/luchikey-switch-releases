@@ -37,8 +37,8 @@ export function acknowledgedRisksByKey(
  * 每把 Key 有几条已知晓但未解除的（`acknowledgedCountsByKey`，Key 卡上灰色的「风险」）。
  * 提醒卡和 Key 列表各用一次，查询只有一份（react-query 按查询键合并）。
  */
-export function useOpenKeyRisks() {
-  const query = useKeyRisks();
+export function useOpenKeyRisks({ poll = false }: { poll?: boolean } = {}) {
+  const query = useKeyRisks({ poll });
   const pending = useMemo(
     () => pendingKeyRisks(query.data, query.error),
     [query.data, query.error],

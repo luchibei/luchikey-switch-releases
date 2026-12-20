@@ -1,6 +1,7 @@
 import type { TFunction } from "i18next";
 import { REDEEM_TYPES, type RedeemRecord } from "@/lib/api/relayRedeem";
 import { formatCount, formatUsd } from "@/lib/luchikey/format";
+import { getCachedDateTimeFormat } from "@/lib/luchikey/intlCache";
 
 /** 兑换码只露前几位，完整的用「复制」拿 */
 export const REDEEM_CODE_VISIBLE_CHARS = 8;
@@ -101,12 +102,17 @@ export function formatRedeemTime(
 ): string {
   const date = new Date(value);
   if (Number.isNaN(date.getTime())) return value;
+  const sameYear = date.getFullYear() === now.getFullYear();
   const options: Intl.DateTimeFormatOptions = {
-    year: date.getFullYear() === now.getFullYear() ? undefined : "numeric",
+    year: sameYear ? undefined : "numeric",
     month: "2-digit",
     day: "2-digit",
     hour: "2-digit",
     minute: "2-digit",
   };
-  return new Intl.DateTimeFormat(locale, options).format(date);
+  return getCachedDateTimeFormat(
+    locale,
+    options,
+    sameYear ? `${locale}::redeem-mdhm` : `${locale}::redeem-ymdhm`,
+  ).format(date);
 }

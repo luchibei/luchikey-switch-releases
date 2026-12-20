@@ -25,15 +25,26 @@ export const proxyKeys = {
 
 // ========== 代理服务器状态 Hooks ==========
 
+export interface ProxyStatusPollOptions {
+  /**
+   * 仅在根组件 `App.tsx` 开启 `poll: true`，避免首页、路由设置与模式面板并发跑多份 2s 轮询。
+   */
+  poll?: boolean;
+}
+
 /**
  * 获取代理服务器状态
  */
-export function useProxyStatusQuery() {
+export function useProxyStatusQuery({
+  poll = false,
+}: ProxyStatusPollOptions = {}) {
   return useQuery({
     queryKey: proxyKeys.status,
     queryFn: () => proxyApi.getProxyStatus(),
-    // 仅在服务运行时轮询
-    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    // 仅在显式开启轮询且服务运行时轮询
+    refetchInterval: poll
+      ? (query) => (query.state.data?.running ? 2000 : false)
+      : false,
     // 保持之前的数据，避免闪烁
     placeholderData: (previousData) => previousData,
   });
@@ -42,11 +53,15 @@ export function useProxyStatusQuery() {
 /**
  * 仅订阅代理是否在运行（避免 uptime_seconds 每 2s 递增触发顶层组件整树重渲染）
  */
-export function useProxyRunning(): boolean {
+export function useProxyRunning({
+  poll = false,
+}: ProxyStatusPollOptions = {}): boolean {
   const { data } = useQuery({
     queryKey: proxyKeys.status,
     queryFn: () => proxyApi.getProxyStatus(),
-    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    refetchInterval: poll
+      ? (query) => (query.state.data?.running ? 2000 : false)
+      : false,
     placeholderData: (previousData) => previousData,
     select: (status) => status.running,
   });

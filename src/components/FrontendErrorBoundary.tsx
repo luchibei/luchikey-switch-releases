@@ -8,7 +8,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import i18n from "i18next";
-import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
+import { LUCHIKEY_SHELL_ENABLED } from "@/config/editionCore";
 import { reportFrontendError } from "@/lib/frontendLogger";
 import { VIEW_STORAGE_KEY } from "@/lib/navigation";
 import { isWindows } from "@/lib/platform";

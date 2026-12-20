@@ -31,6 +31,13 @@ import {
 } from "@/utils/errorUtils";
 import { isWindows } from "@/lib/platform";
 import { isUpdateAvailable, isPrereleaseVersion } from "@/lib/version";
+import {
+  publishToolUpdatesAvailable,
+  useToolUpdatesAvailable,
+  type QoderTool,
+} from "./toolUpdatesStore";
+
+export { useToolUpdatesAvailable, type QoderTool };
 
 /**
  * 「应用」页的安装 / 升级 / 卸载逻辑。任务、确认队列和版本结果放在模块级的
@@ -185,9 +192,6 @@ export const ENV_BADGE_CONFIG: Record<
   },
 };
 
-/** 国际版 qoder、国内版 qodercn */
-export type QoderTool = "qoder" | "qodercn";
-
 /** 没选中的那个 Qoder 版本 */
 const isOtherQoderEdition = (tool: ToolName, qoderTool: QoderTool) =>
   (tool === "qoder" || tool === "qodercn") && tool !== qoderTool;
@@ -308,8 +312,28 @@ function subscribeToolManagement(listener: () => void) {
     toolManagementListeners.delete(listener);
   };
 }
+function computeToolUpdatesAvailable(
+  state: ToolManagementState,
+  qoderTool: QoderTool,
+): boolean {
+  return (
+    state.toolVersionsCache?.data.some(
+      (tool) =>
+        !isOtherQoderEdition(tool.name as ToolName, qoderTool) &&
+        !isDesktopManagedTool(tool.name, state.overviews) &&
+        !tool.desktop_managed &&
+        !state.installReports?.[tool.name as ToolName]?.unmanaged &&
+        isUpdateAvailable(tool.version, tool.latest_version),
+    ) ?? false
+  );
+}
+
 function updateToolManagementState(update: Partial<ToolManagementState>) {
   toolManagementState = { ...toolManagementState, ...update };
+  publishToolUpdatesAvailable({
+    qoder: computeToolUpdatesAvailable(toolManagementState, "qoder"),
+    qodercn: computeToolUpdatesAvailable(toolManagementState, "qodercn"),
+  });
   toolManagementListeners.forEach((listener) => listener());
 }
 
@@ -666,25 +690,8 @@ export function ensureInstallReportsLoaded(): Promise<void> {
   return loadInstallReports();
 }
 
-/** 已检查过的命令行应用里有没有可升级的（不触发检查，只读缓存）。 */
-export function useToolUpdatesAvailable(
-  qoderTool: QoderTool = "qoder",
-): boolean {
-  const { toolVersionsCache, installReports, overviews } = useSyncExternalStore(
-    subscribeToolManagement,
-    getToolManagementState,
-  );
-  return (
-    toolVersionsCache?.data.some(
-      (tool) =>
-        !isOtherQoderEdition(tool.name as ToolName, qoderTool) &&
-        !isDesktopManagedTool(tool.name, overviews) &&
-        !tool.desktop_managed &&
-        !installReports?.[tool.name as ToolName]?.unmanaged &&
-        isUpdateAvailable(tool.version, tool.latest_version),
-    ) ?? false
-  );
-}
+// `useToolUpdatesAvailable` 已迁至 `./toolUpdatesStore` 并在文件顶部重导出，
+// 让 App 根壳在不引入 80 KB 工具管理实现的前提下订阅可升级状态。
 
 export function useToolManagement(
   expanded: Partial<Record<ToolName, boolean>> = {},

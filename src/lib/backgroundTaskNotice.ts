@@ -1,7 +1,7 @@
 import i18n from "@/i18n";
 import { toast } from "@/lib/toast";
 import { usageApi } from "@/lib/api/usage";
-import { queryClient } from "@/lib/query";
+import { queryClient } from "@/lib/query/queryClient";
 import { MODELS_DEV_SYNC_CONFIG_QUERY_KEY } from "@/lib/modelsDevAutoSync";
 import {
   DEFAULT_MODEL_CATALOG_SOURCE,

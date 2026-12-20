@@ -1,4 +1,8 @@
 import type { TFunction } from "i18next";
+import {
+  getCachedDateTimeFormat,
+  getCachedNumberFormat,
+} from "@/lib/luchikey/intlCache";
 import type { QuotaTier, ResetCredits } from "@/types/subscription";
 import type { QuotaPace } from "./quotaPace";
 
@@ -207,11 +211,14 @@ export function hasLiveQuotaLine(
 /** 积分数：一万以上用紧凑写法（「12.3万」「12.3K」） */
 export function formatCompactCredits(value: number, locale: string): string {
   try {
-    return new Intl.NumberFormat(
+    const compact = value >= 10_000;
+    const maxFrac = value < 100 ? 2 : 0;
+    return getCachedNumberFormat(
       locale,
-      value >= 10_000
+      compact
         ? { notation: "compact", maximumFractionDigits: 1 }
-        : { maximumFractionDigits: value < 100 ? 2 : 0 },
+        : { maximumFractionDigits: maxFrac },
+      compact ? `${locale}::compact-1` : `${locale}::plain-${maxFrac}`,
     ).format(value);
   } catch {
     return String(Math.round(value));
@@ -502,11 +509,12 @@ export function shortDate(
   const date = new Date(iso);
   const sameYear = date.getFullYear() === new Date(now).getFullYear();
   try {
-    return new Intl.DateTimeFormat(
+    return getCachedDateTimeFormat(
       locale,
       sameYear
         ? { month: "short", day: "numeric" }
         : { year: "numeric", month: "short", day: "numeric" },
+      sameYear ? `${locale}::short-md` : `${locale}::short-ymd`,
     ).format(date);
   } catch {
     return date.toLocaleDateString();
@@ -626,9 +634,11 @@ export function creditsLine(
   const dollars = usd >= 1 ? `$${usd}` : "<$1";
   let count: string;
   try {
-    count = new Intl.NumberFormat(locale, { maximumFractionDigits: 2 }).format(
-      balance,
-    );
+    count = getCachedNumberFormat(
+      locale,
+      { maximumFractionDigits: 2 },
+      `${locale}::plain-2`,
+    ).format(balance);
   } catch {
     count = String(balance);
   }
