@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   CalendarCheck,
@@ -18,9 +18,14 @@ import type { GlobalPage } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useCheckinStatus } from "../account/queries";
-import { CheckinDialog } from "../checkin/CheckinDialog";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { useTopUpState } from "../wallet/payment/useTopUpState";
+
+const CheckinDialog = lazy(() =>
+  import("../checkin/CheckinDialog").then((m) => ({
+    default: m.CheckinDialog,
+  })),
+);
 import { requestCreateKey } from "../keys/createKeyIntent";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
 import { useShellRail } from "./rail";
@@ -52,6 +57,10 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
   const balanceDisabled = useTopUpState() !== "available";
   const rail = useShellRail();
   const [checkinOpen, setCheckinOpen] = useState(false);
+  const [checkinEverOpened, setCheckinEverOpened] = useState(false);
+  if (checkinOpen && signedIn && !checkinEverOpened) {
+    setCheckinEverOpened(true);
+  }
   const checkedInToday = Boolean(useCheckinStatus().data?.today);
 
   useEffect(() => {
@@ -113,19 +122,22 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
   const spansRow = (index: number) =>
     actions.length % 2 === 1 && index === actions.length - 1;
 
-  const checkinDialog = (
-    <CheckinDialog
-      key={currentOwner ?? "guest"}
-      open={checkinOpen && signedIn}
-      onOpenChange={(next) => {
-        if (next && !signedIn) {
-          openLogin();
-          return;
-        }
-        setCheckinOpen(next);
-      }}
-    />
-  );
+  const checkinDialog =
+    (checkinOpen && signedIn) || checkinEverOpened ? (
+      <Suspense fallback={null}>
+        <CheckinDialog
+          key={currentOwner ?? "guest"}
+          open={checkinOpen && signedIn}
+          onOpenChange={(next) => {
+            if (next && !signedIn) {
+              openLogin();
+              return;
+            }
+            setCheckinOpen(next);
+          }}
+        />
+      </Suspense>
+    ) : null;
 
   if (rail) {
     return (

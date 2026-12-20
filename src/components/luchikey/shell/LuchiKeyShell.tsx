@@ -1,4 +1,11 @@
-import { useLayoutEffect, type ReactNode, type RefObject } from "react";
+import {
+  Suspense,
+  lazy,
+  useLayoutEffect,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { Headset, LogIn, TriangleAlert, WifiOff, X } from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
@@ -6,9 +13,12 @@ import { ChromePlacementContext } from "@/components/shell/AppPageHeader";
 import { formatSessionExpiredMessage } from "../account/RelayAccountProvider";
 import type { SettingsSection } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
-import { CommandPalette } from "../hub/CommandPalette";
 import { useCommandPalette } from "../hub/useCommandPalette";
 import { useContactSupport } from "../support/contact/ContactCenter";
+
+const CommandPalette = lazy(() =>
+  import("../hub/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
 import { ShellRailContext, useCollapsedWallet, useNarrowWindow } from "./rail";
 import { SettingsPane } from "./SettingsPane";
 import { SHELL_FLAG_VALUE, SHELL_ROOT_PROPS } from "./shellRoot";
@@ -75,6 +85,10 @@ export function LuchiKeyShell({
   const rail = narrow || collapsed;
   const inSettings = pane.view === "settings";
   const palette = useCommandPalette();
+  const [paletteEverOpened, setPaletteEverOpened] = useState(false);
+  if (palette.open && !paletteEverOpened) {
+    setPaletteEverOpened(true);
+  }
   const contact = useContactSupport();
   usePageScrollEdge();
 
@@ -222,12 +236,16 @@ export function LuchiKeyShell({
               {children}
             </main>
           </div>
-          <CommandPalette
-            open={palette.open}
-            onOpenChange={palette.setOpen}
-            onNavigate={pane.onSelectPage}
-            onSelectApp={pane.onSelectApp}
-          />
+          {(palette.open || paletteEverOpened) && (
+            <Suspense fallback={null}>
+              <CommandPalette
+                open={palette.open}
+                onOpenChange={palette.setOpen}
+                onNavigate={pane.onSelectPage}
+                onSelectApp={pane.onSelectApp}
+              />
+            </Suspense>
+          )}
         </div>
       </ShellRailContext.Provider>
     </ChromePlacementContext.Provider>

@@ -4,6 +4,8 @@
  * （`quoteRechargeBonus`）的规则移植；网关下单时会再算一遍，这里只是预览。
  */
 
+import { getCachedNumberFormat } from "./intlCache";
+
 export const DEFAULT_PAY_CURRENCY = "CNY";
 
 const ZERO_FRACTION = new Set([
@@ -82,13 +84,17 @@ export function formatPayAmount(
   const digits = currencyDigits(code);
   const value = Number.isFinite(amount) ? amount : 0;
   try {
-    return new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency: code,
-      currencyDisplay: "narrowSymbol",
-      minimumFractionDigits: digits,
-      maximumFractionDigits: digits,
-    }).format(value);
+    return getCachedNumberFormat(
+      locale,
+      {
+        style: "currency",
+        currency: code,
+        currencyDisplay: "narrowSymbol",
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      },
+      `${locale ?? ""}::${code}::${digits}`,
+    ).format(value);
   } catch {
     return `${code} ${value.toFixed(digits)}`;
   }
@@ -105,13 +111,17 @@ export function formatShortPayAmount(
   const value = Number.isFinite(amount) ? roundAmount(amount, digits) : 0;
   const fractionDigits = Number.isInteger(value) ? 0 : digits;
   try {
-    return new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency: code,
-      currencyDisplay: "narrowSymbol",
-      minimumFractionDigits: fractionDigits,
-      maximumFractionDigits: fractionDigits,
-    }).format(value);
+    return getCachedNumberFormat(
+      locale,
+      {
+        style: "currency",
+        currency: code,
+        currencyDisplay: "narrowSymbol",
+        minimumFractionDigits: fractionDigits,
+        maximumFractionDigits: fractionDigits,
+      },
+      `${locale ?? ""}::${code}::${fractionDigits}`,
+    ).format(value);
   } catch {
     return `${code} ${value.toFixed(fractionDigits)}`;
   }

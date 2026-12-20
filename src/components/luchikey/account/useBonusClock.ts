@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { useNow } from "@/components/quota/QuotaLines";
+import { useNow } from "@/components/quota/useNow";
 import type { RelayDashboardStats } from "@/lib/api/relayAccount";
 import { bonusStatus } from "./bonusText";
 import { relayQueryKeys } from "./queries";

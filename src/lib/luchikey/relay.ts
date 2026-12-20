@@ -38,6 +38,18 @@ import {
   updateCodexExperimentalBearerToken,
 } from "@/utils/codexConfigUtils";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import {
+  getPreferredRelayOrigin,
+  getRawPreferredRelayOrigin,
+  resetPreferredRelayOriginForTests,
+  setPreferredRelayOrigin,
+} from "./preferredRelayOrigin";
+
+export {
+  getPreferredRelayOrigin,
+  resetPreferredRelayOriginForTests,
+  setPreferredRelayOrigin,
+};
 
 export type RelayMode = "relay" | "official" | "other" | "none";
 
@@ -430,23 +442,6 @@ export function formatAppList(
   return names.join(language?.startsWith("zh") ? "、" : ", ");
 }
 
-let preferredRelayOrigin: string | null = null;
-
-export function getPreferredRelayOrigin(): string {
-  return preferredRelayOrigin ?? EDITION.relayBaseUrl;
-}
-
-/** 同步账号/标题条选中的有效镜像域，确保未显式传参的辅助动作也走最新镜像 */
-export function setPreferredRelayOrigin(origin: string | null | undefined): void {
-  const normalized = originOf(origin);
-  preferredRelayOrigin =
-    normalized && RELAY_ORIGIN_SET.has(normalized) ? normalized : null;
-}
-
-export function resetPreferredRelayOriginForTests(): void {
-  preferredRelayOrigin = null;
-}
-
 /** 用这把 Key 向中转站要模型列表（优先账号当前有效域，主域失败时自动沿 `.cc -> .cn -> .com` 环形回退；会话内粘性记住可用域），据此判断 Key 是否有效、能给哪些工具用。 */
 export async function checkRelayKey(
   apiKey: string,
@@ -457,14 +452,14 @@ export async function checkRelayKey(
     const origin = originOf(preferredOrigin);
     return origin && RELAY_ORIGIN_SET.has(origin) ? origin : null;
   })();
-  const firstOrigin = normalizedPreferred ?? preferredRelayOrigin;
+  const firstOrigin = normalizedPreferred ?? getRawPreferredRelayOrigin();
   const origins = firstOrigin
     ? [firstOrigin, ...RELAY_ORIGINS.filter((origin) => origin !== firstOrigin)]
     : RELAY_ORIGINS;
   for (const origin of origins) {
     try {
       const models = await fetchModelsForConfig(origin, apiKey);
-      preferredRelayOrigin = origin;
+      setPreferredRelayOrigin(origin);
       const includeOrigin =
         origin !== EDITION.relayBaseUrl ||
         (normalizedPreferred !== null && origin !== normalizedPreferred);

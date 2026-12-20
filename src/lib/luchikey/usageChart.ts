@@ -1,5 +1,6 @@
 import type { UsageShare, UsageSnapshot } from "@/lib/api/relayUsage";
 import { formatCount } from "./format";
+import { getCachedDateTimeFormat } from "./intlCache";
 import { formatTick } from "./spendWeek";
 import { cacheHitRate, formatCost, formatTokens } from "./usageFormat";
 import { MAX_SPAN_DAYS, type DateSpan } from "./usageRange";
@@ -62,11 +63,15 @@ export function spokenBucketLabel(
   const time = utcDay(bucket);
   if (time === null) return bucketLabel(bucket, "day");
   try {
-    return new Intl.DateTimeFormat(locale, {
-      month: "short",
-      day: "numeric",
-      timeZone: "UTC",
-    }).format(time);
+    return getCachedDateTimeFormat(
+      locale,
+      {
+        month: "short",
+        day: "numeric",
+        timeZone: "UTC",
+      },
+      `${locale ?? ""}::spoken-day-utc`,
+    ).format(time);
   } catch {
     // 认不出的语言代码：退回横轴的写法
     return bucketLabel(bucket, "day");

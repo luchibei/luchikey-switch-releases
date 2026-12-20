@@ -8,6 +8,7 @@ import {
   normalizeLanguageTag,
   type Language,
 } from "@/i18n/languages";
+import { getRegisteredLocaleLoader } from "@/i18n/localeLoaderRegistry";
 import type { Settings } from "@/types";
 import { sanitizeDirectoryFields } from "@/config/directoryApps";
 
@@ -90,12 +91,29 @@ export function useSettingsForm(): UseSettingsFormResult {
     savedSettings?.language ?? DEFAULT_LANGUAGE,
   );
 
+  const langSyncSeqRef = useRef(0);
+
   const syncLanguage = useCallback(
     (lang: Language) => {
       const current = normalizeLanguage(i18n.language);
-      if (current !== lang) {
+      if (current === lang) return;
+      const seq = ++langSyncSeqRef.current;
+      const loader = getRegisteredLocaleLoader();
+      if (!loader) {
         void i18n.changeLanguage(lang);
+        return;
       }
+      // 先完成目标语言包（含拆分品牌词典）加载再切换，避免语言切换瞬间闪现原始 key 或英文回退
+      void loader(lang)
+        .catch((error) => {
+          console.warn("[i18n] Failed to preload locale before switch", error);
+        })
+        .then(() => {
+          if (seq !== langSyncSeqRef.current) return;
+          if (normalizeLanguage(i18n.language) !== lang) {
+            void i18n.changeLanguage(lang);
+          }
+        });
     },
     [i18n],
   );

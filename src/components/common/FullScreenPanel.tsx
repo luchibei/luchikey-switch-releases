@@ -1,10 +1,11 @@
 import React from "react";
 import { createPortal } from "react-dom";
-import { motion, AnimatePresence, useReducedMotion } from "framer-motion";
+import { m, AnimatePresence, useReducedMotion } from "framer-motion";
 import { ChevronLeft } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
+import { MotionScope } from "@/components/ui/MotionScope";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
@@ -200,10 +201,10 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
       : null;
 
   return createPortal(
-    <>
+    <MotionScope>
       <AnimatePresence>
         {isOpen && (
-          <motion.div
+          <m.div
             {...{ [FULL_SCREEN_PANEL_ATTRIBUTE]: "" }}
             initial={
               disableMotion
@@ -268,7 +269,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
                 {renderedFooter}
               </div>
             )}
-          </motion.div>
+          </m.div>
         )}
       </AnimatePresence>
 
@@ -286,7 +287,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
         }}
         onCancel={() => setConfirmingDiscard(false)}
       />
-    </>,
+    </MotionScope>,
     host ?? document.body,
   );
 };

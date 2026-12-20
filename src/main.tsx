@@ -1,7 +1,6 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import App from "./App";
-import { DatabaseUpgrade } from "./components/DatabaseUpgrade";
 import { UpdateProvider } from "./contexts/UpdateContext";
 import "./index.css";
 // LuchiKey 版：主题覆盖层（风格 A），必须在 index.css 之后
@@ -15,7 +14,6 @@ import i18n, { i18nReady, syncLanguageFromSettings } from "./i18n";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { ThemeProvider } from "@/components/theme-provider";
 import { TooltipProvider } from "@/components/ui/tooltip";
-import { MotionConfig } from "framer-motion";
 import { queryClient } from "@/lib/query/queryClient";
 import { settingsApi } from "@/lib/api/settings";
 import { Toaster } from "@/components/ui/sonner";
@@ -116,7 +114,8 @@ async function bootstrap() {
   try {
     const initError = (await initErrorPromise) as ConfigLoadErrorPayload | null;
     if (initError && initError.kind === "db_version_too_new") {
-      // 数据库版本过新：渲染应用内「升级应用」恢复界面，不进入正常 App
+      // 数据库版本过新：按需加载应用内「升级应用」恢复界面，不进入正常 App
+      const { DatabaseUpgrade } = await import("./components/DatabaseUpgrade");
       ReactDOM.createRoot(document.getElementById("root")!).render(
         <React.StrictMode>
           <FrontendErrorBoundary>
@@ -154,27 +153,24 @@ async function bootstrap() {
         <QueryClientProvider client={queryClient}>
           <ThemeProvider defaultTheme="system" storageKey="cc-switch-theme">
             <UpdateProvider>
-              {/* 系统开了「减少动态效果」时，framer-motion 的位移动画一律跳过 */}
-              <MotionConfig reducedMotion="user">
-                {/* 全局悬停提示：移上去立即出现（HoverTip） */}
-                <TooltipProvider delayDuration={0} skipDelayDuration={0}>
-                  {/* LuchiKey 版：中转站账号（登录状态、登录页） */}
-                  <RelayAccountProvider>
-                    {/* LuchiKey 版：工单对话框（钱包、账号菜单、失败请求、订单都开它；
-                        包在充值外面，订单对话框里也能开工单） */}
-                    <SupportCenterProvider>
-                      {/* LuchiKey 版：联系客服对话框（账号菜单、登录失败、充值失败……都开它；
-                          在工单里面：对话框里能直接提交工单；在充值外面：付款失败处也能开） */}
-                      <ContactCenterProvider>
-                        {/* LuchiKey 版：充值、订单对话框（应用里原生付款） */}
-                        <PaymentCenterProvider>
-                          <App />
-                        </PaymentCenterProvider>
-                      </ContactCenterProvider>
-                    </SupportCenterProvider>
-                  </RelayAccountProvider>
-                </TooltipProvider>
-              </MotionConfig>
+              {/* 全局悬停提示：移上去立即出现（HoverTip） */}
+              <TooltipProvider delayDuration={0} skipDelayDuration={0}>
+                {/* LuchiKey 版：中转站账号（登录状态、登录页） */}
+                <RelayAccountProvider>
+                  {/* LuchiKey 版：工单对话框（钱包、账号菜单、失败请求、订单都开它；
+                      包在充值外面，订单对话框里也能开工单） */}
+                  <SupportCenterProvider>
+                    {/* LuchiKey 版：联系客服对话框（账号菜单、登录失败、充值失败……都开它；
+                        在工单里面：对话框里能直接提交工单；在充值外面：付款失败处也能开） */}
+                    <ContactCenterProvider>
+                      {/* LuchiKey 版：充值、订单对话框（应用里原生付款） */}
+                      <PaymentCenterProvider>
+                        <App />
+                      </PaymentCenterProvider>
+                    </ContactCenterProvider>
+                  </SupportCenterProvider>
+                </RelayAccountProvider>
+              </TooltipProvider>
               <Toaster />
             </UpdateProvider>
           </ThemeProvider>

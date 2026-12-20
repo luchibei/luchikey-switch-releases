@@ -92,12 +92,14 @@ describe("PaymentCenterProvider with a coupon", () => {
   it("opens the top-up with the coupon only when asked to", async () => {
     const user = userEvent.setup();
     const { rerender } = render(tree());
-    // 每次打开都换 key 重新挂载：每次都重新找
-    const dialog = () => screen.getByTestId("fake-topup");
-    expect(dialog()).toHaveTextContent("closed:none");
+    // 懒挂载：首次打开前不渲染或下载充值对话框
+    expect(screen.queryByTestId("fake-topup")).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "with-coupon" }));
-    expect(dialog()).toHaveTextContent("open:41");
+    const dialog = () => screen.getByTestId("fake-topup");
+    expect(await screen.findByTestId("fake-topup")).toHaveTextContent(
+      "open:41",
+    );
 
     // 直接当点击回调用的 openTopUp（收到的是点击事件）：不带券
     await user.click(screen.getByRole("button", { name: "plain" }));

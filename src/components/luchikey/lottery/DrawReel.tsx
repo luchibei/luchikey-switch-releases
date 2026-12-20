@@ -1,7 +1,8 @@
 import { useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { motion } from "framer-motion";
+import { m } from "framer-motion";
 import { RoundBadge } from "@/components/luchikey/kit";
+import { MotionScope } from "@/components/ui/MotionScope";
 import type { LotteryDraw, LotteryPrize } from "@/lib/api/relayLottery";
 import { cn } from "@/lib/utils";
 import { PRIZE_ICON, PRIZE_TONE } from "./PrizeGrid";
@@ -85,48 +86,50 @@ export function DrawReel({ draws, prizes, onDone }: DrawReelProps) {
   };
 
   return (
-    <div className="flex flex-col gap-2 px-7 pb-1 pt-1">
-      <div
-        ref={boxRef}
-        aria-busy="true"
-        aria-label={t("luchikey.lottery.reel.label")}
-        role="group"
-        data-testid="lk-lottery-reel"
-        className="relative flex flex-col gap-2 overflow-hidden rounded-[var(--lk-radius-inner)] bg-[var(--lk-fill)] py-2"
-      >
-        <span
-          aria-hidden="true"
-          className="pointer-events-none absolute inset-y-0 start-1/2 z-10 w-0.5 -translate-x-1/2 bg-[var(--lk-link)]"
-        />
-        {rows.map((row, index) => (
-          <motion.div
-            key={row.id}
+    <MotionScope>
+      <div className="flex flex-col gap-2 px-7 pb-1 pt-1">
+        <div
+          ref={boxRef}
+          aria-busy="true"
+          aria-label={t("luchikey.lottery.reel.label")}
+          role="group"
+          data-testid="lk-lottery-reel"
+          className="relative flex flex-col gap-2 overflow-hidden rounded-[var(--lk-radius-inner)] bg-[var(--lk-fill)] py-2"
+        >
+          <span
             aria-hidden="true"
-            className="flex w-max gap-2"
-            initial={{ x: 0 }}
-            animate={{
-              x: -(
-                reelOffset(WINNER_INDEX, CARD_WIDTH, CARD_GAP, row.fraction) -
-                width / 2
-              ),
-            }}
-            transition={{
-              duration: ROW_DURATION_S,
-              delay: index * ROW_STAGGER_S,
-              ease: [0.12, 0.6, 0.2, 1],
-            }}
-            onAnimationComplete={() => rowDone(row.id)}
-          >
-            {row.cards.map((card, cardIndex) => (
-              <ReelCard key={cardIndex} prize={card} />
-            ))}
-          </motion.div>
-        ))}
+            className="pointer-events-none absolute inset-y-0 start-1/2 z-10 w-0.5 -translate-x-1/2 bg-[var(--lk-link)]"
+          />
+          {rows.map((row, index) => (
+            <m.div
+              key={row.id}
+              aria-hidden="true"
+              className="flex w-max gap-2"
+              initial={{ x: 0 }}
+              animate={{
+                x: -(
+                  reelOffset(WINNER_INDEX, CARD_WIDTH, CARD_GAP, row.fraction) -
+                  width / 2
+                ),
+              }}
+              transition={{
+                duration: ROW_DURATION_S,
+                delay: index * ROW_STAGGER_S,
+                ease: [0.12, 0.6, 0.2, 1],
+              }}
+              onAnimationComplete={() => rowDone(row.id)}
+            >
+              {row.cards.map((card, cardIndex) => (
+                <ReelCard key={cardIndex} prize={card} />
+              ))}
+            </m.div>
+          ))}
+        </div>
+        <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+          {t("luchikey.lottery.reel.note")}
+        </p>
       </div>
-      <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-        {t("luchikey.lottery.reel.note")}
-      </p>
-    </div>
+    </MotionScope>
   );
 }
 

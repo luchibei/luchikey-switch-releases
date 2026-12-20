@@ -1,9 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { getVersion } from "@tauri-apps/api/app";
 import { deferPopupsThisSession } from "@/components/luchikey/notices/noticeSession";
-import { OnboardingTour, type TourPage } from "@/components/OnboardingTour";
+import type { TourPage } from "@/components/OnboardingTour";
 import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
+
+const OnboardingTour = lazy(() =>
+  import("@/components/OnboardingTour").then((m) => ({
+    default: m.OnboardingTour,
+  })),
+);
 import { useSettingsQuery } from "@/lib/query";
 import { settingsApi } from "@/lib/api";
 import { markSeen } from "@/lib/version";
@@ -121,15 +127,17 @@ export function FirstRunNoticeDialog({
     if (firstRunPending) void acknowledgeFirstRun();
   };
 
-  if (suppressAutoTour && !replaying) {
+  if (!isOpen) {
     return null;
   }
 
   return (
-    <OnboardingTour
-      open={isOpen}
-      onClose={handleClose}
-      onNavigatePage={onNavigatePage}
-    />
+    <Suspense fallback={null}>
+      <OnboardingTour
+        open={isOpen}
+        onClose={handleClose}
+        onNavigatePage={onNavigatePage}
+      />
+    </Suspense>
   );
 }

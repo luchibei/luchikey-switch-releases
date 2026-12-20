@@ -1,4 +1,8 @@
 import type { TFunction } from "i18next";
+import {
+  getCachedDateTimeFormat,
+  getCachedNumberFormat,
+} from "@/lib/luchikey/intlCache";
 
 /** 返利比例最多保留几位小数 */
 const RATE_FRACTION_DIGITS = 2;
@@ -9,10 +13,14 @@ const RATE_FRACTION_DIGITS = 2;
  */
 export function formatRate(percent: number, locale?: string): string {
   const value = Number.isFinite(percent) ? percent : 0;
-  return new Intl.NumberFormat(locale, {
-    style: "percent",
-    maximumFractionDigits: RATE_FRACTION_DIGITS,
-  }).format(value / 100);
+  return getCachedNumberFormat(
+    locale,
+    {
+      style: "percent",
+      maximumFractionDigits: RATE_FRACTION_DIGITS,
+    },
+    `${locale ?? ""}::pct-${RATE_FRACTION_DIGITS}`,
+  ).format(value / 100);
 }
 
 /** 发给朋友的分享文案：一句介绍和返利比例，最后一行是邀请链接 */
@@ -28,12 +36,16 @@ export function affiliateShareText(
 export function formatJoinedAt(value: string, locale?: string): string {
   const ms = Date.parse(value);
   if (!Number.isFinite(ms)) return value;
-  return new Intl.DateTimeFormat(locale, {
-    year: "numeric",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(ms);
+  return getCachedDateTimeFormat(
+    locale,
+    {
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    },
+    `${locale ?? ""}::joined-h23`,
+  ).format(ms);
 }

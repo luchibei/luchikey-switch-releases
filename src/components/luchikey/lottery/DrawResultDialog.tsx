@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { motion, useReducedMotion } from "framer-motion";
+import { m, useReducedMotion } from "framer-motion";
 import { FastForward, PartyPopper } from "lucide-react";
 import {
   DialogActions,
@@ -10,6 +10,7 @@ import {
   RoundBadge,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { MotionScope } from "@/components/ui/MotionScope";
 import type { LotteryDraw, LotteryPrize } from "@/lib/api/relayLottery";
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import { DrawReel } from "./DrawReel";
@@ -124,38 +125,40 @@ function ResultBody({ draw, fresh }: { draw: LotteryDraw; fresh: boolean }) {
   const animate = fresh && !reduceMotion;
   const { prize } = draw;
   return (
-    <div className="flex flex-col items-center gap-3 px-7 pb-2 pt-3 text-center">
-      <motion.div
-        initial={animate ? { scale: 0.4, rotate: -12, opacity: 0 } : false}
-        animate={{ scale: 1, rotate: 0, opacity: 1 }}
-        transition={{ type: "spring", stiffness: 260, damping: 16 }}
-      >
-        <RoundBadge
-          icon={PRIZE_ICON[prize.kind]}
-          tone={PRIZE_TONE[prize.kind]}
-          size={44}
-          className="h-16 w-16 [&>svg]:h-8 [&>svg]:w-8"
-        />
-      </motion.div>
-      <motion.div
-        className="flex min-w-0 flex-col items-center gap-1"
-        initial={animate ? { y: 8, opacity: 0 } : false}
-        animate={{ y: 0, opacity: 1 }}
-        transition={{ delay: animate ? 0.18 : 0, duration: 0.25 }}
-      >
-        <PrizeHeadline draw={draw} fresh={fresh} />
-        <p className="m-0 break-words text-[14px] font-bold leading-5 text-[var(--lk-ink-2)] [overflow-wrap:anywhere]">
-          {prize.name}
-        </p>
-        {prize.kind === "text" && <PrizeText text={prize.text ?? ""} />}
-        <p className="lk-num m-0 text-[12px] leading-4 text-[var(--lk-ink-3)]">
-          {formatDateTime(draw.createdAt, i18n.language)}
-        </p>
-      </motion.div>
-      <span className="sr-only" role="status">
-        {t("luchikey.lottery.wonAnnounce", { name: prize.name })}
-      </span>
-    </div>
+    <MotionScope>
+      <div className="flex flex-col items-center gap-3 px-7 pb-2 pt-3 text-center">
+        <m.div
+          initial={animate ? { scale: 0.4, rotate: -12, opacity: 0 } : false}
+          animate={{ scale: 1, rotate: 0, opacity: 1 }}
+          transition={{ type: "spring", stiffness: 260, damping: 16 }}
+        >
+          <RoundBadge
+            icon={PRIZE_ICON[prize.kind]}
+            tone={PRIZE_TONE[prize.kind]}
+            size={44}
+            className="h-16 w-16 [&>svg]:h-8 [&>svg]:w-8"
+          />
+        </m.div>
+        <m.div
+          className="flex min-w-0 flex-col items-center gap-1"
+          initial={animate ? { y: 8, opacity: 0 } : false}
+          animate={{ y: 0, opacity: 1 }}
+          transition={{ delay: animate ? 0.18 : 0, duration: 0.25 }}
+        >
+          <PrizeHeadline draw={draw} fresh={fresh} />
+          <p className="m-0 break-words text-[14px] font-bold leading-5 text-[var(--lk-ink-2)] [overflow-wrap:anywhere]">
+            {prize.name}
+          </p>
+          {prize.kind === "text" && <PrizeText text={prize.text ?? ""} />}
+          <p className="lk-num m-0 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+            {formatDateTime(draw.createdAt, i18n.language)}
+          </p>
+        </m.div>
+        <span className="sr-only" role="status">
+          {t("luchikey.lottery.wonAnnounce", { name: prize.name })}
+        </span>
+      </div>
+    </MotionScope>
   );
 }
 

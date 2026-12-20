@@ -1,4 +1,8 @@
 import type { TFunction } from "i18next";
+import {
+  getCachedDateTimeFormat,
+  getCachedRelativeTimeFormat,
+} from "@/lib/luchikey/intlCache";
 
 /**
  * 公告的时间：一周以内写「刚刚」「25 分钟前」「3 小时前」「昨天」，再早的写日期；
@@ -32,7 +36,7 @@ function format(
   const date = parse(value);
   if (!date) return value;
   try {
-    return new Intl.DateTimeFormat(locale, options).format(date);
+    return getCachedDateTimeFormat(locale, options).format(date);
   } catch {
     return date.toISOString().slice(0, 16).replace("T", " ");
   }
@@ -75,7 +79,11 @@ export function relativeNoticeTime(
   );
   if (elapsed >= DAY_MS && days > RELATIVE_DAYS) return null;
   try {
-    const relative = new Intl.RelativeTimeFormat(locale, { numeric: "auto" });
+    const relative = getCachedRelativeTimeFormat(
+      locale,
+      { numeric: "auto" },
+      `${locale}::auto`,
+    );
     if (elapsed < HOUR_MS) {
       return relative.format(-Math.floor(elapsed / MINUTE_MS), "minute");
     }

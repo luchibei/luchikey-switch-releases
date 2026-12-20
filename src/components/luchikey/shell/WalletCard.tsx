@@ -131,7 +131,8 @@ function RailCard({
 export function WalletCard({ onOpenWallet }: WalletCardProps) {
   const { t, i18n } = useTranslation();
   const { signedIn, status, openLogin } = useRelayAccount();
-  const dashboard = useRelayDashboard();
+  // 会员卡常驻在左侧钱包栏，作为全局唯一的 dashboard 定时轮询拥有者
+  const dashboard = useRelayDashboard({ poll: true });
   const keys = useRelayKeys();
   const subscriptions = useSubscriptions({ poll: true });
   const rail = useShellRail();

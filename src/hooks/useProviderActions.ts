@@ -17,13 +17,8 @@ import type {
   OpenClawDefaultModel,
 } from "@/types";
 import { getOpencodeDeclaredModels } from "@/components/providers/forms/helpers/opencodeFormUtils";
-import {
-  savedOpenClawModelIds,
-  type OpenClawSuggestedDefaults,
-} from "@/config/openclawProviderPresets";
+import type { OpenClawSuggestedDefaults } from "@/config/openclawProviderPresets";
 import type { ProviderEditorSave } from "@/lib/api/providers";
-import { injectCodingPlanUsageScript } from "@/config/codingPlanProviders";
-import { injectBalanceUsageScript } from "@/config/balanceProviders";
 import {
   useAddProviderMutation,
   useUpdateProviderMutation,
@@ -141,6 +136,11 @@ export function useProviderActions(
       },
     ) => {
       // 套餐地址注入 token_plan；不是套餐时，88API 等默认启用的余额供应商注入 balance
+      const [{ injectCodingPlanUsageScript }, { injectBalanceUsageScript }] =
+        await Promise.all([
+          import("@/config/codingPlanProviders"),
+          import("@/config/balanceProviders"),
+        ]);
       const enhanced = injectBalanceUsageScript(
         activeApp,
         injectCodingPlanUsageScript(activeApp, provider),
@@ -222,7 +222,8 @@ export function useProviderActions(
           const live = await openclawApi.getLiveProvider(provider.id);
           const catalog = live && (await openclawApi.getModelCatalog());
           const added = catalog
-            ? savedOpenClawModelIds(JSON.stringify(live))
+            ? (await import("@/config/openclawProviderPresets"))
+                .savedOpenClawModelIds(JSON.stringify(live))
                 .map((id) => `${provider.id}/${id}`)
                 .filter((ref) => !(ref in catalog))
             : [];

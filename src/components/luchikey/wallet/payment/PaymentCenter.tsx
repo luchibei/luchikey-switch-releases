@@ -1,6 +1,6 @@
 import {
-  createContext,
-  useContext,
+  Suspense,
+  lazy,
   useEffect,
   useMemo,
   useRef,
@@ -9,23 +9,21 @@ import {
 } from "react";
 import type { UserCoupon } from "@/lib/api/relayCoupons";
 import type { CreatedOrder } from "@/lib/api/relayPayment";
-import { useOpenRelayConsole } from "../../useOpenRelayConsole";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
-import { OrdersDialog } from "./OrdersDialog";
-import { TopUpDialog } from "./TopUpDialog";
+import {
+  PaymentCenterContext,
+  usePaymentCenter,
+  type PaymentCenter,
+} from "./PaymentCenterContext";
 
-interface PaymentCenter {
-  /** 打开充值对话框（常直接当点击回调用：不要加参数） */
-  openTopUp: () => void;
-  /** 打开充值对话框并预选这张券（券卡上的「去使用」） */
-  openTopUpWithCoupon: (coupon: UserCoupon) => void;
-  /** 用已有待支付订单（例如订阅购买）继续支付 */
-  resumeOrder?: (order: CreatedOrder) => void;
-  /** 打开「我的订单」 */
-  openOrders: () => void;
-}
+export { usePaymentCenter };
 
-const PaymentCenterContext = createContext<PaymentCenter | null>(null);
+const TopUpDialog = lazy(() =>
+  import("./TopUpDialog").then((m) => ({ default: m.TopUpDialog })),
+);
+const OrdersDialog = lazy(() =>
+  import("./OrdersDialog").then((m) => ({ default: m.OrdersDialog })),
+);
 
 /** 充值对话框：开没开、接着付哪一单、预选哪张券；每次打开换一个 session */
 interface TopUpState {
@@ -45,6 +43,7 @@ const CLOSED_TOP_UP: TopUpState = {
 /**
  * 充值和订单对话框只放一份，钱包栏的快捷操作、钱包页、订单之间都开同一个。
  * 挂在 `RelayAccountProvider` 里面（main.tsx）。
+ * 对话框正文按首次打开懒加载（sticky everOpened 保留 Radix 关闭退场动画）。
  */
 export function PaymentCenterProvider({ children }: { children: ReactNode }) {
   const { signedIn, status } = useRelayAccount();
@@ -53,22 +52,31 @@ export function PaymentCenterProvider({ children }: { children: ReactNode }) {
   // 每次打开都换一个 session：对话框整个重新挂载，不会先闪出上一单（再开一次付款页、再提示一次到账）
   const [topUp, setTopUp] = useState<TopUpState>(CLOSED_TOP_UP);
   const [ordersOpen, setOrdersOpen] = useState(false);
+  const [topUpEverOpened, setTopUpEverOpened] = useState(false);
+  const [ordersEverOpened, setOrdersEverOpened] = useState(false);
+
   const startTopUp = (
     resume: CreatedOrder | null,
     coupon: UserCoupon | null = null,
-  ) =>
+  ) => {
+    setTopUpEverOpened(true);
     setTopUp((current) => ({
       open: true,
       resume,
       coupon,
       session: current.session + 1,
     }));
+  };
+  const openOrders = () => {
+    setOrdersEverOpened(true);
+    setOrdersOpen(true);
+  };
   const value = useMemo<PaymentCenter>(
     () => ({
       openTopUp: () => startTopUp(null),
       openTopUpWithCoupon: (coupon) => startTopUp(null, coupon),
       resumeOrder: (order) => startTopUp(order),
-      openOrders: () => setOrdersOpen(true),
+      openOrders,
     }),
     [],
   );
@@ -83,55 +91,47 @@ export function PaymentCenterProvider({ children }: { children: ReactNode }) {
     }));
     setOrdersOpen(false);
   }, [signedIn, userId]);
+
+  const topUpOpen = topUp.open && signedIn;
+  const effectiveOrdersOpen = ordersOpen && signedIn;
+
   return (
     <PaymentCenterContext.Provider value={value}>
       {children}
-      <TopUpDialog
-        key={`${userId ?? "guest"}:${topUp.session}`}
-        open={topUp.open && signedIn}
-        resume={topUp.resume}
-        initialCoupon={topUp.coupon}
-        onOpenChange={(open) => setTopUp((current) => ({ ...current, open }))}
-        onOpenOrders={() => {
-          setTopUp((current) => ({ ...current, open: false }));
-          setOrdersOpen(true);
-        }}
-      />
-      <OrdersDialog
-        key={userId ?? "guest"}
-        open={ordersOpen && signedIn}
-        onOpenChange={setOrdersOpen}
-        onResume={(order) => {
-          setOrdersOpen(false);
-          startTopUp(order);
-        }}
-        onTopUp={() => {
-          setOrdersOpen(false);
-          startTopUp(null);
-        }}
-      />
+      {(topUpOpen || topUpEverOpened) && (
+        <Suspense fallback={null}>
+          <TopUpDialog
+            key={`${userId ?? "guest"}:${topUp.session}`}
+            open={topUpOpen}
+            resume={topUp.resume}
+            initialCoupon={topUp.coupon}
+            onOpenChange={(open) =>
+              setTopUp((current) => ({ ...current, open }))
+            }
+            onOpenOrders={() => {
+              setTopUp((current) => ({ ...current, open: false }));
+              openOrders();
+            }}
+          />
+        </Suspense>
+      )}
+      {(effectiveOrdersOpen || ordersEverOpened) && (
+        <Suspense fallback={null}>
+          <OrdersDialog
+            key={userId ?? "guest"}
+            open={effectiveOrdersOpen}
+            onOpenChange={setOrdersOpen}
+            onResume={(order) => {
+              setOrdersOpen(false);
+              startTopUp(order);
+            }}
+            onTopUp={() => {
+              setOrdersOpen(false);
+              startTopUp(null);
+            }}
+          />
+        </Suspense>
+      )}
     </PaymentCenterContext.Provider>
-  );
-}
-
-/**
- * 充值、订单的入口。外面没有 `PaymentCenterProvider` 时（单独渲染的测试）退回网页控制台。
- */
-export function usePaymentCenter(): PaymentCenter {
-  const center = useContext(PaymentCenterContext);
-  const openConsole = useOpenRelayConsole();
-  const { watchRecharge } = useRelayAccount();
-  return (
-    center ?? {
-      openTopUp: () => {
-        watchRecharge();
-        void openConsole("purchase");
-      },
-      openTopUpWithCoupon: () => {
-        watchRecharge();
-        void openConsole("purchase");
-      },
-      openOrders: () => void openConsole("orders"),
-    }
   );
 }
