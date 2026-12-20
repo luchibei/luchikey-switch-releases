@@ -75,6 +75,17 @@ const zhFeatures: FeatureTexts = {
   toggleCodexImage: ["开关 Codex 直接生图", "切换 Codex 中转站原生生图扩展"],
   switchCodexModel: ["切换 Codex 默认模型", "在常用模型之间一键切换"],
   switchGeminiModel: ["切换 Gemini 默认模型", "在常用模型之间一键切换"],
+  allFeatures: ["全部功能", "浏览中转站与本地工具的全部入口"],
+  switchMirror: ["切换镜像线路", "手动指定或恢复自动选择网关域名"],
+  networkSelfCheck: [
+    "网络与代理自检",
+    "检测镜像域连通性、本地代理端口与 WebSocket 状态",
+  ],
+  auth: ["授权中心", "管理本机各 CLI 工具的官方账号与托管登录"],
+  toolClaude: ["Claude Code 配置", "管理 Claude Code 供应商、路由与高级设置"],
+  toolCodex: ["Codex 配置", "管理 Codex 供应商、路由与高级设置"],
+  toolGemini: ["Gemini CLI 配置", "管理 Gemini CLI 供应商、路由与高级设置"],
+  signOut: ["退出登录", "退出当前 LuchiKey 账号（已配置的 Key 不受影响）"],
 };
 
 const zhTWFeatures: FeatureTexts = {
@@ -142,6 +153,17 @@ const zhTWFeatures: FeatureTexts = {
   toggleCodexImage: ["開關 Codex 直接生圖", "切換 Codex 中轉站原生生圖擴充"],
   switchCodexModel: ["切換 Codex 預設模型", "在常用模型之間一鍵切換"],
   switchGeminiModel: ["切換 Gemini 預設模型", "在常用模型之間一鍵切換"],
+  allFeatures: ["全部功能", "瀏覽中轉站與本機工具的全部入口"],
+  switchMirror: ["切換鏡像線路", "手動指定或恢復自動選擇閘道網域"],
+  networkSelfCheck: [
+    "網路與代理自檢",
+    "檢測鏡像域連通性、本機代理連接埠與 WebSocket 狀態",
+  ],
+  auth: ["授權中心", "管理本機各 CLI 工具的官方帳號與託管登入"],
+  toolClaude: ["Claude Code 設定", "管理 Claude Code 供應商、路由與進階設定"],
+  toolCodex: ["Codex 設定", "管理 Codex 供應商、路由與進階設定"],
+  toolGemini: ["Gemini CLI 設定", "管理 Gemini CLI 供應商、路由與進階設定"],
+  signOut: ["登出帳號", "登出目前 LuchiKey 帳號（已設定的 Key 不受影響）"],
 };
 
 const enFeatures: FeatureTexts = {
@@ -158,7 +180,7 @@ const enFeatures: FeatureTexts = {
   mcpAccess: ["MCP access", "Authorized MCP clients and how to connect"],
   topUp: ["Top up", "Pay by QR code; we tell you when it arrives"],
   orders: ["My orders", "Top-up and plan orders, resume a payment"],
-  invoices: ["Self-service invoices", "Merge gateway or shop orders and download invoices"],
+  invoices: ["Self-service invoices", "Merge relay or shop orders and download invoices"],
   billingLedger: ["Billing ledger", "Balance events and auto-credit settlement history"],
   redeem: ["Redeem code", "Redeem a code for balance or a plan"],
   coupons: ["Coupons", "Available coupons and their use"],
@@ -230,6 +252,35 @@ const enFeatures: FeatureTexts = {
     "Switch Gemini model",
     "Quickly switch the default Gemini CLI relay model",
   ],
+  allFeatures: ["All features", "Browse all relay and local tool features"],
+  switchMirror: [
+    "Switch relay mirror",
+    "Pin a relay domain or restore automatic selection",
+  ],
+  networkSelfCheck: [
+    "Network self-check",
+    "Check mirror connectivity, local proxy port and WebSocket status",
+  ],
+  auth: [
+    "Auth center",
+    "Manage official accounts and managed logins for CLI tools",
+  ],
+  toolClaude: [
+    "Claude Code setup",
+    "Manage Claude Code providers, routing and advanced settings",
+  ],
+  toolCodex: [
+    "Codex setup",
+    "Manage Codex providers, routing and advanced settings",
+  ],
+  toolGemini: [
+    "Gemini CLI setup",
+    "Manage Gemini CLI providers, routing and advanced settings",
+  ],
+  signOut: [
+    "Sign out",
+    "Sign out of your LuchiKey account (configured keys stay intact)",
+  ],
 };
 
 const zh: Messages = {
@@ -265,6 +316,9 @@ const zh: Messages = {
       modelPickerTitle: "选择 {{app}} 模型",
       modelPickerBack: "返回全部命令",
       modelCurrent: "当前",
+      mirrorPickerTitle: "切换镜像线路",
+      modelNotConfigured: "尚未配置 {{app}} 中转站，请先前往首页配置",
+      goToHomeSetup: "前往首页配置",
       footer: "↑↓ 选择 · 回车打开 · Esc 关闭 · {{shortcut}} 随时打开",
     },
     menu: {
@@ -313,6 +367,9 @@ const zhTW: Messages = {
       modelPickerTitle: "選擇 {{app}} 模型",
       modelPickerBack: "返回全部指令",
       modelCurrent: "目前",
+      mirrorPickerTitle: "切換鏡像線路",
+      modelNotConfigured: "尚未設定 {{app}} 中轉站，請先前往首頁設定",
+      goToHomeSetup: "前往首頁設定",
       footer: "↑↓ 選擇 · Enter 開啟 · Esc 關閉 · {{shortcut}} 隨時開啟",
     },
     menu: {
@@ -362,6 +419,10 @@ const en: Messages = {
       modelPickerTitle: "Choose {{app}} model",
       modelPickerBack: "Back to all commands",
       modelCurrent: "Current",
+      mirrorPickerTitle: "Switch relay mirror",
+      modelNotConfigured:
+        "{{app}} relay is not configured yet. Set it up from Home first",
+      goToHomeSetup: "Go to Home to set up",
       footer: "↑↓ select · Enter open · Esc close · {{shortcut}} anytime",
     },
     menu: {

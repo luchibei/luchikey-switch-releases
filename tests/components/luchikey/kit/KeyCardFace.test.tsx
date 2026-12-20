@@ -54,6 +54,24 @@ describe("KeyCardFace", () => {
     expect(container.querySelector("img")).not.toBeNull();
     expect(container.querySelector(".lk-toolmark[data-app]")).toBeNull();
   });
+
+  it("pins WCAG-compliant fixed danger surface and text-badge sizing on expired keys", () => {
+    render(
+      <KeyCardFace
+        tone="gemini"
+        name="已过期测试"
+        maskedKey="sk-exp…9999"
+        expiry="已过期"
+        expiryTone="danger"
+      />,
+    );
+    const badge = screen.getByText("已过期");
+    expect(badge.className).toContain("bg-[var(--lk-card-danger)]");
+    expect(badge.className).not.toContain("bg-[var(--lk-danger)]");
+    expect(badge.className).toContain("text-white");
+    expect(badge.className).toContain("text-badge");
+    expect(badge.className).not.toContain("text-[10.5px]");
+  });
 });
 
 describe("ToolMark", () => {

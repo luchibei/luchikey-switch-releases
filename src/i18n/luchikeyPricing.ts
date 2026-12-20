@@ -13,6 +13,9 @@ const zh: Messages = {
     viewPrices: "查看模型价格",
     parityNote:
       "充值 ¥1 = $1 平台美元，以下为实际人民币价格；官方参考价保持官方原价。价格仅供参考，实际扣费以用量记录为准",
+    currencyToggleLabel: "价格显示币种",
+    currencyUsdNote:
+      "当前按参考汇率 1 USD ≈ {{rate}} CNY 换算为美元展示；官方参考价保持官方原价，实际扣费以用量记录为准",
     descriptionTitle: "价格说明",
     modeByGroup: "按分组",
     modeByModel: "按模型",
@@ -158,6 +161,9 @@ const zhTW: Messages = {
     viewPrices: "查看模型價格",
     parityNote:
       "儲值 ¥1 = $1 平台美元，以下為實際人民幣價格；官方參考價維持官方原價。價格僅供參考，實際扣費以用量記錄為準",
+    currencyToggleLabel: "價格顯示幣種",
+    currencyUsdNote:
+      "目前按參考匯率 1 USD ≈ {{rate}} CNY 換算為美元顯示；官方參考價維持官方原價，實際扣費以用量記錄為準",
     descriptionTitle: "價格說明",
     modeByGroup: "按分組",
     modeByModel: "按模型",
@@ -305,6 +311,9 @@ const en: Messages = {
     viewPrices: "View pricing",
     parityNote:
       "¥1 top-up = $1 platform credit. Prices below are shown in CNY (1:1); official reference prices stay in their original currency. Prices are for reference only; actual charges follow your usage records.",
+    currencyToggleLabel: "Price display currency",
+    currencyUsdNote:
+      "Showing site prices converted to USD at the reference rate (1 USD ≈ {{rate}} CNY); official reference prices stay in their original currency. Actual charges follow your usage records.",
     descriptionTitle: "Pricing notes",
     modeByGroup: "By group",
     modeByModel: "By model",

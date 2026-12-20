@@ -129,7 +129,7 @@
   /* 状态：底色 / 文字 / 圆点 */
   --lk-status-ok-bg: #ddf4ea;
   --lk-status-ok-fg: #0b6440;
-  --lk-status-ok-dot: #12a15e;
+  --lk-status-ok-dot: #0f9656;
   --lk-status-exhausted-bg: #ffe9d6;
   --lk-status-exhausted-fg: #9a3f07;
   --lk-status-exhausted-dot: #c2410c;
@@ -183,14 +183,16 @@
 
   /* 会员卡（深色模式也不变）：左下 from → 中 mid → 右上 to，金色芯片 */
   --lk-card-from: #0e1c48;
-  --lk-card-mid: #173a8f;
-  --lk-card-to: #224ec2;
-  --lk-card-glow: rgba(118, 156, 255, 0.42);
+  --lk-card-mid: #163686;
+  --lk-card-to: #1d44ad;
+  --lk-card-glow: rgba(118, 156, 255, 0.16);
   --lk-card-edge: rgba(255, 255, 255, 0.1);
   --lk-card-ink: #ffffff;
   --lk-card-ink-2: #c9d4f6;
   --lk-card-ink-label: #dce4fa;
   --lk-card-ink-mono: #e6ecfb;
+  /* 卡面上的危险胶囊底色（白字 5.74:1，深浅主题一致，不随 .dark --lk-danger 变浅） */
+  --lk-card-danger: #c81e1e;
   --lk-chip-from: #f6e3a8;
   --lk-chip-mid: #ddb75e;
   --lk-chip-to: #b98a34;
@@ -199,24 +201,24 @@
 
   /* Key 卡面（深色模式也不变）：from 深、to 浅，ink 是卡面上的次要文字 */
   --lk-key-claude-from: #6b2a15;
-  --lk-key-claude-mid: #9a4327;
-  --lk-key-claude-to: #a84a2b;
-  --lk-key-claude-glow: rgba(255, 196, 170, 0.32);
+  --lk-key-claude-mid: #7c3018;
+  --lk-key-claude-to: #8c371c;
+  --lk-key-claude-glow: rgba(255, 196, 170, 0.16);
   --lk-key-claude-ink: #fbe2d6;
   --lk-key-codex-from: #151925;
-  --lk-key-codex-mid: #2b3144;
-  --lk-key-codex-to: #4b5369;
-  --lk-key-codex-glow: rgba(170, 184, 220, 0.28);
+  --lk-key-codex-mid: #2a3042;
+  --lk-key-codex-to: #3e465c;
+  --lk-key-codex-glow: rgba(170, 184, 220, 0.16);
   --lk-key-codex-ink: #d9deea;
   --lk-key-gemini-from: #1f2a6b;
-  --lk-key-gemini-mid: #3a3ca6;
-  --lk-key-gemini-to: #5b4fd6;
-  --lk-key-gemini-glow: rgba(190, 180, 255, 0.3);
+  --lk-key-gemini-mid: #323294;
+  --lk-key-gemini-to: #4338b8;
+  --lk-key-gemini-glow: rgba(190, 180, 255, 0.16);
   --lk-key-gemini-ink: #dcdafb;
   --lk-key-default-from: #121b3d;
-  --lk-key-default-mid: #1e2d63;
-  --lk-key-default-to: #3a55a8;
-  --lk-key-default-glow: rgba(140, 170, 255, 0.3);
+  --lk-key-default-mid: #1e2e66;
+  --lk-key-default-to: #2c438a;
+  --lk-key-default-glow: rgba(140, 170, 255, 0.16);
   --lk-key-default-ink: #c9d4f6;
   /* 会员卡后面露出的 Key 卡边（比卡面亮一档，叠在后面才看得出层次） */
   --lk-peek-claude-from: #d3805d;
@@ -304,7 +306,7 @@
 
   --lk-ink-1: #eef1f9;
   --lk-ink-2: #c3c9da;
-  --lk-ink-3: #9aa3bd;
+  --lk-ink-3: #a6b0ca;
   --lk-ink-icon: #c3c9da;
 
   /* 深色下主色是浅色胶囊配深字 */
@@ -402,7 +404,7 @@
   --lk-chart-grid: #2a3149;
   --lk-chart-axis: #3a4363;
 
-  --lk-seg-track: var(--lk-fill-hover);
+  --lk-seg-track: var(--lk-page);
   --lk-seg-ring: rgba(255, 255, 255, 0.08);
   --lk-seg-hover: rgba(255, 255, 255, 0.06);
 
@@ -526,7 +528,7 @@
   --secondary: 226.2 31.7% 16.1%;
   --secondary-foreground: 223.6 47.8% 95.5%;
   --muted: 226.2 31.7% 16.1%;
-  --muted-foreground: 224.6 21% 67.3%;
+  --muted-foreground: 223.3 25.4% 72.2%;
   --accent: 225.5 29.3% 19.4%;
   --accent-foreground: 223.6 47.8% 95.5%;
   --destructive: 4 74% 48%;
@@ -551,6 +553,19 @@
   --chart-1: #7d9bff;
 }
 
+/* 面板与弹层里的次级填充（Chip、muted 按钮、骨架、行悬停）与容器底色拉出分层，避免 1.00:1 同色融合 */
+:root .lk-panel {
+  --lk-fill: #e7ebf5;
+  --lk-fill-hover: #dde3f2;
+}
+
+.dark .lk-panel,
+.dark [data-radix-popper-content-wrapper] {
+  --lk-fill: #252d47;
+  --lk-fill-hover: #2f3857;
+  --lk-raised: #29324e;
+}
+
 /* 深色弹窗与抽屉本体已是 --lk-panel (#1c2236)，内部次级面板、按钮填色和提示框须抬高一档
    才能看出分层（--lk-page #151a2b 的输入框保留深凹对比） */
 .dark :is([role="dialog"], [role="alertdialog"]) {
@@ -562,6 +577,21 @@
   --lk-raised: #29324e;
   --lk-raised-hover: #333d5e;
   --lk-status-off-bg: #272f47;
+}
+
+.dark :is([role="dialog"], [role="alertdialog"]) .lk-panel {
+  --lk-fill: #2c3554;
+  --lk-fill-hover: #354063;
+  --lk-raised: #2f3857;
+}
+
+/* 深色下套件分段开关（.lk-seg）轨道保持沉底、选中项亮一档，无论放在页面、面板还是弹窗里都成立 */
+.dark .lk-seg {
+  --lk-seg-track: var(--lk-page);
+}
+
+.dark .lk-seg > button[aria-pressed="true"] {
+  background: var(--lk-fill-hover);
 }
 
 /* 深色下分段控件轨道保持沉底、选中滑块亮一档，避免轨道比滑块更亮 */

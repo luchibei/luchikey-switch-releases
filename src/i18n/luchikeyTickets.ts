@@ -133,6 +133,11 @@ const zh: Messages = {
       notClosed: "这张工单还没关闭，不用重新打开",
       notFound: "找不到这张工单，可能不属于当前登录的账号",
       disabled: "工单暂未开放",
+      statusInvalid: "当前工单状态不支持此操作，请刷新后重试",
+    },
+    categoryLabels: {
+      api: "API 使用问题",
+      billing: "账户与充值",
     },
     prefill: {
       model: "模型",
@@ -284,6 +289,11 @@ const zhTW: Messages = {
       notClosed: "這張工單還沒關閉，不用重新開啟",
       notFound: "找不到這張工單，可能不屬於目前登入的帳號",
       disabled: "工單暫未開放",
+      statusInvalid: "目前工單狀態不支援此操作，請重新整理後重試",
+    },
+    categoryLabels: {
+      api: "API 使用問題",
+      billing: "帳戶與儲值",
     },
     prefill: {
       model: "模型",
@@ -438,6 +448,12 @@ const en: Messages = {
       notClosed: "This ticket is not closed, so it cannot be reopened",
       notFound: "Ticket not found. It may belong to another account",
       disabled: "Tickets are not available",
+      statusInvalid:
+        "This action is not allowed in the ticket's current status. Refresh and try again.",
+    },
+    categoryLabels: {
+      api: "API usage",
+      billing: "Account & billing",
     },
     prefill: {
       model: "Model",

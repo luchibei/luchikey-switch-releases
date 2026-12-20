@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
-import { MemberCard, maskEmail } from "@/components/luchikey/kit";
+import { MemberCard, MemberCardMeter, maskEmail } from "@/components/luchikey/kit";
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
@@ -109,5 +109,25 @@ describe("MemberCard", () => {
     );
     expect(container).not.toHaveTextContent("$128.50");
     expect(container).toHaveTextContent("—");
+  });
+
+  it("applies dark ring and text-badge on alert chip and full-contrast white text on MemberCardMeter", () => {
+    const { container } = render(
+      <MemberCard
+        signedIn
+        balance="$12.00"
+        alert={{ label: "余额不足", tone: "warn" }}
+        meter={<MemberCardMeter percent={42} label="Claude 月度订阅" hint="剩 42%" />}
+      />,
+    );
+    const chip = container.querySelector('[data-lk-card-alert="warn"]');
+    expect(chip?.className).toContain("text-badge");
+    expect(chip?.className).toContain("dark:ring-1");
+    expect(chip?.className).toContain("dark:ring-white/20");
+
+    const meterRow = screen.getByText("Claude 月度订阅").parentElement;
+    expect(meterRow?.className).toContain("text-badge");
+    expect(meterRow?.className).toContain("text-white");
+    expect(meterRow?.className).not.toContain("text-white/85");
   });
 });

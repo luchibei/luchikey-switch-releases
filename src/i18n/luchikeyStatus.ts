@@ -154,6 +154,7 @@ const zh: Messages = {
       unsupported: "当前网关暂不支持查看降级检查历史。",
       loadFailed: "降级检查历史读取失败：{{error}}",
       reasonLabel: "触发原因",
+      reasonPrefix: "{{label}}：",
       latencyLabel: "耗时",
       close: "关闭",
     },
@@ -229,7 +230,7 @@ const zhTW: Messages = {
     // 體驗對齊：時間範圍、依模型、錯誤分布、快取命中率、測智作品
     range: {
       label: "時間範圍",
-      v1Label: "可用率統計視窗",
+      v1Label: "可用率統計區間",
       "90m": "90 分鐘",
       "24h": "24 小時",
       "7d": "7 天",
@@ -311,6 +312,7 @@ const zhTW: Messages = {
       unsupported: "目前閘道暫不支援檢視降級檢查歷史。",
       loadFailed: "降級檢查歷史讀取失敗：{{error}}",
       reasonLabel: "觸發原因",
+      reasonPrefix: "{{label}}：",
       latencyLabel: "耗時",
       close: "關閉",
     },
@@ -473,6 +475,7 @@ const en: Messages = {
         "This gateway does not support degradation check history yet.",
       loadFailed: "Failed to load degradation checks: {{error}}",
       reasonLabel: "Reason",
+      reasonPrefix: "{{label}}: ",
       latencyLabel: "Latency",
       close: "Close",
     },

@@ -31,6 +31,8 @@ const zh: Messages = {
     },
     csvHelp:
       "返回 UTF-8 CSV 文本；分页游标与时间窗口通过响应头 X-Next-Cursor、X-Has-More 返回。",
+    curlWindowsNote:
+      "命令示例适用于 macOS / Linux（bash/zsh）；Windows 请在 Git Bash / WSL 中运行，或在 PowerShell 中改用 curl.exe 与 $env:LUCHIKEY_API_KEY。",
     pythonHelp: "从环境变量 LUCHIKEY_API_KEY 读取密钥，按小时分页拉取并汇总。",
     matchTitle: "关联自己的请求",
     match:
@@ -66,7 +68,7 @@ const zhTW: Messages = {
     params: {
       start_time:
         "必填。ISO 8601 UTC 起始時間（包含），例如 2026-01-01T00:00:00Z。",
-      end_time: "必填。ISO 8601 UTC 結束時間（不包含），單次視窗不超過 31 天。",
+      end_time: "必填。ISO 8601 UTC 結束時間（不包含），單次時間區間不超過 31 天。",
       limit: "選填。每頁筆數，預設 100，最大 1000。",
       cursor: "選填。下一頁游標，取自上次回應的 next_cursor。",
       format: "選填。json（預設）或 csv。",
@@ -78,7 +80,9 @@ const zhTW: Messages = {
       python: "用 Python 3 每小時匯入",
     },
     csvHelp:
-      "回傳 UTF-8 CSV 文字；分頁游標與時間視窗透過回應標頭 X-Next-Cursor、X-Has-More 回傳。",
+      "回傳 UTF-8 CSV 文字；分頁游標與時間區間透過回應標頭 X-Next-Cursor、X-Has-More 回傳。",
+    curlWindowsNote:
+      "指令範例適用於 macOS / Linux（bash/zsh）；Windows 請在 Git Bash / WSL 中執行，或在 PowerShell 中改用 curl.exe 與 $env:LUCHIKEY_API_KEY。",
     pythonHelp: "從環境變數 LUCHIKEY_API_KEY 讀取金鑰，依小時分頁拉取並彙總。",
     matchTitle: "關聯自己的請求",
     match:
@@ -93,7 +97,7 @@ const zhTW: Messages = {
     delays:
       "非同步結算或退款調帳可能在請求結束後數分鐘內入帳，建議對最近 2 小時做滾動覆核。",
     overlap:
-      "介面依 [start_time, end_time) 半開區間過濾，連續整點視窗可無縫拼接、不重不漏。",
+      "介面依 [start_time, end_time) 半開區間過濾，連續整點時間區間可無縫拼接、不重不漏。",
     settlement:
       "actual_cost 為退款前扣費，net_actual_cost 為退款後淨扣費，對帳請以 net_actual_cost 為準。",
     retention: "歷史用量明細依站點保留策略儲存，建議定期匯出或歸檔至本機帳本。",
@@ -129,6 +133,8 @@ const en: Messages = {
     },
     csvHelp:
       "Returns UTF-8 CSV; pagination cursor and flags are returned in X-Next-Cursor and X-Has-More headers.",
+    curlWindowsNote:
+      "Examples use bash/zsh syntax; on Windows, run in Git Bash / WSL or use curl.exe with $env:LUCHIKEY_API_KEY in PowerShell.",
     pythonHelp:
       "Reads LUCHIKEY_API_KEY from the environment and paginates through the previous hour.",
     matchTitle: "Correlating your requests",

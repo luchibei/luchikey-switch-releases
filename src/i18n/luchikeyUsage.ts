@@ -106,6 +106,9 @@ const zh: Messages = {
       byDay: "按天",
       metricLabel: "趋势看哪一项",
       empty: "这段时间没有用量",
+      zeroCost: "这段时间有使用记录，但实际花费为 $0（如免费模型或未产生扣费）",
+      zeroMetric: "这段时间有使用记录，但当前指标（{{metric}}）为 0",
+      switchMetric: "查看{{metric}}",
       summary: "{{metric}}趋势：{{points}}",
     },
     metric: {
@@ -231,6 +234,8 @@ const zh: Messages = {
       starting: "正在导出…",
       progress: "正在导出：第 {{page}}/{{pages}} 页",
       cancel: "取消导出",
+      serverCancelHint:
+        "服务端导出进行中暂不支持中途取消，可在保存对话框中取消",
       cancelled: "已取消导出",
       saved: "已导出 {{rows}} 条到 {{path}}",
       savedServer: "已导出 CSV 到 {{path}}",
@@ -380,6 +385,9 @@ const zhTW: Messages = {
       byDay: "按天",
       metricLabel: "趨勢看哪一項",
       empty: "這段時間沒有用量",
+      zeroCost: "這段時間有使用紀錄，但實際花費為 $0（如免費模型或未產生扣費）",
+      zeroMetric: "這段時間有使用紀錄，但目前指標（{{metric}}）為 0",
+      switchMetric: "檢視{{metric}}",
       summary: "{{metric}}趨勢：{{points}}",
     },
     metric: {
@@ -505,6 +513,8 @@ const zhTW: Messages = {
       starting: "正在匯出…",
       progress: "正在匯出：第 {{page}}/{{pages}} 頁",
       cancel: "取消匯出",
+      serverCancelHint:
+        "伺服器端匯出進行中暫不支援中途取消，可在儲存對話方塊中取消",
       cancelled: "已取消匯出",
       saved: "已匯出 {{rows}} 筆到 {{path}}",
       savedServer: "已匯出 CSV 到 {{path}}",
@@ -653,6 +663,10 @@ const en: Messages = {
       byDay: "By day",
       metricLabel: "What the trend shows",
       empty: "No usage in this period",
+      zeroCost:
+        "Usage was recorded in this period, but billed cost is $0 (e.g. free models or unbilled requests)",
+      zeroMetric: "Usage was recorded in this period, but {{metric}} is 0",
+      switchMetric: "View {{metric}}",
       summary: "{{metric}} trend: {{points}}",
     },
     metric: {
@@ -783,6 +797,8 @@ const en: Messages = {
       starting: "Exporting…",
       progress: "Exporting page {{page}} of {{pages}}",
       cancel: "Cancel export",
+      serverCancelHint:
+        "Server-side export cannot be cancelled mid-flight; cancel in the save dialog when it opens",
       cancelled: "Export cancelled",
       saved: "Exported {{rows}} rows to {{path}}",
       savedServer: "Exported CSV to {{path}}",
