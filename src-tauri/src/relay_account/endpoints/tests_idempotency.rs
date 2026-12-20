@@ -33,7 +33,7 @@ fn order() -> CallArgs {
     )
 }
 
-/// 收幂等键的只有下单（可带）和抽奖（必须带）；白名单里多一个少一个都要改这里和前端的说明
+/// 收幂等键的接口清单；白名单里多一个少一个都要改这里和前端的说明
 #[test]
 fn only_ordering_and_drawing_take_an_idempotency_key() {
     let mut takers: Vec<(&str, Idempotency)> = all_endpoints()
@@ -44,8 +44,10 @@ fn only_ordering_and_drawing_take_an_idempotency_key() {
     assert_eq!(
         takers,
         [
+            ("invoices.create", Idempotency::Required),
             ("lottery.draw", Idempotency::Required),
             ("payment.createOrder", Idempotency::Optional),
+            ("tickets.create", Idempotency::Optional),
         ]
     );
 }
@@ -65,13 +67,31 @@ fn idempotency_keys_go_only_where_the_endpoint_takes_one() {
             "IDEMPOTENCY_KEY_INVALID",
         );
     }
-    // 不收幂等键的接口给了就拒绝（哪怕写法是对的）
-    for name in [
-        "checkin.do",
-        "payment.verify",
-        "account.me",
+    // 工单创建：可选幂等键（同一次重试不重复建单）
+    let ticket_plain = build(
         "tickets.create",
-    ] {
+        args(&[], &[], Some(json!({"subject": "help", "body": "detail"}))),
+    )
+    .unwrap();
+    assert_eq!(ticket_plain.idempotency_key, None);
+    let ticket_keyed = build(
+        "tickets.create",
+        keyed(
+            args(&[], &[], Some(json!({"subject": "help", "body": "detail"}))),
+            KEY,
+        ),
+    )
+    .unwrap();
+    assert_eq!(ticket_keyed.idempotency_key.as_deref(), Some(KEY_LOWERCASE));
+    refused_for(
+        build(
+            "tickets.create",
+            keyed(args(&[], &[], Some(json!({}))), "not-a-uuid"),
+        ),
+        "IDEMPOTENCY_KEY_INVALID",
+    );
+    // 不收幂等键的接口给了就拒绝（哪怕写法是对的）
+    for name in ["checkin.do", "payment.verify", "account.me"] {
         refused_for(
             build(name, keyed(CallArgs::default(), KEY)),
             "IDEMPOTENCY_KEY_NOT_ALLOWED",

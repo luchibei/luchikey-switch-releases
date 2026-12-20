@@ -1,7 +1,16 @@
 //! 发给前端的错误：前端按 `kind`（必要时再看 `reason`）给出本地化的提示，
 //! 不直接显示网关的原文；`message` 只用于日志和兜底。
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
+
+/// 网关错误元数据最多保留多少个键值对
+pub(crate) const MAX_METADATA_KEYS: usize = 16;
+/// 网关错误元数据键名最长多少字符
+pub(crate) const MAX_METADATA_KEY_CHARS: usize = 64;
+/// 网关错误元数据值最长多少字符
+pub(crate) const MAX_METADATA_VALUE_CHARS: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -55,7 +64,40 @@ pub struct RelayError {
     /// 限流时要等的秒数
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after: Option<u64>,
+    /// 网关附带的结构化元数据（如 `INVALID_AMOUNT` 的 `min`/`max`/`currency`、
+    /// `INVOICE_QUOTE_CHANGED` 的 `amount`/`fee`），最多 16 项、单值最多 256 字符
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub metadata: Option<BTreeMap<String, String>>,
     pub message: String,
+}
+
+pub(crate) fn sanitize_metadata(
+    raw: BTreeMap<String, String>,
+) -> Option<BTreeMap<String, String>> {
+    let mut cleaned = BTreeMap::new();
+    for (key, value) in raw {
+        if cleaned.len() >= MAX_METADATA_KEYS {
+            break;
+        }
+        let key = key.trim();
+        if key.is_empty()
+            || key.chars().count() > MAX_METADATA_KEY_CHARS
+            || key.chars().any(char::is_control)
+        {
+            continue;
+        }
+        let value: String = value
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(MAX_METADATA_VALUE_CHARS)
+            .collect();
+        cleaned.insert(key.to_string(), value);
+    }
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
 }
 
 impl RelayError {
@@ -65,6 +107,7 @@ impl RelayError {
             reason: None,
             status: None,
             retry_after: None,
+            metadata: None,
             message: message.into(),
         }
     }
@@ -79,8 +122,14 @@ impl RelayError {
             reason: Some(reason.into()),
             status: None,
             retry_after: None,
+            metadata: None,
             message: message.into(),
         }
+    }
+
+    pub fn with_metadata(mut self, metadata: Option<BTreeMap<String, String>>) -> Self {
+        self.metadata = metadata.and_then(sanitize_metadata);
+        self
     }
 
     pub fn invalid_input(message: impl Into<String>) -> Self {
@@ -129,6 +178,7 @@ impl RelayError {
             reason,
             status: Some(status),
             retry_after,
+            metadata: None,
             message,
         }
     }
@@ -318,5 +368,37 @@ mod tests {
         assert_eq!(local["kind"], "notSignedIn");
         assert!(local.get("status").is_none());
         assert!(local.get("retryAfter").is_none());
+        assert!(local.get("metadata").is_none());
+    }
+
+    #[test]
+    fn metadata_is_serialized_and_bounded() {
+        let mut raw = BTreeMap::new();
+        for i in 0..24 {
+            raw.insert(format!("k{i:02}"), "v".repeat(300));
+        }
+        raw.insert("bad\nkey".into(), "ignored".into());
+        raw.insert("   ".into(), "ignored".into());
+
+        let err = RelayError::from_gateway(
+            409,
+            Some("INVOICE_QUOTE_CHANGED".into()),
+            "quote changed".into(),
+            None,
+        )
+        .with_metadata(Some(raw));
+
+        let meta = err.metadata.as_ref().expect("metadata present");
+        assert_eq!(meta.len(), MAX_METADATA_KEYS);
+        assert!(!meta.contains_key("bad\nkey"));
+        for v in meta.values() {
+            assert_eq!(v.chars().count(), MAX_METADATA_VALUE_CHARS);
+        }
+
+        let json = serde_json::to_value(&err).unwrap();
+        assert_eq!(json["metadata"].as_object().unwrap().len(), MAX_METADATA_KEYS);
+
+        let empty = RelayError::not_signed_in().with_metadata(Some(BTreeMap::new()));
+        assert_eq!(empty.metadata, None);
     }
 }
