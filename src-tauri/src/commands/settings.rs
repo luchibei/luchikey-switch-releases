@@ -23,6 +23,27 @@ fn merge_settings_for_save(
     incoming.proxy_client_host = existing.proxy_client_host.clone();
     // 轻量模式状态只由进入 / 退出轻量模式时写，前端缓存里的值总是旧的。
     incoming.lightweight_mode = existing.lightweight_mode;
+    // LuchiKey 网关域名固定配置仅由 relay_set_preferred_origin 命令独占管理，
+    // 前端 Settings 类型不包含该字段，全量保存不得将其清零或回写为旧快照。
+    incoming.relay_preferred_origin = existing.relay_preferred_origin.clone();
+    // 各应用的当前供应商 ID（设备级）由切供应商 / 托盘切换 / 故障转移写库时同步更新，
+    // 不会刷新前端 ["settings"] 缓存，全量保存必须保留后端最新值。
+    incoming.current_provider_claude = existing.current_provider_claude.clone();
+    incoming.current_provider_claude_desktop = existing.current_provider_claude_desktop.clone();
+    incoming.current_provider_codex = existing.current_provider_codex.clone();
+    incoming.current_provider_gemini = existing.current_provider_gemini.clone();
+    incoming.current_provider_grokbuild = existing.current_provider_grokbuild.clone();
+    incoming.current_provider_opencode = existing.current_provider_opencode.clone();
+    incoming.current_provider_openclaw = existing.current_provider_openclaw.clone();
+    incoming.current_provider_hermes = existing.current_provider_hermes.clone();
+    incoming.current_provider_agy = existing.current_provider_agy.clone();
+    incoming.current_provider_copilot = existing.current_provider_copilot.clone();
+    incoming.current_provider_zcode = existing.current_provider_zcode.clone();
+    // Skill 存储位置只允许经由 migrate_skill_storage 完成物理搬运后原子更新，
+    // 全量 save_settings 不得在未搬运文件的情况下回写陈旧目录。
+    incoming.skill_storage_location = existing.skill_storage_location;
+    // 旧版 webdav_backup 在 get_settings_for_frontend() 中已被脱敏为 None，全量保存不得清空。
+    incoming.webdav_backup = existing.webdav_backup.clone();
     incoming
 }
 
@@ -907,6 +928,109 @@ mod tests {
                 .local_migrations
                 .is_none()
         );
+    }
+
+    #[test]
+    fn save_settings_preserves_all_14_backend_owned_fields_against_stale_frontend_saves() {
+        use crate::services::skill::SkillStorageLocation;
+
+        let legacy_backup = serde_json::json!({ "url": "https://legacy.dav.example/backup" });
+        let existing = AppSettings {
+            relay_preferred_origin: Some("https://sub2api.luchikey.cn".to_string()),
+            current_provider_claude: Some("claude-new".to_string()),
+            current_provider_claude_desktop: Some("cd-new".to_string()),
+            current_provider_codex: Some("codex-new".to_string()),
+            current_provider_gemini: Some("gemini-new".to_string()),
+            current_provider_grokbuild: Some("grok-new".to_string()),
+            current_provider_opencode: Some("opencode-new".to_string()),
+            current_provider_openclaw: Some("openclaw-new".to_string()),
+            current_provider_hermes: Some("hermes-new".to_string()),
+            current_provider_agy: Some("agy-new".to_string()),
+            current_provider_copilot: Some("copilot-new".to_string()),
+            current_provider_zcode: Some("zcode-new".to_string()),
+            skill_storage_location: SkillStorageLocation::Unified,
+            webdav_backup: Some(legacy_backup.clone()),
+            ..AppSettings::default()
+        };
+
+        let stale_incoming = AppSettings {
+            language: Some("en".to_string()),
+            relay_preferred_origin: None,
+            current_provider_claude: Some("claude-stale".to_string()),
+            current_provider_claude_desktop: None,
+            current_provider_codex: Some("codex-stale".to_string()),
+            current_provider_gemini: None,
+            current_provider_grokbuild: Some("grok-stale".to_string()),
+            current_provider_opencode: None,
+            current_provider_openclaw: Some("openclaw-stale".to_string()),
+            current_provider_hermes: None,
+            current_provider_agy: Some("agy-stale".to_string()),
+            current_provider_copilot: None,
+            current_provider_zcode: Some("zcode-stale".to_string()),
+            skill_storage_location: SkillStorageLocation::CcSwitch,
+            webdav_backup: None,
+            ..AppSettings::default()
+        };
+
+        let merged = merge_settings_for_save(stale_incoming.clone(), &existing);
+        assert_eq!(merged.language.as_deref(), Some("en"));
+        assert_eq!(
+            merged.relay_preferred_origin.as_deref(),
+            Some("https://sub2api.luchikey.cn")
+        );
+        assert_eq!(
+            merged.current_provider_claude.as_deref(),
+            Some("claude-new")
+        );
+        assert_eq!(
+            merged.current_provider_claude_desktop.as_deref(),
+            Some("cd-new")
+        );
+        assert_eq!(merged.current_provider_codex.as_deref(), Some("codex-new"));
+        assert_eq!(
+            merged.current_provider_gemini.as_deref(),
+            Some("gemini-new")
+        );
+        assert_eq!(
+            merged.current_provider_grokbuild.as_deref(),
+            Some("grok-new")
+        );
+        assert_eq!(
+            merged.current_provider_opencode.as_deref(),
+            Some("opencode-new")
+        );
+        assert_eq!(
+            merged.current_provider_openclaw.as_deref(),
+            Some("openclaw-new")
+        );
+        assert_eq!(
+            merged.current_provider_hermes.as_deref(),
+            Some("hermes-new")
+        );
+        assert_eq!(merged.current_provider_agy.as_deref(), Some("agy-new"));
+        assert_eq!(
+            merged.current_provider_copilot.as_deref(),
+            Some("copilot-new")
+        );
+        assert_eq!(merged.current_provider_zcode.as_deref(), Some("zcode-new"));
+        assert_eq!(merged.skill_storage_location, SkillStorageLocation::Unified);
+        assert_eq!(merged.webdav_backup, Some(legacy_backup));
+
+        // Stale incoming values also cannot resurrect fields that backend reset to None/default.
+        let reset_backend = AppSettings::default();
+        let after_reset = merge_settings_for_save(stale_incoming, &reset_backend);
+        assert_eq!(after_reset.relay_preferred_origin, None);
+        assert_eq!(after_reset.current_provider_claude, None);
+        assert_eq!(after_reset.current_provider_codex, None);
+        assert_eq!(after_reset.current_provider_grokbuild, None);
+        assert_eq!(after_reset.current_provider_openclaw, None);
+        assert_eq!(after_reset.current_provider_agy, None);
+        assert_eq!(after_reset.current_provider_zcode, None);
+        assert_eq!(
+            after_reset.skill_storage_location,
+            SkillStorageLocation::CcSwitch
+        );
+        assert_eq!(after_reset.webdav_backup, None);
     }
 }
 

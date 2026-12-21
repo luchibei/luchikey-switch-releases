@@ -16,9 +16,9 @@ use super::search::StoredFingerprint;
 struct CachedDatabase {
     fingerprint: Fingerprint,
     revisions: HashMap<(String, String), StoredFingerprint>,
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     wsl_revisions_loaded: bool,
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     empty_hermes_revision: Option<StoredFingerprint>,
 }
 
@@ -70,9 +70,9 @@ impl SqliteRevisions {
                     .unwrap_or_else(|| CachedDatabase {
                         fingerprint,
                         revisions: HashMap::new(),
-                        #[cfg(any(windows, test))]
+                        #[cfg(windows)]
                         wsl_revisions_loaded: false,
-                        #[cfg(any(windows, test))]
+                        #[cfg(windows)]
                         empty_hermes_revision: None,
                     });
                 self.databases.insert(db.clone(), cached);

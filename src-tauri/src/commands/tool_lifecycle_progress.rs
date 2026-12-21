@@ -197,6 +197,7 @@ pub(super) fn run_with_progress_with_options(
     let started_at = Instant::now();
     let last_output_ms = Arc::new(AtomicU64::new(0));
     let throttle = Arc::new(LineThrottle::new(OUTPUT_THROTTLE));
+    let detached = Arc::new(AtomicBool::new(false));
 
     let readers = [
         child
@@ -213,6 +214,7 @@ pub(super) fn run_with_progress_with_options(
             let progress = progress.clone();
             let throttle = throttle.clone();
             let last_output_ms = last_output_ms.clone();
+            let detached = detached.clone();
             let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
             let captured_writer = captured.clone();
             let handle = std::thread::spawn(move || {
@@ -223,6 +225,7 @@ pub(super) fn run_with_progress_with_options(
                     started_at,
                     &last_output_ms,
                     &captured_writer,
+                    &detached,
                 );
             });
             (handle, captured)
@@ -237,11 +240,10 @@ pub(super) fn run_with_progress_with_options(
                     .as_ref()
                     .is_some_and(|flag| flag.load(Ordering::Acquire))
                 {
-                    if super::tool_process::terminate_child_tree(&mut child) {
-                        reap_terminated_child(&mut child);
-                    }
+                    detached.store(true, Ordering::Release);
+                    terminate_and_reap_child(&mut child);
                     drop(readers);
-                    throttle.flush(progress);
+                    throttle.flush_and_close(progress);
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::Interrupted,
                         "工具操作已取消 (Tool lifecycle operation cancelled)",
@@ -250,11 +252,10 @@ pub(super) fn run_with_progress_with_options(
 
                 let elapsed = started_at.elapsed();
                 if elapsed >= options.total_timeout {
-                    if super::tool_process::terminate_child_tree(&mut child) {
-                        reap_terminated_child(&mut child);
-                    }
+                    detached.store(true, Ordering::Release);
+                    terminate_and_reap_child(&mut child);
                     drop(readers);
-                    throttle.flush(progress);
+                    throttle.flush_and_close(progress);
                     let secs = options.total_timeout.as_secs();
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
@@ -268,11 +269,10 @@ pub(super) fn run_with_progress_with_options(
                 let idle =
                     Duration::from_millis((elapsed.as_millis() as u64).saturating_sub(last_ms));
                 if idle >= options.idle_timeout {
-                    if super::tool_process::terminate_child_tree(&mut child) {
-                        reap_terminated_child(&mut child);
-                    }
+                    detached.store(true, Ordering::Release);
+                    terminate_and_reap_child(&mut child);
                     drop(readers);
-                    throttle.flush(progress);
+                    throttle.flush_and_close(progress);
                     let secs = options.idle_timeout.as_secs();
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::TimedOut,
@@ -288,9 +288,9 @@ pub(super) fn run_with_progress_with_options(
                 std::thread::sleep(sleep_for.max(Duration::from_millis(5)));
             }
             Err(err) => {
-                if super::tool_process::terminate_child_tree(&mut child) {
-                    reap_terminated_child(&mut child);
-                }
+                detached.store(true, Ordering::Release);
+                throttle.close();
+                terminate_and_reap_child(&mut child);
                 drop(readers);
                 return Err(err);
             }
@@ -316,6 +316,11 @@ pub(super) fn run_with_progress_with_options(
         std::thread::sleep(POLL_INTERVAL.min(remaining));
     }
 
+    // 标记为已分离并关闭节流器：确保任何仍在运行（被后台孙进程拉住管道）的读线程
+    // 在 run_with_progress 返回后绝不再向 UI 发送过期进度事件或继续改写 captured。
+    detached.store(true, Ordering::Release);
+    throttle.flush_and_close(progress);
+
     let [stdout, stderr] = readers.map(|reader| match reader {
         Some((handle, captured)) => {
             if handle.is_finished() {
@@ -327,13 +332,22 @@ pub(super) fn run_with_progress_with_options(
         }
         None => Vec::new(),
     });
-    // 最后一行可能因节流还没推出去；命令结束前补发，界面停在真正的最后一句。
-    throttle.flush(progress);
     Ok(Output {
         status,
         stdout,
         stderr,
     })
+}
+
+fn terminate_and_reap_child(child: &mut Child) {
+    if super::tool_process::terminate_child_tree(child) {
+        reap_terminated_child(child);
+    } else {
+        // 子进程可能在 `try_wait() == Ok(None)` 与 `terminate_child_tree` 之间自然退出，
+        // 导致 `terminate_child_tree` 返回 `false`（Unix ESRCH/EPERM 或 Windows ERROR_ACCESS_DENIED）；
+        // 无论如何都要非阻塞 `try_wait()` 回收，避免遗留僵尸进程。
+        let _ = child.try_wait();
+    }
 }
 
 fn reap_terminated_child(child: &mut Child) {
@@ -359,17 +373,27 @@ fn read_lines(
     started_at: Instant,
     last_output_ms: &AtomicU64,
     captured: &Mutex<Vec<u8>>,
+    detached: &AtomicBool,
 ) {
     let mut pending = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
+        if detached.load(Ordering::Acquire) {
+            return;
+        }
         let read = match pipe.read(&mut chunk) {
             Ok(0) | Err(_) => break,
             Ok(read) => read,
         };
+        if detached.load(Ordering::Acquire) {
+            return;
+        }
         last_output_ms.store(started_at.elapsed().as_millis() as u64, Ordering::Release);
         {
             let mut all = captured.lock_recover();
+            if detached.load(Ordering::Acquire) {
+                return;
+            }
             all.extend_from_slice(&chunk[..read]);
             if all.len() > MAX_CAPTURED_STREAM_BYTES {
                 let overflow = all.len() - MAX_CAPTURED_STREAM_BYTES;
@@ -377,6 +401,9 @@ fn read_lines(
             }
         }
         for &byte in &chunk[..read] {
+            if detached.load(Ordering::Acquire) {
+                return;
+            }
             if byte == b'\n' || byte == b'\r' {
                 offer_line(&pending, progress, throttle);
                 pending.clear();
@@ -385,7 +412,9 @@ fn read_lines(
             }
         }
     }
-    offer_line(&pending, progress, throttle);
+    if !detached.load(Ordering::Acquire) {
+        offer_line(&pending, progress, throttle);
+    }
 }
 
 fn offer_line(bytes: &[u8], progress: &ToolLifecycleProgress, throttle: &LineThrottle) {
@@ -448,6 +477,7 @@ struct LineThrottle {
 struct ThrottleState {
     last_sent: Option<Instant>,
     held: Option<String>,
+    closed: bool,
 }
 
 impl LineThrottle {
@@ -457,34 +487,54 @@ impl LineThrottle {
             state: Mutex::new(ThrottleState {
                 last_sent: None,
                 held: None,
+                closed: false,
             }),
         }
     }
 
     fn offer(&self, line: String, progress: &ToolLifecycleProgress) {
-        let send_now = {
-            let mut state = self.state.lock_recover();
-            let due = state
-                .last_sent
-                .is_none_or(|sent| sent.elapsed() >= self.interval);
-            if due {
-                state.last_sent = Some(Instant::now());
-                state.held = None;
-            } else {
-                state.held = Some(line.clone());
-            }
-            due
-        };
-        if send_now {
+        let mut state = self.state.lock_recover();
+        if state.closed {
+            return;
+        }
+        let due = state
+            .last_sent
+            .is_none_or(|sent| sent.elapsed() >= self.interval);
+        if due {
+            state.last_sent = Some(Instant::now());
+            state.held = None;
+            progress.output(line);
+        } else {
+            state.held = Some(line);
+        }
+    }
+
+    #[cfg(test)]
+    fn flush(&self, progress: &ToolLifecycleProgress) {
+        let mut state = self.state.lock_recover();
+        if state.closed {
+            return;
+        }
+        if let Some(line) = state.held.take() {
             progress.output(line);
         }
     }
 
-    fn flush(&self, progress: &ToolLifecycleProgress) {
-        let held = self.state.lock_recover().held.take();
-        if let Some(line) = held {
+    fn flush_and_close(&self, progress: &ToolLifecycleProgress) {
+        let mut state = self.state.lock_recover();
+        if state.closed {
+            return;
+        }
+        state.closed = true;
+        if let Some(line) = state.held.take() {
             progress.output(line);
         }
+    }
+
+    fn close(&self) {
+        let mut state = self.state.lock_recover();
+        state.closed = true;
+        state.held = None;
     }
 }
 
@@ -708,6 +758,121 @@ mod tests {
             started.elapsed() < Duration::from_secs(3),
             "pipe drain must be bounded by grace window: {:?}",
             started.elapsed()
+        );
+    }
+
+    #[test]
+    fn detached_reader_stops_emitting_progress_and_mutating_captured() {
+        use std::sync::mpsc;
+
+        struct ChannelReader {
+            rx: mpsc::Receiver<Vec<u8>>,
+            buf: Vec<u8>,
+            pos: usize,
+        }
+
+        impl Read for ChannelReader {
+            fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+                while self.pos >= self.buf.len() {
+                    match self.rx.recv() {
+                        Ok(next) => {
+                            self.buf = next;
+                            self.pos = 0;
+                        }
+                        Err(_) => return Ok(0),
+                    }
+                }
+                let n = (self.buf.len() - self.pos).min(out.len());
+                out[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+                self.pos += n;
+                Ok(n)
+            }
+        }
+
+        let (tx, rx) = mpsc::channel();
+        let reader = Box::new(ChannelReader {
+            rx,
+            buf: Vec::new(),
+            pos: 0,
+        });
+        let (progress, events) = recording(&["codex"]);
+        let throttle = Arc::new(LineThrottle::new(Duration::ZERO));
+        let last_output_ms = Arc::new(AtomicU64::new(0));
+        let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let detached = Arc::new(AtomicBool::new(false));
+
+        let p_bg = progress.clone();
+        let t_bg = throttle.clone();
+        let l_bg = last_output_ms.clone();
+        let c_bg = captured.clone();
+        let d_bg = detached.clone();
+        let handle = std::thread::spawn(move || {
+            read_lines(reader, &p_bg, &t_bg, Instant::now(), &l_bg, &c_bg, &d_bg);
+        });
+
+        tx.send(b"before detach\n".to_vec()).unwrap();
+        let wait_deadline = Instant::now() + Duration::from_secs(2);
+        while events.lock().unwrap().is_empty() && Instant::now() < wait_deadline {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(events.lock().unwrap().len(), 1);
+        assert_eq!(
+            events.lock().unwrap()[0].line.as_deref(),
+            Some("before detach")
+        );
+
+        // Detach and close throttle, then send late output from a lingering grandchild.
+        detached.store(true, Ordering::Release);
+        throttle.flush_and_close(&progress);
+        let snapshot_before = captured.lock().unwrap().clone();
+
+        tx.send(b"stale post-return line\n".to_vec()).unwrap();
+        drop(tx);
+        handle.join().unwrap();
+
+        assert_eq!(
+            events.lock().unwrap().len(),
+            1,
+            "detached reader must NOT emit post-return progress events"
+        );
+        assert_eq!(
+            *captured.lock().unwrap(),
+            snapshot_before,
+            "detached reader must NOT mutate captured bytes after detach"
+        );
+    }
+
+    #[test]
+    fn terminate_and_reap_child_reaps_already_exited_process() {
+        #[cfg(target_os = "windows")]
+        let mut cmd = {
+            use std::os::windows::process::CommandExt;
+            let mut c = Command::new("cmd");
+            c.args(["/C", "exit", "0"])
+                .creation_flags(super::super::CREATE_NO_WINDOW);
+            c
+        };
+        #[cfg(not(target_os = "windows"))]
+        let mut cmd = {
+            let mut c = Command::new("sh");
+            c.args(["-c", "exit 0"]);
+            c
+        };
+
+        let mut child = cmd
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn quick-exit child");
+        // Wait briefly so the child exits before terminate_and_reap_child runs,
+        // exercising the race where terminate_child_tree can return false.
+        std::thread::sleep(Duration::from_millis(150));
+        terminate_and_reap_child(&mut child);
+        // After terminate_and_reap_child, child must already be reaped (no zombie left).
+        assert!(
+            child.try_wait().expect("try_wait after reap").is_some(),
+            "child must be reaped even when already exited before terminate_child_tree"
         );
     }
 }

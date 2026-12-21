@@ -68,6 +68,14 @@ fn sync_auto_probe_winner(
     let _ = health.sync_external_healthy_origin(default_primary, winner, now);
 }
 
+fn persist_relay_preferred_origin(origin: Option<String>) {
+    if let Err(err) = crate::settings::mutate_settings(|settings| {
+        settings.relay_preferred_origin = origin;
+    }) {
+        log::warn!("failed to persist relay_preferred_origin: {err}");
+    }
+}
+
 /// 手动切换或重置中转站网关域名端点（`origin = None` 恢复自动选优）
 #[tauri::command]
 pub async fn relay_set_preferred_origin(
@@ -83,11 +91,7 @@ pub async fn relay_set_preferred_origin(
         .filter(|s| !s.is_empty())
         .map(|_| applied.clone());
 
-    let mut current_settings = crate::settings::get_settings();
-    current_settings.relay_preferred_origin = normalized.clone();
-    if let Err(err) = crate::settings::update_settings(current_settings) {
-        log::warn!("failed to persist relay_preferred_origin: {err}");
-    }
+    persist_relay_preferred_origin(normalized.clone());
 
     crate::proxy::ws::clear_ws_filtered_network();
     crate::app_update::clear_last_check_hit_origin();
@@ -2059,5 +2063,37 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.reason.as_deref(), Some("FILE_NOT_FOUND"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn persist_relay_preferred_origin_mutates_atomically_without_clobbering_other_fields() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::update_settings(crate::settings::AppSettings {
+            language: Some("en".to_string()),
+            current_provider_claude: Some("claude-pinned".to_string()),
+            ..Default::default()
+        })
+        .expect("seed settings");
+
+        persist_relay_preferred_origin(Some("https://sub2api.luchikey.cn".to_string()));
+        let after = crate::settings::get_settings();
+        assert_eq!(
+            after.relay_preferred_origin.as_deref(),
+            Some("https://sub2api.luchikey.cn")
+        );
+        assert_eq!(after.language.as_deref(), Some("en"));
+        assert_eq!(
+            after.current_provider_claude.as_deref(),
+            Some("claude-pinned")
+        );
+
+        persist_relay_preferred_origin(None);
+        let cleared = crate::settings::get_settings();
+        assert_eq!(cleared.relay_preferred_origin, None);
+        assert_eq!(
+            cleared.current_provider_claude.as_deref(),
+            Some("claude-pinned")
+        );
     }
 }

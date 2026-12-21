@@ -1293,6 +1293,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[serial_test::serial]
     fn only_one_install_runs_at_a_time_and_failure_releases_it() {
         let first = begin_install().expect("first install gets the slot");
         assert!(is_installing());

@@ -125,19 +125,157 @@ fn build_handoff_url(
     Ok(url.to_string())
 }
 
-/// 严格校验控制台站内相对跳转路径（防开放重定向）：必须以单个 `/` 开头，不含 `//`、`\` 或控制字符。
+const BLOCKED_CONSOLE_NEXT_PREFIXES: &[&str] = &[
+    "/login",
+    "/register",
+    "/forgot-password",
+    "/reset-password",
+    "/email-verify",
+    "/desktop-auth",
+    "/auth",
+];
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+/// 严格按 RFC 3986 / `decodeURIComponent` 语义解码路径：非法 `%XX` 或非 UTF-8 一律拒绝。
+fn percent_decode_strict(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return None;
+            }
+            let hi = hex_nibble(bytes[i + 1])?;
+            let lo = hex_nibble(bytes[i + 2])?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn is_blocked_console_next_path(path: &str) -> bool {
+    let trimmed_slashes = path.trim_end_matches('/');
+    let normalized = if trimmed_slashes.is_empty() {
+        "/".to_string()
+    } else {
+        trimmed_slashes.to_ascii_lowercase()
+    };
+    BLOCKED_CONSOLE_NEXT_PREFIXES.iter().any(|prefix| {
+        normalized == *prefix
+            || normalized
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.starts_with('/'))
+    })
+}
+
+/// 严格校验控制台站内相对跳转路径（防开放重定向与认证自循环，与网页端
+/// `desktopAuth.ts:sanitizeDesktopConsoleNext` 对齐）：
+/// 必须以单个 `/` 开头，经合成源站解析后保持同源，原始/解析/解码路径均不含
+/// `//`、`.`/`..` 段、`\`、`:`、`://`、控制字符及登录/认证/SSO 前缀。
 pub(crate) fn sanitize_console_next_path(raw: Option<&str>) -> Option<String> {
     let trimmed = raw?.trim();
     if trimmed.is_empty()
+        || trimmed.len() > 512
         || !trimmed.starts_with('/')
         || trimmed.starts_with("//")
         || trimmed.contains('\\')
+        || trimmed.contains("://")
         || trimmed.chars().any(char::is_control)
-        || trimmed.len() > 512
     {
         return None;
     }
-    Some(trimmed.to_string())
+
+    let raw_path = trimmed.split(['?', '#']).next().unwrap_or("");
+    if !raw_path.starts_with('/')
+        || raw_path.starts_with("//")
+        || raw_path.contains(':')
+        || raw_path.contains('\\')
+        || raw_path.split('/').any(|seg| seg == "." || seg == "..")
+    {
+        return None;
+    }
+
+    // Decode raw_path BEFORE Url::join because WHATWG URL parsing collapses `%2e` / `%2e%2e`
+    // dot segments during resolution.
+    let decoded_raw_path = percent_decode_strict(raw_path)?;
+    if !decoded_raw_path.starts_with('/')
+        || decoded_raw_path.starts_with("//")
+        || decoded_raw_path.contains(':')
+        || decoded_raw_path.contains('\\')
+        || decoded_raw_path.chars().any(char::is_control)
+        || decoded_raw_path
+            .split('/')
+            .any(|seg| seg == "." || seg == "..")
+    {
+        return None;
+    }
+
+    let base = Url::parse("https://console-origin.invalid").ok()?;
+    let resolved = base.join(trimmed).ok()?;
+    if resolved.origin() != base.origin()
+        || !resolved.username().is_empty()
+        || resolved.password().is_some()
+    {
+        return None;
+    }
+
+    let pathname = resolved.path();
+    if !pathname.starts_with('/')
+        || pathname.starts_with("//")
+        || pathname.contains(':')
+        || pathname.contains('\\')
+        || pathname.chars().any(char::is_control)
+        || pathname.split('/').any(|seg| seg == "." || seg == "..")
+    {
+        return None;
+    }
+
+    let decoded_pathname = percent_decode_strict(pathname)?;
+    if !decoded_pathname.starts_with('/')
+        || decoded_pathname.starts_with("//")
+        || decoded_pathname.contains(':')
+        || decoded_pathname.contains('\\')
+        || decoded_pathname.chars().any(char::is_control)
+        || decoded_pathname
+            .split('/')
+            .any(|seg| seg == "." || seg == "..")
+    {
+        return None;
+    }
+
+    if is_blocked_console_next_path(&decoded_raw_path)
+        || is_blocked_console_next_path(pathname)
+        || is_blocked_console_next_path(&decoded_pathname)
+    {
+        return None;
+    }
+
+    let mut sanitized = pathname.to_string();
+    if let Some(query) = resolved.query() {
+        sanitized.push('?');
+        sanitized.push_str(query);
+    }
+    if let Some(fragment) = resolved.fragment() {
+        sanitized.push('#');
+        sanitized.push_str(fragment);
+    }
+    if !sanitized.starts_with('/') || sanitized.starts_with("//") || sanitized.len() > 512 {
+        return None;
+    }
+    Some(sanitized)
 }
 
 /// 校验可选控制台站内路径：`None` 或纯空白视为根路径；非空时必须通过 [`sanitize_console_next_path`]，
@@ -161,10 +299,12 @@ fn build_console_fallback_url(
         .map_err(|e| RelayError::bad_gateway_address(format!("bad console origin: {e}")))?;
     match next_path {
         Some(next) => {
+            let safe_next = sanitize_console_next_path(Some(next))
+                .ok_or_else(|| RelayError::invalid_input("invalid console path"))?;
             let joined = base
-                .join(next)
+                .join(&safe_next)
                 .map_err(|_| RelayError::invalid_input("invalid console path"))?;
-            if joined.origin() != base.origin() {
+            if joined.origin() != base.origin() || joined.path().starts_with("//") {
                 return Err(RelayError::invalid_input("invalid console path"));
             }
             Ok(joined.to_string())
@@ -1196,5 +1336,83 @@ mod unit_tests {
         assert!(!open_err.message.contains("console_handoff_token_987654"));
 
         task.abort();
+    }
+
+    #[test]
+    fn sanitize_console_next_path_rejects_adversarial_open_redirects_and_auth_loops() {
+        for bad in [
+            // Dot-segment protocol-relative bypasses
+            "/.//evil.com",
+            "/..//evil.com",
+            "/a/..//evil.com",
+            "/../admin",
+            "/./keys",
+            "/keys/..",
+            // Percent-encoded slashes, backslashes, CRLF, colon, traversal, malformed %
+            "/%2f/evil.com",
+            "/%2f%2fevil.com",
+            "/%2F/evil.com",
+            "/%5cevil.com",
+            "/%0d%0aSet-Cookie:a=b",
+            "/%00",
+            "/%2e%2e/admin",
+            "/%2e/keys",
+            "/%3a/evil",
+            "/bad%ZZescape",
+            "/bad%",
+            // Scheme-like / embedded ://
+            "/javascript:alert(1)",
+            "/https://evil.com",
+            "/keys?redirect=https://evil.com",
+            "/keys:8080",
+            // Auth & self-loop prefixes (raw, uppercase, trailing slash, subpaths, percent-encoded)
+            "/login",
+            "/LOGIN/",
+            "/login?next=/keys",
+            "/register",
+            "/forgot-password",
+            "/reset-password",
+            "/email-verify",
+            "/desktop-auth",
+            "/desktop-auth?redirect_uri=http://127.0.0.1:12345/auth/callback&state=x",
+            "/desktop-auth/console",
+            "/desktop-auth/console?code=forged",
+            "/desktop-auth/anything",
+            "/auth",
+            "/auth/",
+            "/auth/logout",
+            "/AUTH/callback",
+            "/%61uth/logout",
+            "/%64esktop-auth/console",
+        ] {
+            assert_eq!(
+                sanitize_console_next_path(Some(bad)),
+                None,
+                "must reject adversarial path {bad:?}"
+            );
+            assert!(
+                build_console_fallback_url("https://sub2api.luchi.cc", Some(bad)).is_err(),
+                "fallback URL builder must reject {bad:?}"
+            );
+        }
+
+        // Legitimate same-origin console routes (including query, hash, and non-auth prefix lookalikes)
+        for (input, expected) in [
+            ("/", "/"),
+            ("/dashboard", "/dashboard"),
+            (" /keys?tab=active#top ", "/keys?tab=active#top"),
+            ("/profile", "/profile"),
+            ("/authorization", "/authorization"),
+            ("/login-history", "/login-history"),
+        ] {
+            assert_eq!(
+                sanitize_console_next_path(Some(input)).as_deref(),
+                Some(expected),
+                "must accept valid console path {input:?}"
+            );
+            let fallback = build_console_fallback_url("https://sub2api.luchi.cc", Some(input))
+                .expect("valid console path builds fallback URL");
+            assert_eq!(fallback, format!("https://sub2api.luchi.cc{expected}"));
+        }
     }
 }

@@ -5639,3 +5639,160 @@ fn copy_skill_dir_staged_cleans_up_partial_copy_on_error() {
         "staging dir must be auto-cleaned on rename error: {staging_leftover:?}"
     );
 }
+
+#[test]
+#[serial_test::serial]
+fn migrate_storage_rolls_back_moved_dirs_when_persisting_location_fails() {
+    let temp = tempdir().unwrap();
+    let _home = TestHomeGuard::set(temp.path());
+    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
+
+    let db = Arc::new(Database::memory().unwrap());
+    let mut first = poisoned_skill("owner/repo:alpha", "alpha");
+    first.name = "alpha".into();
+    first.apps.mcode = true;
+    db.save_skill(&first).unwrap();
+
+    let mut second = poisoned_skill("owner/repo:beta", "beta");
+    second.name = "beta".into();
+    second.apps.mcode = true;
+    db.save_skill(&second).unwrap();
+
+    let old_dir = SkillService::get_ssot_dir().unwrap();
+    let new_dir = temp.path().join(".agents").join("skills");
+    write_skill(&old_dir.join("alpha"), "alpha-content");
+    write_skill(&old_dir.join("beta"), "beta-content");
+    SkillService::sync_to_app_dir("alpha", &AppType::Mcode).unwrap();
+    SkillService::sync_to_app_dir("beta", &AppType::Mcode).unwrap();
+
+    // Simulate settings persistence failure (e.g. read-only settings.json / disk full)
+    // AFTER both directories were physically moved into `new_dir`.
+    let err =
+        SkillService::migrate_storage_with_persist(&db, SkillStorageLocation::Unified, |_| {
+            Err(crate::error::AppError::Config("disk full".into()))
+        })
+        .expect_err("persist failure must abort migration");
+    assert!(err.to_string().contains("disk full"), "{err}");
+
+    // Storage location must stay CcSwitch and BOTH moved skills must be rolled back to old_dir.
+    assert_eq!(
+        crate::settings::get_skill_storage_location(),
+        SkillStorageLocation::CcSwitch
+    );
+    assert!(old_dir.join("alpha").join("SKILL.md").is_file());
+    assert!(old_dir.join("beta").join("SKILL.md").is_file());
+    assert!(!new_dir.join("alpha").exists());
+    assert!(!new_dir.join("beta").exists());
+
+    // Mcode deployments pointing at old_dir must still resolve cleanly.
+    let mcode_dir = SkillService::get_app_skills_dir(&AppType::Mcode).unwrap();
+    assert!(mcode_dir.join("alpha").join("SKILL.md").is_file());
+    assert!(mcode_dir.join("beta").join("SKILL.md").is_file());
+}
+
+#[test]
+fn skill_directory_validators_enforce_cross_platform_portable_segments() {
+    // Valid portable single and multi-segment paths
+    assert_eq!(
+        SkillService::validate_skill_source_directory("skills/my-skill"),
+        Some(("skills/my-skill".to_string(), "my-skill".to_string()))
+    );
+    assert_eq!(
+        SkillService::validate_skill_source_directory("my.skill_v2"),
+        Some(("my.skill_v2".to_string(), "my.skill_v2".to_string()))
+    );
+    assert_eq!(
+        SkillService::sanitize_install_name("console"),
+        Some("console".to_string())
+    );
+    assert_eq!(
+        SkillService::sanitize_install_name("com10"),
+        Some("com10".to_string())
+    );
+    assert_eq!(
+        SkillService::sanitize_install_name("my skill"),
+        Some("my skill".to_string())
+    );
+
+    // Invalid paths must be rejected uniformly across Linux, macOS, and Windows:
+    // drive prefixes, collapsed slashes/dot-segments, Windows-illegal chars, trailing dot/space,
+    // and Windows reserved device names (with or without extensions, any case).
+    for bad_path in [
+        "C:foo",
+        "c:foo",
+        "skills/C:foo",
+        "skills//foo",
+        "skills/./foo",
+        "skills/../foo",
+        "./foo",
+        "skills/.hidden/foo",
+        "skills/foo<bar>",
+        "skills/foo>bar",
+        "skills/foo:bar",
+        "skills/foo\"bar",
+        "skills/foo|bar",
+        "skills/foo?bar",
+        "skills/foo*bar",
+        "skills/foo.",
+        "skills/foo /bar",
+        "skills/foo ",
+        " skills/foo",
+        "skills/CON",
+        "skills/con.txt",
+        "skills/PRN",
+        "skills/AUX.md",
+        "skills/nul",
+        "skills/COM1",
+        "skills/com9.json",
+        "skills/LPT1",
+        "skills/lpt9.yaml",
+        "CON/foo",
+    ] {
+        assert_eq!(
+            SkillService::validate_skill_source_directory(bad_path),
+            None,
+            "validate_skill_source_directory must reject {bad_path:?}"
+        );
+    }
+
+    for bad_name in [
+        "C:foo",
+        "foo:stream",
+        "foo<bar",
+        "foo>bar",
+        "foo\"bar",
+        "foo|bar",
+        "foo?bar",
+        "foo*bar",
+        "foo.",
+        "foo ",
+        " foo",
+        "CON",
+        "con",
+        "CON.txt",
+        "PRN",
+        "AUX",
+        "NUL",
+        "nul.md",
+        "COM1",
+        "COM9",
+        "com5.json",
+        "LPT1",
+        "LPT9",
+        "lpt3.bak",
+        ".hidden",
+        "a/b",
+        "a\\b",
+    ] {
+        assert_eq!(
+            SkillService::sanitize_install_name(bad_name),
+            None,
+            "sanitize_install_name must reject {bad_name:?}"
+        );
+        assert!(
+            SkillService::require_valid_directory(bad_name).is_err(),
+            "require_valid_directory must reject {bad_name:?}"
+        );
+    }
+}

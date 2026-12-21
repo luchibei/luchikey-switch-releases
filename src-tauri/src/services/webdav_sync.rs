@@ -16,12 +16,13 @@ use crate::services::webdav::{
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot_async, decrypt_and_verify_artifact_async, effective_db_compat_version,
-    inspect_remote_encryption_async, localized, persist_sync_success_best_effort,
-    prepare_upload_artifacts_async, resolve_artifact_remote_path, select_snapshots_to_prune,
-    sha256_hex, validate_artifact_size_limit, validate_download_against_remote_encryption_async,
-    validate_manifest_compat, validate_upload_against_remote_encryption_async, ArtifactMeta,
-    RemoteLayout, RemoteSnapshotEntry, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
+    anchor_snapshot_gc_now_ts, apply_snapshot_async, decrypt_and_verify_artifact_async,
+    effective_db_compat_version, inspect_remote_encryption_async, localized,
+    persist_sync_success_best_effort, prepare_upload_artifacts_async, resolve_artifact_remote_path,
+    select_snapshots_to_prune, sha256_hex, validate_artifact_size_limit,
+    validate_download_against_remote_encryption_async, validate_manifest_compat,
+    validate_upload_against_remote_encryption_async, ArtifactMeta, RemoteLayout,
+    RemoteSnapshotEntry, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
     MAX_RETAINED_REMOTE_SNAPSHOTS, MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL,
     REMOTE_MANIFEST, REMOTE_SKILLS_ZIP, REMOTE_SNAPSHOTS_DIR, SNAPSHOT_GC_MIN_AGE_SECS,
 };
@@ -408,11 +409,12 @@ async fn prune_old_snapshots_best_effort(
             last_modified: entry.last_modified,
         })
         .collect();
+    let now_ts = anchor_snapshot_gc_now_ts(&entries, active_version_id, Utc::now().timestamp());
     let to_prune = select_snapshots_to_prune(
         &entries,
         active_version_id,
         MAX_RETAINED_REMOTE_SNAPSHOTS,
-        Utc::now().timestamp(),
+        now_ts,
         SNAPSHOT_GC_MIN_AGE_SECS,
     );
     for old_version in to_prune {
@@ -957,6 +959,57 @@ mod tests {
         upload(&db, &mut settings, false)
             .await
             .expect("upload must not fail when best-effort GC fails");
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn prune_anchors_fast_local_clock_to_active_server_timestamp() {
+        let server_now = Utc::now().timestamp() - 3600; // Local clock is 1 hour ahead of WebDAV server
+        let prefix = format!("/cc-switch-sync/v{PROTOCOL_VERSION}/db-v{DB_COMPAT_VERSION}/default");
+        let mut initial = std::collections::HashMap::new();
+        initial.insert(
+            format!("{prefix}/snapshots/active-ver/db.sql"),
+            (b"active".to_vec(), server_now),
+        );
+        initial.insert(
+            format!("{prefix}/snapshots/0000-peer-recent/db.sql"),
+            (b"peer".to_vec(), server_now - 60),
+        );
+        for i in 0..20 {
+            let ts = server_now - 7200 - (i as i64) * 60;
+            initial.insert(
+                format!("{prefix}/snapshots/old-{i:02}/db.sql"),
+                (b"old".to_vec(), ts),
+            );
+        }
+
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(initial));
+        let fail_gc = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (base_url, handle) = spawn_gc_mock_webdav_server(store.clone(), fail_gc).await;
+
+        let settings = WebDavSyncSettings {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+        let auth = auth_for(&settings);
+        prune_old_snapshots_best_effort(&settings, &auth, "active-ver").await;
+
+        let map = store.lock().await;
+        assert!(
+            map.contains_key(&format!("{prefix}/snapshots/0000-peer-recent/db.sql")),
+            "recent concurrent snapshot must survive even when local clock runs 1h fast"
+        );
+        assert!(map.contains_key(&format!("{prefix}/snapshots/active-ver/db.sql")));
+        assert!(
+            !map.contains_key(&format!("{prefix}/snapshots/old-19/db.sql")),
+            "genuinely old snapshots beyond retention window should still be pruned"
+        );
 
         handle.abort();
     }
