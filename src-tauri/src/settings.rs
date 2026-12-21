@@ -455,6 +455,19 @@ impl S3SyncSettings {
                 ));
             }
         }
+
+        validate_s3_path_field(
+            &self.remote_root,
+            "s3.remote_root.invalid",
+            "S3 远端根目录包含非法路径片段（不允许空路径、.、..、反斜杠或控制字符）",
+            "S3 remote root contains invalid path segments (empty, '.', '..', backslash, or control characters are not allowed).",
+        )?;
+        validate_s3_path_field(
+            &self.profile,
+            "s3.profile.invalid",
+            "S3 配置档名称包含非法路径片段（不允许空路径、.、..、反斜杠或控制字符）",
+            "S3 profile contains invalid path segments (empty, '.', '..', backslash, or control characters are not allowed).",
+        )?;
         Ok(())
     }
 
@@ -463,15 +476,9 @@ impl S3SyncSettings {
         self.bucket = self.bucket.trim().to_string();
         self.access_key_id = self.access_key_id.trim().to_string();
         self.endpoint = self.endpoint.trim().to_string();
-        self.remote_root = self.remote_root.trim().to_string();
-        self.profile = self.profile.trim().to_string();
+        self.remote_root = normalize_sync_path_field(&self.remote_root, default_remote_root);
+        self.profile = normalize_sync_path_field(&self.profile, default_profile);
         self.preset = self.preset.trim().to_string();
-        if self.remote_root.is_empty() {
-            self.remote_root = default_remote_root();
-        }
-        if self.profile.is_empty() {
-            self.profile = default_profile();
-        }
     }
 
     /// Returns true if all credential fields are blank (no config to persist).
@@ -481,6 +488,49 @@ impl S3SyncSettings {
             && self.access_key_id.is_empty()
             && self.secret_access_key.is_empty()
     }
+}
+
+fn normalize_sync_path_field(raw: &str, fallback: fn() -> String) -> String {
+    let normalized = raw
+        .trim()
+        .trim_matches('/')
+        .split('/')
+        .map(str::trim)
+        .filter(|seg| !seg.is_empty())
+        .collect::<Vec<_>>()
+        .join("/");
+    if normalized.is_empty() {
+        fallback()
+    } else {
+        normalized
+    }
+}
+
+fn validate_s3_path_field(
+    raw: &str,
+    key: &'static str,
+    zh: &'static str,
+    en: &'static str,
+) -> Result<(), crate::error::AppError> {
+    if raw.chars().any(|c| c == '\\' || c.is_control()) {
+        return Err(crate::error::AppError::localized(key, zh, en));
+    }
+    let trimmed = raw.trim().trim_matches('/');
+    let mut has_segment = false;
+    for seg in trimmed.split('/') {
+        let seg = seg.trim();
+        if seg.is_empty() {
+            continue;
+        }
+        if seg == "." || seg == ".." {
+            return Err(crate::error::AppError::localized(key, zh, en));
+        }
+        has_segment = true;
+    }
+    if !has_segment {
+        return Err(crate::error::AppError::localized(key, zh, en));
+    }
+    Ok(())
 }
 
 /// 本机自动迁移状态。
@@ -798,6 +848,13 @@ pub struct AppSettings {
     /// Highest app version whose "what's new" summary the user has seen on this device
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub whats_new_seen_version: Option<String>,
+    /// User has confirmed the auto-sync traffic warning
+    #[serde(
+        rename = "autoSyncConfirmed",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub auto_sync_confirmed: Option<bool>,
     /// User has confirmed the common config first-run notice
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub common_config_confirmed: Option<bool>,
@@ -1038,6 +1095,7 @@ impl Default for AppSettings {
             local_routing_autostart_prompted: None,
             codex_auto_local_routing_pending: None,
             whats_new_seen_version: None,
+            auto_sync_confirmed: None,
             common_config_confirmed: None,
             language: None,
             relay_preferred_origin: None,
@@ -2031,6 +2089,16 @@ pub fn update_webdav_sync_status(status: WebDavSyncStatus) -> Result<(), AppErro
     })
 }
 
+/// 仅更新 WebDAV 同步错误信息，保留 `last_sync_at` / `last_remote_manifest_hash` 等已提交字段
+pub fn update_webdav_sync_error(error: String, source: String) -> Result<(), AppError> {
+    mutate_settings(|current| {
+        if let Some(sync) = current.webdav_sync.as_mut() {
+            sync.status.last_error = Some(error);
+            sync.status.last_error_source = Some(source);
+        }
+    })
+}
+
 // ===== S3 同步设置管理函数 =====
 
 pub fn get_s3_sync_settings() -> Option<S3SyncSettings> {
@@ -2047,6 +2115,16 @@ pub fn update_s3_sync_status(status: WebDavSyncStatus) -> Result<(), AppError> {
     mutate_settings(|current| {
         if let Some(s3) = current.s3_sync.as_mut() {
             s3.status = status;
+        }
+    })
+}
+
+/// 仅更新 S3 同步错误信息，保留 `last_sync_at` / `last_remote_manifest_hash` 等已提交字段
+pub fn update_s3_sync_error(error: String, source: String) -> Result<(), AppError> {
+    mutate_settings(|current| {
+        if let Some(s3) = current.s3_sync.as_mut() {
+            s3.status.last_error = Some(error);
+            s3.status.last_error_source = Some(source);
         }
     })
 }
@@ -2850,5 +2928,116 @@ mod tests {
         assert_eq!(final_settings.unify_codex_migrate_existing, None);
         assert_eq!(final_settings.language.as_deref(), Some("zh"));
         assert!(final_settings.lightweight_mode);
+    }
+
+    #[test]
+    fn auto_sync_confirmed_round_trips_as_camel_case() {
+        let default_json = serde_json::to_value(AppSettings::default()).expect("serialize default");
+        assert!(default_json.get("autoSyncConfirmed").is_none());
+
+        let parsed: AppSettings = serde_json::from_value(serde_json::json!({
+            "autoSyncConfirmed": true
+        }))
+        .expect("parse autoSyncConfirmed");
+        assert_eq!(parsed.auto_sync_confirmed, Some(true));
+
+        let saved = serde_json::to_value(&parsed).expect("serialize");
+        assert_eq!(saved["autoSyncConfirmed"], serde_json::json!(true));
+    }
+
+    #[test]
+    fn s3_sync_settings_validate_and_normalize_path_fields() {
+        let mut settings = S3SyncSettings {
+            region: "us-east-1".to_string(),
+            bucket: "my-bucket".to_string(),
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            remote_root: "  /work+personal//备份 #1/  ".to_string(),
+            profile: " /mac (home)@2026?v=2/ ".to_string(),
+            ..S3SyncSettings::default()
+        };
+        settings.normalize();
+        assert_eq!(settings.remote_root, "work+personal/备份 #1");
+        assert_eq!(settings.profile, "mac (home)@2026?v=2");
+        assert!(settings.validate().is_ok());
+
+        for bad in ["", "///", ".", "..", "a/../b", "a/./b", "a\\b", "a\nb"] {
+            let bad_root = S3SyncSettings {
+                remote_root: bad.to_string(),
+                ..settings.clone()
+            };
+            assert!(
+                bad_root.validate().is_err(),
+                "remote_root `{bad}` must be rejected"
+            );
+
+            let bad_profile = S3SyncSettings {
+                profile: bad.to_string(),
+                ..settings.clone()
+            };
+            assert!(
+                bad_profile.validate().is_err(),
+                "profile `{bad}` must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn update_sync_error_preserves_committed_status_fields() {
+        let dir = tempfile::tempdir().expect("create test home");
+        let _env = crate::test_support::EnvVars::new().set("CC_SWITCH_TEST_HOME", dir.path());
+        *write_settings() = AppSettings::default();
+
+        let committed_status = WebDavSyncStatus {
+            last_sync_at: Some(1_770_000_000),
+            last_error: None,
+            last_error_source: None,
+            last_remote_etag: Some("\"etag-123\"".to_string()),
+            last_local_manifest_hash: Some("local-hash-1".to_string()),
+            last_remote_manifest_hash: Some("remote-hash-1".to_string()),
+        };
+
+        set_webdav_sync_settings(Some(WebDavSyncSettings {
+            enabled: true,
+            base_url: "https://dav.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "pw".to_string(),
+            status: committed_status.clone(),
+            ..WebDavSyncSettings::default()
+        }))
+        .expect("seed webdav");
+        update_webdav_sync_error("network timeout".to_string(), "auto".to_string())
+            .expect("update webdav error");
+        let dav = get_webdav_sync_settings().expect("webdav settings");
+        assert_eq!(dav.status.last_sync_at, Some(1_770_000_000));
+        assert_eq!(
+            dav.status.last_remote_manifest_hash.as_deref(),
+            Some("remote-hash-1")
+        );
+        assert_eq!(dav.status.last_remote_etag.as_deref(), Some("\"etag-123\""));
+        assert_eq!(dav.status.last_error.as_deref(), Some("network timeout"));
+        assert_eq!(dav.status.last_error_source.as_deref(), Some("auto"));
+
+        set_s3_sync_settings(Some(S3SyncSettings {
+            enabled: true,
+            region: "us-east-1".to_string(),
+            bucket: "b".to_string(),
+            access_key_id: "ak".to_string(),
+            secret_access_key: "sk".to_string(),
+            status: committed_status,
+            ..S3SyncSettings::default()
+        }))
+        .expect("seed s3");
+        update_s3_sync_error("s3 failure".to_string(), "manual".to_string())
+            .expect("update s3 error");
+        let s3 = get_s3_sync_settings().expect("s3 settings");
+        assert_eq!(s3.status.last_sync_at, Some(1_770_000_000));
+        assert_eq!(
+            s3.status.last_remote_manifest_hash.as_deref(),
+            Some("remote-hash-1")
+        );
+        assert_eq!(s3.status.last_error.as_deref(), Some("s3 failure"));
+        assert_eq!(s3.status.last_error_source.as_deref(), Some("manual"));
     }
 }

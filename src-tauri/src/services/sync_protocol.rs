@@ -35,6 +35,10 @@ pub(crate) const REMOTE_DB_SQL: &str = "db.sql";
 pub(crate) const REMOTE_SKILLS_ZIP: &str = "skills.zip";
 pub(crate) const REMOTE_MANIFEST: &str = "manifest.json";
 pub(crate) const REMOTE_SNAPSHOTS_DIR: &str = "snapshots";
+/// Maximum number of versioned remote snapshots (`snapshots/<version_id>/`) retained after upload.
+pub(crate) const MAX_RETAINED_REMOTE_SNAPSHOTS: usize = 15;
+/// Minimum age before an old remote snapshot can be pruned (guards racing readers).
+pub(crate) const SNAPSHOT_GC_MIN_AGE_SECS: i64 = 5 * 60;
 pub(crate) const MAX_DEVICE_NAME_LEN: usize = 64;
 pub(crate) const MAX_MANIFEST_BYTES: usize = 1024 * 1024;
 pub(crate) const MAX_SYNC_ARTIFACT_BYTES: u64 = 512 * 1024 * 1024;
@@ -958,6 +962,220 @@ pub(crate) fn normalize_device_name(raw: &str) -> Option<String> {
     }
 }
 
+// ─── Remote snapshot GC selection & XML/timestamp helpers ───
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct RemoteSnapshotEntry {
+    pub version_id: String,
+    pub last_modified: Option<i64>,
+}
+
+/// Select superseded remote snapshot `version_id`s eligible for pruning.
+///
+/// Invariants:
+/// - `active_version_id` is NEVER returned (even if its timestamp is missing or oldest).
+/// - At most `retain_count` snapshots (including `active_version_id`) are kept when all
+///   candidates are older than `min_age_secs`, preferring the newest by `last_modified`.
+/// - Any snapshot whose `last_modified` is within `min_age_secs` of `now_ts` (or in the
+///   future due to clock skew) is preserved to guard against racing readers.
+pub(crate) fn select_snapshots_to_prune(
+    entries: &[RemoteSnapshotEntry],
+    active_version_id: &str,
+    retain_count: usize,
+    now_ts: i64,
+    min_age_secs: i64,
+) -> Vec<String> {
+    let mut dedup: BTreeMap<&str, Option<i64>> = BTreeMap::new();
+    for entry in entries {
+        let id = entry.version_id.trim();
+        if id.is_empty()
+            || id == "."
+            || id == ".."
+            || id.contains('/')
+            || id.contains('\\')
+            || id.chars().any(char::is_control)
+        {
+            continue;
+        }
+        dedup
+            .entry(id)
+            .and_modify(|ts| match (*ts, entry.last_modified) {
+                (Some(prev), Some(next)) if next > prev => *ts = Some(next),
+                (None, Some(next)) => *ts = Some(next),
+                _ => {}
+            })
+            .or_insert(entry.last_modified);
+    }
+
+    let mut non_active: Vec<(&str, Option<i64>)> = dedup
+        .into_iter()
+        .filter(|(id, _)| *id != active_version_id)
+        .collect();
+
+    // Newest first; missing timestamps sort oldest; tie-break deterministically by version_id desc.
+    non_active.sort_by(|a, b| {
+        b.1.unwrap_or(i64::MIN)
+            .cmp(&a.1.unwrap_or(i64::MIN))
+            .then_with(|| b.0.cmp(a.0))
+    });
+
+    let keep_others = retain_count.saturating_sub(1);
+    non_active
+        .into_iter()
+        .skip(keep_others)
+        .filter(|(_, last_modified)| match last_modified {
+            Some(ts) => now_ts.saturating_sub(*ts) >= min_age_secs,
+            None => true,
+        })
+        .map(|(id, _)| id.to_string())
+        .collect()
+}
+
+/// Parse RFC 3339 (ISO 8601, used by S3 `<LastModified>`) or RFC 2822 / HTTP-date
+/// (used by WebDAV `<getlastmodified>`) into Unix seconds.
+pub(crate) fn parse_http_or_iso_timestamp(raw: &str) -> Option<i64> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc3339(trimmed) {
+        return Some(dt.timestamp());
+    }
+    if let Ok(dt) = chrono::DateTime::parse_from_rfc2822(trimmed) {
+        return Some(dt.timestamp());
+    }
+    for fmt in [
+        "%a, %d %b %Y %H:%M:%S GMT",
+        "%a, %d %b %Y %H:%M:%S UTC",
+        "%Y-%m-%dT%H:%M:%SZ",
+        "%Y-%m-%dT%H:%M:%S%.fZ",
+    ] {
+        if let Ok(naive) = chrono::NaiveDateTime::parse_from_str(trimmed, fmt) {
+            return Some(naive.and_utc().timestamp());
+        }
+    }
+    None
+}
+
+/// Unescape standard XML character & numeric entities in element text.
+pub(crate) fn unescape_xml_entities(raw: &str) -> String {
+    if !raw.contains('&') {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp) = rest.find('&') {
+        out.push_str(&rest[..amp]);
+        let after_amp = &rest[amp + 1..];
+        let Some(semi) = after_amp.find(';') else {
+            out.push('&');
+            rest = after_amp;
+            continue;
+        };
+        let entity = &after_amp[..semi];
+        match entity {
+            "amp" => out.push('&'),
+            "lt" => out.push('<'),
+            "gt" => out.push('>'),
+            "quot" => out.push('"'),
+            "apos" => out.push('\''),
+            _ if entity.starts_with("#x") || entity.starts_with("#X") => {
+                if let Some(ch) = u32::from_str_radix(&entity[2..], 16)
+                    .ok()
+                    .and_then(char::from_u32)
+                {
+                    out.push(ch);
+                } else {
+                    out.push('&');
+                    out.push_str(entity);
+                    out.push(';');
+                }
+            }
+            _ if entity.starts_with('#') => {
+                if let Some(ch) = entity[1..].parse::<u32>().ok().and_then(char::from_u32) {
+                    out.push(ch);
+                } else {
+                    out.push('&');
+                    out.push_str(entity);
+                    out.push(';');
+                }
+            }
+            _ => {
+                out.push('&');
+                out.push_str(entity);
+                out.push(';');
+            }
+        }
+        rest = &after_amp[semi + 1..];
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Extract inner XML slices for every non-self-closing element whose local name matches
+/// `local_name` (ignoring optional namespace prefixes like `D:` / `d:` / `lp1:`).
+pub(crate) fn extract_xml_elements<'a>(xml: &'a str, local_name: &str) -> Vec<&'a str> {
+    let mut results = Vec::new();
+    let mut cursor = 0usize;
+    while cursor < xml.len() {
+        let Some(rel_open) = xml[cursor..].find('<') else {
+            break;
+        };
+        let open_pos = cursor + rel_open;
+        let Some(rel_close) = xml[open_pos..].find('>') else {
+            break;
+        };
+        let tag_end = open_pos + rel_close;
+        let tag_body = xml[open_pos + 1..tag_end].trim();
+        cursor = tag_end + 1;
+
+        if tag_body.is_empty()
+            || tag_body.starts_with('/')
+            || tag_body.starts_with('?')
+            || tag_body.starts_with('!')
+            || tag_body.ends_with('/')
+        {
+            continue;
+        }
+
+        let raw_name = tag_body
+            .split(|c: char| c.is_whitespace() || c == '/')
+            .next()
+            .unwrap_or("");
+        let found_local = raw_name.rsplit_once(':').map_or(raw_name, |(_, l)| l);
+        if !found_local.eq_ignore_ascii_case(local_name) {
+            continue;
+        }
+
+        // Locate matching closing tag `</raw_name>` (or any namespace-equivalent closing tag).
+        let content_start = cursor;
+        let mut search = content_start;
+        let mut found_end = None;
+        while search < xml.len() {
+            let Some(rel_end) = xml[search..].find("</") else {
+                break;
+            };
+            let close_start = search + rel_end;
+            let Some(rel_gt) = xml[close_start..].find('>') else {
+                break;
+            };
+            let close_end = close_start + rel_gt;
+            let close_raw = xml[close_start + 2..close_end].trim();
+            let close_local = close_raw.rsplit_once(':').map_or(close_raw, |(_, l)| l);
+            if close_local.eq_ignore_ascii_case(local_name) {
+                found_end = Some((close_start, close_end + 1));
+                break;
+            }
+            search = close_end + 1;
+        }
+        if let Some((content_end, next_cursor)) = found_end {
+            results.push(&xml[content_start..content_end]);
+            cursor = next_cursor;
+        }
+    }
+    results
+}
+
 // ─── Sync status persistence ─────────────────────────────────
 
 pub(crate) fn persist_sync_success_best_effort<S, F>(
@@ -1581,6 +1799,85 @@ mod tests {
         assert!(
             ticks.load(std::sync::atomic::Ordering::Relaxed) >= 2,
             "async heartbeat task should keep ticking while PBKDF2/ZIP runs on spawn_blocking"
+        );
+    }
+
+    #[test]
+    fn select_snapshots_to_prune_keeps_active_latest_n_and_recent_entries() {
+        let now = 1_700_000_000i64;
+        let mut entries: Vec<RemoteSnapshotEntry> = (0..20)
+            .map(|i| RemoteSnapshotEntry {
+                version_id: format!("snap-{i:02}"),
+                last_modified: Some(now - 3600 - (i as i64) * 60),
+            })
+            .collect();
+        // Active snapshot has the oldest timestamp (clock skew) — must STILL never be pruned.
+        entries.push(RemoteSnapshotEntry {
+            version_id: "active-snap".to_string(),
+            last_modified: Some(now - 999_999),
+        });
+        // Recent snapshot created 60s ago — must be preserved by min_age_secs even if beyond retain_count.
+        entries.push(RemoteSnapshotEntry {
+            version_id: "recent-racing".to_string(),
+            last_modified: Some(now - 60),
+        });
+
+        let to_prune = select_snapshots_to_prune(
+            &entries,
+            "active-snap",
+            MAX_RETAINED_REMOTE_SNAPSHOTS,
+            now,
+            SNAPSHOT_GC_MIN_AGE_SECS,
+        );
+
+        assert!(!to_prune.contains(&"active-snap".to_string()));
+        assert!(!to_prune.contains(&"recent-racing".to_string()));
+        // Keep active + recent-racing + 13 newest old snaps (snap-00..=snap-12) = 15 total;
+        // older 7 snaps (snap-13..=snap-19) are pruned.
+        assert_eq!(to_prune.len(), 7);
+        for i in 0..13 {
+            assert!(
+                !to_prune.contains(&format!("snap-{i:02}")),
+                "snap-{i:02} should be retained"
+            );
+        }
+        for i in 13..20 {
+            assert!(
+                to_prune.contains(&format!("snap-{i:02}")),
+                "snap-{i:02} should be pruned"
+            );
+        }
+    }
+
+    #[test]
+    fn select_snapshots_to_prune_preserves_all_entries_younger_than_min_age() {
+        let now = 1_700_000_000i64;
+        let entries: Vec<RemoteSnapshotEntry> = (0..20)
+            .map(|i| RemoteSnapshotEntry {
+                version_id: format!("fresh-{i:02}"),
+                last_modified: Some(now - (i as i64) * 10),
+            })
+            .collect();
+        let to_prune = select_snapshots_to_prune(&entries, "fresh-00", 15, now, 300);
+        assert!(
+            to_prune.is_empty(),
+            "all snapshots within 5m grace window must be preserved: {to_prune:?}"
+        );
+    }
+
+    #[test]
+    fn parse_http_or_iso_timestamp_and_xml_unescape_handle_webdav_and_s3_formats() {
+        assert_eq!(
+            parse_http_or_iso_timestamp("2026-01-15T12:30:45.000Z"),
+            Some(1_768_480_245)
+        );
+        assert_eq!(
+            parse_http_or_iso_timestamp("Thu, 15 Jan 2026 12:30:45 GMT"),
+            Some(1_768_480_245)
+        );
+        assert_eq!(
+            unescape_xml_entities("a&amp;b &lt;c&gt; &quot;d&quot; &apos;e&apos; &#x20;&#43;"),
+            "a&b <c> \"d\" 'e'  +"
         );
     }
 }

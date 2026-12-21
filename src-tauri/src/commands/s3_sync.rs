@@ -27,8 +27,8 @@ impl SyncBackend for S3Backend {
     fn store(settings: Option<S3SyncSettings>) -> Result<(), AppError> {
         settings::set_s3_sync_settings(settings)
     }
-    fn store_status(status: WebDavSyncStatus) -> Result<(), AppError> {
-        settings::update_s3_sync_status(status)
+    fn store_error(error: String, source: String) -> Result<(), AppError> {
+        settings::update_s3_sync_error(error, source)
     }
     fn is_enabled(settings: &S3SyncSettings) -> bool {
         settings.enabled

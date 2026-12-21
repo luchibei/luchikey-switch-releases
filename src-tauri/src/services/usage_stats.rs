@@ -113,6 +113,9 @@ pub struct DailyStats {
     pub total_output_tokens: u64,
     pub total_cache_creation_tokens: u64,
     pub total_cache_read_tokens: u64,
+    /// 为 `true` 表示所选 <=24h 区间无逐小时明细（如 >30 天已归档单日），回退返回日聚合点。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub archived_daily_fallback: bool,
 }
 
 /// Provider 统计
@@ -1613,6 +1616,7 @@ impl Database {
                         total_output_tokens: row.get::<_, i64>(5)? as u64,
                         total_cache_creation_tokens: row.get::<_, i64>(6)? as u64,
                         total_cache_read_tokens: row.get::<_, i64>(7)? as u64,
+                        archived_daily_fallback: false,
                     },
                 ))
             };
@@ -1634,6 +1638,66 @@ impl Database {
                 map.insert(bucket_idx, stat);
             }
 
+            // 单日已归档区间（>30d 明细已清理但 usage_daily_rollups 完整保留）无逐小时数据；
+            // 若该完整日区间命中 rollup 行，返回日聚合点而非 24 根全 0 柱，与汇总/分表口径一致。
+            if map.is_empty() {
+                let rollup_bounds = compute_rollup_date_bounds(Some(start_ts), Some(end_ts))?;
+                if !rollup_bounds.is_empty {
+                    let (rollup_where, rollup_params) =
+                        filter.rollup_where(&conn, &rollup_bounds)?.into_where();
+                    let rollup_join = filter.join("r", "p2");
+                    let fresh_input_rollup = fresh_input_sql("r");
+                    let rollup_sql = format!(
+                        "SELECT
+                            r.date,
+                            COALESCE(SUM(r.request_count), 0),
+                            COALESCE(SUM(CAST(r.total_cost_usd AS REAL)), 0),
+                            COALESCE(SUM({fresh_input_rollup} + r.output_tokens), 0),
+                            COALESCE(SUM({fresh_input_rollup}), 0),
+                            COALESCE(SUM(r.output_tokens), 0),
+                            COALESCE(SUM(r.cache_creation_tokens), 0),
+                            COALESCE(SUM(r.cache_read_tokens), 0)
+                        FROM usage_daily_rollups r {rollup_join}
+                        {rollup_where}
+                        GROUP BY r.date
+                        ORDER BY r.date ASC"
+                    );
+                    let mut rollup_stmt = conn.prepare(&rollup_sql)?;
+                    let rollup_param_refs: Vec<&dyn rusqlite::ToSql> =
+                        rollup_params.iter().map(|param| param.as_ref()).collect();
+                    let rollup_rows =
+                        rollup_stmt.query_map(rollup_param_refs.as_slice(), |row| {
+                            Ok((
+                                row.get::<_, String>(0)?,
+                                DailyStats {
+                                    date: String::new(),
+                                    request_count: row.get::<_, i64>(1)? as u64,
+                                    total_cost: format!("{:.6}", row.get::<_, f64>(2)?),
+                                    total_tokens: row.get::<_, i64>(3)? as u64,
+                                    total_input_tokens: row.get::<_, i64>(4)? as u64,
+                                    total_output_tokens: row.get::<_, i64>(5)? as u64,
+                                    total_cache_creation_tokens: row.get::<_, i64>(6)? as u64,
+                                    total_cache_read_tokens: row.get::<_, i64>(7)? as u64,
+                                    archived_daily_fallback: true,
+                                },
+                            ))
+                        })?;
+                    let mut fallback_stats = Vec::new();
+                    for row in rollup_rows {
+                        let (bucket_date, mut stat) = row?;
+                        let day =
+                            NaiveDate::parse_from_str(&bucket_date, "%Y-%m-%d").map_err(|err| {
+                                AppError::Database(format!("解析 rollup 趋势日期失败: {err}"))
+                            })?;
+                        stat.date = local_day_start_rfc3339(day);
+                        fallback_stats.push(stat);
+                    }
+                    if !fallback_stats.is_empty() {
+                        return Ok(fallback_stats);
+                    }
+                }
+            }
+
             let mut stats = Vec::with_capacity(bucket_count as usize);
             for i in 0..bucket_count {
                 let bucket_start_ts = start_ts + i * bucket_seconds;
@@ -1653,6 +1717,7 @@ impl Database {
                         total_output_tokens: 0,
                         total_cache_creation_tokens: 0,
                         total_cache_read_tokens: 0,
+                        archived_daily_fallback: false,
                     });
                 }
             }
@@ -1702,6 +1767,7 @@ impl Database {
                     total_output_tokens: row.get::<_, i64>(5)? as u64,
                     total_cache_creation_tokens: row.get::<_, i64>(6)? as u64,
                     total_cache_read_tokens: row.get::<_, i64>(7)? as u64,
+                    archived_daily_fallback: false,
                 },
             ))
         };
@@ -1775,6 +1841,7 @@ impl Database {
                 total_output_tokens: 0,
                 total_cache_creation_tokens: 0,
                 total_cache_read_tokens: 0,
+                archived_daily_fallback: false,
             });
             entry.request_count += req;
             let existing_cost: f64 = entry.total_cost.parse().unwrap_or(0.0);
@@ -1804,6 +1871,7 @@ impl Database {
                     total_output_tokens: 0,
                     total_cache_creation_tokens: 0,
                     total_cache_read_tokens: 0,
+                    archived_daily_fallback: false,
                 });
             }
 
@@ -3574,3 +3642,111 @@ fn should_try_pricing_prefix_match(model_id: &str) -> bool {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod archived_trend_tests {
+    use super::*;
+
+    fn local_ts(year: i32, month: u32, day: u32, hour: u32, minute: u32, second: u32) -> i64 {
+        Local
+            .with_ymd_and_hms(year, month, day, hour, minute, second)
+            .single()
+            .expect("valid local datetime")
+            .timestamp()
+    }
+
+    #[test]
+    fn single_archived_day_returns_daily_rollup_point_matching_summary() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let day_start = local_ts(2025, 1, 15, 0, 0, 0);
+        let day_end = local_ts(2025, 1, 15, 23, 59, 59);
+
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO usage_daily_rollups (
+                    date, app_type, provider_id, model,
+                    request_count, success_count, input_tokens, output_tokens,
+                    cache_read_tokens, cache_creation_tokens, total_cost_usd, avg_latency_ms
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                params![
+                    "2025-01-15",
+                    "claude",
+                    "p1",
+                    "claude-sonnet-4-5",
+                    12,
+                    12,
+                    10_000,
+                    4_000,
+                    25_000,
+                    2_000,
+                    "1.250000",
+                    320
+                ],
+            )?;
+        }
+
+        let summary =
+            db.get_usage_summary(Some(day_start), Some(day_end), Some("claude"), None, None)?;
+        let trends =
+            db.get_daily_trends(Some(day_start), Some(day_end), Some("claude"), None, None)?;
+
+        assert_eq!(summary.total_requests, 12);
+        assert_eq!(
+            trends.len(),
+            1,
+            "single archived day must return 1 daily rollup point instead of 24 zero hourly bars"
+        );
+        let point = &trends[0];
+        assert!(point.archived_daily_fallback);
+        assert_eq!(point.request_count, summary.total_requests);
+        assert_eq!(point.total_cost, summary.total_cost);
+        assert_eq!(point.total_input_tokens, summary.total_input_tokens);
+        assert_eq!(point.total_output_tokens, summary.total_output_tokens);
+        assert_eq!(
+            point.total_cache_creation_tokens,
+            summary.total_cache_creation_tokens
+        );
+        assert_eq!(
+            point.total_cache_read_tokens,
+            summary.total_cache_read_tokens
+        );
+        assert_eq!(
+            serde_json::to_value(point).unwrap()["archivedDailyFallback"],
+            serde_json::json!(true)
+        );
+
+        // Non-matching filter on the same archived day has no rollup rows -> 24 zero hourly buckets.
+        let filtered_empty =
+            db.get_daily_trends(Some(day_start), Some(day_end), Some("codex"), None, None)?;
+        assert_eq!(filtered_empty.len(), 24);
+        assert!(filtered_empty
+            .iter()
+            .all(|p| p.request_count == 0 && !p.archived_daily_fallback));
+
+        // Partial sub-day window must NOT misattribute full-day rollups (matches summary semantics).
+        let partial_start = local_ts(2025, 1, 15, 10, 0, 0);
+        let partial_end = local_ts(2025, 1, 15, 15, 0, 0);
+        let partial_summary = db.get_usage_summary(
+            Some(partial_start),
+            Some(partial_end),
+            Some("claude"),
+            None,
+            None,
+        )?;
+        let partial_trends = db.get_daily_trends(
+            Some(partial_start),
+            Some(partial_end),
+            Some("claude"),
+            None,
+            None,
+        )?;
+        assert_eq!(partial_summary.total_requests, 0);
+        assert_eq!(partial_trends.len(), 5);
+        assert!(partial_trends
+            .iter()
+            .all(|p| p.request_count == 0 && !p.archived_daily_fallback));
+
+        Ok(())
+    }
+}

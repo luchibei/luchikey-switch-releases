@@ -33,7 +33,7 @@ pub(crate) trait AutoSyncBackend: Send + Sync + 'static {
     fn load() -> Option<Self::Settings>;
     fn wants_auto_sync(settings: &Self::Settings) -> bool;
     fn status_mut(settings: &mut Self::Settings) -> &mut WebDavSyncStatus;
-    fn store_status(status: WebDavSyncStatus) -> Result<(), AppError>;
+    fn store_error(error: String, source: String) -> Result<(), AppError>;
     fn upload<'a>(
         db: &'a Database,
         settings: &'a mut Self::Settings,
@@ -102,10 +102,11 @@ fn load_if_auto_sync<B: AutoSyncBackend>() -> Option<B::Settings> {
 }
 
 fn persist_auto_sync_error<B: AutoSyncBackend>(settings: &mut B::Settings, error: &AppError) {
+    let message = error.to_string();
     let status = B::status_mut(settings);
-    status.last_error = Some(error.to_string());
+    status.last_error = Some(message.clone());
     status.last_error_source = Some("auto".to_string());
-    let _ = B::store_status(status.clone());
+    let _ = B::store_error(message, "auto".to_string());
 }
 
 fn emit_auto_sync_status_updated<B: AutoSyncBackend, R: Runtime>(
@@ -142,16 +143,21 @@ async fn run_auto_sync_upload<B: AutoSyncBackend, R: Runtime>(
     }
     // Re-read the settings under the sync lock so a "clear config" or "turn
     // off auto sync" that got the lock first is honoured instead of uploading
-    // with the stale credentials captured before waiting.
+    // with the stale credentials captured before waiting. Persist any error
+    // status before releasing the lock so a subsequent sync's committed status
+    // can never be overwritten by a delayed write.
     let outcome = run_with_sync_lock(async {
         let Some(mut sync_settings) = load_if_auto_sync::<B>() else {
             return Ok(None);
         };
         let result = B::upload(db, &mut sync_settings).await;
-        Ok(Some((sync_settings, result)))
+        if let Err(ref err) = result {
+            persist_auto_sync_error::<B>(&mut sync_settings, err);
+        }
+        Ok(Some(result))
     })
     .await?;
-    let Some((mut sync_settings, result)) = outcome else {
+    let Some(result) = outcome else {
         return Ok(());
     };
     match result {
@@ -160,7 +166,6 @@ async fn run_auto_sync_upload<B: AutoSyncBackend, R: Runtime>(
             Ok(())
         }
         Err(err) => {
-            persist_auto_sync_error::<B>(&mut sync_settings, &err);
             emit_auto_sync_status_updated::<B, R>(app, "error", Some(&err.to_string()));
             Err(err)
         }
@@ -451,4 +456,30 @@ mod tests {
         webdav_settings
     );
     queued_upload_tests!(s3, S3AutoSync, settings::set_s3_sync_settings, s3_settings);
+
+    #[tokio::test]
+    #[serial]
+    async fn auto_sync_error_persistence_runs_under_lock_and_preserves_committed_hash() {
+        let _home = IsolatedHome::new();
+        let mut seeded = webdav_settings("http://127.0.0.1:1", true, true);
+        seeded.status.last_sync_at = Some(1_770_000_000);
+        seeded.status.last_remote_manifest_hash = Some("committed-auto-hash".to_string());
+        settings::set_webdav_sync_settings(Some(seeded)).expect("seed settings");
+
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let app = tauri::test::mock_app();
+        let err = super::run_auto_sync_upload::<WebDavAutoSync, _>(&db, app.handle())
+            .await
+            .expect_err("unreachable remote must fail auto-sync upload");
+        assert!(!err.to_string().is_empty());
+
+        let after = settings::get_webdav_sync_settings().expect("webdav settings");
+        assert_eq!(after.status.last_sync_at, Some(1_770_000_000));
+        assert_eq!(
+            after.status.last_remote_manifest_hash.as_deref(),
+            Some("committed-auto-hash")
+        );
+        assert_eq!(after.status.last_error_source.as_deref(), Some("auto"));
+        assert!(after.status.last_error.is_some());
+    }
 }

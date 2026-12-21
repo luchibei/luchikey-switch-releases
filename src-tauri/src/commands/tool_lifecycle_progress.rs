@@ -8,7 +8,8 @@ use crate::sync_utils::MutexExt;
 use regex::Regex;
 use serde::Serialize;
 use std::io::Read;
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
@@ -18,6 +19,21 @@ pub(super) const TOOL_LIFECYCLE_PROGRESS_EVENT: &str = "tool-lifecycle-progress"
 const MAX_LINE_CHARS: usize = 200;
 /// 两次推送输出之间的最短间隔：带 `\r` 的进度条一秒能刷几十行。
 const OUTPUT_THROTTLE: Duration = Duration::from_millis(150);
+/// 单次工具安装/升级/卸载命令的最长总执行时间，防止永久卡死全局 `TOOL_LIFECYCLE.execution` 锁。
+pub(super) const DEFAULT_LIFECYCLE_TOTAL_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// 子进程连续无任何 stdout/stderr 输出的空闲超时上限。
+pub(super) const DEFAULT_LIFECYCLE_IDLE_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+/// 子进程退出后等待 stdout/stderr 管道读线程收尾的最长宽限期，
+/// 防止后台派生守护进程继承管道 FD 导致 `join()` 永久阻塞。
+const DEFAULT_PIPE_DRAIN_GRACE: Duration = Duration::from_secs(2);
+/// 轮询子进程退出与取消标志的步长。
+const POLL_INTERVAL: Duration = Duration::from_millis(50);
+/// 单个输出流（stdout/stderr）内存留存字节上限（2 MiB），防止失控输出 OOM。
+const MAX_CAPTURED_STREAM_BYTES: usize = 2 * 1024 * 1024;
+/// 单行未换行缓冲字节上限（16 KiB），防止无换行二进制流撑爆内存。
+const MAX_PENDING_LINE_BYTES: usize = 16 * 1024;
+/// 强杀进程树后等待 OS 回收的最长宽限期，防止 D-state 子进程永久阻塞 `wait()`。
+const TERMINATE_REAP_GRACE: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -46,6 +62,7 @@ type Sink = Arc<dyn Fn(ToolLifecycleProgressPayload) + Send + Sync>;
 pub(super) struct ToolLifecycleProgress {
     tools: Vec<String>,
     sink: Sink,
+    cancel: Option<Arc<AtomicBool>>,
 }
 
 impl ToolLifecycleProgress {
@@ -77,11 +94,24 @@ impl ToolLifecycleProgress {
         Self {
             tools: tools.iter().map(|tool| tool.to_string()).collect(),
             sink,
+            cancel: None,
         }
     }
 
+    pub fn with_cancel_token(&self, cancel: Arc<AtomicBool>) -> Self {
+        Self {
+            tools: self.tools.clone(),
+            sink: self.sink.clone(),
+            cancel: Some(cancel),
+        }
+    }
+
+    pub fn cancel_token(&self) -> Option<Arc<AtomicBool>> {
+        self.cancel.clone()
+    }
+
     /// 测试用：不上报任何事件。
-    #[cfg(all(test, target_os = "windows"))]
+    #[cfg(test)]
     pub fn noop() -> Self {
         Self::with_sink(&[], Arc::new(|_| {}))
     }
@@ -107,18 +137,67 @@ impl ToolLifecycleProgress {
     }
 }
 
+/// 控制 `run_with_progress_with_options` 的超时、取消与管道收尾宽限期。
+#[derive(Clone)]
+pub(super) struct RunWithProgressOptions {
+    pub total_timeout: Duration,
+    pub idle_timeout: Duration,
+    pub pipe_drain_grace: Duration,
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+
+impl Default for RunWithProgressOptions {
+    fn default() -> Self {
+        Self {
+            total_timeout: DEFAULT_LIFECYCLE_TOTAL_TIMEOUT,
+            idle_timeout: DEFAULT_LIFECYCLE_IDLE_TIMEOUT,
+            pipe_drain_grace: DEFAULT_PIPE_DRAIN_GRACE,
+            cancel: None,
+        }
+    }
+}
+
 /// 和 `Command::output()` 一样执行到结束并收齐 stdout / stderr，
 /// 同时把清洗后的每一行（按 `\n` 或 `\r` 断行）节流后交给 `progress`。
+///
+/// 内置总超时（10 分钟）、无输出空闲超时（3 分钟）、取消令牌检查、Unix `setsid`
+/// 进程组隔离及进程树强杀、以及退出后 2 秒有界管道排空，确保挂起的下载或继承 FD
+/// 的后台守护进程绝不会永久死锁全局 `TOOL_LIFECYCLE.execution` 互斥锁。
 pub(super) fn run_with_progress(
-    mut command: Command,
+    command: Command,
     progress: &ToolLifecycleProgress,
 ) -> std::io::Result<Output> {
+    run_with_progress_with_options(command, progress, RunWithProgressOptions::default())
+}
+
+pub(super) fn run_with_progress_with_options(
+    mut command: Command,
+    progress: &ToolLifecycleProgress,
+    options: RunWithProgressOptions,
+) -> std::io::Result<Output> {
+    let cancel_token = options.cancel.or_else(|| progress.cancel_token());
+    if cancel_token
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::Acquire))
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::Interrupted,
+            "工具操作已取消 (Tool lifecycle operation cancelled)",
+        ));
+    }
+
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    #[cfg(not(target_os = "windows"))]
+    super::tool_process::isolate_child_process_group(&mut command);
+
     let mut child = command.spawn()?;
+    let started_at = Instant::now();
+    let last_output_ms = Arc::new(AtomicU64::new(0));
     let throttle = Arc::new(LineThrottle::new(OUTPUT_THROTTLE));
+
     let readers = [
         child
             .stdout
@@ -133,14 +212,120 @@ pub(super) fn run_with_progress(
         pipe.map(|pipe| {
             let progress = progress.clone();
             let throttle = throttle.clone();
-            std::thread::spawn(move || read_lines(pipe, &progress, &throttle))
+            let last_output_ms = last_output_ms.clone();
+            let captured = Arc::new(Mutex::new(Vec::<u8>::new()));
+            let captured_writer = captured.clone();
+            let handle = std::thread::spawn(move || {
+                read_lines(
+                    pipe,
+                    &progress,
+                    &throttle,
+                    started_at,
+                    &last_output_ms,
+                    &captured_writer,
+                );
+            });
+            (handle, captured)
         })
     });
-    let status = child.wait()?;
-    let [stdout, stderr] = readers.map(|reader| {
+
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if cancel_token
+                    .as_ref()
+                    .is_some_and(|flag| flag.load(Ordering::Acquire))
+                {
+                    if super::tool_process::terminate_child_tree(&mut child) {
+                        reap_terminated_child(&mut child);
+                    }
+                    drop(readers);
+                    throttle.flush(progress);
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::Interrupted,
+                        "工具操作已取消 (Tool lifecycle operation cancelled)",
+                    ));
+                }
+
+                let elapsed = started_at.elapsed();
+                if elapsed >= options.total_timeout {
+                    if super::tool_process::terminate_child_tree(&mut child) {
+                        reap_terminated_child(&mut child);
+                    }
+                    drop(readers);
+                    throttle.flush(progress);
+                    let secs = options.total_timeout.as_secs();
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!(
+                            "工具操作超时（超过 {secs} 秒未完成） (Tool lifecycle command timed out after {secs}s)"
+                        ),
+                    ));
+                }
+
+                let last_ms = last_output_ms.load(Ordering::Acquire);
+                let idle =
+                    Duration::from_millis((elapsed.as_millis() as u64).saturating_sub(last_ms));
+                if idle >= options.idle_timeout {
+                    if super::tool_process::terminate_child_tree(&mut child) {
+                        reap_terminated_child(&mut child);
+                    }
+                    drop(readers);
+                    throttle.flush(progress);
+                    let secs = options.idle_timeout.as_secs();
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::TimedOut,
+                        format!(
+                            "工具操作长时间无输出已超时（连续 {secs} 秒无输出） (Tool lifecycle command stalled with no output for {secs}s)"
+                        ),
+                    ));
+                }
+
+                let remaining_total = options.total_timeout.saturating_sub(elapsed);
+                let remaining_idle = options.idle_timeout.saturating_sub(idle);
+                let sleep_for = POLL_INTERVAL.min(remaining_total).min(remaining_idle);
+                std::thread::sleep(sleep_for.max(Duration::from_millis(5)));
+            }
+            Err(err) => {
+                if super::tool_process::terminate_child_tree(&mut child) {
+                    reap_terminated_child(&mut child);
+                }
+                drop(readers);
+                return Err(err);
+            }
+        }
+    };
+
+    // 子进程已退出：在有限宽限期内等待 stdout/stderr 读线程到达 EOF。
+    // 若派生出的后台守护进程继承了管道写端导致永不 EOF，超时后立即分离读线程，
+    // 释放全局生命周期锁并保留子进程已写出的字节。
+    let drain_deadline = Instant::now() + options.pipe_drain_grace;
+    while readers.iter().any(|reader| {
         reader
-            .and_then(|handle| handle.join().ok())
-            .unwrap_or_default()
+            .as_ref()
+            .is_some_and(|(handle, _)| !handle.is_finished())
+    }) {
+        let Some(remaining) = drain_deadline.checked_duration_since(Instant::now()) else {
+            log::warn!(
+                "[tool-lifecycle] stdout/stderr pipe remained open after child exit; detaching reader threads after {}ms",
+                options.pipe_drain_grace.as_millis()
+            );
+            break;
+        };
+        std::thread::sleep(POLL_INTERVAL.min(remaining));
+    }
+
+    let [stdout, stderr] = readers.map(|reader| match reader {
+        Some((handle, captured)) => {
+            if handle.is_finished() {
+                let _ = handle.join();
+            } else {
+                drop(handle);
+            }
+            captured.lock_recover().clone()
+        }
+        None => Vec::new(),
     });
     // 最后一行可能因节流还没推出去；命令结束前补发，界面停在真正的最后一句。
     throttle.flush(progress);
@@ -151,13 +336,30 @@ pub(super) fn run_with_progress(
     })
 }
 
-/// 读完整个管道并返回全部字节（失败时拼错误详情要用），边读边按行上报。
+fn reap_terminated_child(child: &mut Child) {
+    let deadline = Instant::now() + TERMINATE_REAP_GRACE;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) | Err(_) => return,
+            Ok(None) => {
+                let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                    return;
+                };
+                std::thread::sleep(Duration::from_millis(20).min(remaining));
+            }
+        }
+    }
+}
+
+/// 读完整个管道并把有界尾部字节写入 `captured`（失败时拼错误详情要用），边读边按行上报。
 fn read_lines(
     mut pipe: Box<dyn Read + Send>,
     progress: &ToolLifecycleProgress,
     throttle: &LineThrottle,
-) -> Vec<u8> {
-    let mut all = Vec::new();
+    started_at: Instant,
+    last_output_ms: &AtomicU64,
+    captured: &Mutex<Vec<u8>>,
+) {
     let mut pending = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
@@ -165,18 +367,25 @@ fn read_lines(
             Ok(0) | Err(_) => break,
             Ok(read) => read,
         };
-        all.extend_from_slice(&chunk[..read]);
+        last_output_ms.store(started_at.elapsed().as_millis() as u64, Ordering::Release);
+        {
+            let mut all = captured.lock_recover();
+            all.extend_from_slice(&chunk[..read]);
+            if all.len() > MAX_CAPTURED_STREAM_BYTES {
+                let overflow = all.len() - MAX_CAPTURED_STREAM_BYTES;
+                all.drain(..overflow);
+            }
+        }
         for &byte in &chunk[..read] {
             if byte == b'\n' || byte == b'\r' {
                 offer_line(&pending, progress, throttle);
                 pending.clear();
-            } else {
+            } else if pending.len() < MAX_PENDING_LINE_BYTES {
                 pending.push(byte);
             }
         }
     }
     offer_line(&pending, progress, throttle);
-    all
 }
 
 fn offer_line(bytes: &[u8], progress: &ToolLifecycleProgress, throttle: &LineThrottle) {
@@ -393,5 +602,112 @@ mod tests {
         assert!(!events.is_empty());
         let last = events.last().unwrap().line.as_deref().unwrap();
         assert!(last == "oops" || last == "downloading 90%", "{last}");
+    }
+
+    fn sleeping_command() -> Command {
+        #[cfg(target_os = "windows")]
+        {
+            use std::os::windows::process::CommandExt;
+            let mut cmd = Command::new("powershell");
+            cmd.args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "Start-Sleep -Seconds 30",
+            ])
+            .creation_flags(super::super::CREATE_NO_WINDOW);
+            cmd
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let mut cmd = Command::new("sh");
+            cmd.args(["-c", "sleep 30"]);
+            cmd
+        }
+    }
+
+    #[test]
+    fn run_with_progress_terminates_hung_process_on_timeout() {
+        let progress = ToolLifecycleProgress::noop();
+        let started = Instant::now();
+        let err = run_with_progress_with_options(
+            sleeping_command(),
+            &progress,
+            RunWithProgressOptions {
+                total_timeout: Duration::from_millis(250),
+                idle_timeout: Duration::from_secs(10),
+                pipe_drain_grace: Duration::from_millis(100),
+                cancel: None,
+            },
+        )
+        .expect_err("hung child must time out instead of deadlocking");
+        assert_eq!(err.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "timeout kill took too long: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn run_with_progress_terminates_process_on_cancellation() {
+        let cancel = Arc::new(AtomicBool::new(false));
+        let progress = ToolLifecycleProgress::noop().with_cancel_token(cancel.clone());
+        let trigger = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            cancel.store(true, Ordering::Release);
+        });
+        let started = Instant::now();
+        let err = run_with_progress_with_options(
+            sleeping_command(),
+            &progress,
+            RunWithProgressOptions {
+                total_timeout: Duration::from_secs(30),
+                idle_timeout: Duration::from_secs(30),
+                pipe_drain_grace: Duration::from_millis(100),
+                cancel: None,
+            },
+        )
+        .expect_err("cancelled child must abort cleanly");
+        trigger.join().unwrap();
+        assert_eq!(err.kind(), std::io::ErrorKind::Interrupted);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "cancellation took too long: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn run_with_progress_detaches_pipe_readers_when_grandchild_inherits_stdout() {
+        let progress = ToolLifecycleProgress::noop();
+        let mut command = Command::new("sh");
+        command
+            .arg("-c")
+            .arg("printf 'installed ok\\n'; (sleep 20) & exit 0");
+        let started = Instant::now();
+        let output = run_with_progress_with_options(
+            command,
+            &progress,
+            RunWithProgressOptions {
+                total_timeout: Duration::from_secs(10),
+                idle_timeout: Duration::from_secs(10),
+                pipe_drain_grace: Duration::from_millis(200),
+                cancel: None,
+            },
+        )
+        .expect("child exit 0 must not deadlock on inherited-FD grandchild");
+        assert!(output.status.success());
+        assert!(
+            String::from_utf8_lossy(&output.stdout).contains("installed ok"),
+            "captured stdout before detach should be preserved: {:?}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "pipe drain must be bounded by grace window: {:?}",
+            started.elapsed()
+        );
     }
 }

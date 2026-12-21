@@ -7,35 +7,12 @@ fn merge_settings_for_save(
     mut incoming: crate::settings::AppSettings,
     existing: &crate::settings::AppSettings,
 ) -> crate::settings::AppSettings {
-    match (&mut incoming.webdav_sync, &existing.webdav_sync) {
-        // incoming 没有 webdav → 保留现有
-        (None, _) => {
-            incoming.webdav_sync = existing.webdav_sync.clone();
-        }
-        // incoming 有 webdav 但密码为空，且现有有密码 → 填回现有密码
-        // （get_settings_for_frontend 总是清空密码，所以通过 save_settings
-        //   传入的空密码意味着"保持现有"而非"用户主动清空"）
-        (Some(incoming_sync), Some(existing_sync))
-            if incoming_sync.password.is_empty() && !existing_sync.password.is_empty() =>
-        {
-            incoming_sync.password = existing_sync.password.clone();
-        }
-        _ => {}
-    }
-    match (&mut incoming.s3_sync, &existing.s3_sync) {
-        // incoming 没有 s3 → 保留现有
-        (None, _) => {
-            incoming.s3_sync = existing.s3_sync.clone();
-        }
-        // incoming 有 s3 但密钥为空，且现有有密钥 → 填回现有密钥
-        (Some(incoming_sync), Some(existing_sync))
-            if incoming_sync.secret_access_key.is_empty()
-                && !existing_sync.secret_access_key.is_empty() =>
-        {
-            incoming_sync.secret_access_key = existing_sync.secret_access_key.clone();
-        }
-        _ => {}
-    }
+    // webdav_sync 与 s3_sync 均由专用命令（webdav_sync_save_settings / s3_sync_save_settings /
+    // clear）及后台同步状态机独占管理。全量 save_settings 往往携带前端缓存的旧快照
+    // （包含陈旧 status.last_remote_manifest_hash、旧 encryption_key、清空后的残留配置或被脱敏的空密码），
+    // 因此无条件保留后端现有值，防止无关设置保存误冲云同步状态或复活已清空配置。
+    incoming.webdav_sync = existing.webdav_sync.clone();
+    incoming.s3_sync = existing.s3_sync.clone();
     // local_migrations 是纯后端状态（迁移完成标记），前端没有合法的修改场景，
     // 无条件取现有值。若按 incoming 透传：后端清掉 marker（如关闭统一会话
     // 开关）后、前端 query 缓存刷新前的一次全量保存会把旧 marker 重放回来，
@@ -704,25 +681,42 @@ mod tests {
     };
 
     #[test]
-    fn save_settings_preserves_backend_owned_fields_and_omitted_sync_configs() {
+    fn save_settings_preserves_backend_owned_fields_and_sync_configs() {
         let existing = AppSettings {
             lightweight_mode: true,
             proxy_client_host: Some("172.25.144.1".to_string()),
             webdav_sync: Some(WebDavSyncSettings {
+                enabled: true,
+                auto_sync: true,
                 base_url: "https://dav.example.com".to_string(),
                 username: "alice".to_string(),
                 password: "secret".to_string(),
+                encryption_key: "real-enc-key".to_string(),
+                status: crate::settings::WebDavSyncStatus {
+                    last_sync_at: Some(1_770_000_000),
+                    last_remote_manifest_hash: Some("fresh-dav-hash".to_string()),
+                    ..Default::default()
+                },
                 ..WebDavSyncSettings::default()
             }),
             s3_sync: Some(S3SyncSettings {
+                enabled: true,
+                auto_sync: true,
                 bucket: "bucket".to_string(),
                 access_key_id: "ak".to_string(),
                 secret_access_key: "s3-secret".to_string(),
+                encryption_key: "real-s3-enc-key".to_string(),
+                status: crate::settings::WebDavSyncStatus {
+                    last_sync_at: Some(1_770_000_001),
+                    last_remote_manifest_hash: Some("fresh-s3-hash".to_string()),
+                    ..Default::default()
+                },
                 ..S3SyncSettings::default()
             }),
             ..AppSettings::default()
         };
 
+        // Omitted incoming sync configs preserve backend state.
         let merged = merge_settings_for_save(AppSettings::default(), &existing);
         assert!(merged.lightweight_mode);
         assert_eq!(merged.proxy_client_host.as_deref(), Some("172.25.144.1"));
@@ -738,24 +732,69 @@ mod tests {
             Some("s3-secret")
         );
 
-        // Explicit incoming sync settings replace the previous values.
-        let incoming = AppSettings {
+        // Stale full-Settings saves from unrelated dialogs CANNOT clobber status hashes,
+        // encryption keys, auto_sync flags, or credentials.
+        let stale_incoming = AppSettings {
+            auto_sync_confirmed: Some(true),
             webdav_sync: Some(WebDavSyncSettings {
-                base_url: "https://dav.new.example.com".to_string(),
-                username: "new".to_string(),
-                password: "new-pass".to_string(),
+                enabled: false,
+                auto_sync: false,
+                base_url: "https://dav.stale.example.com".to_string(),
+                username: "stale".to_string(),
+                password: String::new(),
+                encryption_key: String::new(),
+                status: crate::settings::WebDavSyncStatus {
+                    last_remote_manifest_hash: Some("stale-dav-hash".to_string()),
+                    ..Default::default()
+                },
                 ..WebDavSyncSettings::default()
+            }),
+            s3_sync: Some(S3SyncSettings {
+                enabled: false,
+                auto_sync: false,
+                bucket: "stale-bucket".to_string(),
+                access_key_id: "stale-ak".to_string(),
+                secret_access_key: String::new(),
+                encryption_key: String::new(),
+                status: crate::settings::WebDavSyncStatus {
+                    last_remote_manifest_hash: Some("stale-s3-hash".to_string()),
+                    ..Default::default()
+                },
+                ..S3SyncSettings::default()
             }),
             ..AppSettings::default()
         };
-        let replaced = merge_settings_for_save(incoming, &existing);
+        let preserved = merge_settings_for_save(stale_incoming.clone(), &existing);
+        assert_eq!(preserved.auto_sync_confirmed, Some(true));
+        let dav = preserved.webdav_sync.as_ref().expect("webdav preserved");
+        assert_eq!(dav.base_url, "https://dav.example.com");
+        assert_eq!(dav.password, "secret");
+        assert_eq!(dav.encryption_key, "real-enc-key");
+        assert!(dav.auto_sync);
         assert_eq!(
-            replaced.webdav_sync.as_ref().map(|v| v.base_url.as_str()),
-            Some("https://dav.new.example.com")
+            dav.status.last_remote_manifest_hash.as_deref(),
+            Some("fresh-dav-hash")
         );
+        let s3 = preserved.s3_sync.as_ref().expect("s3 preserved");
+        assert_eq!(s3.bucket, "bucket");
+        assert_eq!(s3.secret_access_key, "s3-secret");
+        assert_eq!(s3.encryption_key, "real-s3-enc-key");
+        assert!(s3.auto_sync);
         assert_eq!(
-            replaced.webdav_sync.as_ref().map(|v| v.password.as_str()),
-            Some("new-pass")
+            s3.status.last_remote_manifest_hash.as_deref(),
+            Some("fresh-s3-hash")
+        );
+
+        // Stale incoming sync configs CANNOT resurrect sync configs cleared to None on backend.
+        let cleared_backend = AppSettings::default();
+        let after_clear = merge_settings_for_save(stale_incoming, &cleared_backend);
+        assert!(
+            after_clear.webdav_sync.is_none(),
+            "stale save must not resurrect cleared webdav_sync"
+        );
+        assert!(
+            after_clear.s3_sync.is_none(),
+            "stale save must not resurrect cleared s3_sync"
         );
     }
 
