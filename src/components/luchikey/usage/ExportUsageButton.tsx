@@ -7,6 +7,7 @@ import { isRelayError } from "@/lib/api/relayAccount";
 import {
   USAGE_EXPORT_PAGE_SIZE,
   usageApi,
+  type ErrorQuery,
   type UsageQuery,
 } from "@/lib/api/relayUsage";
 import { formatCount } from "@/lib/luchikey/format";
@@ -23,10 +24,18 @@ import { ExportBusyContext } from "./useAccountUsage";
 import {
   ExportTooLarge,
   MAX_CSV_BYTES,
+  buildErrorRequestsExport,
   buildUsageExport,
   type ExportProgress,
 } from "./usageExportCsv";
 import { loadUsageDisplaySettings } from "./useUsageDisplaySettings";
+
+function errorsCsvName(span: DateSpan): string {
+  const base = usageCsvName(span);
+  return base.startsWith("usage_")
+    ? base.replace(/^usage_/, "error_requests_")
+    : `error_requests_${base}`;
+}
 
 const MAX_CSV_MB = MAX_CSV_BYTES / (1024 * 1024);
 
@@ -61,10 +70,14 @@ type ExportState =
  */
 export function ExportUsageButton({
   query,
+  errorQuery,
+  mode = "logs",
   span,
   onBusyChange,
 }: {
   query: UsageQuery | null;
+  errorQuery?: ErrorQuery | null;
+  mode?: "logs" | "errors";
   span: DateSpan | null;
   onBusyChange?: (busy: boolean) => void;
 }) {
@@ -97,12 +110,106 @@ export function ExportUsageButton({
   );
 
   const run = async () => {
-    if (!query || !span || controller.current) return;
+    const activeErrorQuery: ErrorQuery | null =
+      mode === "errors"
+        ? (errorQuery ??
+          (query
+            ? {
+                startDate: query.startDate,
+                endDate: query.endDate,
+                timezone: query.timezone,
+                apiKeyId: query.apiKeyId,
+                model: null,
+                category: null,
+                statusCode: null,
+              }
+            : null))
+        : null;
+    if (
+      (mode === "errors" ? !activeErrorQuery : !query) ||
+      !span ||
+      controller.current
+    ) {
+      return;
+    }
     const abort = new AbortController();
     const target = captureProfileTarget(queryClient);
     controller.current = abort;
     reportExportBusy(true);
     onBusyChangeRef.current?.(true);
+    if (mode === "errors" && activeErrorQuery) {
+      setExportState({ mode: "client", progress: { page: 0, pages: 0 } });
+      try {
+        const result = await buildErrorRequestsExport(
+          (page) => {
+            if (!isSameSessionTarget(queryClient, target)) {
+              throw new ExportCancelled();
+            }
+            return usageApi.errors(
+              activeErrorQuery,
+              page,
+              USAGE_EXPORT_PAGE_SIZE,
+            );
+          },
+          {
+            signal: abort.signal,
+            onProgress: (progress) => {
+              if (mountedRef.current) {
+                setExportState({ mode: "client", progress });
+              }
+            },
+          },
+        );
+        if (!isSameSessionTarget(queryClient, target)) return;
+        if (abort.signal.aborted) throw new ExportCancelled();
+        if (result.rows === 0) {
+          toast.info(t("luchikey.usage.export.empty"));
+          return;
+        }
+        const path = await saveCsv(
+          span,
+          result.csv,
+          abort.signal,
+          errorsCsvName(span),
+        );
+        if (!isSameSessionTarget(queryClient, target)) return;
+        if (abort.signal.aborted) throw new ExportCancelled();
+        if (path === null) return;
+        const rows = formatCount(result.rows, locale);
+        toast.success(t("luchikey.usage.export.saved", { rows, path }));
+        if (result.truncated) {
+          toast.warning(t("luchikey.usage.export.truncated", { rows }));
+        }
+      } catch (error) {
+        if (!isSameSessionTarget(queryClient, target)) return;
+        if (error instanceof ExportCancelled) {
+          if (mountedRef.current) {
+            toast.info(t("luchikey.usage.export.cancelled"));
+          }
+          return;
+        }
+        if (error instanceof ExportTooLarge) {
+          toast.error(
+            t("luchikey.usage.export.tooLarge", { maxMb: MAX_CSV_MB }),
+          );
+          return;
+        }
+        toast.error(
+          t("luchikey.usage.export.failed", {
+            error: relayErrorMessage(t, error),
+          }),
+        );
+        reportError(error);
+      } finally {
+        controller.current = null;
+        if (mountedRef.current) setExportState(null);
+        reportExportBusy(false);
+        onBusyChangeRef.current?.(false);
+      }
+      return;
+    }
+
+    const activeQuery = query as UsageQuery;
     const hasServerExport = typeof usageApi.exportCsv === "function";
     setExportState(
       hasServerExport
@@ -113,7 +220,7 @@ export function ExportUsageButton({
       let fallbackToClient = !hasServerExport;
       if (hasServerExport) {
         try {
-          const serverResult = await usageApi.exportCsv(query);
+          const serverResult = await usageApi.exportCsv(activeQuery);
           if (!isSameSessionTarget(queryClient, target)) {
             return;
           }
@@ -160,14 +267,20 @@ export function ExportUsageButton({
         throw new ExportCancelled();
       }
       const result = await buildUsageExport(
-        (page) => {
+        (page, cursor) => {
           if (!isSameSessionTarget(queryClient, target)) {
             throw new ExportCancelled();
           }
-          return usageApi.list(query, page, USAGE_EXPORT_PAGE_SIZE, {
-            by: "created_at",
-            order: "asc",
-          });
+          return usageApi.list(
+            activeQuery,
+            page,
+            USAGE_EXPORT_PAGE_SIZE,
+            {
+              by: "created_at",
+              order: cursor?.exportById ? "desc" : "asc",
+            },
+            cursor,
+          );
         },
         {
           columns: {
@@ -175,13 +288,17 @@ export function ExportUsageButton({
             upstreamModel: display.showUpstreamResponseModel,
           },
           labels: {
-            billingMode: (mode) =>
-              t(`luchikey.usage.billingMode.${mode}`, { defaultValue: mode }),
+            billingMode: (billing) =>
+              t(`luchikey.usage.billingMode.${billing}`, {
+                defaultValue: billing,
+              }),
             imageSizeNotRecorded: t(
               "luchikey.usage.export.imageSizeNotRecorded",
             ),
             imageSizeLegacy: t("luchikey.usage.export.imageSizeLegacy"),
           },
+          useCursor: true,
+          pageSize: USAGE_EXPORT_PAGE_SIZE,
           signal: abort.signal,
           onProgress: (progress) => {
             if (mountedRef.current) {
@@ -239,9 +356,10 @@ export function ExportUsageButton({
     range: DateSpan,
     content: string,
     signal: AbortSignal,
+    filename?: string,
   ) => {
     try {
-      return await usageApi.saveCsv(usageCsvName(range), content);
+      return await usageApi.saveCsv(filename ?? usageCsvName(range), content);
     } catch (error) {
       if (signal.aborted || !mountedRef.current) return null;
       toast.error(
@@ -299,10 +417,12 @@ export function ExportUsageButton({
       size="sm"
       variant="outline"
       icon={FileDown}
-      disabled={!query || !span}
+      disabled={(!query && !errorQuery) || !span}
       onClick={() => void run()}
     >
-      {t("luchikey.usage.export.button")}
+      {mode === "errors"
+        ? t("luchikey.usageErrors.exportErrorsButton")
+        : t("luchikey.usage.export.button")}
     </PillButton>
   );
 }

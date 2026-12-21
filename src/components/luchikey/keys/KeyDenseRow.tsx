@@ -22,6 +22,7 @@ import {
 import {
   keyCardTone,
   keyGroupText,
+  keyRiskSignals,
   keyStatusPillTone,
   resolveKeyGroupsById,
 } from "./keyRowModel";
@@ -53,6 +54,8 @@ export const KeyDenseRow = memo(function KeyDenseRow(props: KeyRowProps) {
     testState = KEY_TEST_IDLE,
     onTest,
     onDismissTest,
+    onTestRepair,
+    accountBalance,
     onRecover,
     onResetUsage,
     selection,
@@ -66,7 +69,8 @@ export const KeyDenseRow = memo(function KeyDenseRow(props: KeyRowProps) {
     : keyGroups(apiKey, groups);
   const view = keyRowView(t, apiKey, resolvedGroups, currentNow);
   const tone = keyCardTone(apiKey, resolvedGroups);
-  const groupText = keyGroupText(t, apiKey, resolvedGroups, groupRates);
+  const groupText = keyGroupText(t, apiKey, resolvedGroups, groupRates, locale);
+  const risks = keyRiskSignals(apiKey, groups, currentNow);
   const primaryGroup = resolvedGroups[0] ?? apiKey.group;
   const subType = primaryGroup?.subscriptionType;
   const isSubscriptionGroup = Boolean(subType && subType !== "standard");
@@ -180,21 +184,63 @@ export const KeyDenseRow = memo(function KeyDenseRow(props: KeyRowProps) {
                 count={riskCount}
                 acknowledgedCount={acknowledgedRiskCount}
               />
-              {allowedModels.length > 0 && (
-                <StatusPill
-                  size="sm"
-                  tone="info"
-                  title={allowedModels.join(", ")}
-                >
-                  {allowedModels.length === 1
-                    ? t("luchikey.keyTools.allowedModels.badgeSingle", {
-                        model: allowedModels[0],
-                      })
-                    : t("luchikey.keyTools.allowedModels.badge", {
-                        count: allowedModels.length,
+              {risks.groupRemoved && (
+                <StatusPill size="sm" tone="warn">
+                  {t("luchikey.keyTools.riskBadge.groupRemoved")}
+                </StatusPill>
+              )}
+              {risks.expiringSoonDays !== null && (
+                <StatusPill size="sm" tone="warn">
+                  {risks.expiringSoonDays === 0
+                    ? t("luchikey.keyTools.riskBadge.expiringToday")
+                    : t("luchikey.keyTools.riskBadge.expiringSoon", {
+                        days: risks.expiringSoonDays,
                       })}
                 </StatusPill>
               )}
+              {risks.quotaNearLimitPercent !== null && (
+                <StatusPill size="sm" tone="warn">
+                  {t("luchikey.keyTools.riskBadge.quotaNearLimit", {
+                    percent: risks.quotaNearLimitPercent,
+                  })}
+                </StatusPill>
+              )}
+              {allowedModels.length > 0 &&
+                (onRecover ? (
+                  <button
+                    type="button"
+                    aria-label={t(
+                      "luchikey.keyTools.allowedModels.clickToEdit",
+                    )}
+                    title={allowedModels.join(", ")}
+                    onClick={() => onRecover("models")}
+                    className="cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
+                  >
+                    <StatusPill size="sm" tone="info">
+                      {allowedModels.length === 1
+                        ? t("luchikey.keyTools.allowedModels.badgeSingle", {
+                            model: allowedModels[0],
+                          })
+                        : t("luchikey.keyTools.allowedModels.badge", {
+                            count: allowedModels.length,
+                          })}
+                    </StatusPill>
+                  </button>
+                ) : (
+                  <StatusPill
+                    size="sm"
+                    tone="info"
+                    title={allowedModels.join(", ")}
+                  >
+                    {allowedModels.length === 1
+                      ? t("luchikey.keyTools.allowedModels.badgeSingle", {
+                          model: allowedModels[0],
+                        })
+                      : t("luchikey.keyTools.allowedModels.badge", {
+                          count: allowedModels.length,
+                        })}
+                  </StatusPill>
+                ))}
               {currentConcurrency > 0 && (
                 <StatusPill
                   size="sm"
@@ -316,6 +362,8 @@ export const KeyDenseRow = memo(function KeyDenseRow(props: KeyRowProps) {
           <KeyTestResultLine
             apiKey={apiKey}
             state={testState}
+            accountBalance={accountBalance}
+            onRepair={onTestRepair}
             onRetry={onTest}
             onDismiss={onDismissTest}
           />

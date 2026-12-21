@@ -354,10 +354,17 @@ describe("V1 monitor row", () => {
     while (resolvers.length > 0) resolvers.shift()?.();
   });
 
+  it("hides degradation history button when degradation_check_enabled is false (P1-14)", async () => {
+    await renderRow({ degradation_check_enabled: false });
+    expect(screen.queryByRole("button", { name: "降级历史" })).toBeNull();
+  });
+
   it("gates V1DegradationDialog on signedIn, nests key under channelStatus, and localizes colon (P0-31)", async () => {
     const user = userEvent.setup();
     mockInvoke.mockReset();
-    mockInvoke.mockResolvedValueOnce({ items: [item({ id: 94 })] });
+    mockInvoke.mockResolvedValueOnce({
+      items: [item({ id: 94, degradation_check_enabled: true })],
+    });
     const data = await statusApi.v1List();
 
     // 未登录时打开降级历史弹窗不应发请求

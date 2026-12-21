@@ -18,6 +18,7 @@ import type { PricingGroup, PricingModel } from "@/lib/api/relayPricing";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { copyText } from "@/lib/clipboard";
 import type { GlobalPage } from "@/lib/navigation";
+import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import {
   formatMultiplier,
   normalizePriceCurrency,
@@ -52,13 +53,21 @@ import { PriceDescription } from "./PriceDescription";
 import { PriceFilters } from "./PriceFilters";
 import { PriceGroupCard } from "./PriceGroupCard";
 import { subscribePriceViewRequest, takePriceViewPayload } from "./priceIntent";
-import { usePricePrefs } from "./pricePrefs";
+import {
+  loadPriceCurrencyOverride,
+  loadPriceFavorites,
+  savePriceCurrencyOverride,
+  savePriceFavorites,
+  usePricePrefs,
+  type PriceBillingModeFilter,
+  type PriceCurrencyOverride,
+} from "./pricePrefs";
 import {
   buildGroupOptions,
   buildRateOptions,
   buildSearchText,
   groupMatchesPlatform,
-  isImageModel,
+  isGroupImageModel,
   rateKey,
 } from "./priceSearch";
 
@@ -67,7 +76,7 @@ interface PricesPageProps {
 }
 
 export function PricesPage({ onNavigate }: PricesPageProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const { loading, signedIn, status, openLogin } = useRelayAccount();
   const currentOwner = signedIn ? (status?.user?.id ?? null) : null;
@@ -91,10 +100,9 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     !publicSettings?.modelPlazaRequireAuth;
 
   const contact = useContactSupport();
+  // Wave 1 已将 `pricing.plaza` 升级为 `Access::OptionalUser`：登录态即便开启 `modelPlazaRequireAuth` 也可读取广场说明
   const canFetchDescription =
-    signedIn &&
-    Boolean(publicSettings?.modelPlazaEnabled) &&
-    !publicSettings?.modelPlazaRequireAuth;
+    signedIn && Boolean(publicSettings?.modelPlazaEnabled);
   const pricingQuery = useModelPricing(signedIn);
   const plazaQuery = useModelPlaza(canShowPublicPlaza);
   const descriptionQuery = usePricingDescription(canFetchDescription);
@@ -106,19 +114,58 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   const availableChannelsEnabled = Boolean(
     publicSettings?.availableChannelsEnabled,
   );
+  // Wave 1 已将 `pricing.performance` 升级为 `Access::OptionalUser`，允许公开 V2 匿名读取 24h 性能
   const performanceEnabled =
-    signedIn &&
+    (signedIn || canShowPublicPlaza) &&
     pricingData?.mode === "v2" &&
     Boolean(pricingData?.performanceEnabled);
 
   const [prefs, setPrefs] = usePricePrefs();
   const { mode, platform, groupId, rate, imageOnly } = prefs;
+  const tokenUnit = prefs.tokenUnit ?? "1M";
+  const billingMode: PriceBillingModeFilter = prefs.billingMode ?? "all";
+  const sortBy = prefs.sortBy ?? "default";
+  const favoritesOnly = prefs.favoritesOnly ?? false;
   const [section, setSection] = useState<"pricing" | "channels">("pricing");
   const activeSection =
     signedIn && availableChannelsEnabled ? section : "pricing";
-  const [currencyOverride, setCurrencyOverride] = useState<
-    "auto" | PriceDisplayCurrency
-  >("auto");
+  const [currencyOverride, setCurrencyOverrideState] =
+    useState<PriceCurrencyOverride>(() => loadPriceCurrencyOverride());
+  const setCurrencyOverride = useCallback((next: PriceCurrencyOverride) => {
+    setCurrencyOverrideState(next);
+    savePriceCurrencyOverride(next);
+  }, []);
+  const [favoriteModels, setFavoriteModels] = useState<string[]>(() =>
+    loadPriceFavorites(),
+  );
+  const favoriteSet = useMemo(() => new Set(favoriteModels), [favoriteModels]);
+  const handleToggleFavorite = useCallback((modelName: string) => {
+    setFavoriteModels((prev) => {
+      const next = prev.includes(modelName)
+        ? prev.filter((item) => item !== modelName)
+        : [modelName, ...prev];
+      savePriceFavorites(next);
+      return next;
+    });
+  }, []);
+  const [expandAllSignal, setExpandAllSignal] = useState<{
+    seq: number;
+    expanded: boolean;
+  } | null>(null);
+  const [allExpanded, setAllExpanded] = useState(false);
+  const handleExpandAll = useCallback((expanded: boolean) => {
+    setAllExpanded(expanded);
+    setExpandAllSignal((prev) => ({ seq: (prev?.seq ?? 0) + 1, expanded }));
+  }, []);
+  const [now, setNow] = useState<Date>(() => new Date());
+  useEffect(() => {
+    const tick = () => {
+      if (typeof document !== "undefined" && document.hidden) return;
+      setNow(new Date());
+    };
+    const timer = window.setInterval(tick, 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
   const [keyScope, setKeyScope] = useState<{
@@ -133,7 +180,9 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   const defaultDisplayCurrency: PriceDisplayCurrency = pricingData?.currency
     ?.customerCurrency
     ? normalizePriceCurrency(pricingData.currency.customerCurrency)
-    : "CNY";
+    : pricingData?.currency?.walletCurrency
+      ? normalizePriceCurrency(pricingData.currency.walletCurrency)
+      : "USD";
   const activeDisplayCurrency: PriceDisplayCurrency =
     canToggleCurrency && currencyOverride !== "auto"
       ? currencyOverride
@@ -153,8 +202,10 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
       groupId: "all",
       rate: "all",
       imageOnly: false,
+      billingMode: "all",
+      favoritesOnly: false,
     });
-  }, [currentOwner, setPrefs]);
+  }, [currentOwner, setPrefs, setCurrencyOverride]);
 
   useEffect(() => {
     const applyIntent = () => {
@@ -174,9 +225,19 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
           imageOnly: false,
         });
         setSearch(payload.search ?? "");
-      } else if (payload.search !== undefined) {
-        setSection(payload.section ?? "pricing");
-        setSearch(payload.search);
+      } else {
+        if (payload.platform !== undefined) {
+          setSection(payload.section ?? "pricing");
+          setKeyScope(null);
+          setPrefs({
+            platform: payload.platform.trim().toLowerCase() || "all",
+            groupId: "all",
+          });
+        }
+        if (payload.search !== undefined) {
+          setSection(payload.section ?? "pricing");
+          setSearch(payload.search);
+        }
       }
     };
     applyIntent();
@@ -219,7 +280,15 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     },
     [onNavigate],
   );
+  const handleCreateKeyWithModel = useCallback(
+    (gid: number, modelName: string) => {
+      requestCreateKey({ groupId: gid, allowedModels: [modelName] });
+      onNavigate("lkKeys");
+    },
+    [onNavigate],
+  );
   const createKeyForGroup = signedIn ? handleCreateKeyForGroup : undefined;
+  const createKeyWithModel = signedIn ? handleCreateKeyWithModel : undefined;
 
   const bindableGroupIds = useMemo(
     () =>
@@ -278,8 +347,16 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
         validatedRate,
         groupRatesQuery.data,
         t,
+        i18n.language,
       ),
-    [scopedGroups, activePlatform, validatedRate, groupRatesQuery.data, t],
+    [
+      scopedGroups,
+      activePlatform,
+      validatedRate,
+      groupRatesQuery.data,
+      t,
+      i18n.language,
+    ],
   );
 
   const activeGroupId =
@@ -328,9 +405,31 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   );
 
   const hasImageModels = useMemo(
-    () => scopedGroups.some((g) => g.models.some(isImageModel)),
+    () =>
+      scopedGroups.some((g) => g.models.some((m) => isGroupImageModel(g, m))),
     [scopedGroups],
   );
+
+  const availableBillingModes = useMemo<PriceBillingModeFilter[]>(() => {
+    const order: PriceBillingModeFilter[] = [
+      "token",
+      "per_request",
+      "image",
+      "video",
+    ];
+    const present = new Set<string>();
+    for (const g of scopedGroups) {
+      for (const m of g.models) {
+        if (m.pricing?.billingMode) present.add(m.pricing.billingMode);
+      }
+    }
+    return order.filter((m) => present.has(m));
+  }, [scopedGroups]);
+
+  const activeBillingMode: PriceBillingModeFilter =
+    billingMode === "all" || availableBillingModes.includes(billingMode)
+      ? billingMode
+      : "all";
 
   const facetGroups = useMemo(
     () =>
@@ -352,12 +451,12 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     for (const group of allGroups) {
       const modelMap = new WeakMap<PricingModel, string>();
       for (const model of group.models) {
-        modelMap.set(model, buildSearchText(group, model, t));
+        modelMap.set(model, buildSearchText(group, model, t, i18n.language));
       }
       map.set(group, modelMap);
     }
     return map;
-  }, [allGroups, t]);
+  }, [allGroups, t, i18n.language]);
 
   const queryLower = deferredSearch.trim().toLowerCase();
   const modelMatches = useCallback(
@@ -374,20 +473,39 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
           return false;
         }
       }
-      if (imageOnly && !isImageModel(model)) {
+      if (imageOnly && !isGroupImageModel(group, model)) {
+        return false;
+      }
+      if (
+        activeBillingMode !== "all" &&
+        model.pricing?.billingMode !== activeBillingMode
+      ) {
+        return false;
+      }
+      if (favoritesOnly && !favoriteSet.has(model.name)) {
         return false;
       }
       if (queryLower) {
         const indexed =
           searchIndex.get(group)?.get(model) ??
-          buildSearchText(group, model, t);
+          buildSearchText(group, model, t, i18n.language);
         if (!indexed.includes(queryLower)) {
           return false;
         }
       }
       return true;
     },
-    [activePlatform, imageOnly, queryLower, searchIndex, t],
+    [
+      activePlatform,
+      imageOnly,
+      activeBillingMode,
+      favoritesOnly,
+      favoriteSet,
+      queryLower,
+      searchIndex,
+      t,
+      i18n.language,
+    ],
   );
 
   const visibleGroupBlocks = useMemo(
@@ -404,16 +522,23 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   const keyScopeDisplay = useMemo(() => {
     if (!keyScope) return null;
     const names = keyScope.groupIds
-      .map((id) => allGroups.find((g) => g.id === id)?.name ?? `#${id}`)
+      .map((id) => {
+        const g = allGroups.find((item) => item.id === id);
+        return g
+          ? formatLocalizedGroupName(g, i18n.language) || g.name
+          : `#${id}`;
+      })
       .join(" / ");
     return { keyName: keyScope.keyName, groupsText: names };
-  }, [keyScope, allGroups]);
+  }, [keyScope, allGroups, i18n.language]);
 
   const hasActiveFilters =
     activePlatform !== "all" ||
     activeGroupId !== "all" ||
     activeRate !== "all" ||
+    activeBillingMode !== "all" ||
     imageOnly ||
+    favoritesOnly ||
     Boolean(search.trim()) ||
     Boolean(keyScope);
 
@@ -422,7 +547,9 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
       platform: "all",
       groupId: "all",
       rate: "all",
+      billingMode: "all",
       imageOnly: false,
+      favoritesOnly: false,
     });
     setSearch("");
     setKeyScope(null);
@@ -579,7 +706,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
       );
     }
 
-    const forceExpandKey = `${queryLower}|${keyScope ? keyScope.groupIds.join(",") : ""}|${activeGroupId}|${imageOnly ? 1 : 0}`;
+    const forceExpandKey = `${queryLower}|${keyScope ? keyScope.groupIds.join(",") : ""}|${activeGroupId}|${imageOnly ? 1 : 0}|${favoritesOnly ? 1 : 0}|${activeBillingMode}`;
 
     if (mode === "byModel") {
       return (
@@ -593,10 +720,16 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
           bindableGroupIds={signedIn ? bindableGroupIds : undefined}
           serverTimezone={publicSettings?.serverTimezone}
           serverUtcOffset={publicSettings?.serverUtcOffset}
+          now={now}
+          tokenUnit={tokenUnit}
+          sortBy={sortBy}
           performanceEnabled={performanceEnabled}
+          favorites={favoriteSet}
+          onToggleFavorite={handleToggleFavorite}
           copiedModel={copiedModel}
           onCopyModel={handleCopyModel}
           onCreateKeyForGroup={createKeyForGroup}
+          onCreateKeyWithModel={createKeyWithModel}
         />
       );
     }
@@ -620,23 +753,35 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
               bindableGroupIds={signedIn ? bindableGroupIds : undefined}
               serverTimezone={publicSettings?.serverTimezone}
               serverUtcOffset={publicSettings?.serverUtcOffset}
+              now={now}
+              tokenUnit={tokenUnit}
+              sortBy={sortBy}
               defaultExpanded={
                 idx < 2 ||
                 Boolean(
                   queryLower ||
                     keyScope ||
                     activeGroupId !== "all" ||
-                    imageOnly,
+                    imageOnly ||
+                    favoritesOnly,
                 )
               }
               forceExpanded={Boolean(
-                queryLower || keyScope || activeGroupId !== "all" || imageOnly,
+                queryLower ||
+                  keyScope ||
+                  activeGroupId !== "all" ||
+                  imageOnly ||
+                  favoritesOnly,
               )}
               forceExpandKey={forceExpandKey}
+              expandAllSignal={expandAllSignal}
               performanceEnabled={performanceEnabled}
+              favorites={favoriteSet}
+              onToggleFavorite={handleToggleFavorite}
               copiedModel={groupCopiedModel}
               onCopyModel={handleCopyModel}
               onCreateKeyForGroup={createKeyForGroup}
+              onCreateKeyWithModel={createKeyWithModel}
             />
           );
         })}
@@ -742,7 +887,10 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
       >
         <div className="flex flex-col gap-3 pb-8 pe-[22px] ps-[30px] pt-3.5">
           {signedIn && activeSection === "channels" ? (
-            <AvailableChannelsView signedIn={signedIn} />
+            <AvailableChannelsView
+              signedIn={signedIn}
+              onCreateKeyForGroup={createKeyForGroup}
+            />
           ) : (
             <>
               {canShowPublicPlaza && (
@@ -790,6 +938,22 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
                     hasImageModels={hasImageModels}
                     imageOnly={imageOnly}
                     onImageOnlyChange={(next) => setPrefs({ imageOnly: next })}
+                    billingMode={activeBillingMode}
+                    onBillingModeChange={(next) =>
+                      setPrefs({ billingMode: next })
+                    }
+                    availableBillingModes={availableBillingModes}
+                    sortBy={sortBy}
+                    onSortByChange={(next) => setPrefs({ sortBy: next })}
+                    tokenUnit={tokenUnit}
+                    onTokenUnitChange={(next) => setPrefs({ tokenUnit: next })}
+                    favoritesCount={favoriteModels.length}
+                    favoritesOnly={favoritesOnly}
+                    onFavoritesOnlyChange={(next) =>
+                      setPrefs({ favoritesOnly: next })
+                    }
+                    onExpandAll={handleExpandAll}
+                    allExpanded={allExpanded}
                     hasActiveFilters={hasActiveFilters}
                     onResetFilters={resetFilters}
                     search={search}
@@ -801,13 +965,63 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
                   />
 
                   <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
-                    {activeDisplayCurrency === "USD" && canToggleCurrency
-                      ? t("luchikey.pricing.currencyUsdNote", {
-                          rate: formatMultiplier(usdToCnyRate),
-                          defaultValue:
-                            "当前按参考汇率 1 USD ≈ {{rate}} CNY 换算为美元展示；官方参考价保持官方原价，实际扣费以用量记录为准",
-                        })
-                      : t("luchikey.pricing.parityNote")}
+                    {(() => {
+                      const currencyMeta = pricingData.currency;
+                      const walletCurrency: PriceDisplayCurrency =
+                        currencyMeta?.walletCurrency
+                          ? normalizePriceCurrency(currencyMeta.walletCurrency)
+                          : activeDisplayCurrency;
+                      const walletUnitValue =
+                        currencyMeta?.walletUnitValue &&
+                        currencyMeta.walletUnitValue > 0
+                          ? currencyMeta.walletUnitValue
+                          : 1;
+                      const defaultedSuffix = pricingData.usdToCnyRateDefaulted
+                        ? t("luchikey.pricing.currencyRateDefaultedSuffix")
+                        : "";
+                      if (
+                        walletCurrency === "USD" &&
+                        activeDisplayCurrency === "USD" &&
+                        walletUnitValue === 1
+                      ) {
+                        return t("luchikey.pricing.currencyUsdPlainNote");
+                      }
+                      if (
+                        walletCurrency === "CNY" &&
+                        activeDisplayCurrency === "CNY" &&
+                        walletUnitValue === 1
+                      ) {
+                        return t("luchikey.pricing.parityNote");
+                      }
+                      if (walletCurrency === activeDisplayCurrency) {
+                        return t("luchikey.pricing.currencyCustomWalletNote", {
+                          value: formatMultiplier(walletUnitValue),
+                          currency: walletCurrency,
+                        });
+                      }
+                      if (canToggleCurrency) {
+                        if (
+                          walletCurrency === "CNY" &&
+                          activeDisplayCurrency === "USD" &&
+                          walletUnitValue === 1
+                        ) {
+                          return (
+                            t("luchikey.pricing.currencyUsdNote", {
+                              rate: formatMultiplier(usdToCnyRate),
+                            }) + defaultedSuffix
+                          );
+                        }
+                        return (
+                          t("luchikey.pricing.currencyCrossNote", {
+                            walletValue: formatMultiplier(walletUnitValue),
+                            walletCurrency,
+                            customerCurrency: activeDisplayCurrency,
+                            rate: formatMultiplier(usdToCnyRate),
+                          }) + defaultedSuffix
+                        );
+                      }
+                      return t("luchikey.pricing.currencyUsdPlainNote");
+                    })()}
                   </p>
                 </>
               )}

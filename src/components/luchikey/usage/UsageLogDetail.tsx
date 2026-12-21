@@ -16,6 +16,7 @@ import {
   netCost,
   pricePerMillion,
 } from "@/lib/luchikey/usageFormat";
+import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import {
   billingSizeText,
   breakdownText,
@@ -224,7 +225,14 @@ export function UsageLogDetail({ log, id }: { log: UsageLog; id: string }) {
               : null
           }
         />
-        <Line label={t("luchikey.usage.detail.group")} value={log.groupName} />
+        <Line
+          label={t("luchikey.usage.detail.group")}
+          value={
+            log.groupName
+              ? formatLocalizedGroupName(log.groupName, locale)
+              : null
+          }
+        />
         <Line
           label={t("luchikey.usage.detail.reasoning")}
           value={reasoningLabel}

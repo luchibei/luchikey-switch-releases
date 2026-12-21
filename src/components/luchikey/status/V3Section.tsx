@@ -9,6 +9,7 @@ import { V3FeaturedCard } from "./V3FeaturedCard";
 import { V3SearchBox } from "./V3SearchBox";
 import { V3StatusView } from "./V3StatusView";
 import { V3WindowNav } from "./V3WindowNav";
+import type { GroupImpact } from "./statusImpact";
 import { useV3Window, type V3JumpRequest } from "./useV3Window";
 import { filterV3Categories } from "./v3Format";
 
@@ -37,11 +38,13 @@ function scrollElementIntoView(
 export function V3Section({
   live,
   locale,
+  impactByGroupId,
   onReportIssue,
   jump,
 }: {
   live: V3StatusData;
   locale: string;
+  impactByGroupId?: ReadonlyMap<number, GroupImpact>;
   onReportIssue?: (name: string) => void;
   jump?: V3JumpRequest;
 }) {
@@ -144,6 +147,7 @@ export function V3Section({
         }}
         collapsed={effectiveCollapsed}
         highlightedId={highlightedId}
+        impactByGroupId={impactByGroupId}
         onToggle={toggle}
         onReportIssue={nav.latest ? onReportIssue : undefined}
       />
@@ -167,6 +171,11 @@ export function V3Section({
           live={live}
           locale={locale}
           highlighted={highlightedId === live.featured.id}
+          impact={
+            live.featured.groupId !== null
+              ? impactByGroupId?.get(live.featured.groupId)
+              : undefined
+          }
           onReportIssue={onReportIssue}
         />
       )}

@@ -7,6 +7,11 @@ import { Input } from "@/components/ui/input";
 import type { RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { groupTools } from "@/lib/luchikey/keyTools";
+import {
+  formatLocalizedGroupDescription,
+  formatLocalizedGroupName,
+  groupSearchHaystack,
+} from "@/lib/luchikey/localizedGroupCopy";
 import { formatMultiplier } from "@/lib/luchikey/modelPrice";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { cn } from "@/lib/utils";
@@ -51,7 +56,8 @@ export function GroupSelector({
   disabled = false,
   listMaxHeightClass = "max-h-[240px]",
 }: GroupSelectorProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
   const searchId = useId();
   const listRef = useRef<HTMLDivElement>(null);
   const [platformFilter, setPlatformFilter] = useState("all");
@@ -89,8 +95,7 @@ export function GroupSelector({
       const tools = groupTools(group);
       const effectiveRate = groupEffectiveRate(group, groupRates);
       const haystack = [
-        group.name,
-        group.description,
+        groupSearchHaystack(group),
         group.platform,
         formatPlatformName(group.platform, t),
         formatMultiplier(effectiveRate),
@@ -194,7 +199,9 @@ export function GroupSelector({
       {selectedHidden && selectedGroup && (
         <div className="flex items-center justify-between gap-2 rounded-[12px] border border-[var(--lk-line)] bg-[var(--lk-selected)] px-3 py-1.5 text-[12px] text-[var(--lk-ink-1)]">
           <span className="min-w-0 truncate font-medium">
-            {t("luchikey.keys.groupFilteredOut", { name: selectedGroup.name })}
+            {t("luchikey.keys.groupFilteredOut", {
+              name: formatLocalizedGroupName(selectedGroup, locale),
+            })}
           </span>
           <button
             type="button"
@@ -284,6 +291,12 @@ export function GroupSelector({
               effectiveRate === 0 || personalDiff ? "ok" : "info";
             const rateLabel = formatGroupRateLabel(t, group, groupRates);
 
+            const displayName = formatLocalizedGroupName(group, locale);
+            const displayDescription = formatLocalizedGroupDescription(
+              group,
+              locale,
+            );
+
             return (
               <button
                 key={group.id}
@@ -318,10 +331,10 @@ export function GroupSelector({
                 <div className="min-w-0 flex-1">
                   <div className="flex items-start justify-between gap-2">
                     <span
-                      title={group.name}
+                      title={displayName}
                       className="min-w-0 flex-1 break-words text-[13.5px] font-bold leading-5 text-[var(--lk-ink-1)]"
                     >
-                      {group.name}
+                      {displayName}
                     </span>
                     <StatusPill
                       tone={rateTone}
@@ -356,12 +369,12 @@ export function GroupSelector({
                     <GroupCapabilityTags group={group} />
                   </div>
 
-                  {group.description.trim() && (
+                  {displayDescription && (
                     <p
-                      title={group.description}
+                      title={displayDescription}
                       className="mt-1 truncate text-[11.5px] leading-4 text-[var(--lk-ink-3)]"
                     >
-                      {group.description}
+                      {displayDescription}
                     </p>
                   )}
                 </div>

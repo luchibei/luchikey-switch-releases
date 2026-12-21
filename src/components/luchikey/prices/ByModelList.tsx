@@ -8,6 +8,7 @@ import type {
   PricingModel,
   RelayGroupRates,
 } from "@/lib/api/relayPricing";
+import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import {
   formatMultiplier,
   formatSiteAmount,
@@ -19,7 +20,8 @@ import { billingRateFor, resolveMediaTiers } from "@/lib/luchikey/priceTiers";
 import { CopyModelButton } from "./PriceFilters";
 import { GroupPerformanceStrip } from "./GroupPerformanceStrip";
 import { PriceModelRow } from "./PriceModelRow";
-import { buildPrimaryLines } from "./priceLines";
+import { buildPrimaryLines, type PriceTokenUnit } from "./priceLines";
+import type { PriceSortOption } from "./pricePrefs";
 
 interface ModelOption {
   group: PricingGroup;
@@ -49,10 +51,15 @@ interface ByModelRowProps {
   groupRates?: RelayGroupRates;
   serverTimezone?: string;
   serverUtcOffset?: string;
+  now?: Date;
+  tokenUnit?: PriceTokenUnit;
   performanceEnabled: boolean;
+  favorited?: boolean;
+  onToggleFavorite?: (name: string) => void;
   onToggle: (key: string) => void;
   onCopyModel: (name: string) => void;
   onCreateKeyForGroup?: (groupId: number) => void;
+  onCreateKeyWithModel?: (groupId: number, modelName: string) => void;
 }
 
 const ByModelRow = memo(function ByModelRow({
@@ -65,14 +72,21 @@ const ByModelRow = memo(function ByModelRow({
   groupRates,
   serverTimezone,
   serverUtcOffset,
+  now,
+  tokenUnit = "1M",
   performanceEnabled,
+  favorited,
+  onToggleFavorite,
   onToggle,
   onCopyModel,
   onCreateKeyForGroup,
+  onCreateKeyWithModel,
 }: ByModelRowProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { key, name, options, best, restCount, bestEffectiveRate, quickPrice } =
     row;
+  const bestGroupDisplay =
+    formatLocalizedGroupName(best.group, i18n.language) || best.group.name;
 
   return (
     <div className="lk-row rounded-[20px] px-4 py-3">
@@ -100,7 +114,7 @@ const ByModelRow = memo(function ByModelRow({
         <div className="lk-num flex flex-wrap items-center gap-2 text-[12.5px]">
           <span className="text-[var(--lk-ink-2)]">
             {t("luchikey.pricing.cheapestLabel", {
-              group: best.group.name,
+              group: bestGroupDisplay,
               rate: formatMultiplier(bestEffectiveRate),
             })}
           </span>
@@ -135,7 +149,10 @@ const ByModelRow = memo(function ByModelRow({
               className="flex flex-col gap-1"
             >
               <div className="flex flex-wrap items-center gap-2 text-[12px] font-semibold text-[var(--lk-ink-2)]">
-                <span>{opt.group.name}</span>
+                <span>
+                  {formatLocalizedGroupName(opt.group, i18n.language) ||
+                    opt.group.name}
+                </span>
                 {opt.showcaseOnly ? (
                   <StatusPill tone="warn">
                     {t("luchikey.pricing.showcaseOnlyTag")}
@@ -177,8 +194,15 @@ const ByModelRow = memo(function ByModelRow({
                 groupRates={groupRates}
                 serverTimezone={serverTimezone}
                 serverUtcOffset={serverUtcOffset}
+                now={now}
+                tokenUnit={tokenUnit}
                 copiedModel={copied ? name : null}
                 onCopyModel={onCopyModel}
+                favorited={favorited}
+                onToggleFavorite={onToggleFavorite}
+                onCreateKeyWithModel={
+                  opt.bindable ? onCreateKeyWithModel : undefined
+                }
               />
             </div>
           ))}
@@ -198,10 +222,16 @@ interface ByModelListProps {
   bindableGroupIds?: ReadonlySet<number>;
   serverTimezone?: string;
   serverUtcOffset?: string;
+  now?: Date;
+  tokenUnit?: PriceTokenUnit;
+  sortBy?: PriceSortOption;
   performanceEnabled?: boolean;
+  favorites?: ReadonlySet<string>;
+  onToggleFavorite?: (name: string) => void;
   copiedModel: string | null;
   onCopyModel: (name: string) => void;
   onCreateKeyForGroup?: (groupId: number) => void;
+  onCreateKeyWithModel?: (groupId: number, modelName: string) => void;
 }
 
 export const ByModelList = memo(function ByModelList({
@@ -209,15 +239,21 @@ export const ByModelList = memo(function ByModelList({
   filterFn,
   usdToCnyRate,
   currencyMeta,
-  displayCurrency = "CNY",
+  displayCurrency = "USD",
   groupRates,
   bindableGroupIds,
   serverTimezone,
   serverUtcOffset,
+  now,
+  tokenUnit = "1M",
+  sortBy = "default",
   performanceEnabled = false,
+  favorites,
+  onToggleFavorite,
   copiedModel,
   onCopyModel,
   onCreateKeyForGroup,
+  onCreateKeyWithModel,
 }: ByModelListProps) {
   const { t } = useTranslation();
   const [expandedKeys, setExpandedKeys] = useState<Record<string, boolean>>({});
@@ -239,6 +275,7 @@ export const ByModelList = memo(function ByModelList({
             groupRates,
             serverTimezone,
             serverUtcOffset,
+            now,
           }),
           bindable,
           showcaseOnly,
@@ -267,6 +304,7 @@ export const ByModelList = memo(function ByModelList({
           groupRates,
           serverTimezone,
           serverUtcOffset,
+          now,
         });
         const liveRates = {
           ...bestRates,
@@ -300,6 +338,7 @@ export const ByModelList = memo(function ByModelList({
             liveRates,
             t,
             fmt,
+            tokenUnit,
           ).lines[0];
         } else if (Number.isFinite(best.cost)) {
           quickPrice = fmt(best.cost);
@@ -316,8 +355,24 @@ export const ByModelList = memo(function ByModelList({
         };
       })
       .sort((a, b) => {
+        const aFav = favorites?.has(a.name) ? 1 : 0;
+        const bFav = favorites?.has(b.name) ? 1 : 0;
+        if (aFav !== bFav) return bFav - aFav;
         const aInf = !Number.isFinite(a.best.cost);
         const bInf = !Number.isFinite(b.best.cost);
+        if (sortBy === "priceAsc") {
+          if (aInf !== bInf) return aInf ? 1 : -1;
+          if (a.best.cost !== b.best.cost) return a.best.cost - b.best.cost;
+          return a.name.localeCompare(b.name);
+        }
+        if (sortBy === "priceDesc") {
+          if (aInf !== bInf) return aInf ? 1 : -1;
+          if (a.best.cost !== b.best.cost) return b.best.cost - a.best.cost;
+          return a.name.localeCompare(b.name);
+        }
+        if (sortBy === "name") {
+          return a.name.localeCompare(b.name);
+        }
         if (aInf !== bInf) return aInf ? 1 : -1;
         return a.name.localeCompare(b.name);
       });
@@ -328,7 +383,12 @@ export const ByModelList = memo(function ByModelList({
     groupRates,
     serverTimezone,
     serverUtcOffset,
+    now,
+    tokenUnit,
+    sortBy,
+    favorites,
     displayCurrency,
+    currencyMeta,
     usdToCnyRate,
     t,
   ]);
@@ -358,10 +418,15 @@ export const ByModelList = memo(function ByModelList({
           groupRates={groupRates}
           serverTimezone={serverTimezone}
           serverUtcOffset={serverUtcOffset}
+          now={now}
+          tokenUnit={tokenUnit}
           performanceEnabled={performanceEnabled}
+          favorited={favorites?.has(row.name) ?? false}
+          onToggleFavorite={onToggleFavorite}
           onToggle={toggle}
           onCopyModel={onCopyModel}
           onCreateKeyForGroup={onCreateKeyForGroup}
+          onCreateKeyWithModel={onCreateKeyWithModel}
         />
       ))}
     </div>

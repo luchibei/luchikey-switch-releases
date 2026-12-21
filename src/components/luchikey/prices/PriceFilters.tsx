@@ -1,6 +1,15 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Copy, Search, Sparkles, X } from "lucide-react";
+import {
+  Check,
+  ChevronsDownUp,
+  ChevronsUpDown,
+  Copy,
+  Search,
+  Sparkles,
+  Star,
+  X,
+} from "lucide-react";
 import {
   ChipGroup,
   FIELD_CLASS,
@@ -17,6 +26,8 @@ import {
 } from "@/components/ui/select";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { cn } from "@/lib/utils";
+import type { PriceTokenUnit } from "./priceLines";
+import type { PriceBillingModeFilter, PriceSortOption } from "./pricePrefs";
 import type { GroupOption, RateOption } from "./priceSearch";
 
 const SELECT_CONTENT_CLASS = "rounded-2xl p-1 shadow-v7-lg";
@@ -39,6 +50,18 @@ interface PriceFiltersProps {
   hasImageModels: boolean;
   imageOnly: boolean;
   onImageOnlyChange: (next: boolean) => void;
+  billingMode?: PriceBillingModeFilter;
+  onBillingModeChange?: (next: PriceBillingModeFilter) => void;
+  availableBillingModes?: readonly PriceBillingModeFilter[];
+  sortBy?: PriceSortOption;
+  onSortByChange?: (next: PriceSortOption) => void;
+  tokenUnit?: PriceTokenUnit;
+  onTokenUnitChange?: (next: PriceTokenUnit) => void;
+  favoritesCount?: number;
+  favoritesOnly?: boolean;
+  onFavoritesOnlyChange?: (next: boolean) => void;
+  onExpandAll?: (expanded: boolean) => void;
+  allExpanded?: boolean;
   hasActiveFilters: boolean;
   onResetFilters: () => void;
   search: string;
@@ -65,6 +88,18 @@ export function PriceFilters({
   hasImageModels,
   imageOnly,
   onImageOnlyChange,
+  billingMode = "all",
+  onBillingModeChange,
+  availableBillingModes = [],
+  sortBy = "default",
+  onSortByChange,
+  tokenUnit = "1M",
+  onTokenUnitChange,
+  favoritesCount = 0,
+  favoritesOnly = false,
+  onFavoritesOnlyChange,
+  onExpandAll,
+  allExpanded = false,
   hasActiveFilters,
   onResetFilters,
   search,
@@ -176,6 +211,84 @@ export function PriceFilters({
             </SelectContent>
           </Select>
         )}
+
+        {onBillingModeChange && availableBillingModes.length >= 2 && (
+          <Select
+            value={billingMode}
+            onValueChange={(v) =>
+              onBillingModeChange(v as PriceBillingModeFilter)
+            }
+          >
+            <SelectTrigger
+              aria-label={t("luchikey.pricing.billingModeFilterLabel")}
+              className={cn(
+                FIELD_CLASS,
+                "h-9 w-[136px] rounded-full text-[12.5px]",
+              )}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className={SELECT_CONTENT_CLASS}>
+              <SelectItem value="all" className={SELECT_ITEM_CLASS}>
+                {t("luchikey.pricing.allBillingModes")}
+              </SelectItem>
+              {availableBillingModes.map((bm) => (
+                <SelectItem key={bm} value={bm} className={SELECT_ITEM_CLASS}>
+                  {bm === "token"
+                    ? t("luchikey.pricing.billingMode.token")
+                    : bm === "per_request"
+                      ? t("luchikey.pricing.billingMode.perRequest")
+                      : bm === "image"
+                        ? t("luchikey.pricing.billingMode.image")
+                        : t("luchikey.pricing.billingMode.video")}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        )}
+
+        {onSortByChange && (
+          <Select
+            value={sortBy}
+            onValueChange={(v) => onSortByChange(v as PriceSortOption)}
+          >
+            <SelectTrigger
+              aria-label={t("luchikey.pricing.sortLabel")}
+              className={cn(
+                FIELD_CLASS,
+                "h-9 w-[138px] rounded-full text-[12.5px]",
+              )}
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className={SELECT_CONTENT_CLASS}>
+              <SelectItem value="default" className={SELECT_ITEM_CLASS}>
+                {t("luchikey.pricing.sortDefault")}
+              </SelectItem>
+              <SelectItem value="priceAsc" className={SELECT_ITEM_CLASS}>
+                {t("luchikey.pricing.sortPriceAsc")}
+              </SelectItem>
+              <SelectItem value="priceDesc" className={SELECT_ITEM_CLASS}>
+                {t("luchikey.pricing.sortPriceDesc")}
+              </SelectItem>
+              <SelectItem value="name" className={SELECT_ITEM_CLASS}>
+                {t("luchikey.pricing.sortName")}
+              </SelectItem>
+            </SelectContent>
+          </Select>
+        )}
+
+        {onTokenUnitChange && (
+          <SegmentedSwitch<PriceTokenUnit>
+            ariaLabel={t("luchikey.pricing.tokenUnitLabel")}
+            value={tokenUnit}
+            onChange={onTokenUnitChange}
+            options={[
+              { value: "1M", label: "/ 1M" },
+              { value: "1K", label: "/ 1K" },
+            ]}
+          />
+        )}
       </div>
 
       <div className="flex flex-wrap items-center gap-1.5">
@@ -205,6 +318,42 @@ export function PriceFilters({
           >
             <Sparkles aria-hidden="true" className="h-3.5 w-3.5" />
             {t("luchikey.pricing.imageOnly")}
+          </button>
+        )}
+        {onFavoritesOnlyChange && (favoritesCount > 0 || favoritesOnly) && (
+          <button
+            type="button"
+            aria-pressed={favoritesOnly}
+            onClick={() => onFavoritesOnlyChange(!favoritesOnly)}
+            className={cn(
+              "inline-flex h-8 items-center gap-1.5 rounded-full px-3 text-[12.5px] font-medium motion-safe:transition-colors",
+              favoritesOnly
+                ? "bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
+                : "border border-[color:var(--lk-line)] bg-[var(--lk-page)] text-[var(--lk-ink-2)] hover:bg-[var(--lk-fill)]",
+            )}
+          >
+            <Star
+              aria-hidden="true"
+              className={cn("h-3.5 w-3.5", favoritesOnly && "fill-current")}
+            />
+            {t("luchikey.pricing.favoritesOnly")}
+            {favoritesCount > 0 ? ` (${favoritesCount})` : ""}
+          </button>
+        )}
+        {mode === "byGroup" && onExpandAll && (
+          <button
+            type="button"
+            onClick={() => onExpandAll(!allExpanded)}
+            className="inline-flex h-8 items-center gap-1 rounded-full border border-[color:var(--lk-line)] bg-[var(--lk-page)] px-3 text-[12px] font-medium text-[var(--lk-ink-2)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)]"
+          >
+            {allExpanded ? (
+              <ChevronsDownUp aria-hidden="true" className="h-3.5 w-3.5" />
+            ) : (
+              <ChevronsUpDown aria-hidden="true" className="h-3.5 w-3.5" />
+            )}
+            {allExpanded
+              ? t("luchikey.pricing.collapseAll")
+              : t("luchikey.pricing.expandAll")}
           </button>
         )}
         {keyScope && (

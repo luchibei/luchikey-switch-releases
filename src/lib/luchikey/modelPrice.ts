@@ -1,6 +1,7 @@
 import type {
   ModelPricingDetails,
   ModelTimePricing,
+  OfficialPricingDetails,
   PricingCurrency,
   PricingGroup,
   PricingInterval,
@@ -399,6 +400,87 @@ export function resolveIntervalPrices(
   };
 }
 
+export interface ComparisonPricing {
+  pricing: OfficialPricingDetails | null;
+  longContextBasis: string | null;
+  isDefaultPricing: boolean;
+}
+
+/**
+ * 解析用于对比原价与计算折扣的基准价：
+ * Model Plaza V2 刻意清空 `officialPricing` 并下发 `defaultPricing`，优先使用 `defaultPricing`，
+ * 兼容 V1 回退 `officialPricing`。
+ */
+export function resolveComparisonPricing(
+  model: Pick<
+    PricingModel,
+    | "defaultPricing"
+    | "defaultLongContextBasis"
+    | "officialPricing"
+    | "longContextBasis"
+  >,
+): ComparisonPricing {
+  if (model.defaultPricing) {
+    return {
+      pricing: model.defaultPricing,
+      longContextBasis: model.defaultLongContextBasis ?? null,
+      isDefaultPricing: true,
+    };
+  }
+  return {
+    pricing: model.officialPricing ?? null,
+    longContextBasis: model.longContextBasis ?? null,
+    isDefaultPricing: false,
+  };
+}
+
+export type BasePriceMultiplierField =
+  | "input"
+  | "output"
+  | "cacheWrite"
+  | "cacheRead";
+
+export interface BasePriceAdjustment {
+  field: BasePriceMultiplierField;
+  multiplier: number;
+}
+
+/** 检测模型通道基础价相对默认/官方基准价是否单独调价（「独立定价」） */
+export function resolveBasePriceMultipliers(
+  model: Pick<PricingModel, "pricing" | "defaultPricing" | "officialPricing">,
+): BasePriceAdjustment[] {
+  const pricing = model.pricing;
+  const baseline = model.defaultPricing ?? model.officialPricing;
+  if (!pricing || !baseline || pricing.billingMode !== "token") return [];
+  const pairs: readonly [
+    BasePriceMultiplierField,
+    number | null,
+    number | null,
+  ][] = [
+    ["input", pricing.inputPrice, baseline.inputPrice],
+    ["output", pricing.outputPrice, baseline.outputPrice],
+    ["cacheWrite", pricing.cacheWritePrice, baseline.cacheWritePrice],
+    ["cacheRead", pricing.cacheReadPrice, baseline.cacheReadPrice],
+  ];
+  const diffs: BasePriceAdjustment[] = [];
+  for (const [field, current, base] of pairs) {
+    if (
+      current === null ||
+      base === null ||
+      !Number.isFinite(current) ||
+      !Number.isFinite(base) ||
+      base <= 0
+    ) {
+      continue;
+    }
+    const ratio = current / base;
+    if (Number.isFinite(ratio) && ratio > 0 && Math.abs(ratio - 1) >= 0.005) {
+      diffs.push({ field, multiplier: ratio });
+    }
+  }
+  return diffs;
+}
+
 export type PriceDisplayCurrency = "USD" | "CNY";
 
 export function normalizePriceCurrency(
@@ -513,14 +595,14 @@ export function formatSiteCnyAmount(amount: number): string {
 
 /**
  * 按选定展示币种（CNY / USD）与网关钱包币种配置格式化站内价格。
- * - 默认（未传 `currencyMeta` 或未声明 `walletCurrency`）沿用 LuchiKey 1:1 CNY 口径；
- * - 若网关配置了 `walletCurrency`（如 USD）或 `walletUnitValue`（单钱包单位面值），先按
+ * - 默认（未传 `currencyMeta` 或未声明 `walletCurrency`）对齐 live `plazaCurrency.ts` 默认 `USD` 口径；
+ * - 若网关配置了 `walletCurrency`（如 CNY / USD）或 `walletUnitValue`（单钱包单位面值），先按
  *   `amount * walletUnitValue` 换算为源币种金额，再按 `usdToCnyRate` 换算到目标展示币种，
  *   避免把原生 USD 网关的价格误除以汇率或与折扣徽标口径不一致。
  */
 export function formatSiteAmount(
   amount: number,
-  displayCurrency: PriceDisplayCurrency = "CNY",
+  displayCurrency: PriceDisplayCurrency = "USD",
   usdToCnyRate = 0,
   currencyMeta?: PricingCurrency | null,
 ): string {
@@ -531,7 +613,7 @@ export function formatSiteAmount(
       : 1;
   const sourceCurrency: PriceDisplayCurrency = currencyMeta?.walletCurrency
     ? normalizePriceCurrency(currencyMeta.walletCurrency)
-    : "CNY";
+    : "USD";
   const scaled = amount * walletUnit;
   return formatModelAmount(
     scaled,

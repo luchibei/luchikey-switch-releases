@@ -1,5 +1,6 @@
 export interface CreateKeyIntentPayload {
   groupId?: number;
+  allowedModels?: string[];
 }
 
 const INTENT_TTL_MS = 5000;

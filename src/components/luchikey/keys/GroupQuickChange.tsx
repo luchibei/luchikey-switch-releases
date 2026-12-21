@@ -12,7 +12,10 @@ import {
 } from "@/components/ui/popover";
 import type { RelayAppId } from "@/config/edition";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
-import { keyAllowedModels } from "@/lib/api/relayKeyEdit";
+import {
+  isAllowedModelCompatibleWithGroup,
+  keyAllowedModels,
+} from "@/lib/api/relayKeyEdit";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import {
   keyGroups,
@@ -151,7 +154,10 @@ export function GroupQuickChange({
       fetchedTargetModels.length > 0,
   );
   const incompatibleModels = targetModelsAuthoritative
-    ? allowedModels.filter((model) => !fetchedTargetModels.includes(model))
+    ? allowedModels.filter(
+        (model) =>
+          !isAllowedModelCompatibleWithGroup(model, fetchedTargetModels),
+      )
     : [];
   const hasKnownIncompatible = incompatibleModels.length > 0;
   const hasUnverifiedModels =

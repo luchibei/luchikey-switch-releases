@@ -52,6 +52,7 @@ const zh: Messages = {
         "近 {{range}}各模型的成功率、首字耗时和缓存命中率（按请求量排序）",
       drill: "只看 {{model}}",
       actions: "操作",
+      searchPlaceholder: "搜索模型或平台…",
     },
     statusLine: {
       dataThrough: "数据更新至 {{time}}",
@@ -104,9 +105,17 @@ const zh: Messages = {
       unavailable: "排行暂不可用",
       note: "只列出前 10 名和你自己，其他用户已匿名",
       stale: "排行没能更新：{{error}}（下面是上次的数据）",
+      searchPlaceholder: "搜索排名或标签…",
     },
     matrix: {
       groupBy: "展示维度",
+      timelineMode: "时间轴",
+      timelineWindows: "时间窗口",
+      timelineSamples: "最近样本",
+      rawSuccessRate: "原始成功率 {{value}}",
+      resetZoom: "重置缩放",
+      zoomHint: "按住 Ctrl + 滚轮缩放时间轴",
+      candyHistoryTitle: "{{model}} · 最近 {{count}} 次测智记录",
       groupByOptions: {
         platform: "平台",
         platform_group: "平台 / 分组",
@@ -184,6 +193,7 @@ const zhTW: Messages = {
         "近 {{range}}各模型的成功率、首字耗時和快取命中率（依請求量排序）",
       drill: "只看 {{model}}",
       actions: "操作",
+      searchPlaceholder: "搜尋模型或平台…",
     },
     statusLine: {
       dataThrough: "資料更新至 {{time}}",
@@ -236,9 +246,17 @@ const zhTW: Messages = {
       unavailable: "排行暫時無法使用",
       note: "只列出前 10 名和你自己，其他使用者已匿名",
       stale: "排行沒能更新：{{error}}（下方是上次的資料）",
+      searchPlaceholder: "搜尋排名或標籤…",
     },
     matrix: {
       groupBy: "顯示維度",
+      timelineMode: "時間軸",
+      timelineWindows: "時間區間",
+      timelineSamples: "最近樣本",
+      rawSuccessRate: "原始成功率 {{value}}",
+      resetZoom: "重設縮放",
+      zoomHint: "按住 Ctrl + 滾輪縮放時間軸",
+      candyHistoryTitle: "{{model}} · 最近 {{count}} 次測智紀錄",
       groupByOptions: {
         platform: "平台",
         platform_group: "平台 / 分組",
@@ -317,6 +335,7 @@ const en: Messages = {
         "Success rate, time to first token and cache hit rate per model for the last {{range}} (by request volume)",
       drill: "Only {{model}}",
       actions: "Actions",
+      searchPlaceholder: "Search model or platform…",
     },
     statusLine: {
       dataThrough: "Data through {{time}}",
@@ -372,9 +391,17 @@ const en: Messages = {
       unavailable: "Ranking isn't available right now",
       note: "Only the top 10 and you are listed; other users are anonymous",
       stale: "Couldn't update the ranking: {{error}} (showing the last data)",
+      searchPlaceholder: "Search rank or label…",
     },
     matrix: {
       groupBy: "Rows",
+      timelineMode: "Timeline",
+      timelineWindows: "Time windows",
+      timelineSamples: "Recent samples",
+      rawSuccessRate: "Raw success {{value}}",
+      resetZoom: "Reset zoom",
+      zoomHint: "Hold Ctrl + wheel to zoom",
+      candyHistoryTitle: "{{model}} · Last {{count}} quality checks",
       groupByOptions: {
         platform: "Platform",
         platform_group: "Platform / group",

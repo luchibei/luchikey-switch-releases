@@ -1,8 +1,10 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCw, WifiOff } from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
+import { navigateInApp } from "@/components/luchikey/appNavigation";
+import { PaymentCenterContext } from "@/components/luchikey/wallet/payment/PaymentCenterContext";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { relayAccountApi, type RelayApiKey } from "@/lib/api/relayAccount";
@@ -19,6 +21,7 @@ import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   relayQueryKeys,
   retryTransient,
+  useRelayDashboard,
   useRelayGroups,
   useRelayKeys,
   useRelayKeysUsage,
@@ -34,6 +37,11 @@ import {
   subscribeCreateKeyRequest,
   takeCreateKeyPayload,
 } from "./createKeyIntent";
+import {
+  subscribeFocusKeyRequest,
+  takeFocusKeyPayload,
+  type FocusKeyIntentPayload,
+} from "./focusKeyIntent";
 import { DeleteKeyDialog } from "./DeleteKeyDialog";
 import { BulkEditKeysDialog } from "./BulkEditKeysDialog";
 import { formatBulkFailureLines, runBulk } from "./bulkKeyActions";
@@ -47,6 +55,7 @@ import { ResetKeyUsageDialog } from "./ResetKeyUsageDialog";
 import { useKeyListView } from "./useKeyListView";
 import { useKeySelection } from "./useKeySelection";
 import { useKeyTests } from "./useKeyTests";
+import type { KeyTestRepairAction } from "./keyTestModel";
 import type { ResetUsageKind, ResetUsageTarget } from "./useResetKeyUsage";
 import { KeyRiskNotices } from "./KeyRiskNotices";
 import { useOpenKeyRisks } from "./keyRiskQuery";
@@ -75,6 +84,14 @@ interface KeysPageProps {
 export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
+  const paymentCenter = useContext(PaymentCenterContext);
+  const openTopUp = () => {
+    if (paymentCenter) {
+      paymentCenter.openTopUp();
+    } else {
+      navigateInApp("lkWallet");
+    }
+  };
   const { loading, signedIn, status, openLogin, reportError } =
     useRelayAccount();
   const userId = status?.user?.id ?? null;
@@ -83,6 +100,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   const keysQuery = useRelayKeys();
   const groupsQuery = useRelayGroups();
   const groupRatesQuery = useGroupRates();
+  const dashboardQuery = useRelayDashboard();
   const keys = useMemo(() => keysQuery.data ?? [], [keysQuery.data]);
   const keyIds = useMemo(() => keys.map((key) => key.id), [keys]);
   const groups = useMemo(() => groupsQuery.data ?? [], [groupsQuery.data]);
@@ -111,6 +129,11 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   const [createInitialGroupId, setCreateInitialGroupId] = useState<
     number | null
   >(null);
+  const [createInitialAllowedModels, setCreateInitialAllowedModels] = useState<
+    readonly string[] | null
+  >(null);
+  const [pendingFocusIntent, setPendingFocusIntent] =
+    useState<FocusKeyIntentPayload | null>(null);
   const [resettingTarget, setResettingTarget] = useState<{
     keyId: number;
     kind: ResetUsageKind;
@@ -166,6 +189,8 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     if (signedIn && !switchedAccount) return;
     setCreateOpen(false);
     setCreateInitialGroupId(null);
+    setCreateInitialAllowedModels(null);
+    setPendingFocusIntent(null);
     setDeletingId(null);
     setEditingId(null);
     setEditFocus(null);
@@ -187,11 +212,23 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       const payload = takeCreateKeyPayload();
       if (payload && !groupsUnavailableRef.current) {
         setCreateInitialGroupId(payload.groupId ?? null);
+        setCreateInitialAllowedModels(payload.allowedModels ?? null);
         setCreateOpen(true);
       }
     };
     openIfRequested();
     return subscribeCreateKeyRequest(openIfRequested);
+  }, [signedIn]);
+
+  // 别处跳来定位某把 Key（如报错排查 CTA 或服务状态受损引导）
+  useEffect(() => {
+    if (!signedIn) return;
+    const capture = () => {
+      const payload = takeFocusKeyPayload();
+      if (payload) setPendingFocusIntent(payload);
+    };
+    capture();
+    return subscribeFocusKeyRequest(capture);
   }, [signedIn]);
 
   const usageById = useMemo(
@@ -318,9 +355,12 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   const runBulkStatus = (
     items: readonly RelayApiKey[],
     nextStatus: "active" | "inactive",
+    clearConfirm = false,
   ) =>
-    executeBulkAction(items, (key) =>
-      keyEditApi.update(key.id, { status: nextStatus }),
+    executeBulkAction(
+      items,
+      (key) => keyEditApi.update(key.id, { status: nextStatus }),
+      clearConfirm,
     );
 
   const handleBulkEnable = () => {
@@ -361,6 +401,36 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     setEditFocus(focus);
     setEditingId(key.id);
   };
+
+  useEffect(() => {
+    if (!pendingFocusIntent || keys.length === 0) return;
+    const target =
+      (pendingFocusIntent.keyId !== undefined
+        ? keysById.get(pendingFocusIntent.keyId)
+        : undefined) ??
+      (pendingFocusIntent.keyName
+        ? keys.find((k) => k.name === pendingFocusIntent.keyName)
+        : undefined);
+    setPendingFocusIntent(null);
+    if (!target) return;
+    if (
+      listView.filtering &&
+      !listView.visible.some((item) => item.id === target.id)
+    ) {
+      listView.clearFilters();
+    }
+    requestAnimationFrame(() => {
+      const el = document.querySelector<HTMLElement>(
+        `[data-testid="lk-key-${target.id}"]`,
+      );
+      if (el && typeof el.scrollIntoView === "function") {
+        el.scrollIntoView({ block: "center" });
+      }
+    });
+    if (pendingFocusIntent.openEdit) {
+      openEdit(target, pendingFocusIntent.focusField ?? null);
+    }
+  }, [pendingFocusIntent, keys, keysById, listView]);
   const concurrencyById = useMemo(
     () =>
       new Map(
@@ -411,7 +481,34 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
 
   const openCreate = () => {
     setCreateInitialGroupId(null);
+    setCreateInitialAllowedModels(null);
     setCreateOpen(true);
+  };
+
+  const handleTestRepair = (key: RelayApiKey, action: KeyTestRepairAction) => {
+    switch (action) {
+      case "enableKey":
+        void toggle(key);
+        break;
+      case "renewExpiry":
+        openEdit(key, "expiry");
+        break;
+      case "switchGroup":
+        openEdit(key, "group");
+        break;
+      case "editIp":
+        openEdit(key, "ip");
+        break;
+      case "adjustQuota":
+        openEdit(key, "quota");
+        break;
+      case "topUp":
+        openTopUp();
+        break;
+      case "checkNetwork":
+        navigateInApp("lkStatus");
+        break;
+    }
   };
   // 分组取不到：说清楚为什么「新建 Key」点不了，给重试（Key 列表照常显示）
   const groupsProblem =
@@ -479,6 +576,9 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           <KeysToolbar
             query={listView.query}
             onQueryChange={listView.setQuery}
+            groups={groups}
+            groupId={listView.groupId}
+            onGroupIdChange={listView.setGroupId}
             status={listView.status}
             onStatusChange={listView.setStatus}
             counts={listView.counts}
@@ -548,8 +648,10 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           filtering={listView.filtering}
           onClearFilters={listView.clearFilters}
           testStateOf={keyTests.stateOf}
+          accountBalance={dashboardQuery.data?.availableBalance}
           onTest={(key) => void keyTests.run(key.id)}
           onDismissTest={(key) => keyTests.dismiss(key.id)}
+          onTestRepair={handleTestRepair}
           onUseElsewhere={(key) => setElsewhereTarget({ id: key.id })}
           onRecover={openEdit}
           onResetUsage={(apiKey, kind) =>
@@ -573,7 +675,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
                 type="button"
                 aria-label={t("common.close")}
                 onClick={() => setBulkFailures([])}
-                className="rounded px-1.5 py-0.5 text-[11px] font-semibold hover:bg-black/5 dark:hover:bg-white/10"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[14px] font-semibold hover:bg-black/5 dark:hover:bg-white/10"
               >
                 ×
               </button>
@@ -650,6 +752,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           groupsLoading={groupsQuery.isPending && !groupsQuery.data}
           groupRates={groupRates}
           initialGroupId={createInitialGroupId}
+          initialAllowedModels={createInitialAllowedModels}
           onCreated={() => void refreshAll()}
           onUseElsewhere={(key) =>
             setElsewhereTarget({ id: key.id, fallback: key })
@@ -674,6 +777,11 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       <UseElsewhereDialog
         apiKey={elsewhere}
         groups={groups}
+        verifiedModels={(() => {
+          if (!elsewhere) return undefined;
+          const st = keyTests.stateOf(elsewhere.id);
+          return st.phase === "done" ? st.result.models : undefined;
+        })()}
         onClose={() => setElsewhereTarget(null)}
       />
 
@@ -723,13 +831,16 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         confirmText={t("luchikey.keyEdit.menuDisable")}
         variant="destructive"
         pending={disabling !== null && togglingId === disabling.id}
-        onConfirm={() => {
+        onConfirm={async () => {
           if (!disabling || togglingId === disabling.id) return;
           const target = disabling;
+          await toggle(target);
           setDisablingId(null);
-          void toggle(target);
         }}
-        onCancel={() => setDisablingId(null)}
+        onCancel={() => {
+          if (disabling !== null && togglingId === disabling.id) return;
+          setDisablingId(null);
+        }}
       />
 
       <DeleteKeyDialog
@@ -782,11 +893,12 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         confirmText={t("luchikey.keyTools.bulk.disable")}
         variant="destructive"
         pending={bulkBusy}
-        onConfirm={() => {
-          setBulkConfirm(null);
-          void runBulkStatus(selectedKeys, "inactive");
+        onConfirm={async () => {
+          await runBulkStatus(selectedKeys, "inactive", true);
         }}
-        onCancel={() => setBulkConfirm(null)}
+        onCancel={() => {
+          if (!bulkBusy) setBulkConfirm(null);
+        }}
       />
 
       <ConfirmDialog
@@ -816,8 +928,12 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         })}
         variant="destructive"
         pending={bulkBusy}
-        onConfirm={() => void runBulkDelete()}
-        onCancel={() => setBulkConfirm(null)}
+        onConfirm={async () => {
+          await runBulkDelete();
+        }}
+        onCancel={() => {
+          if (!bulkBusy) setBulkConfirm(null);
+        }}
       />
     </>
   );

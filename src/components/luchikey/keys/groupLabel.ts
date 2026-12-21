@@ -3,6 +3,7 @@ import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import type { RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { groupTools } from "@/lib/luchikey/keyTools";
+import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import { formatMultiplier } from "@/lib/luchikey/modelPrice";
 import { formatAppList } from "@/lib/luchikey/relay";
 
@@ -40,7 +41,7 @@ export function groupLabel(
 ): string {
   const tools = groupTools(group);
   return [
-    group.name,
+    formatLocalizedGroupName(group, locale),
     formatGroupRateLabel(t, group, groupRates),
     tools.length > 0
       ? formatAppList(

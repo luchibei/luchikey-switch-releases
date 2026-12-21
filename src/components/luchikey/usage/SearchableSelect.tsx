@@ -20,6 +20,8 @@ export interface SearchableOption {
   label: string;
   /** 可选右侧副标签（如平台名） */
   badge?: string;
+  /** 额外搜索关键词（如原始组名/英文译名） */
+  keywords?: string[];
 }
 
 interface SearchableSelectProps {
@@ -40,6 +42,9 @@ interface SearchableSelectProps {
   retryLabel?: string;
   /** 当当前选中项不在最新 options 中（例如远程搜索后清空搜索词）时用于展示的回退文案 */
   selectedLabel?: string | null;
+  /** 允许直接输入列表中未出现的自定义值（如手动输入模型名） */
+  creatable?: boolean;
+  createLabel?: (value: string) => string;
 }
 
 const REMOTE_DEBOUNCE_MS = 300;
@@ -65,6 +70,8 @@ export function SearchableSelect({
   onRetry,
   retryLabel,
   selectedLabel = null,
+  creatable = false,
+  createLabel,
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
@@ -91,6 +98,17 @@ export function SearchableSelect({
     setSearch("");
     triggerRef.current?.focus();
   };
+
+  const trimmedSearch = search.trim();
+  const canCreate =
+    creatable &&
+    !remote &&
+    trimmedSearch.length > 0 &&
+    !options.some(
+      (opt) =>
+        opt.value.toLowerCase() === trimmedSearch.toLowerCase() ||
+        opt.label.toLowerCase() === trimmedSearch.toLowerCase(),
+    );
 
   const localFilter = (
     _itemValue: string,
@@ -187,9 +205,11 @@ export function SearchableSelect({
               <CommandItem
                 key={opt.value}
                 value={`opt:${opt.value}`}
-                keywords={
-                  opt.badge ? [opt.label, opt.badge] : [opt.label || opt.value]
-                }
+                keywords={[
+                  opt.label || opt.value,
+                  ...(opt.badge ? [opt.badge] : []),
+                  ...(opt.keywords ?? []),
+                ]}
                 onSelect={() => handleSelect(opt.value)}
                 className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[13px]"
               >
@@ -209,6 +229,18 @@ export function SearchableSelect({
                 </span>
               </CommandItem>
             ))}
+            {canCreate && (
+              <CommandItem
+                value={`__create__:${trimmedSearch}`}
+                keywords={[trimmedSearch]}
+                onSelect={() => handleSelect(trimmedSearch)}
+                className="flex items-center justify-between gap-2 rounded-xl px-2.5 py-2 text-[13px] font-semibold text-[var(--lk-link)]"
+              >
+                <span className="min-w-0 truncate">
+                  {createLabel ? createLabel(trimmedSearch) : trimmedSearch}
+                </span>
+              </CommandItem>
+            )}
             {remote ? (
               !loading &&
               !errorText &&

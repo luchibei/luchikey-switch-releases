@@ -8,6 +8,8 @@ import {
   SegmentedSwitch,
 } from "@/components/luchikey/kit";
 import { Checkbox } from "@/components/ui/checkbox";
+import type { RelayGroup } from "@/lib/api/relayAccount";
+import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import { cn } from "@/lib/utils";
 import {
   KEY_SORT_ORDERS,
@@ -24,6 +26,9 @@ interface KeysToolbarProps {
   counts: Record<KeyStatusFilter, number>;
   sort: KeySortOrder;
   onSortChange: (sort: KeySortOrder) => void;
+  groups?: readonly RelayGroup[];
+  groupId?: number | null;
+  onGroupIdChange?: (groupId: number | null) => void;
   /** 给不给「卡片 / 紧凑」切换（Key 多时才给） */
   showViewToggle: boolean;
   dense: boolean;
@@ -46,6 +51,13 @@ export function KeysToolbar(props: KeysToolbarProps) {
     <div data-testid="lk-keys-toolbar" className="flex flex-col gap-2">
       <div className="flex flex-wrap items-center gap-2">
         <SearchBox query={props.query} onQueryChange={props.onQueryChange} />
+        {props.groups && props.groups.length > 1 && props.onGroupIdChange && (
+          <GroupFilterSelect
+            groups={props.groups}
+            groupId={props.groupId ?? null}
+            onGroupIdChange={props.onGroupIdChange}
+          />
+        )}
         <SortSelect sort={props.sort} onSortChange={props.onSortChange} />
         {props.showViewToggle && (
           <SegmentedSwitch
@@ -164,6 +176,48 @@ function SearchBox({
           <X aria-hidden="true" className="lk-icon h-3.5 w-3.5" />
         </button>
       )}
+    </div>
+  );
+}
+
+function GroupFilterSelect({
+  groups,
+  groupId,
+  onGroupIdChange,
+}: {
+  groups: readonly RelayGroup[];
+  groupId: number | null;
+  onGroupIdChange: (groupId: number | null) => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const id = useId();
+  return (
+    <div className="flex shrink-0 items-center gap-2">
+      <label
+        htmlFor={id}
+        className="text-[13px] font-semibold text-[var(--lk-ink-2)]"
+      >
+        {t("luchikey.keyTools.groupFilter")}
+      </label>
+      <select
+        id={id}
+        value={groupId === null ? "" : String(groupId)}
+        onChange={(event) => {
+          const raw = event.target.value;
+          onGroupIdChange(raw ? Number(raw) : null);
+        }}
+        className={cn(
+          FIELD_CLASS,
+          "w-auto max-w-[180px] cursor-pointer border pe-8 outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]",
+        )}
+      >
+        <option value="">{t("luchikey.keyTools.allGroups")}</option>
+        {groups.map((group) => (
+          <option key={group.id} value={String(group.id)}>
+            {formatLocalizedGroupName(group, i18n.language)}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }

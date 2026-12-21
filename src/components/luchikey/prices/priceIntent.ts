@@ -2,6 +2,7 @@ export interface PriceIntentPayload {
   groupIds?: number[];
   keyName?: string;
   search?: string;
+  platform?: string;
   section?: "pricing" | "channels";
 }
 

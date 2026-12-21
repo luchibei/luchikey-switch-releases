@@ -1,4 +1,8 @@
-import type { KeyUpdate } from "@/lib/api/relayKeyEdit";
+import {
+  normalizeAllowedModels,
+  validateAllowedModels,
+  type KeyUpdate,
+} from "@/lib/api/relayKeyEdit";
 import { ipList, limitValue } from "./editKeyForm";
 import { fromLocalInput } from "./expiryModel";
 
@@ -65,7 +69,10 @@ export type BulkEditProblem =
   | "badConcurrency"
   | "badRateLimit"
   | "badExpiry"
-  | "badIp";
+  | "badIp"
+  | "badAllowedModelsCount"
+  | "badAllowedModelLength"
+  | "badAllowedModelChars";
 
 export function bulkUpdateFromForm(
   values: BulkEditFormValues,
@@ -155,11 +162,19 @@ export function bulkUpdateFromForm(
   }
 
   if (values.applyAllowedModels) {
-    update.allowedModels = [
-      ...new Set(
-        (values.allowedModels ?? []).map((item) => item.trim()).filter(Boolean),
-      ),
-    ];
+    const normalized = normalizeAllowedModels(values.allowedModels);
+    const modelsErr = validateAllowedModels(normalized);
+    if (modelsErr) {
+      return {
+        problem:
+          modelsErr.kind === "tooMany"
+            ? "badAllowedModelsCount"
+            : modelsErr.kind === "tooLong"
+              ? "badAllowedModelLength"
+              : "badAllowedModelChars",
+      };
+    }
+    update.allowedModels = normalized;
     hasAny = true;
   }
 

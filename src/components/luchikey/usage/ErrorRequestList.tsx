@@ -34,6 +34,8 @@ import { ErrorDetailDialog } from "./ErrorDetailDialog";
 import { useUsageErrors } from "./useAccountUsage";
 import {
   errorRequestType,
+  formatErrorMessageForStatus,
+  formatErrorStatusLabel,
   sanitizeClientVisibleErrorText,
   statusTone,
   transportMessage,
@@ -88,12 +90,21 @@ const ERROR_SORT_OPTIONS: ReadonlyArray<{
  * 错误请求：时间段和 Key 跟着上面的筛选；这里再按类别、状态码、模型（模糊）筛。
  * 点一行看详情（返回内容、可能的原因、请求 ID）。
  */
-export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
+export function ErrorRequestList({
+  base,
+  modelSuggestions = [],
+  onErrorQueryChange,
+}: {
+  base: UsageQuery | null;
+  modelSuggestions?: readonly string[];
+  onErrorQueryChange?: (query: ErrorQuery | null) => void;
+}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const categoryLabelId = useId();
   const statusLabelId = useId();
   const modelId = useId();
+  const modelListId = useId();
   const sortLabelId = useId();
   const [category, setCategory] = useState<ErrorCategory | null>(null);
   const [statusCode, setStatusCode] = useState<number | null>(null);
@@ -122,6 +133,20 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
         sort,
       }
     : null;
+  useEffect(() => {
+    onErrorQueryChange?.(query);
+  }, [
+    onErrorQueryChange,
+    base?.startDate,
+    base?.endDate,
+    base?.timezone,
+    base?.apiKeyId,
+    model,
+    category,
+    statusCode,
+    sort.by,
+    sort.order,
+  ]);
   const errors = useUsageErrors(query, true);
   const pages = errors.data?.pages ?? [];
   // 分页按偏移量：翻页之间有新记录时同一条会出现两次，按 id 去掉
@@ -195,7 +220,7 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
                   value={String(code)}
                   className={SELECT_ITEM_CLASS}
                 >
-                  {code}
+                  {formatErrorStatusLabel(code, t)}
                 </SelectItem>
               ))}
             </SelectContent>
@@ -207,12 +232,20 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
           </label>
           <Input
             id={modelId}
+            list={modelSuggestions.length > 0 ? modelListId : undefined}
             value={modelText}
             maxLength={MAX_MODEL_CHARS}
             placeholder={t("luchikey.usage.errors.modelPlaceholder")}
             onChange={(event) => setModelText(event.target.value)}
             className={cn(FIELD_CLASS, "w-[220px]")}
           />
+          {modelSuggestions.length > 0 && (
+            <datalist id={modelListId}>
+              {modelSuggestions.map((name) => (
+                <option key={name} value={name} />
+              ))}
+            </datalist>
+          )}
         </div>
         <div className="flex flex-col gap-1.5">
           <span id={sortLabelId} className={FIELD_LABEL_CLASS}>
@@ -305,7 +338,7 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
                     className="lk-row flex w-full min-w-0 items-start gap-3 px-3 py-2 text-start"
                   >
                     <StatusPill tone={statusTone(error.statusCode)} size="sm">
-                      {error.statusCode}
+                      {formatErrorStatusLabel(error.statusCode, t)}
                     </StatusPill>
                     <span className="flex min-w-0 flex-1 flex-col">
                       <span className="truncate text-[13px] font-bold leading-5 text-[var(--lk-ink-1)]">
@@ -328,12 +361,16 @@ export function ErrorRequestList({ base }: { base: UsageQuery | null }) {
                         </span>
                       )}
                       <span className="line-clamp-2 text-[12px] leading-4 text-[var(--lk-ink-2)]">
-                        {error.category === "transport_error"
-                          ? transportMessage(t, error)
-                          : sanitizeClientVisibleErrorText(
-                              transportMessage(t, error),
-                              error.category,
-                            )}
+                        {formatErrorMessageForStatus(
+                          error.statusCode,
+                          error.category === "transport_error"
+                            ? transportMessage(t, error)
+                            : sanitizeClientVisibleErrorText(
+                                transportMessage(t, error),
+                                error.category,
+                              ),
+                          t,
+                        )}
                       </span>
                       <span className="truncate text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
                         {[

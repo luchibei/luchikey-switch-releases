@@ -25,8 +25,13 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
-import { keyEditApi } from "@/lib/api/relayKeyEdit";
+import {
+  MAX_ALLOWED_MODEL_BYTES,
+  MAX_ALLOWED_MODELS,
+  keyEditApi,
+} from "@/lib/api/relayKeyEdit";
 import type { RelayAppId } from "@/config/edition";
+import { formatUsd } from "@/lib/luchikey/format";
 import { relayBaseUrlFor, supportedTools } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -40,7 +45,9 @@ import {
   relayQueryKeys,
   retryTransient,
   usePublicSettings,
+  useRelayDashboard,
 } from "../account/queries";
+import { extendFrom, toLocalInput } from "./expiryModel";
 import {
   formValuesFromKey,
   groupsChanged,
@@ -81,7 +88,7 @@ interface EditKeyDialogProps {
 }
 
 /** 打开编辑对话框时直接聚焦的输入框 */
-export type EditKeyFocusField = "quota" | "expiry" | "group";
+export type EditKeyFocusField = "quota" | "expiry" | "group" | "models" | "ip";
 
 /**
  * 编辑 Key（原生，不再去网页控制台）：名字、分组、启停、额度、到期日；「更多设置」里是 IP 名单、
@@ -254,6 +261,8 @@ function EditKeyForm({
   const { reportError } = useRelayAccount();
   const multiGroupEnabled =
     usePublicSettings().data?.apiKeyMultiGroupEnabled !== false;
+  const dashboard = useRelayDashboard();
+  const availableBalance = dashboard.data?.availableBalance;
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -269,12 +278,22 @@ function EditKeyForm({
     never: useId(),
   };
   const groupSectionRef = useRef<HTMLDivElement>(null);
-  // 从「调整额度」「续期」「更换多分组」打开：表单出来时把焦点/滚动放到对应区域
+  const modelsSectionRef = useRef<HTMLDivElement>(null);
+  const moreSectionRef = useRef<HTMLDivElement>(null);
+  // 从「调整额度」「续期」「更换多分组」「白名单」「IP」打开：表单出来时把焦点/滚动放到对应区域
   const focusId =
     focusField === "quota" || focusField === "expiry" ? ids[focusField] : null;
   useEffect(() => {
     if (focusField === "group") {
       groupSectionRef.current?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (focusField === "models") {
+      modelsSectionRef.current?.scrollIntoView({ block: "nearest" });
+      return;
+    }
+    if (focusField === "ip") {
+      moreSectionRef.current?.scrollIntoView({ block: "nearest" });
       return;
     }
     if (!focusId) return;
@@ -290,7 +309,9 @@ function EditKeyForm({
   // 打开时的样子是比较的基准（父组件每次渲染都会重新算一份 initial）
   const [baseline, setBaseline] = useState(initial);
   const [values, setValues] = useState(initial);
-  const [moreOpen, setMoreOpen] = useState(() => hasAnyWindowAtWarn(apiKey));
+  const [moreOpen, setMoreOpen] = useState(
+    () => focusField === "ip" || hasAnyWindowAtWarn(apiKey),
+  );
   const [resetKind, setResetKind] = useState<ResetUsageKind | null>(null);
   const [outOfGroupModels, setOutOfGroupModels] = useState<readonly string[]>(
     [],
@@ -370,7 +391,24 @@ function EditKeyForm({
       if (["badConcurrency", "badRateLimit", "badIp"].includes(diff.problem)) {
         setMoreOpen(true);
       }
-      setError(t(`luchikey.keyEdit.${diff.problem}`));
+      if (diff.problem === "badAllowedModelsCount") {
+        setError(
+          t("luchikey.keyTools.allowedModels.tooMany", {
+            max: MAX_ALLOWED_MODELS,
+          }),
+        );
+      } else if (diff.problem === "badAllowedModelLength") {
+        setError(
+          t("luchikey.keyTools.allowedModels.tooLong", {
+            model: "",
+            maxBytes: MAX_ALLOWED_MODEL_BYTES,
+          }),
+        );
+      } else if (diff.problem === "badAllowedModelChars") {
+        setError(t("luchikey.keyTools.allowedModels.invalidChars"));
+      } else {
+        setError(t(`luchikey.keyEdit.${diff.problem}`));
+      }
       return;
     }
     if (
@@ -430,9 +468,55 @@ function EditKeyForm({
     >
       <div className="flex max-h-[min(68vh,560px)] flex-col gap-4 overflow-y-auto px-7 py-3">
         {recoverStatus ? (
-          <EditKeyRecoverNotice status={recoverStatus} />
+          <EditKeyRecoverNotice
+            status={recoverStatus}
+            disabled={saving}
+            onExtend30d={
+              recoverStatus === "expired"
+                ? () => {
+                    setValues((current) => ({
+                      ...current,
+                      neverExpires: false,
+                      expiryAt: toLocalInput(extendFrom(apiKey.expiresAt, 30)),
+                    }));
+                    setError(null);
+                  }
+                : undefined
+            }
+            onSetNever={
+              recoverStatus === "expired"
+                ? () => {
+                    setValues((current) => ({
+                      ...current,
+                      neverExpires: true,
+                    }));
+                    setError(null);
+                  }
+                : undefined
+            }
+          />
         ) : isInactiveExpired ? (
-          <EditKeyRecoverNotice status="inactive_expired" />
+          <EditKeyRecoverNotice
+            status="inactive_expired"
+            disabled={saving}
+            onExtend30d={() => {
+              setValues((current) => ({
+                ...current,
+                active: true,
+                neverExpires: false,
+                expiryAt: toLocalInput(extendFrom(apiKey.expiresAt, 30)),
+              }));
+              setError(null);
+            }}
+            onSetNever={() => {
+              setValues((current) => ({
+                ...current,
+                active: true,
+                neverExpires: true,
+              }));
+              setError(null);
+            }}
+          />
         ) : null}
         <fieldset
           disabled={saving}
@@ -487,17 +571,19 @@ function EditKeyForm({
             disabled={saving}
             multiGroupEnabled={multiGroupEnabled}
           />
-          <AllowedModelsPicker
-            groupIds={
-              values.groupId
-                ? [Number(values.groupId), ...values.extraGroupIds]
-                : [...values.extraGroupIds]
-            }
-            value={values.allowedModels ?? []}
-            onChange={(next) => set("allowedModels", next)}
-            onOutOfGroupChange={handleOutOfGroupChange}
-            disabled={saving}
-          />
+          <div ref={modelsSectionRef}>
+            <AllowedModelsPicker
+              groupIds={
+                values.groupId
+                  ? [Number(values.groupId), ...values.extraGroupIds]
+                  : [...values.extraGroupIds]
+              }
+              value={values.allowedModels ?? []}
+              onChange={(next) => set("allowedModels", next)}
+              onOutOfGroupChange={handleOutOfGroupChange}
+              disabled={saving}
+            />
+          </div>
           <Field label={t("luchikey.keyEdit.status")}>
             {recoverStatus ? (
               <div className="flex flex-wrap items-center gap-2">
@@ -538,6 +624,16 @@ function EditKeyForm({
                 value={values.quota}
                 onChange={(event) => set("quota", event.target.value)}
               />
+              {typeof availableBalance === "number" && (
+                <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                  {t("luchikey.keyTools.accountBalance", {
+                    amount: formatUsd(availableBalance, locale),
+                  })}
+                </p>
+              )}
+              <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                {t("luchikey.keyTools.quotaBalanceNote")}
+              </p>
               {apiKey.quota > 0 && (
                 <LimitUsageLine
                   kind="quota"
@@ -572,17 +668,19 @@ function EditKeyForm({
               onNeverExpiresChange={(checked) => set("neverExpires", checked)}
             />
           </div>
-          <EditKeyMoreSettings
-            apiKey={apiKey}
-            open={moreOpen}
-            onToggle={() => setMoreOpen((open) => !open)}
-            values={values}
-            set={set}
-            onResetRateUsage={() => setResetKind("rate")}
-            queuePolicy={queuePolicy}
-            queuePolicyLoading={queuePolicyLoading}
-            queuePolicyError={queuePolicyError}
-          />
+          <div ref={moreSectionRef}>
+            <EditKeyMoreSettings
+              apiKey={apiKey}
+              open={moreOpen}
+              onToggle={() => setMoreOpen((open) => !open)}
+              values={values}
+              set={set}
+              onResetRateUsage={() => setResetKind("rate")}
+              queuePolicy={queuePolicy}
+              queuePolicyLoading={queuePolicyLoading}
+              queuePolicyError={queuePolicyError}
+            />
+          </div>
         </fieldset>
       </div>
       {warning && (

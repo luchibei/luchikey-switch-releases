@@ -22,6 +22,31 @@ export const V2_HEALTH_MODES: readonly V2HealthMode[] = [
 const OK_FROM = 80;
 const DEGRADED_FROM = 50;
 
+/**
+ * 与网页及 KPI 卡片一致的有效可用率：`1 - errorRate`（排除已忽略的客户端取消等误差，
+ * 避免与顶栏 `V2SnapshotTiles` 口径冲突）。
+ */
+export function effectiveAvailability(errorRate: number): number {
+  const safe = Number.isFinite(errorRate) ? errorRate : 0;
+  return Math.max(0, Math.min(1, 1 - safe));
+}
+
+/** 0–10 十一档健康分等级（用于高分辨率时间轴提示与配色扩展） */
+export function scoreGradientLevel(
+  score: number | null | undefined,
+  hasSamples: boolean,
+): number | null {
+  if (
+    !hasSamples ||
+    score === null ||
+    score === undefined ||
+    !Number.isFinite(score)
+  ) {
+    return null;
+  }
+  return Math.max(0, Math.min(10, Math.round(score / 10)));
+}
+
 /** 所选模式的分数（旧网关没有分数时 null） */
 export function modeScore(health: V2Health, mode: V2HealthMode): number | null {
   switch (mode) {

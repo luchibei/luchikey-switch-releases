@@ -4,9 +4,10 @@ import type {
   RelayKeyUsage,
 } from "@/lib/api/relayAccount";
 import { keyGroups, maskKey } from "@/lib/luchikey/keyTools";
+import { groupSearchHaystack } from "@/lib/luchikey/localizedGroupCopy";
 
-/** Key 多到这个数才显示搜索、筛选、排序（少的时候一眼就看完了） */
-export const KEY_TOOLBAR_MIN_KEYS = 4;
+/** Key 达到该数量即显示搜索、筛选、排序工具条（哪怕只有 1-3 把 Key 也能按分组筛选与多选） */
+export const KEY_TOOLBAR_MIN_KEYS = 1;
 /** Key 多到这个数才给「紧凑列表」 */
 export const KEY_DENSE_MIN_KEYS = 8;
 
@@ -34,13 +35,22 @@ export type KeySortOrder = (typeof KEY_SORT_ORDERS)[number];
 export interface KeyListFilter {
   query: string;
   status: KeyStatusFilter;
+  groupId?: number | null;
 }
 
-export const EMPTY_KEY_FILTER: KeyListFilter = { query: "", status: "all" };
+export const EMPTY_KEY_FILTER: KeyListFilter = {
+  query: "",
+  status: "all",
+  groupId: null,
+};
 
-/** 有没有在筛选（搜索框有字，或者状态不是「全部」） */
+/** 有没有在筛选（搜索框有字、按分组筛选，或者状态不是「全部」） */
 export function isFiltering(filter: KeyListFilter): boolean {
-  return filter.query.trim() !== "" || filter.status !== "all";
+  return (
+    filter.query.trim() !== "" ||
+    filter.status !== "all" ||
+    (filter.groupId !== undefined && filter.groupId !== null)
+  );
 }
 
 /**
@@ -68,8 +78,8 @@ export function keyMatchesQuery(
   if (!needle) return true;
   const value = key.key.trim().toLowerCase();
   const groupNames = [
-    ...keyGroups(key, groups).map((group) => group.name),
-    key.group?.name ?? "",
+    ...keyGroups(key, groups).map((group) => groupSearchHaystack(group)),
+    key.group ? groupSearchHaystack(key.group) : "",
   ];
   return (
     key.name.toLowerCase().includes(needle) ||
@@ -100,6 +110,17 @@ export function keyStatusCounts(
   }, counts);
 }
 
+function keyMatchesGroup(
+  key: RelayApiKey,
+  groupId: number | null | undefined,
+): boolean {
+  if (groupId === undefined || groupId === null) return true;
+  if (key.groupId === groupId) return true;
+  if (key.group?.id === groupId) return true;
+  if (key.groupIds && key.groupIds.includes(groupId)) return true;
+  return false;
+}
+
 export function filterKeys(
   keys: readonly RelayApiKey[],
   filter: KeyListFilter,
@@ -110,6 +131,7 @@ export function filterKeys(
     (key) =>
       (filter.status === "all" ||
         effectiveKeyStatus(key, now) === filter.status) &&
+      keyMatchesGroup(key, filter.groupId) &&
       keyMatchesQuery(key, filter.query, groups),
   );
 }

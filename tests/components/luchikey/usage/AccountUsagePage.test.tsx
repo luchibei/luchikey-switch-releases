@@ -346,7 +346,8 @@ describe("AccountUsagePage", () => {
     expect(await screen.findByText("1,284")).toBeInTheDocument();
     expect(screen.getByText("$12.3456")).toBeInTheDocument();
     expect(screen.getByText("标准价 $15.0000")).toBeInTheDocument();
-    expect(screen.getByText("¥1 = $1 平台美元")).toBeInTheDocument();
+    // P1-3: 不再硬编码「¥1 = $1 平台美元」，默认 USD 钱包不显示 1:1 CNY 提示
+    expect(screen.queryByText("¥1 = $1 平台美元")).toBeNull();
     expect(
       await screen.findByRole("img", { name: /^花费趋势：/ }),
     ).toBeInTheDocument();
@@ -454,11 +455,20 @@ describe("AccountUsagePage", () => {
     expect(name).toBe(`usage_${span.startDate}_to_${span.endDate}.csv`);
     expect(content.startsWith("\uFEFFTime,API Key Name,")).toBe(true);
     expect(content).toContain("claude-sonnet-4-5");
-    // 导出用最大的一页、从旧到新取（途中新来的记录排在后面，不会重复）
-    expect(usageApi.list).toHaveBeenCalledWith(expect.anything(), 1, 100, {
-      by: "created_at",
-      order: "asc",
-    });
+    // P1-10: 回退分页导出使用 export_by_id + export_before_id 稳定游标（从新到旧，无新增记录漂移）
+    expect(usageApi.list).toHaveBeenCalledWith(
+      expect.anything(),
+      1,
+      100,
+      {
+        by: "created_at",
+        order: "desc",
+      },
+      {
+        exportById: true,
+        exportBeforeId: null,
+      },
+    );
     expect(toast.success).toHaveBeenCalledWith("已导出 2 条到 C:/x/usage.csv");
   });
 

@@ -1,6 +1,7 @@
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
-import { History, RotateCw } from "lucide-react";
+import { Code2, Eye, History, RotateCw } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
@@ -11,6 +12,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { statusApi, type V1ListData } from "@/lib/api/relayStatus";
 import { formatDateTime } from "@/lib/luchikey/format";
+import { preparePelicanArtwork } from "@/lib/luchikey/pelicanHtml";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { relayQueryKeys, useRelaySignedIn } from "../account/queries";
 import { TONE_FOR_HEALTH, formatLatency } from "./statusFormat";
@@ -25,7 +27,7 @@ function isUnsupportedError(error: unknown): boolean {
   );
 }
 
-/** V1 渠道降级检查历史弹窗（monitor.v1DegradationChecks） */
+/** V1 渠道降级检查历史弹窗（monitor.v1DegradationChecks，支持按需加载完整回答、题面与沙箱 HTML 预览） */
 export function V1DegradationDialog({
   item,
   open,
@@ -39,9 +41,29 @@ export function V1DegradationDialog({
 }) {
   const { t } = useTranslation();
   const signedIn = useRelaySignedIn();
+  const [fullMode, setFullMode] = useState(false);
+  const [selectedModel, setSelectedModel] = useState("all");
+  const [rawByKey, setRawByKey] = useState<Record<string, boolean>>({});
+
+  useEffect(() => {
+    if (!open) {
+      setFullMode(false);
+      setSelectedModel("all");
+      setRawByKey({});
+    }
+  }, [open, item.id]);
+
   const query = useQuery({
-    queryKey: [...relayQueryKeys.channelStatus, "v1-degradation", item.id],
-    queryFn: () => statusApi.v1DegradationChecks(item.id),
+    queryKey: [
+      ...relayQueryKeys.channelStatus,
+      "v1-degradation",
+      item.id,
+      fullMode ? "full" : "summary",
+    ],
+    queryFn: () =>
+      statusApi.v1DegradationChecks(item.id, {
+        summary: fullMode ? "0" : "1",
+      }),
     enabled: signedIn && open && item.id > 0,
     staleTime: 60_000,
     retry: false,
@@ -49,15 +71,70 @@ export function V1DegradationDialog({
 
   const items = query.data?.items ?? [];
 
+  const modelOptions = useMemo(() => {
+    const set = new Set<string>();
+    for (const model of item.degradationCheckModels ?? []) {
+      const trimmed = model.trim();
+      if (trimmed) set.add(trimmed);
+    }
+    for (const check of items) {
+      const trimmed = check.model?.trim();
+      if (trimmed) set.add(trimmed);
+    }
+    return Array.from(set);
+  }, [item.degradationCheckModels, items]);
+
+  const filteredItems = useMemo(
+    () =>
+      selectedModel === "all"
+        ? items
+        : items.filter((check) => check.model?.trim() === selectedModel),
+    [items, selectedModel],
+  );
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="max-h-[82vh] max-w-[560px]">
+      <DialogContent className="max-h-[85vh] max-w-[680px]">
         <DialogHeading
           icon={History}
           tone="amber"
           title={t("luchikey.status.degradation.title", { name: item.name })}
           description={t("luchikey.status.degradation.subtitle")}
         />
+        <div className="flex flex-wrap items-center justify-between gap-2 px-7 pb-1">
+          <div className="flex flex-wrap items-center gap-2">
+            {modelOptions.length > 1 && (
+              <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--lk-ink-3)]">
+                <span>{t("luchikey.status.degradation.modelFilter")}</span>
+                <select
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                  className="h-7 rounded-full border border-[var(--lk-line)] bg-[var(--lk-page)] px-2.5 text-[12px] text-[var(--lk-ink-1)]"
+                >
+                  <option value="all">
+                    {t("luchikey.status.degradation.allModels")}
+                  </option>
+                  {modelOptions.map((model) => (
+                    <option key={model} value={model}>
+                      {model}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </div>
+          <PillButton
+            size="sm"
+            variant={fullMode ? "muted" : "outline"}
+            icon={fullMode ? Code2 : Eye}
+            loading={query.isFetching}
+            onClick={() => setFullMode((prev) => !prev)}
+          >
+            {fullMode
+              ? t("luchikey.status.degradation.showSummary")
+              : t("luchikey.status.degradation.loadFull")}
+          </PillButton>
+        </div>
         <div className="min-h-0 flex-auto overflow-y-auto px-7 py-2">
           {query.isLoading ? (
             <p
@@ -89,18 +166,30 @@ export function V1DegradationDialog({
                 </PillButton>
               </div>
             )
-          ) : items.length === 0 ? (
+          ) : filteredItems.length === 0 ? (
             <p className="m-0 py-6 text-center text-[13px] text-[var(--lk-ink-3)]">
               {t("luchikey.status.degradation.empty")}
             </p>
           ) : (
-            <ul className="m-0 flex list-none flex-col gap-2 p-0">
-              {items.map((check, index) => {
+            <ul className="m-0 flex list-none flex-col gap-2.5 p-0">
+              {filteredItems.map((check, index) => {
+                const rowKey = String(
+                  check.id ?? `${check.checkedAt ?? "row"}-${index}`,
+                );
                 const reasonText =
                   v1HealthReasonText(t, check.reason) ?? check.reason;
+                const responseText = check.responseText?.trim() ?? "";
+                const artwork = responseText
+                  ? preparePelicanArtwork(responseText)
+                  : null;
+                const hasHtmlPreview = Boolean(
+                  artwork && artwork.problem === null && artwork.doc,
+                );
+                const showRaw = Boolean(rawByKey[rowKey]);
+
                 return (
                   <li
-                    key={check.id ?? `${check.checkedAt ?? "row"}-${index}`}
+                    key={rowKey}
                     className="lk-panel flex flex-col gap-1.5 rounded-[14px] px-3.5 py-2.5 text-[12.5px]"
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
@@ -120,6 +209,11 @@ export function V1DegradationDialog({
                           <span className="truncate text-[11.5px] text-[var(--lk-ink-3)]">
                             {check.questionTitle}
                           </span>
+                        )}
+                        {check.outputTruncated && (
+                          <StatusPill tone="warn" size="sm" dot={false}>
+                            {t("luchikey.status.degradation.truncated")}
+                          </StatusPill>
                         )}
                       </div>
                       <div className="lk-num flex items-center gap-2 text-[12px] text-[var(--lk-ink-3)]">
@@ -157,6 +251,71 @@ export function V1DegradationDialog({
                       >
                         {check.message}
                       </p>
+                    )}
+                    {check.questionPrompt && (
+                      <details className="rounded-xl bg-[var(--lk-fill)] px-2.5 py-1.5 text-[11.5px]">
+                        <summary className="cursor-pointer font-medium text-[var(--lk-ink-2)]">
+                          {t("luchikey.status.degradation.questionPrompt")}
+                        </summary>
+                        <pre className="m-0 mt-1.5 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[11px] text-[var(--lk-ink-2)]">
+                          {check.questionPrompt}
+                        </pre>
+                      </details>
+                    )}
+                    {responseText && (
+                      <div className="mt-1 flex flex-col gap-1.5">
+                        {hasHtmlPreview && (
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-1.5">
+                              <PillButton
+                                size="sm"
+                                variant={!showRaw ? "primary" : "ghost"}
+                                icon={Eye}
+                                onClick={() =>
+                                  setRawByKey((prev) => ({
+                                    ...prev,
+                                    [rowKey]: false,
+                                  }))
+                                }
+                              >
+                                {t("luchikey.status.degradation.viewPreview")}
+                              </PillButton>
+                              <PillButton
+                                size="sm"
+                                variant={showRaw ? "primary" : "ghost"}
+                                icon={Code2}
+                                onClick={() =>
+                                  setRawByKey((prev) => ({
+                                    ...prev,
+                                    [rowKey]: true,
+                                  }))
+                                }
+                              >
+                                {t("luchikey.status.degradation.viewRaw")}
+                              </PillButton>
+                            </div>
+                            {!showRaw && (
+                              <span className="text-[11px] text-[var(--lk-ink-3)]">
+                                {t("luchikey.status.degradation.rawHint")}
+                              </span>
+                            )}
+                          </div>
+                        )}
+                        {hasHtmlPreview && !showRaw && artwork ? (
+                          <iframe
+                            sandbox=""
+                            srcDoc={artwork.doc}
+                            title={
+                              check.questionTitle || check.model || item.name
+                            }
+                            className="h-56 w-full rounded-xl border border-[var(--lk-line)] bg-white"
+                          />
+                        ) : (
+                          <pre className="m-0 max-h-56 overflow-auto whitespace-pre-wrap break-words rounded-xl bg-[var(--lk-fill)] p-2.5 font-mono text-[11.5px] text-[var(--lk-ink-2)]">
+                            {responseText}
+                          </pre>
+                        )}
+                      </div>
                     )}
                   </li>
                 );

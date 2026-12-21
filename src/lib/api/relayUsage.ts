@@ -457,6 +457,38 @@ function visibleContactChannels(
     .map(({ channel }) => channel);
 }
 
+/** 可选布尔：区分网关未下发与显式 false（如 WeChat OAuth 显式端开关兜底判断） */
+const optionalBool = () =>
+  z.union([z.boolean(), z.null(), z.undefined()]).optional().catch(undefined);
+
+const CustomEndpointSchema = z
+  .object({
+    name: str(),
+    endpoint: str(),
+    description: str(),
+  })
+  .transform((item) => ({
+    name: item.name.trim(),
+    endpoint: item.endpoint.trim().replace(/\/+$/, ""),
+    description: item.description.trim(),
+  }));
+
+export type RelayCustomEndpoint = z.output<typeof CustomEndpointSchema>;
+
+const CustomEndpointsSettingsSchema = z
+  .object({
+    custom_endpoints: z
+      .array(z.unknown())
+      .nullish()
+      .transform((items) =>
+        (items ?? []).flatMap((item) => {
+          const parsed = CustomEndpointSchema.safeParse(item);
+          return parsed.success && parsed.data.endpoint ? [parsed.data] : [];
+        }),
+      ),
+  })
+  .transform((d) => d.custom_endpoints);
+
 /** 网站的公开设置里和用量页有关的（管理员可以关掉「错误请求」） */
 /** 网关的公开设置里应用用得上的几个开关（没给时都当没开） */
 const PublicSettingsSchema = z
@@ -503,12 +535,13 @@ const PublicSettingsSchema = z
     contact_channels: ContactChannelListSchema,
     contact_service_hours: str(),
     api_base_url: str(),
+    custom_endpoints: z.unknown().optional(),
     github_oauth_enabled: bool(),
     google_oauth_enabled: bool(),
     linuxdo_oauth_enabled: bool(),
     wechat_oauth_enabled: bool(),
-    wechat_oauth_open_enabled: bool(),
-    wechat_oauth_mp_enabled: bool(),
+    wechat_oauth_open_enabled: optionalBool(),
+    wechat_oauth_mp_enabled: optionalBool(),
     qq_oauth_enabled: bool(),
     dingtalk_oauth_enabled: bool(),
     oidc_oauth_enabled: bool(),
@@ -600,6 +633,10 @@ const PublicSettingsSchema = z
     contactServiceHours: settings.contact_service_hours.trim(),
     /** 站点给用户看的 API 地址（「在其他软件里使用」用；空时用应用内置的网关地址） */
     apiBaseUrl: settings.api_base_url.trim(),
+    /** 站点配置的多端点列表（「在其他软件里使用」线路切换与测速用） */
+    customEndpoints: CustomEndpointsSettingsSchema.parse({
+      custom_endpoints: settings.custom_endpoints,
+    }),
     /** GitHub / Google / QQ / 其他第三方登录开关（仅 API 后端模式关闭时有效） */
     githubOAuthEnabled:
       settings.github_oauth_enabled && !settings.backend_mode_enabled,
@@ -610,11 +647,14 @@ const PublicSettingsSchema = z
       if (settings.backend_mode_enabled) return [];
       const list: Array<"linuxdo" | "wechat" | "dingtalk" | "oidc"> = [];
       if (settings.linuxdo_oauth_enabled) list.push("linuxdo");
-      if (
-        settings.wechat_oauth_enabled ||
-        settings.wechat_oauth_open_enabled ||
-        settings.wechat_oauth_mp_enabled
-      ) {
+      const hasExplicitWeChat =
+        typeof settings.wechat_oauth_open_enabled === "boolean" ||
+        typeof settings.wechat_oauth_mp_enabled === "boolean";
+      const wechatEnabled = hasExplicitWeChat
+        ? settings.wechat_oauth_open_enabled === true ||
+          settings.wechat_oauth_mp_enabled === true
+        : settings.wechat_oauth_enabled;
+      if (wechatEnabled) {
         list.push("wechat");
       }
       if (settings.dingtalk_oauth_enabled) list.push("dingtalk");
@@ -654,7 +694,12 @@ export const ERROR_PAGE_SIZE = 50;
 /** 单把 Key 看多少天（网关 1–90） */
 export const KEY_DAILY_DAYS = 30;
 
-export type UsageSortField = "created_at" | "model";
+export type UsageSortField = "created_at" | "model" | "actual_cost";
+
+export interface UsageListCursor {
+  exportById?: boolean;
+  exportBeforeId?: number | null;
+}
 
 export interface UsageSort {
   by: UsageSortField;
@@ -674,6 +719,7 @@ export const usageApi = {
     pageNumber: number,
     pageSize = USAGE_PAGE_SIZE,
     sort: UsageSort = DEFAULT_USAGE_SORT,
+    cursor?: UsageListCursor,
   ): Promise<Page<UsageLog>> =>
     relayCall("usage.list", page(UsageLogSchema), {
       query: {
@@ -682,6 +728,11 @@ export const usageApi = {
         page_size: String(pageSize),
         sort_by: sort.by,
         sort_order: sort.order,
+        ...(cursor?.exportById && { export_by_id: "true" }),
+        ...(cursor?.exportBeforeId != null &&
+          cursor.exportBeforeId > 0 && {
+            export_before_id: String(cursor.exportBeforeId),
+          }),
       },
     }),
 
@@ -761,6 +812,10 @@ export const usageApi = {
   /** 用量明细的显示开关（缓存命中率、上游回应模型） */
   displaySettings: (): Promise<UsageDisplaySettings> =>
     relayCall("settings.public", UsageDisplaySettingsSchema),
+
+  /** 站点配置的多端点列表（「在其他软件里使用」线路切换与测速用） */
+  customEndpoints: (): Promise<RelayCustomEndpoint[]> =>
+    relayCall("settings.public", CustomEndpointsSettingsSchema),
 
   /** 单次请求由网关服务端导出 CSV 并弹出保存对话框 */
   exportCsv: (query: UsageQuery): Promise<ExportUsageCsvResult> =>

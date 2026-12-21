@@ -1,23 +1,33 @@
 import { isRelayError } from "@/lib/api/relayAccount";
 import type { Page } from "@/lib/api/relayGateway";
-import type { UsageExportLog } from "@/lib/api/relayUsage";
+import type {
+  ErrorRequest,
+  UsageExportLog,
+  UsageListCursor,
+} from "@/lib/api/relayUsage";
 import { ExportCancelled, csvCell } from "@/lib/luchikey/usageCsv";
+import { customerCostSnapshot } from "@/lib/luchikey/usageCustomerCost";
 import { netCost } from "@/lib/luchikey/usageFormat";
+import {
+  sanitizeClientVisibleErrorText,
+  sanitizeClientVisiblePlatform,
+} from "./usageText";
 
 /**
- * 用量明细导出 CSV，列和数字格式与网页控制台（网关 334db3191 的 UsageView 导出）一致：
- * 比原来的 17 列多了 Cache Rate（站点给用户看缓存命中率时）、Image Count、Image Size、
- * Refund Status、Refunded Amount、Net Billed Cost，以及 Upstream Response Model（站点给用户看
- * 上游回应模型时，排在 Model 后面）。
- *
- * 省内存：一页取回来就转成 CSV 行（只留字符串，不留整条记录），边取边算字节数，超过上限
- * 立刻停，不会先攒 10 万条再发现文件太大。
+ * 用量明细 & 错误请求导出 CSV，列顺序与数字格式对齐 live Web Console (`UsageView.vue:1165-1350`)：
+ * - 补齐 12 个缺失列：`Cache Creation 5m/1h Tokens`、`Service Tier`、`Image Size Source/Breakdown`、
+ *   `Image Input/Output Tokens`、`Image Minimum Charge`、`Usage ID`、`Request ID`、`API Key ID`、`Group ID`
+ * - `Original Cost` 优先取 `customerCostSnapshot(log)?.total_cost ?? log.totalCost`
+ * - 支持稳定游标分页 (`export_by_id=true&export_before_id=<cursor>`)，避免导出中新增请求造成重复/漏行
+ * - 支持错误请求列表导出 CSV（经过第三方供应商泄露清洗）
  */
 
-const BOM = "﻿";
+const BOM = "\uFEFF";
 const LINE_END = "\r\n";
 /** 最多导出多少条（和 usageCsv 一样） */
 export const MAX_EXPORT_ROWS = 100_000;
+/** 错误请求导出默认最多 50 页（对齐 UsageView.vue:1267） */
+export const MAX_ERROR_EXPORT_PAGES = 50;
 /** 与 Rust 端 `MAX_CSV_BYTES` 保持一致（64 MiB） */
 export const MAX_CSV_BYTES = 64 * 1024 * 1024;
 const MAX_RETRIES = 3;
@@ -56,7 +66,10 @@ export function exportHeader(columns: ExportColumns): string[] {
     "Output Tokens",
     "Cache Read Tokens",
     "Cache Creation Tokens",
+    "Cache Creation 5m Tokens",
+    "Cache Creation 1h Tokens",
     ...(columns.cacheRate ? ["Cache Rate"] : []),
+    "Service Tier",
     "Rate Multiplier",
     "Billed Cost",
     "Original Cost",
@@ -67,6 +80,15 @@ export function exportHeader(columns: ExportColumns): string[] {
     "Refund Status",
     "Refunded Amount",
     "Net Billed Cost",
+    "Image Size Source",
+    "Image Size Breakdown",
+    "Image Input Tokens",
+    "Image Output Tokens",
+    "Image Minimum Charge",
+    "Usage ID",
+    "Request ID",
+    "API Key ID",
+    "Group ID",
   ];
 }
 
@@ -134,12 +156,24 @@ function imageCells(log: UsageExportLog, labels: ExportLabels) {
   ];
 }
 
+function formatImageSizeBreakdown(log: UsageExportLog): string {
+  if (!log.imageSizeBreakdown) return "";
+  const entries = Object.entries(log.imageSizeBreakdown).filter(
+    ([k, v]) => k.trim() !== "" && Number.isFinite(v) && v > 0,
+  );
+  if (entries.length === 0) return "";
+  return entries.map(([size, count]) => `${size}×${count}`).join(", ");
+}
+
 /** 一行（不带换行） */
 export function exportRow(
   log: UsageExportLog,
   columns: ExportColumns,
   labels: ExportLabels,
 ): string {
+  const snap = customerCostSnapshot(log);
+  const originalCost = snap?.total_cost ?? log.totalCost;
+  const minCharge = log.customerCostDetails?.image_minimum_charge;
   return [
     log.createdAt,
     log.apiKeyName,
@@ -154,16 +188,30 @@ export function exportRow(
     log.outputTokens,
     log.cacheReadTokens,
     log.cacheCreationTokens,
+    log.cacheCreation.m5 || "",
+    log.cacheCreation.h1 || "",
     ...(columns.cacheRate ? [formatCacheRate(log)] : []),
+    log.serviceTier ?? "",
     log.rateMultiplier,
     log.actualCost.toFixed(8),
-    log.totalCost.toFixed(8),
+    originalCost.toFixed(8),
     log.firstTokenMs,
     log.durationMs,
     ...imageCells(log, labels),
     log.refundStatus ?? "",
     log.refundedAmount !== null ? log.refundedAmount.toFixed(8) : "",
     netCost(log).toFixed(8),
+    log.imageSizeSource ?? "",
+    formatImageSizeBreakdown(log),
+    log.imageInputTokens || "",
+    log.imageOutputTokens || "",
+    minCharge !== null && minCharge !== undefined && Number.isFinite(minCharge)
+      ? minCharge.toFixed(8)
+      : "",
+    log.id,
+    log.requestId || "",
+    log.apiKeyId ?? "",
+    log.groupId ?? "",
   ]
     .map(csvCell)
     .join(",");
@@ -218,18 +266,22 @@ function waitSeconds(error: unknown): number {
   return Math.min(MAX_WAIT_SECONDS, Math.max(MIN_WAIT_SECONDS, asked));
 }
 
-type FetchPage = (page: number) => Promise<Page<UsageExportLog>>;
+type FetchPage<T = UsageExportLog> = (
+  page: number,
+  cursor?: UsageListCursor,
+) => Promise<Page<T>>;
 
 /** 取一页；被限流时等网关说的秒数再试（最多 3 次） */
-async function fetchWithRetry(
-  fetchPage: FetchPage,
+async function fetchWithRetry<T>(
+  fetchPage: FetchPage<T>,
   page: number,
+  cursor?: UsageListCursor,
   signal?: AbortSignal,
-): Promise<Page<UsageExportLog>> {
+): Promise<Page<T>> {
   for (let attempt = 0; ; attempt += 1) {
     if (signal?.aborted) throw new ExportCancelled();
     try {
-      return await fetchPage(page);
+      return await fetchPage(page, cursor);
     } catch (error) {
       const limited = isRelayError(error) && error.kind === "rateLimited";
       if (!limited || attempt >= MAX_RETRIES) throw error;
@@ -245,29 +297,53 @@ export interface BuildOptions {
   onProgress?: (progress: ExportProgress) => void;
   maxRows?: number;
   maxBytes?: number;
+  /** 使用 `export_by_id=true&export_before_id=<id>` 稳定游标分页（从新到旧） */
+  useCursor?: boolean;
+  pageSize?: number;
 }
 
 /**
- * 一页一页地取（从旧到新、不并发；按 id 去重），边取边转成 CSV 行；返回从新到旧排好的文件。
- * 没有记录时 rows=0。超过字节上限抛 ExportTooLarge，取消抛 ExportCancelled。
+ * 逐页拉取明细并流式拼装 CSV（按 id 去重）：
+ * - `useCursor: true` 时使用 `export_by_id=true` + `export_before_id` 稳定游标分页（已从新到旧，无漂移）
+ * - 默认兼容旧版偏移分页（从旧到新拉取后翻转为从新到旧）
  */
 export async function buildUsageExport(
-  fetchPage: FetchPage,
+  fetchPage: FetchPage<UsageExportLog>,
   options: BuildOptions,
 ): Promise<CsvExport> {
   const maxRows = options.maxRows ?? MAX_EXPORT_ROWS;
   const maxBytes = options.maxBytes ?? MAX_CSV_BYTES;
+  const useCursor = options.useCursor === true;
   const header = exportHeader(options.columns).map(csvCell).join(",");
   const lines: string[] = [];
   const seen = new Set<number>();
   let bytes = byteLength(BOM + header + LINE_END);
   let pages = 1;
   let truncated = false;
-  for (let page = 1; page <= pages; page += 1) {
-    const result = await fetchWithRetry(fetchPage, page, options.signal);
+  let beforeId: number | null = null;
+  const pageSize = options.pageSize ?? 100;
+
+  for (let page = 1; useCursor || page <= pages; page += 1) {
+    const cursor: UsageListCursor | undefined = useCursor
+      ? { exportById: true, exportBeforeId: beforeId }
+      : undefined;
+    const result: Page<UsageExportLog> = await fetchWithRetry(
+      fetchPage,
+      page,
+      cursor,
+      options.signal,
+    );
     if (options.signal?.aborted) throw new ExportCancelled();
-    pages = Math.max(1, result.pages);
+    if (!useCursor) {
+      pages = Math.max(1, result.pages);
+    } else if (page === 1 && result.pages > 0) {
+      pages = Math.max(1, result.pages);
+    }
+    let minIdInPage: number | null = null;
     for (const log of result.items) {
+      if (log.id > 0 && (minIdInPage === null || log.id < minIdInPage)) {
+        minIdInPage = log.id;
+      }
       if (seen.has(log.id)) continue;
       if (lines.length >= maxRows) {
         truncated = true;
@@ -279,18 +355,124 @@ export async function buildUsageExport(
       if (bytes > maxBytes) throw new ExportTooLarge();
       lines.push(line);
     }
-    options.onProgress?.({ page, pages });
-    if (truncated || (lines.length >= maxRows && page < pages)) {
+    options.onProgress?.({ page, pages: Math.max(page, pages) });
+    if (
+      truncated ||
+      (lines.length >= maxRows &&
+        (useCursor ? result.items.length >= pageSize : page < pages))
+    ) {
+      truncated = true;
+      break;
+    }
+    if (result.items.length === 0) break;
+    if (useCursor) {
+      if (result.items.length < pageSize) break;
+      if (
+        minIdInPage === null ||
+        (beforeId !== null && minIdInPage >= beforeId)
+      ) {
+        break;
+      }
+      beforeId = minIdInPage;
+    }
+  }
+  if (lines.length === 0) return { csv: "", rows: 0, truncated: false };
+  const body = (useCursor ? lines : lines.reverse()).join(LINE_END);
+  return {
+    csv: BOM + header + LINE_END + body + LINE_END,
+    rows: lines.length,
+    truncated,
+  };
+}
+
+export const ERROR_EXPORT_HEADER = [
+  "Time",
+  "Request ID",
+  "API Key",
+  "Model",
+  "Platform",
+  "Endpoint",
+  "Status Code",
+  "Category",
+  "Message",
+] as const;
+
+export function errorExportRow(row: ErrorRequest): string {
+  const safePlatform = sanitizeClientVisiblePlatform(row.platform) ?? "";
+  const safeMessage =
+    row.category === "transport_error"
+      ? row.message
+      : sanitizeClientVisibleErrorText(row.message, row.category);
+  return [
+    row.createdAt,
+    "",
+    row.keyName ?? "",
+    row.model || "",
+    safePlatform,
+    row.endpoint ?? "",
+    row.statusCode,
+    row.category || "",
+    safeMessage,
+  ]
+    .map(csvCell)
+    .join(",");
+}
+
+export interface BuildErrorExportOptions {
+  signal?: AbortSignal;
+  onProgress?: (progress: ExportProgress) => void;
+  maxPages?: number;
+  maxRows?: number;
+  maxBytes?: number;
+}
+
+/** 导出错误请求列表 CSV（对齐 UsageView.vue:1268-1350） */
+export async function buildErrorRequestsExport(
+  fetchPage: (page: number) => Promise<Page<ErrorRequest>>,
+  options: BuildErrorExportOptions = {},
+): Promise<CsvExport> {
+  const maxPages = options.maxPages ?? MAX_ERROR_EXPORT_PAGES;
+  const maxRows = options.maxRows ?? MAX_EXPORT_ROWS;
+  const maxBytes = options.maxBytes ?? MAX_CSV_BYTES;
+  const header = ERROR_EXPORT_HEADER.map(csvCell).join(",");
+  const lines: string[] = [];
+  const seen = new Set<number>();
+  let bytes = byteLength(BOM + header + LINE_END);
+  let pages = 1;
+  let truncated = false;
+
+  for (let page = 1; page <= pages && page <= maxPages; page += 1) {
+    const result = await fetchWithRetry(
+      (p) => fetchPage(p),
+      page,
+      undefined,
+      options.signal,
+    );
+    if (options.signal?.aborted) throw new ExportCancelled();
+    pages = Math.max(1, result.pages);
+    for (const item of result.items) {
+      if (seen.has(item.id)) continue;
+      if (lines.length >= maxRows) {
+        truncated = true;
+        break;
+      }
+      seen.add(item.id);
+      const line = errorExportRow(item);
+      bytes += byteLength(line) + LINE_END.length;
+      if (bytes > maxBytes) throw new ExportTooLarge();
+      lines.push(line);
+    }
+    options.onProgress?.({ page, pages: Math.min(pages, maxPages) });
+    if (truncated || (page === maxPages && pages > maxPages)) {
       truncated = true;
       break;
     }
     if (result.items.length === 0) break;
   }
+
   if (lines.length === 0) return { csv: "", rows: 0, truncated: false };
-  // 文件里从新到旧排
-  const body = lines.reverse().join(LINE_END);
   return {
-    csv: BOM + header + LINE_END + body + LINE_END,
+    csv: BOM + header + LINE_END + lines.join(LINE_END) + LINE_END,
     rows: lines.length,
     truncated,
   };

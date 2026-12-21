@@ -5,6 +5,7 @@ import type {
   PelicanShowcase,
   PelicanShowcaseGroup,
 } from "@/lib/api/relayPelican";
+import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { openPelicanPage } from "../pelican/pelicanIntent";
@@ -145,7 +146,9 @@ function PelicanGroups({ data }: { data: PelicanShowcase }) {
 
 function PelicanGroupCard({ group }: { group: PelicanShowcaseGroup }) {
   const { t, i18n } = useTranslation();
-  const name = group.name || formatPlatformName(group.platform, t);
+  const name = group.name
+    ? formatLocalizedGroupName(group.name, i18n.language)
+    : formatPlatformName(group.platform, t);
   const openLabel = t("luchikey.pelican.summary.openGroup", { group: name });
   return (
     <li className="min-w-0">

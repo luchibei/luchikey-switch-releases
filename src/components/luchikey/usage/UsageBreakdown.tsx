@@ -14,6 +14,7 @@ import type {
   UsageStats,
 } from "@/lib/api/relayUsage";
 import { formatCount } from "@/lib/luchikey/format";
+import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import {
   USAGE_METRICS,
@@ -70,10 +71,14 @@ export function UsageBreakdown({
   snapshot,
   stats,
   filterKey = "",
+  onSelectModel,
+  onSelectGroup,
 }: {
   snapshot: UseQueryResult<UsageSnapshot, unknown>;
   stats: UseQueryResult<UsageStats, unknown>;
   filterKey?: string;
+  onSelectModel?: (model: string) => void;
+  onSelectGroup?: (groupId: number) => void;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -99,12 +104,37 @@ export function UsageBreakdown({
 
   // 入口的分布在合计里，模型和分组在趋势那一份里
   const source = dimension === "endpoints" ? stats : snapshot;
+  const noGroupLabel = t("luchikey.usage.breakdown.noGroup");
   const items = itemsFor(
     dimension,
     snapshot.data,
     stats.data,
-    t("luchikey.usage.breakdown.noGroup"),
+    noGroupLabel,
+    locale,
   );
+  const groupIdByLabel = new Map<string, number>();
+  if (dimension === "groups" && snapshot.data) {
+    for (const group of snapshot.data.groups) {
+      if (typeof group.id === "number" && group.id > 0) {
+        const label = group.name
+          ? formatLocalizedGroupName(group.name, locale)
+          : noGroupLabel;
+        if (!groupIdByLabel.has(label)) {
+          groupIdByLabel.set(label, group.id);
+        }
+      }
+    }
+  }
+  const drillDownFor = (name: string): (() => void) | undefined => {
+    if (dimension === "models" && onSelectModel && name) {
+      return () => onSelectModel(name);
+    }
+    if (dimension === "groups" && onSelectGroup) {
+      const id = groupIdByLabel.get(name);
+      if (id !== undefined) return () => onSelectGroup(id);
+    }
+    return undefined;
+  };
   const allBarData = topShares(
     items ?? [],
     metric,
@@ -282,31 +312,48 @@ export function UsageBreakdown({
                   </tr>
                 </thead>
                 <tbody>
-                  {sortedItems.map((item, idx) => (
-                    <tr
-                      key={`${dimension}:${item.name}:${idx}`}
-                      className="border-b border-[var(--lk-chart-grid)] hover:bg-[var(--lk-fill)]"
-                    >
-                      <td
-                        className="max-w-[180px] truncate px-2 py-1.5 font-semibold text-[var(--lk-ink-1)]"
-                        title={item.name}
+                  {sortedItems.map((item, idx) => {
+                    const onDrillDown = drillDownFor(item.name);
+                    return (
+                      <tr
+                        key={`${dimension}:${item.name}:${idx}`}
+                        className="border-b border-[var(--lk-chart-grid)] hover:bg-[var(--lk-fill)]"
                       >
-                        {item.name}
-                      </td>
-                      <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-2)]">
-                        {formatCount(item.requests, locale)}
-                      </td>
-                      <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-2)]">
-                        {formatMetric(item.totalTokens, "tokens", locale)}
-                      </td>
-                      <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-1)]">
-                        {formatMetric(item.actualCost, "cost", locale)}
-                      </td>
-                      <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-3)]">
-                        {formatMetric(item.standardCost, "cost", locale)}
-                      </td>
-                    </tr>
-                  ))}
+                        <td
+                          className="max-w-[180px] truncate px-2 py-1.5 font-semibold text-[var(--lk-ink-1)]"
+                          title={item.name}
+                        >
+                          {onDrillDown ? (
+                            <button
+                              type="button"
+                              onClick={onDrillDown}
+                              aria-label={t(
+                                "luchikey.usage.breakdown.filterByItem",
+                                { name: item.name },
+                              )}
+                              className="max-w-full cursor-pointer truncate text-start font-semibold text-[var(--lk-ink-1)] hover:text-[var(--lk-link)] hover:underline"
+                            >
+                              {item.name}
+                            </button>
+                          ) : (
+                            item.name
+                          )}
+                        </td>
+                        <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-2)]">
+                          {formatCount(item.requests, locale)}
+                        </td>
+                        <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-2)]">
+                          {formatMetric(item.totalTokens, "tokens", locale)}
+                        </td>
+                        <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-1)]">
+                          {formatMetric(item.actualCost, "cost", locale)}
+                        </td>
+                        <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-3)]">
+                          {formatMetric(item.standardCost, "cost", locale)}
+                        </td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -318,15 +365,26 @@ export function UsageBreakdown({
         ) : rows.length > 0 ? (
           <>
             <ul className="m-0 flex list-none flex-col gap-2 p-0">
-              {rows.map((row, index) => (
-                <ShareLine
-                  key={`${dimension}:${row.name}:${index}`}
-                  name={row.name}
-                  value={formatMetric(row.value, metric, locale)}
-                  share={formatPercent(row.share, locale)}
-                  width={largest > 0 ? row.value / largest : 0}
-                />
-              ))}
+              {rows.map((row, index) => {
+                const onDrillDown = drillDownFor(row.name);
+                return (
+                  <ShareLine
+                    key={`${dimension}:${row.name}:${index}`}
+                    name={row.name}
+                    value={formatMetric(row.value, metric, locale)}
+                    share={formatPercent(row.share, locale)}
+                    width={largest > 0 ? row.value / largest : 0}
+                    onClick={onDrillDown}
+                    clickLabel={
+                      onDrillDown
+                        ? t("luchikey.usage.breakdown.filterByItem", {
+                            name: row.name,
+                          })
+                        : undefined
+                    }
+                  />
+                );
+              })}
               {!expanded && others && (
                 <ShareLine
                   name={t("luchikey.usage.breakdown.others", {
@@ -391,13 +449,16 @@ function itemsFor(
   snapshot: UsageSnapshot | undefined,
   stats: UsageStats | undefined,
   noGroupLabel: string,
+  locale: string,
 ): UsageShare[] | null {
   if (dimension === "endpoints") return stats ? stats.endpoints : null;
   if (!snapshot) return null;
   if (dimension === "models") return snapshot.models;
   return snapshot.groups.map((group) => ({
     ...group,
-    name: group.name || noGroupLabel,
+    name: group.name
+      ? formatLocalizedGroupName(group.name, locale)
+      : noGroupLabel,
   }));
 }
 
@@ -407,6 +468,8 @@ function ShareLine({
   share,
   width,
   muted = false,
+  onClick,
+  clickLabel,
 }: {
   name: string;
   value: string;
@@ -414,20 +477,34 @@ function ShareLine({
   /** 条的长度（占最大那一项的比例，0–1） */
   width: number;
   muted?: boolean;
+  onClick?: () => void;
+  clickLabel?: string;
 }) {
   return (
     <li className="flex min-w-0 flex-col gap-1">
       <div className="flex min-w-0 items-baseline justify-between gap-3">
-        <span
-          title={name}
-          className={
-            muted
-              ? "min-w-0 truncate text-[12.5px] font-semibold text-[var(--lk-ink-3)]"
-              : "min-w-0 truncate text-[12.5px] font-semibold text-[var(--lk-ink-1)]"
-          }
-        >
-          {name}
-        </span>
+        {onClick ? (
+          <button
+            type="button"
+            title={name}
+            aria-label={clickLabel ?? name}
+            onClick={onClick}
+            className="min-w-0 cursor-pointer truncate text-start text-[12.5px] font-semibold text-[var(--lk-ink-1)] hover:text-[var(--lk-link)] hover:underline"
+          >
+            {name}
+          </button>
+        ) : (
+          <span
+            title={name}
+            className={
+              muted
+                ? "min-w-0 truncate text-[12.5px] font-semibold text-[var(--lk-ink-3)]"
+                : "min-w-0 truncate text-[12.5px] font-semibold text-[var(--lk-ink-1)]"
+            }
+          >
+            {name}
+          </span>
+        )}
         <span className="lk-num shrink-0 text-[12px] text-[var(--lk-ink-2)]">
           {value}
           <span className="ms-1.5 text-[var(--lk-ink-3)]">{share}</span>

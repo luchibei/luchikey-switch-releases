@@ -78,6 +78,15 @@ const iv = (
   ...overrides,
 });
 
+const CNY_META = {
+  walletCurrency: "CNY",
+  walletUnitValue: 1,
+  customerCurrency: "CNY",
+  officialCurrency: "USD",
+  officialPlatformCurrencies: {},
+  officialModelCurrencies: {},
+};
+
 describe("PriceModelRow", () => {
   it("shows 1K/2K/4K per-image prices at the independent image rate without context-tier collapse", () => {
     const group = makeGroup({
@@ -103,8 +112,9 @@ describe("PriceModelRow", () => {
       <PriceModelRow
         group={group}
         model={model}
+        displayCurrency="CNY"
         usdToCnyRate={7.2}
-        currencyMeta={null}
+        currencyMeta={CNY_META}
         groupRates={{ 1: 0.8 }}
         copiedModel={null}
         onCopyModel={vi.fn()}
@@ -139,8 +149,9 @@ describe("PriceModelRow", () => {
       <PriceModelRow
         group={group}
         model={model}
+        displayCurrency="CNY"
         usdToCnyRate={7.2}
-        currencyMeta={null}
+        currencyMeta={CNY_META}
         copiedModel={null}
         onCopyModel={vi.fn()}
       />,
@@ -169,8 +180,9 @@ describe("PriceModelRow", () => {
       <PriceModelRow
         group={group}
         model={video}
+        displayCurrency="CNY"
         usdToCnyRate={7.2}
-        currencyMeta={null}
+        currencyMeta={CNY_META}
         copiedModel={null}
         onCopyModel={vi.fn()}
       />,
@@ -191,8 +203,9 @@ describe("PriceModelRow", () => {
       <PriceModelRow
         group={group}
         model={req}
+        displayCurrency="CNY"
         usdToCnyRate={7.2}
-        currencyMeta={null}
+        currencyMeta={CNY_META}
         copiedModel={null}
         onCopyModel={vi.fn()}
       />,
@@ -255,8 +268,9 @@ describe("PriceModelRow", () => {
       <PriceModelRow
         group={group}
         model={model}
+        displayCurrency="CNY"
         usdToCnyRate={7.2}
-        currencyMeta={null}
+        currencyMeta={CNY_META}
         copiedModel={null}
         onCopyModel={vi.fn()}
       />,
@@ -343,6 +357,7 @@ describe("PriceModelRow", () => {
       <PriceModelRow
         group={group}
         model={model}
+        displayCurrency="CNY"
         usdToCnyRate={7.2}
         currencyMeta={{
           walletCurrency: "CNY",

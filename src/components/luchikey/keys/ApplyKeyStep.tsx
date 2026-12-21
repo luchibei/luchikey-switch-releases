@@ -24,7 +24,7 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../account/accountQueries";
-import { usePublicSettings } from "../account/queries";
+import { usePublicSettings, useRelayDashboard } from "../account/queries";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useApplyRelayKey } from "../useRelayActions";
@@ -274,6 +274,7 @@ function NewKeyQuickActions({
 }) {
   const { t } = useTranslation();
   const reportError = useSafeReportError();
+  const dashboard = useRelayDashboard();
   const { copied, copy } = useCopyFeedback();
   const tests = useKeyTests(reportError);
   const state = tests.stateOf(apiKey.id);
@@ -319,7 +320,12 @@ function NewKeyQuickActions({
           </PillButton>
         )}
       </div>
-      <KeyTestResultLine apiKey={apiKey} state={state} onRetry={test} />
+      <KeyTestResultLine
+        apiKey={apiKey}
+        state={state}
+        accountBalance={dashboard.data?.availableBalance}
+        onRetry={test}
+      />
     </div>
   );
 }

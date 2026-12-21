@@ -166,7 +166,9 @@ const ModelPricingRowSchema = z
     platform: str(),
     pricing: PricingDetailsSchema,
     official_pricing: OfficialPricingSchema,
+    default_pricing: OfficialPricingSchema,
     long_context_basis: optionalStr(),
+    default_long_context_basis: optionalStr(),
     time_pricing: TimePricingSchema,
   })
   .transform((m) => ({
@@ -174,7 +176,9 @@ const ModelPricingRowSchema = z
     platform: m.platform,
     pricing: m.pricing,
     officialPricing: m.official_pricing,
+    defaultPricing: m.default_pricing,
     longContextBasis: m.long_context_basis,
+    defaultLongContextBasis: m.default_long_context_basis,
     timePricing: m.time_pricing,
   }));
 
@@ -320,10 +324,27 @@ export type ModelPricingDetails = NonNullable<
   z.output<typeof PricingDetailsSchema>
 >;
 export type ModelTimePricing = NonNullable<z.output<typeof TimePricingSchema>>;
-export type PricingModel = z.output<typeof ModelPricingRowSchema>;
-export type PricingGroup = z.output<typeof GroupPricingSchema>;
+type ParsedPricingModel = z.output<typeof ModelPricingRowSchema>;
+export type PricingModel = Omit<
+  ParsedPricingModel,
+  "defaultPricing" | "defaultLongContextBasis"
+> & {
+  defaultPricing?: OfficialPricingDetails | null;
+  defaultLongContextBasis?: string | null;
+};
+export type PricingGroup = Omit<
+  z.output<typeof GroupPricingSchema>,
+  "models"
+> & {
+  models: PricingModel[];
+};
 export type PricingCurrency = NonNullable<z.output<typeof CurrencySchema>>;
-export type RelayModelPricing = z.output<typeof ModelPricingSchema>;
+export type RelayModelPricing = Omit<
+  z.output<typeof ModelPricingSchema>,
+  "groups"
+> & {
+  groups: PricingGroup[];
+};
 export type RelayGroupRates = z.output<typeof GroupRatesSchema>;
 
 const AvailableChannelGroupSchema = z
@@ -352,17 +373,33 @@ const AvailableChannelGroupSchema = z
     isExclusive: g.is_exclusive,
   }));
 
+export interface AvailableChannelSupportedModel {
+  name: string;
+  platform: string;
+  pricing: ModelPricingDetails | null;
+}
+
 const AvailableChannelSupportedModelSchema = z.union([
-  z.string().transform((name) => ({ name: name.trim(), platform: "" })),
+  z.string().transform(
+    (name): AvailableChannelSupportedModel => ({
+      name: name.trim(),
+      platform: "",
+      pricing: null,
+    }),
+  ),
   z
     .object({
       name: str(),
       platform: str(),
+      pricing: PricingDetailsSchema,
     })
-    .transform((m) => ({
-      name: m.name.trim(),
-      platform: m.platform.trim(),
-    })),
+    .transform(
+      (m): AvailableChannelSupportedModel => ({
+        name: m.name.trim(),
+        platform: m.platform.trim(),
+        pricing: m.pricing,
+      }),
+    ),
 ]);
 
 const AvailableChannelPlatformSectionSchema = z
@@ -378,22 +415,28 @@ const AvailableChannelPlatformSectionSchema = z
         ? section.supported_models
         : section.models;
     const modelNames: string[] = [];
+    const supportedModels: AvailableChannelSupportedModel[] = [];
     const seenModels = new Set<string>();
     for (const m of rawModels) {
       if (!m.name || seenModels.has(m.name)) continue;
       seenModels.add(m.name);
       modelNames.push(m.name);
+      supportedModels.push(m);
     }
     return {
       platform: section.platform.trim(),
       groups: section.groups,
       models: modelNames,
+      supportedModels,
     };
   });
 
-export type AvailableChannelPlatformSection = z.output<
-  typeof AvailableChannelPlatformSectionSchema
->;
+export type AvailableChannelPlatformSection = Omit<
+  z.output<typeof AvailableChannelPlatformSectionSchema>,
+  "supportedModels"
+> & {
+  supportedModels?: AvailableChannelSupportedModel[];
+};
 
 export const AvailableChannelSchema = z
   .object({

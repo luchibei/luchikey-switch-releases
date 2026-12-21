@@ -271,6 +271,8 @@ const V1ItemSchema = z
       ),
     degradation_check_enabled: bool(),
     degradation_last_checked_at: optionalStr(),
+    degradation_check_models: list(str()),
+    latest_quota: z.unknown().optional(),
   })
   .transform((m) => ({
     id: m.id,
@@ -288,6 +290,12 @@ const V1ItemSchema = z
     todayCacheRate: m.today_cache_rate,
     degradationCheckEnabled: m.degradation_check_enabled,
     degradationLastCheckedAt: m.degradation_last_checked_at,
+    ...(m.degradation_check_models.length > 0
+      ? { degradationCheckModels: m.degradation_check_models }
+      : {}),
+    ...(m.latest_quota !== undefined && m.latest_quota !== null
+      ? { latestQuota: m.latest_quota }
+      : {}),
   }));
 
 const V1ListSchema = z.object({ items: list(V1ItemSchema) });
@@ -356,6 +364,8 @@ export const V1DegradationCheckItemSchema = z
     detail: optionalStr(),
     response_text: optionalStr(),
     response_bytes: optionalNum(),
+    output_truncated: bool(),
+    is_degraded: bool(),
     question: V1DegradationQuestionSchema,
   })
   .transform((c) => {
@@ -368,6 +378,7 @@ export const V1DegradationCheckItemSchema = z
       null;
     const questionTitle =
       c.question?.title?.trim() || c.question?.name?.trim() || null;
+    const questionPrompt = c.question?.prompt?.trim() || null;
     return {
       id: c.id,
       model: c.model,
@@ -379,7 +390,11 @@ export const V1DegradationCheckItemSchema = z
       checkedAt: c.checked_at ?? c.created_at ?? null,
       message,
       questionTitle,
+      questionPrompt,
+      responseText: c.response_text ?? null,
       responseBytes: c.response_bytes ?? null,
+      outputTruncated: c.output_truncated,
+      isDegraded: c.is_degraded,
     };
   });
 
@@ -425,10 +440,20 @@ export const statusApi = {
   v1List: (): Promise<V1ListData> => relayCall("monitor.v1List", V1ListSchema),
   v1Detail: (id: number): Promise<V1DetailData> =>
     relayCall("monitor.v1Detail", V1DetailSchema, { path: { id: String(id) } }),
-  v1DegradationChecks: (id: number): Promise<V1DegradationChecksData> =>
+  v1DegradationChecks: (
+    id: number,
+    options?: { summary?: "0" | "1"; limit?: number; ids?: string },
+  ): Promise<V1DegradationChecksData> =>
     relayCall(
       "monitor.v1DegradationChecks" as RelayEndpoint,
       V1DegradationChecksSchema,
-      { path: { id: String(id) }, query: { summary: "1" } },
+      {
+        path: { id: String(id) },
+        query: {
+          summary: options?.summary ?? "1",
+          ...(options?.limit ? { limit: String(options.limit) } : {}),
+          ...(options?.ids ? { ids: options.ids } : {}),
+        },
+      },
     ),
 };
