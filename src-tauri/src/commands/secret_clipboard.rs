@@ -214,6 +214,7 @@ fn write_secret(text: &str) -> Result<(), String> {
 
 /// 仅当当前剪贴板文本摘要与 `expected_digest` 完全一致时才执行清除；
 /// 一旦用户已复制了其他内容或剪贴板变为非文本，则绝不覆盖或清空。
+#[cfg(any(test, not(windows)))]
 fn clear_if_digest_matches_with<ReadFn, ClearFn>(
     expected_digest: [u8; 32],
     mut read_current: ReadFn,

@@ -37,6 +37,9 @@ pub const TRAY_PANEL_ALLOWED_COMMANDS: &[&str] = &[
     "get_usage_summary",
     "get_usage_trends",
     "get_settings",
+    "relay_account_status",
+    "relay_dashboard",
+    "relay_tray_subscriptions_summary",
 ];
 
 /// 地址是不是应用自己的页面。
@@ -220,6 +223,26 @@ mod tests {
         "ok"
     }
 
+    #[tauri::command]
+    fn relay_account_status() -> &'static str {
+        "status-ok"
+    }
+
+    #[tauri::command]
+    fn relay_dashboard() -> &'static str {
+        "dashboard-ok"
+    }
+
+    #[tauri::command]
+    fn relay_tray_subscriptions_summary() -> &'static str {
+        "subs-ok"
+    }
+
+    #[tauri::command]
+    fn relay_call() -> &'static str {
+        "must-not-run"
+    }
+
     fn request(cmd: &str, origin: Option<&str>, page_url: &str) -> InvokeRequest {
         let mut headers = tauri::http::HeaderMap::new();
         if let Some(origin) = origin {
@@ -238,7 +261,14 @@ mod tests {
 
     fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
         mock_builder()
-            .invoke_handler(guard(tauri::generate_handler![ping, tray_panel_state]))
+            .invoke_handler(guard(tauri::generate_handler![
+                ping,
+                tray_panel_state,
+                relay_account_status,
+                relay_dashboard,
+                relay_tray_subscriptions_summary,
+                relay_call,
+            ]))
             .build(mock_context(noop_assets()))
             .unwrap()
     }
@@ -370,24 +400,35 @@ mod tests {
         )
         .build()
         .unwrap();
-        assert_eq!(
-            call_cmd(
-                &tray_panel,
-                "tray_panel_state",
-                Some("tauri://localhost"),
-                "tauri://localhost/tray-panel.html",
-            ),
-            Ok("ok".to_string())
-        );
-        assert_eq!(
-            call_cmd(
-                &tray_panel,
-                "ping",
-                Some("tauri://localhost"),
-                "tauri://localhost/tray-panel.html",
-            ),
-            Err(DENIED_MESSAGE.to_string())
-        );
+        for (cmd, expected) in [
+            ("tray_panel_state", "ok"),
+            ("relay_account_status", "status-ok"),
+            ("relay_dashboard", "dashboard-ok"),
+            ("relay_tray_subscriptions_summary", "subs-ok"),
+        ] {
+            assert_eq!(
+                call_cmd(
+                    &tray_panel,
+                    cmd,
+                    Some("tauri://localhost"),
+                    "tauri://localhost/tray-panel.html",
+                ),
+                Ok(expected.to_string()),
+                "allowlisted read-only command `{cmd}` must succeed from tray-panel"
+            );
+        }
+        for rejected in ["ping", "relay_call"] {
+            assert_eq!(
+                call_cmd(
+                    &tray_panel,
+                    rejected,
+                    Some("tauri://localhost"),
+                    "tauri://localhost/tray-panel.html",
+                ),
+                Err(DENIED_MESSAGE.to_string()),
+                "`{rejected}` must be rejected from tray-panel"
+            );
+        }
         for blocked in [
             "relay_call",
             "relay_browser_auth_start",

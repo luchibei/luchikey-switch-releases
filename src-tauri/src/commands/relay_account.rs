@@ -250,6 +250,18 @@ pub async fn relay_dashboard(
     state.account()?.dashboard().await
 }
 
+/// 托盘面板专用的只读活跃订阅查询：固定调用白名单里的只读 `subscriptions.list`，
+/// 返回与 `subscriptionsApi.list()` 一致的解包 JSON 载荷，避免将通用 `relay_call` 暴露给 `tray-panel`。
+#[tauri::command]
+pub async fn relay_tray_subscriptions_summary(
+    state: State<'_, RelayAccountState>,
+) -> Result<serde_json::Value, RelayError> {
+    state
+        .account()?
+        .call("subscriptions.list", CallArgs::default())
+        .await
+}
+
 /// 网页控制台里的其他用户操作（签到、充值、订单、改 Key……）：按名字调用白名单里的接口，
 /// 参数在 Rust 里检查（见 `relay_account/endpoints.rs`），回网关给的 `data`
 #[tauri::command]
@@ -514,14 +526,23 @@ fn is_forbidden_xml_content_type(content_type: Option<&str>) -> bool {
 /// 允许作为电子发票 XML 根标签的元素名（剥离可选命名空间前缀后大小写不敏感匹配）
 const ALLOWED_INVOICE_XML_ROOTS: &[&str] = &[
     "einvoice",
+    "einvoicedata",
     "invoice",
+    "invoicedata",
+    "invoiceinfo",
+    "vatinvoice",
     "digitalinvoice",
     "taxinvoice",
+    "taxsupervisioninfo",
     "fapiao",
     "fp",
     "fpxx",
+    "kp",
+    "ofd",
     "business",
     "root",
+    "request_common_fpkj",
+    "response_common_fpkj",
 ];
 
 fn is_xml_name_start(b: u8) -> bool {
@@ -530,6 +551,89 @@ fn is_xml_name_start(b: u8) -> bool {
 
 fn is_xml_name_char(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+}
+
+fn is_xml_tag_or_attr_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':') || !b.is_ascii()
+}
+
+fn is_forbidden_invoice_xml_tag(local_name_lower: &str) -> bool {
+    matches!(
+        local_name_lower,
+        "html"
+            | "script"
+            | "svg"
+            | "iframe"
+            | "object"
+            | "embed"
+            | "foreignobject"
+            | "applet"
+            | "base"
+            | "meta"
+            | "link"
+    )
+}
+
+fn is_inline_event_handler_attr(attr_name_lower: &str) -> bool {
+    let local = attr_name_lower
+        .rsplit(':')
+        .next()
+        .unwrap_or(attr_name_lower);
+    local.starts_with("on")
+        && local.len() >= 3
+        && local[2..].bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+/// 解码 XML 属性值中的标准预定义命名实体（`&amp;`/`&lt;`/`&gt;`/`&quot;`/`&apos;`）；
+/// 拒绝任意数值字符实体（`&#...;` / `&#x...;`）及非标准实体，防止字符实体混淆绕过命名空间或协议检查。
+fn decode_safe_xml_attr_value(raw: &str) -> Option<String> {
+    if !raw.contains('&') {
+        return Some(raw.to_string());
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp_idx) = rest.find('&') {
+        out.push_str(&rest[..amp_idx]);
+        let after_amp = &rest[amp_idx + 1..];
+        let semi_idx = after_amp.find(';')?;
+        let entity = &after_amp[..semi_idx];
+        if entity.starts_with('#') {
+            return None;
+        }
+        match entity {
+            "amp" => out.push('&'),
+            "lt" => out.push('<'),
+            "gt" => out.push('>'),
+            "quot" => out.push('"'),
+            "apos" => out.push('\''),
+            _ => return None,
+        }
+        rest = &after_amp[semi_idx + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+fn contains_forbidden_uri_or_namespace(value: &str) -> bool {
+    let compact: String = value
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if compact.starts_with("data:") {
+        return true;
+    }
+    [
+        "w3.org/2000/svg",
+        "w3.org/1999/xhtml",
+        "w3.org/1999/xlink",
+        "w3.org/2001/xinclude",
+        "w3.org/1999/xsl/transform",
+        "javascript:",
+        "vbscript:",
+    ]
+    .iter()
+    .any(|needle| compact.contains(needle))
 }
 
 /// 剥离可选的前导 `<?xml ...?>` 声明、空白与 `<!-- ... -->` 注释，返回文档根元素起始切片。
@@ -570,7 +674,8 @@ fn strip_invoice_xml_prolog(trimmed: &str) -> Option<&str> {
 }
 
 /// 扫描文档正文，拒绝 `<!DOCTYPE`、`<!ENTITY`、`<?xml-stylesheet`、其他处理指令、
-/// SVG/XHTML 命名空间 URI 以及任意带或不带命名空间前缀的危险活动标签（如 `<s:svg>`、`<x:html>`、`<x:script>`）。
+/// SVG/XHTML/XLink 命名空间 URI、命名空间/属性里的数值字符实体混淆（如 `&#x78;html`）、
+/// 内联事件处理属性（`on[a-z]+=`）以及任意带或不带命名空间前缀的危险活动标签。
 fn contains_forbidden_invoice_xml_construct(after_prolog: &str, full_lower: &str) -> bool {
     for forbidden in [
         "<!doctype",
@@ -578,6 +683,7 @@ fn contains_forbidden_invoice_xml_construct(after_prolog: &str, full_lower: &str
         "<?xml-stylesheet",
         "w3.org/2000/svg",
         "w3.org/1999/xhtml",
+        "w3.org/1999/xlink",
         "javascript:",
         "vbscript:",
     ] {
@@ -586,46 +692,135 @@ fn contains_forbidden_invoice_xml_construct(after_prolog: &str, full_lower: &str
         }
     }
 
-    let lower_body = after_prolog.to_ascii_lowercase();
-    if lower_body.contains("<?") {
+    if after_prolog.contains("<?") {
         return true;
     }
 
-    let bytes = lower_body.as_bytes();
+    let bytes = after_prolog.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] != b'<' {
             i += 1;
             continue;
         }
-        let mut j = i + 1;
-        if j < bytes.len() && bytes[j] == b'/' {
+        if bytes.get(i + 1) == Some(&b'!') {
+            if after_prolog[i..].starts_with("<!--") {
+                let Some(end_rel) = after_prolog[i + 4..].find("-->") else {
+                    return true;
+                };
+                i = i + 4 + end_rel + 3;
+                continue;
+            }
+            if after_prolog[i..].starts_with("<![CDATA[") {
+                let Some(end_rel) = after_prolog[i + 9..].find("]]>") else {
+                    return true;
+                };
+                i = i + 9 + end_rel + 3;
+                continue;
+            }
+            return true;
+        }
+        if bytes.get(i + 1) == Some(&b'?') {
+            return true;
+        }
+
+        let is_closing = bytes.get(i + 1) == Some(&b'/');
+        let mut j = i + if is_closing { 2 } else { 1 };
+        let name_start = j;
+        while j < bytes.len() && is_xml_tag_or_attr_name_byte(bytes[j]) {
             j += 1;
         }
-        if j >= bytes.len() || bytes[j] == b'!' || bytes[j] == b'?' {
-            i += 1;
+        if j == name_start {
+            return true;
+        }
+        let raw_name = &after_prolog[name_start..j];
+        let local_name = raw_name.rsplit(':').next().unwrap_or(raw_name);
+        if is_forbidden_invoice_xml_tag(&local_name.to_ascii_lowercase()) {
+            return true;
+        }
+
+        if is_closing {
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if bytes.get(j) != Some(&b'>') {
+                return true;
+            }
+            i = j + 1;
             continue;
         }
-        let start = j;
-        while j < bytes.len() && (is_xml_name_char(bytes[j]) || bytes[j] == b':') {
+
+        // 严格解析标签内所有属性（含引号保护，避免属性值里的 `>` 截断扫描）
+        loop {
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j >= bytes.len() {
+                return true;
+            }
+            if bytes[j] == b'>' {
+                i = j + 1;
+                break;
+            }
+            if bytes[j] == b'/' {
+                if bytes.get(j + 1) != Some(&b'>') {
+                    return true;
+                }
+                i = j + 2;
+                break;
+            }
+
+            let attr_start = j;
+            while j < bytes.len() && is_xml_tag_or_attr_name_byte(bytes[j]) {
+                j += 1;
+            }
+            if j == attr_start {
+                return true;
+            }
+            let attr_name_lower = after_prolog[attr_start..j].to_ascii_lowercase();
+            if is_inline_event_handler_attr(&attr_name_lower) {
+                return true;
+            }
+
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if bytes.get(j) != Some(&b'=') {
+                return true;
+            }
             j += 1;
-        }
-        if j > start
-            && matches!(
-                bytes.get(j).copied(),
-                Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')
-            )
-        {
-            let raw_name = &lower_body[start..j];
-            let local_name = raw_name.rsplit(':').next().unwrap_or(raw_name);
-            if matches!(
-                local_name,
-                "html" | "script" | "svg" | "iframe" | "object" | "embed" | "foreignobject"
-            ) {
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let quote = match bytes.get(j).copied() {
+                Some(q @ (b'"' | b'\'')) => q,
+                _ => return true,
+            };
+            j += 1;
+            let val_start = j;
+            while j < bytes.len() && bytes[j] != quote {
+                if bytes[j] == b'<' {
+                    return true;
+                }
+                j += 1;
+            }
+            if j >= bytes.len() {
+                return true;
+            }
+            let raw_val = &after_prolog[val_start..j];
+            j += 1;
+
+            let is_xmlns = attr_name_lower == "xmlns" || attr_name_lower.starts_with("xmlns:");
+            if is_xmlns && raw_val.contains('&') {
+                return true;
+            }
+            let Some(decoded_val) = decode_safe_xml_attr_value(raw_val) else {
+                return true;
+            };
+            if contains_forbidden_uri_or_namespace(&decoded_val) {
                 return true;
             }
         }
-        i = j.max(i + 1);
     }
     false
 }
@@ -1446,9 +1641,73 @@ mod tests {
             .unwrap(),
             InvoiceFileFormat::Xml
         );
+        // Legitimate Chinese VAT e-invoice root tags, Chinese child tags, CDATA, and standard `&amp;`
+        for valid_xml in [
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><EInvoiceData xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><SellerInformation><销方名称>北京 A &amp; B 科技有限公司</销方名称></SellerInformation></EInvoiceData>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><VatInvoice><Item name=\"A &amp; B\" note=\"MetaData:2026\"/></VatInvoice>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><InvoiceData><Header><![CDATA[备注: 满100>50 & 无脚本]]></Header></InvoiceData>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><InvoiceInfo><Code>0123456789</Code></InvoiceInfo>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Kp><Fpxx><Zsl>1</Zsl></Fpxx></Kp>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><OFD Version=\"1.1\"/>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><TaxSupervisionInfo><InvoiceNumber>26112000000012345678</InvoiceNumber></TaxSupervisionInfo>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><REQUEST_COMMON_FPKJ class=\"REQUEST_COMMON_FPKJ\"/>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><RESPONSE_COMMON_FPKJ class=\"RESPONSE_COMMON_FPKJ\"/>",
+        ] {
+            assert_eq!(
+                verify_invoice_magic("original", valid_xml.as_bytes(), Some("application/xml"))
+                    .unwrap_or_else(|e| panic!("valid Chinese VAT XML rejected: {valid_xml} => {e}")),
+                InvoiceFileFormat::Xml
+            );
+        }
         // Reject HTML, SVG, script, XXE DOCTYPE/ENTITY, xml-stylesheet PI, namespaced active roots,
+        // character-entity-encoded xmlns/URI XSS bypasses, inline event handlers,
         // bare <?xml?> without root, unknown roots after <?xml?>, non-UTF-8, and HTML/SVG Content-Type
         for (payload, ct) in [
+            (
+                b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><EInvoice xmlns:x=\"http://www.w3.org/1999/&#x78;html\"><x:img src=\"x\" onerror=\"alert(1)\"/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><EInvoice xmlns:x=\"http://www.w3.org/1999/&#120;html\"><x:body onload=\"alert(1)\"/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><EInvoice xmlns:x=\"http://www.w3.org/2000/&#x73;vg\"><x:animate/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice xmlns:x=\"http://www.w3.org/1999/&amp;xhtml\"/>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice title=\">\" xmlns:x=\"http://www.w3.org/1999/&#x78;html\"><x:img/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice><x:img src=\"x\" onerror=\"alert(1)\"/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice><item href=\"java&#x73;cript:alert(1)\"/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice xmlns:xlink=\"http://www.w3.org/1999/xlink\"><a xlink:href=\"https://evil.example\"/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice><item href=\"data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;\"/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
             (b"not-an-invoice".as_slice(), None),
             (b"<?xml version=\"1.0\"?>".as_slice(), Some("application/xml")),
             (
