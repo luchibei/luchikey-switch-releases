@@ -12,7 +12,7 @@ const buttonVariants = cva(
         default:
           "border border-transparent bg-action font-semibold text-action-fg hover:bg-action-hover",
         destructive:
-          "border border-transparent bg-danger text-white hover:brightness-110",
+          "border border-transparent bg-destructive text-destructive-foreground hover:brightness-110",
         outline:
           "border border-border-strong bg-surface text-fg-1 hover:bg-subtle",
         secondary: "text-fg-2 hover:bg-subtle hover:text-fg-1",

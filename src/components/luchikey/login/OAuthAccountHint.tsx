@@ -63,7 +63,7 @@ export function OAuthAccountHint({
   };
 
   return (
-    <div className="flex flex-col gap-2 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+    <div className="flex flex-col gap-1.5 text-[12px] leading-[17px] text-[var(--lk-ink-3)] [@media(max-height:860px)]:gap-1 [@media(max-height:860px)]:text-[11.5px] [@media(max-height:860px)]:leading-4">
       {emailProviders.length > 0 && (
         <div>
           <p className="m-0">

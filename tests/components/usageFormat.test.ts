@@ -581,5 +581,11 @@ describe("sidebar Today items", () => {
     expect(formatHitRatePercent(0.986)).toBe("98.6%");
     expect(formatHitRatePercent(0.9996)).toBe("100%");
     expect(formatHitRatePercent(0)).toBe("0.0%");
+    expect(formatHitRatePercent(Number.NaN)).toBe("--");
+    expect(formatHitRatePercent(Number.POSITIVE_INFINITY)).toBe("--");
+    expect(formatHitRatePercent(Number.NEGATIVE_INFINITY)).toBe("--");
+    expect(formatHitRatePercent(undefined)).toBe("--");
+    expect(formatHitRatePercent(null)).toBe("--");
+    expect(formatHitRatePercent("")).toBe("--");
   });
 });

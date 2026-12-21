@@ -141,9 +141,7 @@ export function useHubRunner(
   }
   const [signingOut, setSigningOut] = useState(false);
   const closeAccountDialog = useCallback(() => {
-    setDialog((current) =>
-      current === "networkSelfCheck" ? current : null,
-    );
+    setDialog((current) => (current === "networkSelfCheck" ? current : null));
   }, []);
   const owner = useCloseOnOwnerChange(closeAccountDialog);
 
@@ -409,7 +407,7 @@ export function useHubRunner(
             />
             <div className="max-h-[70vh] overflow-y-auto px-2 pb-4">
               <Suspense fallback={null}>
-                <NetworkSelfCheckPanel variant="inline" />
+                <NetworkSelfCheckPanel variant="inline" hideHeader />
               </Suspense>
             </div>
           </DialogContent>

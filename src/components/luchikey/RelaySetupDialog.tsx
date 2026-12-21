@@ -111,10 +111,12 @@ export function RelaySetupDialog({
   );
   const signedIn =
     relayAccount?.signedIn === true || cachedStatus?.signedIn === true;
+  const [selected, setSelected] = useState<readonly RelayAppId[]>([initialApp]);
+  const codexSelected = selected.includes("codex");
   const accountKeysQuery = useRelayKeys(open && signedIn);
   const accountGroupsQuery = useRelayGroups(open && signedIn);
   const publicSettings = usePublicSettings(
-    open && signedIn && initialApp === "codex",
+    open && signedIn && codexSelected,
   ).data;
   const codexFallback = useMemo<CodexImageFallbackConfig | undefined>(
     () =>
@@ -137,7 +139,6 @@ export function RelaySetupDialog({
 
   const [apiKey, setApiKey] = useState("");
   const [showKey, setShowKey] = useState(false);
-  const [selected, setSelected] = useState<readonly RelayAppId[]>([initialApp]);
   const [activate, setActivate] = useState(true);
   const [codexImageEnabled, setCodexImageEnabled] = useState(true);
   const [accountKeyInfo, setAccountKeyInfo] = useState<AccountKeyContext>({});
@@ -197,7 +198,7 @@ export function RelaySetupDialog({
       .map((key) => {
         const tools = groups.length > 0 ? supportedTools(key, groups) : [];
         const codexImage =
-          initialApp === "codex" && groups.length > 0
+          codexSelected && groups.length > 0
             ? codexAllowsImageGeneration(key, groups, codexFallback)
             : undefined;
         return {
@@ -213,6 +214,7 @@ export function RelaySetupDialog({
     accountKeysQuery.data,
     accountGroupsQuery.data,
     initialApp,
+    codexSelected,
     codexFallback,
   ]);
 

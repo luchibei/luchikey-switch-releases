@@ -293,7 +293,7 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
           >
             <div
               ref={sheetRef}
-              className="m-auto flex w-full max-w-[408px] flex-col gap-4 px-7 py-5 [@media(max-height:820px)]:gap-2.5 [@media(max-height:820px)]:py-3"
+              className="m-auto flex w-full max-w-[432px] flex-col gap-3.5 px-7 py-4 [@media(max-height:860px)]:gap-2 [@media(max-height:860px)]:py-2.5"
             >
               <LoginSheetHeader
                 titleId={titleId}
@@ -302,37 +302,46 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
                 onBack={() => showView({ name: "login" })}
               />
               {body}
-              <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-t border-[var(--lk-line)] pt-2.5 [@media(max-height:820px)]:pt-2">
-                {view.name === "login" ? (
-                  <RegisterEntry
-                    mode={modes.register}
-                    busy={queued === "register"}
-                    disabled={formBusy}
-                    onOpen={() => openIntent("register", modes.register)}
-                  />
-                ) : null}
-                {view.name === "login" &&
-                settingsQuery.isError &&
-                onOpenProxy ? (
+            </div>
+            <div
+              data-testid="lk-login-footer"
+              className="sticky bottom-0 mt-auto rounded-b-[var(--lk-radius-sheet)] border-t border-[var(--lk-line-soft)] bg-[var(--lk-page)]/95 px-7 py-2 backdrop-blur-sm"
+            >
+              <div className="mx-auto flex w-full max-w-[432px] flex-col gap-0.5">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                  {view.name === "login" ? (
+                    <RegisterEntry
+                      mode={modes.register}
+                      busy={queued === "register"}
+                      disabled={formBusy}
+                      onOpen={() => openIntent("register", modes.register)}
+                    />
+                  ) : null}
+                  {view.name === "login" &&
+                  settingsQuery.isError &&
+                  onOpenProxy ? (
+                    <PillButton
+                      variant="link"
+                      disabled={formBusy}
+                      onClick={onOpenProxy}
+                    >
+                      {t("luchikey.nav.checkProxy")}
+                    </PillButton>
+                  ) : null}
                   <PillButton
-                    variant="link"
+                    variant="ghost"
+                    trailingIcon={ArrowRight}
                     disabled={formBusy}
-                    onClick={onOpenProxy}
+                    className={
+                      view.name === "login" ? "-me-4" : "-me-4 ms-auto"
+                    }
+                    onClick={skipLogin}
                   >
-                    {t("luchikey.nav.checkProxy")}
+                    {t("luchikey.login.skip")}
                   </PillButton>
-                ) : null}
-                <PillButton
-                  variant="ghost"
-                  trailingIcon={ArrowRight}
-                  disabled={formBusy}
-                  className={view.name === "login" ? "-me-4" : "-me-4 ms-auto"}
-                  onClick={skipLogin}
-                >
-                  {t("luchikey.login.skip")}
-                </PillButton>
+                </div>
+                <LoginHelpLine />
               </div>
-              <LoginHelpLine />
             </div>
           </section>
         </div>
@@ -423,7 +432,7 @@ function LoginHelpLine() {
   return (
     <p
       data-testid="lk-login-help"
-      className="-mt-2 flex flex-wrap items-center justify-center gap-x-1 text-[12px] leading-[17px] text-[var(--lk-ink-3)]"
+      className="m-0 flex flex-wrap items-center justify-center gap-x-1 text-[12px] leading-[17px] text-[var(--lk-ink-3)]"
     >
       <span>{t("luchikey.contact.loginHelp")}</span>
       <ContactSupportLink

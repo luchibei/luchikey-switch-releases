@@ -50,7 +50,7 @@ const queryClient = new QueryClient({
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
   <React.StrictMode>
-    <FrontendErrorBoundary>
+    <FrontendErrorBoundary surface="tray">
       <QueryClientProvider client={queryClient}>
         <TrayPanel />
       </QueryClientProvider>

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import type { RelaySubscription } from "@/lib/api/relaySubscriptions";
 import type { AppId } from "@/lib/api/types";
 import type { AppMode } from "@/types/proxy";
 
@@ -169,6 +170,147 @@ export const GLASS_EVENT = "tray-panel-glass";
 export const HIDE_EVENT = "tray-panel-hide";
 export const CHANGED_EVENT = "tray-panel-changed";
 
+const NUMERIC_TEXT = /^-?\d+(\.\d+)?$/;
+
+function unexpectedSubscriptionsPayload(detail: string): Error {
+  return new Error(`relay_tray_subscriptions_summary: ${detail}`);
+}
+
+function parseNumField(value: unknown, fallback = 0): number {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : fallback;
+  }
+  if (typeof value === "string" && NUMERIC_TEXT.test(value)) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : fallback;
+  }
+  throw unexpectedSubscriptionsPayload("invalid number field");
+}
+
+function parseOptionalNumField(value: unknown): number | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  if (typeof value === "string" && NUMERIC_TEXT.test(value)) {
+    const parsed = Number(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  }
+  throw unexpectedSubscriptionsPayload("invalid optional number field");
+}
+
+function parseStrField(value: unknown, fallback = ""): string {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === "string") return value;
+  throw unexpectedSubscriptionsPayload("invalid string field");
+}
+
+function parseOptionalStrField(value: unknown): string | null {
+  if (value === null || value === undefined) return null;
+  if (typeof value === "string") return value ? value : null;
+  throw unexpectedSubscriptionsPayload("invalid optional string field");
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * 将 `relay_tray_subscriptions_summary` 返回的原始网关 JSON 列表规范化为 `RelaySubscription[]`，
+ * 语义与 `SubscriptionListSchema` 保持完全一致，同时避免托盘首帧拉入 `zod` 与受限的通用 `relay_call`。
+ */
+export function normalizeTrayRelaySubscriptions(
+  raw: unknown,
+): RelaySubscription[] {
+  if (raw === null || raw === undefined) return [];
+  if (!Array.isArray(raw)) {
+    throw unexpectedSubscriptionsPayload("expected array");
+  }
+  return raw.map((item) => {
+    if (!isPlainRecord(item)) {
+      throw unexpectedSubscriptionsPayload("expected subscription object");
+    }
+    const rawGroup = item.group;
+    let group: RelaySubscription["group"] = null;
+    if (rawGroup !== null && rawGroup !== undefined) {
+      if (!isPlainRecord(rawGroup)) {
+        throw unexpectedSubscriptionsPayload("invalid group object");
+      }
+      group = {
+        id: parseNumField(rawGroup.id),
+        name: parseStrField(rawGroup.name),
+        platform: parseStrField(rawGroup.platform),
+        dailyLimitUsd: parseOptionalNumField(
+          rawGroup.daily_limit_usd !== undefined
+            ? rawGroup.daily_limit_usd
+            : rawGroup.dailyLimitUsd,
+        ),
+        weeklyLimitUsd: parseOptionalNumField(
+          rawGroup.weekly_limit_usd !== undefined
+            ? rawGroup.weekly_limit_usd
+            : rawGroup.weeklyLimitUsd,
+        ),
+        monthlyLimitUsd: parseOptionalNumField(
+          rawGroup.monthly_limit_usd !== undefined
+            ? rawGroup.monthly_limit_usd
+            : rawGroup.monthlyLimitUsd,
+        ),
+        rateMultiplier: parseNumField(
+          rawGroup.rate_multiplier !== undefined
+            ? rawGroup.rate_multiplier
+            : rawGroup.rateMultiplier,
+          1,
+        ),
+      };
+    }
+    return {
+      id: parseNumField(item.id),
+      groupId: parseNumField(
+        item.group_id !== undefined ? item.group_id : item.groupId,
+      ),
+      group,
+      status: parseStrField(item.status, "active"),
+      expiresAt: parseOptionalStrField(
+        item.expires_at !== undefined ? item.expires_at : item.expiresAt,
+      ),
+      startsAt: parseOptionalStrField(
+        item.starts_at !== undefined ? item.starts_at : item.startsAt,
+      ),
+      dailyUsageUsd: parseNumField(
+        item.daily_usage_usd !== undefined
+          ? item.daily_usage_usd
+          : item.dailyUsageUsd,
+      ),
+      weeklyUsageUsd: parseNumField(
+        item.weekly_usage_usd !== undefined
+          ? item.weekly_usage_usd
+          : item.weeklyUsageUsd,
+      ),
+      monthlyUsageUsd: parseNumField(
+        item.monthly_usage_usd !== undefined
+          ? item.monthly_usage_usd
+          : item.monthlyUsageUsd,
+      ),
+      dailyWindowStart: parseOptionalStrField(
+        item.daily_window_start !== undefined
+          ? item.daily_window_start
+          : item.dailyWindowStart,
+      ),
+      weeklyWindowStart: parseOptionalStrField(
+        item.weekly_window_start !== undefined
+          ? item.weekly_window_start
+          : item.weeklyWindowStart,
+      ),
+      monthlyWindowStart: parseOptionalStrField(
+        item.monthly_window_start !== undefined
+          ? item.monthly_window_start
+          : item.monthlyWindowStart,
+      ),
+    };
+  });
+}
+
 export const trayPanelApi = {
   state: () => invoke<TrayPanelState>("tray_panel_state"),
   placement: () => invoke<PanelPlacement | null>("tray_panel_placement"),
@@ -176,4 +318,8 @@ export const trayPanelApi = {
     invoke<void>("tray_panel_layout", { layout }),
   hide: () => invoke<void>("tray_panel_hide"),
   action: (id: string) => invoke<void>("tray_panel_action", { id }),
+  relaySubscriptionsSummary: async (): Promise<RelaySubscription[]> => {
+    const raw = await invoke<unknown>("relay_tray_subscriptions_summary");
+    return normalizeTrayRelaySubscriptions(raw);
+  },
 };

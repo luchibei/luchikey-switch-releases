@@ -379,7 +379,8 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
       }
       if (queryLower) {
         const indexed =
-          searchIndex.get(group)?.get(model) ?? buildSearchText(group, model, t);
+          searchIndex.get(group)?.get(model) ??
+          buildSearchText(group, model, t);
         if (!indexed.includes(queryLower)) {
           return false;
         }
@@ -675,7 +676,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
           ) : undefined
         }
         actions={
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-end gap-2">
             {activeSection === "pricing" &&
               (signedIn || canShowPublicPlaza) &&
               pricingData &&

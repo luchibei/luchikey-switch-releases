@@ -12,8 +12,11 @@ import { paletteShortcutLabel } from "./useCommandPalette";
 import { useHubItems, type HubItem } from "./useHubItems";
 import { useHubRunner, type HubNavigate } from "./useHubRunner";
 
-/** 一格最窄多宽：和钱包页「订单与其他」一样，纸宽了自动多排几列 */
-const TILE_MIN_WIDTH = 196;
+/**
+ * 一格最窄多宽：和钱包页「订单与其他」保持一致（240px），标准 1280px 白纸排 3 列，
+ * 9 项「钱包与订单」恰好呈 3×3 均衡网格无孤卡，且英文卡片标题不裁切。
+ */
+const TILE_MIN_WIDTH = 240;
 const GRID_STYLE: CSSProperties = {
   gridTemplateColumns: `repeat(auto-fill, minmax(min(100%, ${TILE_MIN_WIDTH}px), 1fr))`,
 };

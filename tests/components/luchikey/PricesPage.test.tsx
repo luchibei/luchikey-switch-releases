@@ -270,7 +270,7 @@ describe("PricesPage", () => {
         expect(screen.getByText(/In ¥10\.80 \/ 1M/)).toBeInTheDocument();
       });
       expect(screen.getByText(/Official In ¥21\.60 \/ 1M/)).toBeInTheDocument();
-      expect(screen.getByText(/~5\/10 of official/)).toBeInTheDocument();
+      expect(screen.getByText(/~50% of official/)).toBeInTheDocument();
     } finally {
       await i18n.changeLanguage("zh");
     }

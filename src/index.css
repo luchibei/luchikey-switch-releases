@@ -24,8 +24,9 @@
     --accent: 240 10.3% 94.3%;
     --accent-foreground: 240 5.9% 10%;
 
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 0 0% 98%;
+    /* 实心破坏性操作按钮（#ffffff on #dc2626 = 4.83:1 >= WCAG AA 4.5:1） */
+    --destructive: 0 72.2% 50.6%;
+    --destructive-foreground: 0 0% 100%;
 
     --border: 240 10.2% 90.4%;
     --input: 240 10.2% 90.4%;
@@ -55,8 +56,9 @@
     --accent: 240 5% 15.7%;
     --accent-foreground: 240 5.9% 90%;
 
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 0 0% 98%;
+    /* 深色破坏性实心按钮（#ffffff on #d52b20 = 5.10:1 >= WCAG AA 4.5:1） */
+    --destructive: 4 74% 48%;
+    --destructive-foreground: 0 0% 100%;
 
     --border: 240 5.3% 25.7%;
     --input: 240 5.3% 25.7%;

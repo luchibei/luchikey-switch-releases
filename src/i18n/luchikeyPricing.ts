@@ -33,7 +33,7 @@ const zh: Messages = {
       image: "按图片",
       video: "按视频",
     },
-    searchPlaceholder: "搜索模型、分组或平台，如 claude / gpt-5…",
+    searchPlaceholder: "搜索模型或分组…",
     resetFilters: "重置筛选",
     keyScopeChip: "Key「{{name}}」的分组：{{groups}}",
     keyScopeEmpty:
@@ -181,7 +181,7 @@ const zhTW: Messages = {
       image: "按圖片",
       video: "按影片",
     },
-    searchPlaceholder: "搜尋模型、分組或平台，如 claude / gpt-5…",
+    searchPlaceholder: "搜尋模型或分組…",
     resetFilters: "重設篩選",
     keyScopeChip: "Key「{{name}}」的分組：{{groups}}",
     keyScopeEmpty:
@@ -331,8 +331,7 @@ const en: Messages = {
       image: "Per image",
       video: "Per video",
     },
-    searchPlaceholder:
-      "Search models, groups or platforms (e.g. claude, gpt-5)…",
+    searchPlaceholder: "Search models or groups…",
     resetFilters: "Reset filters",
     keyScopeChip: "Groups for key “{{name}}”: {{groups}}",
     keyScopeEmpty: "No displayable prices for this key's groups yet",
@@ -395,7 +394,7 @@ const en: Messages = {
     cacheWrite12hShort: "12h write",
     cacheReadShort: "read",
     officialTiersTitle: "Official tiers ({{n}})",
-    officialDiscount: "~{{discount}}/10 of official",
+    officialDiscount: "~{{percent}}% of official",
     inputOnlyTag: "Input only",
     reasoningMultiplierBadge: "{{effort}} ×{{multiplier}}",
     reasoningMultiplierHint:

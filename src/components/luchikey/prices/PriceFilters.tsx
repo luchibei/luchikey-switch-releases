@@ -87,7 +87,7 @@ export function PriceFilters({
             { value: "byModel", label: t("luchikey.pricing.modeByModel") },
           ]}
         />
-        <div className="relative min-w-[180px] flex-1">
+        <div className="relative min-w-[210px] flex-1">
           <label htmlFor={searchId} className="sr-only">
             {t("luchikey.pricing.searchPlaceholder")}
           </label>
@@ -100,7 +100,10 @@ export function PriceFilters({
             value={search}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={t("luchikey.pricing.searchPlaceholder")}
-            className="h-9 rounded-full border-[var(--lk-line)] bg-[var(--lk-fill)] pl-8 pr-9 text-[13px] text-[var(--lk-ink-1)] focus:bg-[var(--lk-page)]"
+            className={cn(
+              "h-9 rounded-full border-[var(--lk-line)] bg-[var(--lk-fill)] pl-8 text-[13px] text-[var(--lk-ink-1)] focus:bg-[var(--lk-page)]",
+              search ? "pr-9" : "pr-3",
+            )}
           />
           {search && (
             <button

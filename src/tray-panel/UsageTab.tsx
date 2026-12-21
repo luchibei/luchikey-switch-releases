@@ -14,7 +14,7 @@ import {
 import { Loader2 } from "lucide-react";
 import { usageApi } from "@/lib/api";
 import { relayAccountApi } from "@/lib/api/relayAccount";
-import { subscriptionsApi } from "@/lib/api/relaySubscriptions";
+import { trayPanelApi } from "./api";
 import { formatUsd } from "@/lib/luchikey/format";
 import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -178,7 +178,7 @@ function Segmented<T extends string>({
             size === "sm" ? "px-2 py-0.5 text-[11px]" : "px-2 py-1 text-xs",
             option.value === value
               ? "bg-white text-foreground shadow-sm dark:bg-white/[0.16]"
-              : "text-muted-foreground hover:text-foreground",
+              : "text-foreground/75 hover:text-foreground",
           )}
         >
           {option.label}
@@ -281,7 +281,7 @@ export function UsageTab({
       relayCacheIdentity,
       relayCacheOrigin,
     ],
-    queryFn: () => subscriptionsApi.list(),
+    queryFn: () => trayPanelApi.relaySubscriptionsSummary(),
     enabled: visible && luchikeySignedIn,
     staleTime: 60_000,
     retry: false,
@@ -551,7 +551,7 @@ export function UsageTab({
                     tickFormatter={(key: string) =>
                       chartData.find((p) => p.xKey === key)?.label ?? key
                     }
-                    tick={{ fill: "currentColor", fontSize: 10, opacity: 0.55 }}
+                    tick={{ fill: "currentColor", fontSize: 10, opacity: 0.75 }}
                     tickLine={false}
                     axisLine={false}
                     interval="preserveStartEnd"
@@ -559,7 +559,7 @@ export function UsageTab({
                   />
                   <YAxis
                     width="auto"
-                    tick={{ fill: "currentColor", fontSize: 10, opacity: 0.55 }}
+                    tick={{ fill: "currentColor", fontSize: 10, opacity: 0.75 }}
                     tickLine={false}
                     axisLine={false}
                     tickCount={3}

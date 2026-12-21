@@ -202,7 +202,7 @@ function BrowserAuthView({
 
   return (
     <div
-      className="flex flex-col gap-2.5 pt-1"
+      className="flex flex-col gap-2 pt-0.5"
       data-testid="lk-browser-auth-section"
     >
       <div className="flex items-center gap-2.5 text-[12px] text-[var(--lk-ink-3)]">
@@ -253,25 +253,45 @@ function BrowserAuthView({
           </div>
         </div>
       ) : (
-        <div className="flex flex-col gap-2">
+        <div className="flex flex-col gap-1.5">
           {providers.length > 0 && (
-            <div className="grid grid-cols-2 gap-2">
-              {providers.map((item) => (
-                <PillButton
-                  key={item.id}
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  icon={Globe}
-                  disabled={busy}
-                  className={providers.length === 1 ? "col-span-2" : undefined}
-                  onClick={() => void startAuth("oauth", item.id, item.label)}
-                >
-                  {t("luchikey.auth.browserAuth.continueWith", {
-                    provider: item.label,
-                  })}
-                </PillButton>
-              ))}
+            <div
+              className={
+                providers.length >= 4
+                  ? "grid grid-cols-3 gap-1.5"
+                  : "grid grid-cols-2 gap-2"
+              }
+            >
+              {providers.map((item) => {
+                const fullLabel = t("luchikey.auth.browserAuth.continueWith", {
+                  provider: item.label,
+                });
+                const compact = providers.length >= 4;
+                return (
+                  <PillButton
+                    key={item.id}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    icon={Globe}
+                    disabled={busy}
+                    aria-label={fullLabel}
+                    title={compact ? fullLabel : undefined}
+                    className={
+                      providers.length === 1
+                        ? "col-span-2"
+                        : compact
+                          ? "px-2.5"
+                          : undefined
+                    }
+                    onClick={() => void startAuth("oauth", item.id, item.label)}
+                  >
+                    <span className="truncate">
+                      {compact ? item.label : fullLabel}
+                    </span>
+                  </PillButton>
+                );
+              })}
             </div>
           )}
 
