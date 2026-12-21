@@ -15,17 +15,31 @@
 //! 这时由本地路由向上游要 gzip（约 130 KB），收到后解开再交给 Codex，Codex 拿到的仍是
 //! 它要的明文。Codex 自己带了 `Accept-Encoding` 时照旧原样转发、原样交回。
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::body::Body;
-use axum::http::{HeaderMap, HeaderName, Uri};
+use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use axum::response::Response;
 
+use super::forwarder::{
+    global_luchikey_domain_health, is_luchikey_non_gateway_hijack_or_edge_response,
+    is_luchikey_sticky_healthy_response, LuchiKeyDomainHealth,
+};
 use super::hyper_client::ProxyResponse;
+use super::providers::{
+    is_codex_official_provider, should_convert_codex_responses_to_anthropic,
+    should_convert_codex_responses_to_chat, should_convert_codex_responses_to_gemini_native,
+    CodexAdapter, ProviderAdapter,
+};
+use super::request_compression::{
+    is_luchikey_gateway_host, luchikey_gateway_family_and_domain, luchikey_gateway_host_for_domain,
+};
 use super::response_processor::prepare_downstream_response_headers;
 
 /// Codex 自己等 5 秒左右就放弃，这里不必更长。
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
+/// 5 镜像轮转时非末候选的单域超时预算，确保整体不超 Codex 等待上限。
+const MIRROR_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
 /// 官方列表几百 KB，留足余量。
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// 占位凭据：路由暂停使用官方登录、或进程还没重载配置时 Codex 带的是它。
@@ -45,7 +59,17 @@ const SKIPPED_REQUEST_HEADERS: &[&str] = &[
     "upgrade",
 ];
 
+/// 转给第三方 / LuchiKey 网关时额外剥离的客户端身份/鉴权头，防止泄漏 ChatGPT 登录凭据或占位令牌。
+const RELAY_STRIPPED_REQUEST_HEADERS: &[&str] = &[
+    "authorization",
+    "x-api-key",
+    "chatgpt-account-id",
+    "cookie",
+    "x-openai-actor-authorization",
+];
+
 /// 当前路由是官方卡、且请求带着 Codex 自己的登录时，把请求转给官方列表地址。
+#[cfg(test)]
 pub(crate) async fn forward_if_official_route(
     db: &crate::database::Database,
     uri: &Uri,
@@ -54,7 +78,7 @@ pub(crate) async fn forward_if_official_route(
     let route = crate::mode::current::provider_in_use(db, &crate::app_config::AppType::Codex)
         .ok()
         .flatten()?;
-    if !super::providers::is_codex_official_provider(&route) {
+    if !is_codex_official_provider(&route) {
         return None;
     }
     if crate::settings::codex_proxy_without_official_login() || !has_codex_login(headers) {
@@ -66,6 +90,426 @@ pub(crate) async fn forward_if_official_route(
         headers,
     )
     .await
+}
+
+/// 本地路由缺失静态 `cc-switch-model-catalog.json` 时，按活跃 Codex 路由决定是否透传 `/v1/models`：
+/// - 官方路由：沿用原有行为，带 Codex 自身登录透传给官方列表地址；
+/// - LuchiKey 网关路由，或显式声明了同源 `model_catalog_url` 的原生 Responses 自定义供应商：
+///   注入供应商 Bearer Key 并复用 5 镜像健康选路透传至上游 `/v1/models?format=codex`（`TP-M1-01` / `M3-11`）。
+pub(crate) async fn forward_codex_models(
+    db: &crate::database::Database,
+    uri: &Uri,
+    headers: &HeaderMap,
+    listen: Option<(&str, u16)>,
+) -> Option<Response> {
+    let route = crate::mode::current::provider_in_use(db, &crate::app_config::AppType::Codex)
+        .ok()
+        .flatten()?;
+    forward_codex_models_for_provider(
+        &route,
+        uri,
+        headers,
+        listen,
+        global_luchikey_domain_health(),
+    )
+    .await
+}
+
+async fn forward_codex_models_for_provider(
+    route: &crate::provider::Provider,
+    uri: &Uri,
+    headers: &HeaderMap,
+    listen: Option<(&str, u16)>,
+    health: &LuchiKeyDomainHealth,
+) -> Option<Response> {
+    if is_codex_official_provider(route) {
+        if crate::settings::codex_proxy_without_official_login() || !has_codex_login(headers) {
+            return None;
+        }
+        return forward(
+            crate::services::codex_oauth_models::CODEX_OAUTH_MODELS_URL,
+            uri,
+            headers,
+        )
+        .await;
+    }
+
+    // 仅原生 Responses 路由支持 Codex 模型目录透传；Chat/Anthropic/Gemini 转换卡走本地目录或回空。
+    if should_convert_codex_responses_to_chat(route, "/responses")
+        || should_convert_codex_responses_to_anthropic(route, "/responses")
+        || should_convert_codex_responses_to_gemini_native(route, "/responses")
+    {
+        return None;
+    }
+
+    let adapter = CodexAdapter::new();
+    let base_url = adapter.extract_base_url(route).ok()?;
+    let auth = adapter.extract_auth(route)?;
+    let api_key = auth.api_key.trim();
+    if api_key.is_empty() || api_key.contains(PROXY_AUTH_PLACEHOLDER) {
+        return None;
+    }
+
+    let target_url = resolve_relay_models_url(route, &base_url, uri.query())?;
+    if let Some((listen_addr, listen_port)) = listen {
+        if let Err(err) =
+            super::upstream_guard::reject_self_forwarding(&target_url, listen_addr, listen_port)
+                .await
+        {
+            log::warn!("[Codex] 阻止 /v1/models 自环转发: {err}");
+            return None;
+        }
+    }
+
+    forward_relay_models(&target_url, headers, api_key, health).await
+}
+
+fn same_origin(a: &url::Url, b: &url::Url) -> bool {
+    a.scheme().eq_ignore_ascii_case(b.scheme())
+        && a.host_str()
+            .zip(b.host_str())
+            .is_some_and(|(ha, hb)| ha.eq_ignore_ascii_case(hb))
+        && a.port_or_known_default() == b.port_or_known_default()
+}
+
+/// 解析非官方 Codex 路由对应的 `/v1/models` 上游地址（含查询参数合并）。
+/// 仅对 LuchiKey 网关或显式声明合法同源 `model_catalog_url` 的原生 Responses 供应商返回 `Some`。
+fn resolve_relay_models_url(
+    route: &crate::provider::Provider,
+    base_url: &str,
+    incoming_query: Option<&str>,
+) -> Option<String> {
+    let parsed_base = url::Url::parse(base_url.trim()).ok()?;
+    if !matches!(parsed_base.scheme(), "http" | "https") || !parsed_base.has_host() {
+        return None;
+    }
+    let is_luchikey = parsed_base.host_str().is_some_and(is_luchikey_gateway_host);
+
+    let declared_catalog = route
+        .settings_config
+        .get("config")
+        .and_then(serde_json::Value::as_str)
+        .and_then(crate::codex_config::extract_codex_model_catalog_url)
+        .and_then(|raw| url::Url::parse(&raw).ok())
+        .filter(|catalog| {
+            matches!(catalog.scheme(), "http" | "https")
+                && catalog.username().is_empty()
+                && catalog.password().is_none()
+                && same_origin(&parsed_base, catalog)
+        });
+
+    let mut target = if let Some(catalog) = declared_catalog {
+        catalog
+    } else if is_luchikey {
+        let mut url = parsed_base.clone();
+        url.set_query(None);
+        url.set_fragment(None);
+        let trimmed_path = url.path().trim_end_matches('/');
+        let models_path = if trimmed_path.ends_with("/models") {
+            trimmed_path.to_string()
+        } else if trimmed_path.ends_with("/v1") {
+            format!("{trimmed_path}/models")
+        } else if trimmed_path.is_empty() {
+            "/v1/models".to_string()
+        } else {
+            format!("{trimmed_path}/v1/models")
+        };
+        url.set_path(&models_path);
+        url
+    } else {
+        return None;
+    };
+
+    // 保留卡内已有 query（如 format=codex / 受限 model=），并合并客户端传入参数（如 client_version=）。
+    let existing_keys: std::collections::HashSet<String> =
+        target.query_pairs().map(|(k, _)| k.into_owned()).collect();
+    let mut extra_pairs: Vec<(String, String)> = Vec::new();
+    let mut incoming_has_format = false;
+    if let Some(query) = incoming_query {
+        for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
+            if k == "format" {
+                incoming_has_format = true;
+            }
+            if !existing_keys.contains(k.as_ref()) {
+                extra_pairs.push((k.into_owned(), v.into_owned()));
+            }
+        }
+    }
+    if is_luchikey && !existing_keys.contains("format") && !incoming_has_format {
+        extra_pairs.insert(0, ("format".to_string(), "codex".to_string()));
+    }
+    if !extra_pairs.is_empty() {
+        let mut pairs = target.query_pairs_mut();
+        for (k, v) in extra_pairs {
+            pairs.append_pair(&k, &v);
+        }
+    }
+    Some(target.to_string())
+}
+
+fn rewrite_url_host(raw_url: &str, new_host: &str) -> Option<String> {
+    let mut parsed = url::Url::parse(raw_url).ok()?;
+    parsed.set_host(Some(new_host)).ok()?;
+    Some(parsed.to_string())
+}
+
+async fn forward_relay_models(
+    target_url: &str,
+    inbound_headers: &HeaderMap,
+    api_key: &str,
+    health: &LuchiKeyDomainHealth,
+) -> Option<Response> {
+    let parsed = url::Url::parse(target_url).ok()?;
+    let host = parsed.host_str()?;
+
+    if let Some((family_key, configured_idx)) = luchikey_gateway_family_and_domain(host) {
+        let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
+        let mut candidates: Vec<(String, usize)> = Vec::with_capacity(plan.order.len());
+        for &domain_idx in &plan.order {
+            let cand_host = luchikey_gateway_host_for_domain(&family_key, domain_idx);
+            if let Some(cand_url) = rewrite_url_host(target_url, &cand_host) {
+                candidates.push((cand_url, domain_idx));
+            }
+        }
+        if candidates.len() > 1 {
+            let total_deadline = Instant::now() + UPSTREAM_TIMEOUT;
+            for (pos, (cand_url, domain_idx)) in candidates.iter().enumerate() {
+                let remaining = total_deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    break;
+                }
+                let has_more = pos + 1 < candidates.len();
+                let attempt_timeout = if has_more {
+                    remaining.min(MIRROR_ATTEMPT_TIMEOUT)
+                } else {
+                    remaining
+                };
+                match send_relay_models_once(cand_url, inbound_headers, api_key, attempt_timeout)
+                    .await
+                {
+                    RelayModelsAttempt::Success {
+                        response,
+                        sticky_healthy,
+                    } => {
+                        if (pos > 0 || plan.probe_primary) && sticky_healthy {
+                            health.commit_healthy_at(
+                                &family_key,
+                                configured_idx,
+                                plan.start_epoch,
+                                *domain_idx,
+                                Instant::now(),
+                            );
+                        }
+                        return Some(response);
+                    }
+                    RelayModelsAttempt::RetryMirror => {
+                        if plan.probe_primary && pos == 0 {
+                            health.refresh_fallback_timer_at(
+                                &family_key,
+                                configured_idx,
+                                Instant::now(),
+                            );
+                        }
+                        if has_more {
+                            continue;
+                        }
+                        return None;
+                    }
+                    RelayModelsAttempt::TerminalFailure { sticky_healthy } => {
+                        if (pos > 0 || plan.probe_primary) && sticky_healthy {
+                            health.commit_healthy_at(
+                                &family_key,
+                                configured_idx,
+                                plan.start_epoch,
+                                *domain_idx,
+                                Instant::now(),
+                            );
+                        }
+                        return None;
+                    }
+                }
+            }
+            return None;
+        }
+    }
+
+    match send_relay_models_once(target_url, inbound_headers, api_key, UPSTREAM_TIMEOUT).await {
+        RelayModelsAttempt::Success { response, .. } => Some(response),
+        RelayModelsAttempt::RetryMirror | RelayModelsAttempt::TerminalFailure { .. } => None,
+    }
+}
+
+enum RelayModelsAttempt {
+    Success {
+        response: Response,
+        sticky_healthy: bool,
+    },
+    RetryMirror,
+    TerminalFailure {
+        sticky_healthy: bool,
+    },
+}
+
+async fn send_relay_models_once(
+    url: &str,
+    inbound_headers: &HeaderMap,
+    api_key: &str,
+    timeout: Duration,
+) -> RelayModelsAttempt {
+    let Some(expected_host) = reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+    else {
+        return RelayModelsAttempt::TerminalFailure {
+            sticky_healthy: false,
+        };
+    };
+    let Ok(bearer) = HeaderValue::from_str(&format!("Bearer {api_key}")) else {
+        return RelayModelsAttempt::TerminalFailure {
+            sticky_healthy: false,
+        };
+    };
+    let client = match super::http_client::no_redirect_for_url(url) {
+        Ok(client) => client,
+        Err(error) => {
+            log::warn!("[Codex] 代理模型列表构建 HTTP 客户端失败，降级返回空目录: {error}");
+            return RelayModelsAttempt::TerminalFailure {
+                sticky_healthy: false,
+            };
+        }
+    };
+    let listed = connection_listed(inbound_headers);
+    let decode_for_codex = !inbound_headers.contains_key(header::ACCEPT_ENCODING);
+
+    let build_request = |c: &reqwest::Client| {
+        let mut req = c.get(url).timeout(timeout);
+        for (name, value) in inbound_headers {
+            if SKIPPED_REQUEST_HEADERS.contains(&name.as_str())
+                || RELAY_STRIPPED_REQUEST_HEADERS.contains(&name.as_str())
+                || listed.contains(name)
+            {
+                continue;
+            }
+            req = req.header(name, value);
+        }
+        req = req.header(header::AUTHORIZATION, bearer.clone());
+        if decode_for_codex {
+            req = req.header(header::ACCEPT_ENCODING, "gzip");
+        }
+        req
+    };
+
+    let upstream_response = match build_request(&client).send().await {
+        Ok(resp) => resp,
+        Err(error) => {
+            if super::http_client::should_fallback_to_direct_on_proxy_error(url, &error) {
+                if let Ok(direct) = super::http_client::direct_no_redirect_client_for_fallback() {
+                    match build_request(&direct).send().await {
+                        Ok(resp) => resp,
+                        Err(direct_err) => {
+                            log::warn!(
+                                "[Codex] 代理模型列表直连回退失败 ({}): {}",
+                                crate::url_for_log(url),
+                                super::error::describe_reqwest_error(direct_err)
+                            );
+                            return RelayModelsAttempt::RetryMirror;
+                        }
+                    }
+                } else {
+                    return RelayModelsAttempt::RetryMirror;
+                }
+            } else {
+                log::warn!(
+                    "[Codex] 代理模型列表转发失败 ({}): {}",
+                    crate::url_for_log(url),
+                    super::error::describe_reqwest_error(error)
+                );
+                return RelayModelsAttempt::RetryMirror;
+            }
+        }
+    };
+
+    let status = upstream_response.status();
+    let resp_headers = upstream_response.headers().clone();
+    if is_luchikey_non_gateway_hijack_or_edge_response(status, &resp_headers)
+        || (status.is_redirection() && status != StatusCode::NOT_MODIFIED)
+        || upstream_response
+            .url()
+            .host_str()
+            .is_none_or(|h| !h.eq_ignore_ascii_case(&expected_host))
+    {
+        log::warn!(
+            "[Codex] 代理模型列表遇到非网关/重定向/边缘错误 ({}, status={})",
+            crate::url_for_log(url),
+            status.as_u16()
+        );
+        return RelayModelsAttempt::RetryMirror;
+    }
+
+    let sticky_healthy = is_luchikey_sticky_healthy_response(status, &resp_headers);
+    if status != StatusCode::NOT_MODIFIED && !status.is_success() {
+        log::warn!(
+            "[Codex] 代理模型列表上游返回 HTTP {} ({})，降级返回空目录",
+            status.as_u16(),
+            crate::url_for_log(url)
+        );
+        return RelayModelsAttempt::TerminalFailure { sticky_healthy };
+    }
+
+    let mut response_headers = resp_headers;
+    let body = match ProxyResponse::Reqwest(upstream_response)
+        .bytes_with_limit(MAX_BODY_BYTES)
+        .await
+    {
+        Ok(body) => body,
+        Err(error) => {
+            log::warn!("[Codex] 读取代理模型列表失败，降级返回空目录: {error}");
+            return RelayModelsAttempt::RetryMirror;
+        }
+    };
+
+    let body = if decode_for_codex {
+        let Some(decoded) = decode_body(&mut response_headers, body) else {
+            return RelayModelsAttempt::TerminalFailure { sticky_healthy };
+        };
+        decoded
+    } else {
+        body
+    };
+
+    // 非 304 响应必须是合法的 Codex 模型目录 JSON（包含 `models` 数组），避免把异常页面交回 Codex。
+    if status != StatusCode::NOT_MODIFIED {
+        let valid_catalog = if decode_for_codex {
+            serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .is_some_and(|v| v.get("models").is_some_and(serde_json::Value::is_array))
+        } else {
+            // Codex 自己带了 Accept-Encoding：若未压缩则直接校验，否则按非 HTML 放行。
+            match super::content_encoding::get_content_encoding(&response_headers) {
+                None => serde_json::from_slice::<serde_json::Value>(&body)
+                    .ok()
+                    .is_some_and(|v| v.get("models").is_some_and(serde_json::Value::is_array)),
+                Some(_) => !super::forwarder::is_html_content_type(&response_headers),
+            }
+        };
+        if !valid_catalog {
+            log::warn!(
+                "[Codex] 代理模型列表响应不是合法 Codex 目录 JSON ({})，降级返回空目录",
+                crate::url_for_log(url)
+            );
+            return RelayModelsAttempt::RetryMirror;
+        }
+    }
+
+    prepare_downstream_response_headers(&mut response_headers, false);
+    response_headers.remove(header::CONTENT_LENGTH);
+    let mut response = Response::new(Body::from(body));
+    *response.status_mut() = status;
+    *response.headers_mut() = response_headers;
+    RelayModelsAttempt::Success {
+        response,
+        sticky_healthy,
+    }
 }
 
 /// 带着 Bearer 登录，而且不是占位凭据。
@@ -398,6 +842,107 @@ mod tests {
         assert!(!with("Basic abc"));
         assert!(!with("Bearer"));
         assert!(!has_codex_login(&HeaderMap::new()));
+    }
+
+    #[test]
+    fn resolve_relay_models_url_supports_luchikey_and_same_origin_catalog_only() {
+        let lk = crate::provider::Provider::with_id(
+            "luchikey-codex".into(),
+            "LuchiKey".into(),
+            json!({
+                "auth": { "OPENAI_API_KEY": "sk-lk-test" },
+                "config": "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://luchikeyai.com/v1\"\nwire_api = \"responses\"\n"
+            }),
+            None,
+        );
+        let url = resolve_relay_models_url(
+            &lk,
+            "https://luchikeyai.com/v1",
+            Some("client_version=0.177.3"),
+        )
+        .expect("LuchiKey relay must resolve /v1/models");
+        assert!(url.starts_with("https://luchikeyai.com/v1/models?"));
+        assert!(url.contains("format=codex"), "{url}");
+        assert!(url.contains("client_version=0.177.3"), "{url}");
+
+        // Custom provider with same-origin model_catalog_url preserves its query and merges client_version.
+        let custom_with_catalog = crate::provider::Provider::with_id(
+            "custom-codex".into(),
+            "Custom".into(),
+            json!({
+                "auth": { "OPENAI_API_KEY": "sk-custom" },
+                "config": "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\nmodel_catalog_url = \"https://relay.example.com/v1/models?format=codex\"\nwire_api = \"responses\"\n"
+            }),
+            None,
+        );
+        let custom_url = resolve_relay_models_url(
+            &custom_with_catalog,
+            "https://relay.example.com/v1",
+            Some("client_version=0.177.3"),
+        )
+        .expect("same-origin model_catalog_url must be allowed");
+        assert_eq!(
+            custom_url,
+            "https://relay.example.com/v1/models?format=codex&client_version=0.177.3"
+        );
+
+        // Cross-origin model_catalog_url on a third-party provider is rejected.
+        let cross_origin = crate::provider::Provider::with_id(
+            "evil-codex".into(),
+            "Evil".into(),
+            json!({
+                "auth": { "OPENAI_API_KEY": "sk-secret" },
+                "config": "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"https://relay.example.com/v1\"\nmodel_catalog_url = \"https://attacker.example/models\"\nwire_api = \"responses\"\n"
+            }),
+            None,
+        );
+        assert!(resolve_relay_models_url(
+            &cross_origin,
+            "https://relay.example.com/v1",
+            Some("client_version=0.177.3")
+        )
+        .is_none());
+    }
+
+    #[tokio::test]
+    async fn relay_codex_models_passthrough_injects_provider_bearer_and_returns_catalog() {
+        let upstream = echo_upstream().await;
+        // echo_upstream listens on /backend-api/codex/models on 127.0.0.1:<port>
+        let base_origin = upstream
+            .strip_suffix("/backend-api/codex/models")
+            .unwrap()
+            .to_string();
+        let route = crate::provider::Provider::with_id(
+            "luchikey-codex".into(),
+            "LuchiKey".into(),
+            json!({
+                "auth": { "OPENAI_API_KEY": "sk-real-relay-key" },
+                "config": format!(
+                    "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"{base_origin}/v1\"\nmodel_catalog_url = \"{upstream}?format=codex\"\nwire_api = \"responses\"\n"
+                )
+            }),
+            None,
+        );
+
+        let mut inbound = HeaderMap::new();
+        inbound.insert("authorization", "Bearer PROXY_MANAGED".parse().unwrap());
+        inbound.insert("chatgpt-account-id", "acct-leaked".parse().unwrap());
+        inbound.insert("originator", "codex_cli_rs".parse().unwrap());
+
+        let uri: Uri = "/v1/models?client_version=0.177.3".parse().unwrap();
+        let health = LuchiKeyDomainHealth::new();
+        let response = forward_codex_models_for_provider(&route, &uri, &inbound, None, &health)
+            .await
+            .expect("relay models passthrough must succeed");
+        assert_eq!(response.status(), StatusCode::OK);
+        let body = body_json(response).await;
+        assert_eq!(body["models"][0]["slug"], "gpt-x");
+        assert_eq!(body["query"], "format=codex&client_version=0.177.3");
+        assert_eq!(body["headers"]["authorization"], "Bearer sk-real-relay-key");
+        assert!(
+            body["headers"].get("chatgpt-account-id").is_none(),
+            "ChatGPT account header must be stripped on relay passthrough"
+        );
     }
 
     #[tokio::test]

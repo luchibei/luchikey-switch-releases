@@ -69,7 +69,9 @@ use response_check::*;
 #[cfg(test)]
 pub(crate) use send::LUCHIKEY_FAILOVER_TTL;
 pub(crate) use send::{
-    global_luchikey_domain_health, is_luchikey_failover_http_status, is_luchikey_gateway_answer,
+    global_luchikey_domain_health, is_html_content_type, is_luchikey_failover_http_status,
+    is_luchikey_gateway_answer, is_luchikey_non_gateway_hijack_or_edge_response,
+    is_luchikey_sticky_healthy_response, is_luchikey_sticky_healthy_status,
     reset_luchikey_domain_health, DomainFailoverPlan, LuchiKeyDomainHealth,
 };
 use serde_json::Value;
@@ -2856,7 +2858,7 @@ impl RequestForwarder {
             if matches!(response.status().as_u16(), 400 | 422) {
                 let err = upstream_error(response, auto_deadline).await?;
                 let field = match &err {
-                    ProxyError::UpstreamError { status, body } => {
+                    ProxyError::UpstreamError { status, body, .. } => {
                         rejected_optional_sampling_param(*status, body.as_deref())
                     }
                     _ => None,
@@ -2979,12 +2981,13 @@ impl RequestForwarder {
             //   405 Method Not Allowed / 406 Not Acceptable  ← 方法或 Accept 错误
             //   413 Payload Too Large / 414 URI Too Long     ← 客户端构造超限
             //   415 Unsupported Media Type                    ← Content-Type 错误
+            //   499 Client Closed Request                     ← 客户端主动取消，绝不扣健康度或重放备用供应商
             //   501 Not Implemented                           ← 上游协议确实不支持
             //
             // 其他 4xx（401/403/404/408/409/429/451 等）和全部 5xx 都保留
             // Retryable —— 换一家 provider 可能持有不同的 key、配额、地域或模型映射。
             ProxyError::UpstreamError { status, .. } => match *status {
-                400 | 405 | 406 | 413 | 414 | 415 | 422 | 501 => ErrorCategory::NonRetryable,
+                400 | 405 | 406 | 413 | 414 | 415 | 422 | 499 | 501 => ErrorCategory::NonRetryable,
                 _ => ErrorCategory::Retryable,
             },
             // Provider 级配置/转换问题：换一个 Provider 可能就能成功

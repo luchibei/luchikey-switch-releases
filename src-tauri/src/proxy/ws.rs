@@ -472,200 +472,293 @@ pub async fn handle_responses_websocket(
         Ok(_) | Err(_) => return upgrade_required_response(),
     };
 
-    let provider = providers[0].clone();
-    if !provider_supports_native_responses_ws(&provider) {
-        log::debug!(
-            "[Codex WS] Active provider '{}' does not support native Responses WS; returning 426",
-            provider.name
-        );
-        return upgrade_required_response();
-    }
-
-    let is_official = is_codex_official_provider(&provider);
-    if is_official
-        && official_ws_requires_http_fallback(
-            &provider,
-            &headers,
-            OfficialWsPolicy::from_settings(),
-        )
-    {
-        log::debug!(
-            "[Codex WS] Official route '{}' requires HTTP/SSE fallback (managed_oauth/quota_protection/auth policy)",
-            provider.name
-        );
-        return upgrade_required_response();
-    }
-
-    // 2. Resolve target upstream HTTP(S) + WS(S) URLs and guard against self-forwarding.
-    let adapter = CodexAdapter::new();
-    let base_url = match adapter.extract_base_url(&provider) {
-        Ok(url) => url,
-        Err(e) => {
-            log::warn!(
-                "[Codex WS] Failed to extract base_url for '{}': {e}",
-                provider.name
-            );
-            return upgrade_required_response();
-        }
-    };
-    let (http_url, ws_uri) = match build_upstream_ws_target(&adapter, &provider, &base_url, &uri) {
-        Ok(target) => target,
-        Err(e) => {
-            log::warn!(
-                "[Codex WS] Invalid upstream URL for '{}': {e}",
-                provider.name
-            );
-            return upgrade_required_response();
-        }
-    };
-
     let (listen_address, listen_port) = {
         let status = state.status.read().await;
         (status.address.clone(), status.port)
     };
-    if let Err(err) =
-        super::upstream_guard::reject_self_forwarding(&http_url, &listen_address, listen_port).await
-    {
-        log::warn!("[Codex WS] Blocked self-forwarding loop: {err}");
-        return ws_error_response(
-            StatusCode::BAD_GATEWAY,
-            "upstream_self_forwarding",
-            &err.to_string(),
-        );
-    }
-
-    // 3. Build sanitized outbound handshake headers (auth injection, identity stripping, no hop-by-hop).
-    let outbound_headers =
-        match build_outbound_ws_headers(&headers, &provider, &adapter, is_official) {
-            Ok(h) => h,
-            Err(err) => {
-                log::warn!("[Codex WS] Failed to prepare outbound headers: {err}");
-                return upgrade_required_response();
-            }
-        };
-    if is_managed_or_official_host(ws_uri.host())
-        && headers_contain_proxy_placeholder(&outbound_headers)
-    {
-        return upgrade_required_response();
-    }
-
-    // 4. Acquire circuit-breaker permit if failover is enabled.
-    let permit = if effective_failover {
-        let permit = state
-            .provider_router
-            .allow_provider_request(&provider.id, &AppType::Codex)
-            .await;
-        if !permit.allowed {
-            return upgrade_required_response();
-        }
-        Some(permit)
-    } else {
-        None
-    };
-
+    let adapter = CodexAdapter::new();
     let handshake_timeout = if effective_failover && app_config.streaming_first_byte_timeout > 0 {
         Duration::from_secs(app_config.streaming_first_byte_timeout as u64)
     } else {
         WS_DEFAULT_HANDSHAKE_TIMEOUT
     };
 
-    // 5. Dial upstream WS *before* upgrading the client socket so 426 / 502 failover work cleanly.
-    let dial_result = dial_upstream_ws_with_failover(
-        &ws_uri,
-        &outbound_headers,
-        handshake_timeout,
-        global_ws_luchikey_domain_health(),
-    )
-    .await;
+    // 2-5. Iterate over the failover queue (or only providers[0] when failover is disabled).
+    //      Match HTTP forwarder semantics: fail over on 5xx (except 501), 401/403/429/408/409,
+    //      Transport errors, and HalfOpen circuit rejections; stop immediately on 400/422/499,
+    //      WsDialError::Filtered, or official Codex routes (`TP-M3-02`, `TP-M3-07`).
+    let candidates: &[Provider] = if effective_failover {
+        &providers
+    } else {
+        &providers[..1]
+    };
 
-    let dialed = match dial_result {
-        Ok(dialed) => {
-            if let Some(permit) = permit {
-                if permit.used_half_open_permit {
-                    let _ = state
-                        .provider_router
-                        .record_result(&provider.id, &AppType::Codex, true, true, None)
-                        .await;
-                } else {
-                    let router = state.provider_router.clone();
-                    let provider_id = provider.id.clone();
-                    tokio::spawn(async move {
-                        let _ = router
-                            .record_result(&provider_id, &AppType::Codex, false, true, None)
-                            .await;
-                    });
-                }
-            }
-            dialed
-        }
-        Err(WsDialError::FallbackToHttp(reason)) => {
-            log::info!(
-                "[Codex WS] Upstream requested HTTP fallback for '{}': {reason}",
+    let mut chosen: Option<(Provider, DialedUpstreamWs)> = None;
+    let mut last_error_response: Option<Response> = None;
+    let mut saw_circuit_rejected = false;
+
+    for (idx, provider) in candidates.iter().enumerate() {
+        let has_more = idx + 1 < candidates.len();
+
+        if !provider_supports_native_responses_ws(provider) {
+            log::debug!(
+                "[Codex WS] Provider '{}' does not support native Responses WS",
                 provider.name
             );
-            return upgrade_required_response();
+            if idx == 0 {
+                // Respect the healthy primary provider's HTTP-only boundary: fall back to HTTP/SSE
+                // instead of silently shifting primary traffic onto a backup provider.
+                return upgrade_required_response();
+            }
+            continue;
         }
-        // Not a failure of the provider: the same request goes through over HTTP, so the
-        // circuit breaker must not hear about it.
-        Err(WsDialError::Filtered(reason)) => {
-            log::warn!(
-                "[Codex WS] This network filters WebSocket, using HTTP for '{}': {reason}",
+
+        let is_official = is_codex_official_provider(provider);
+        if is_official
+            && official_ws_requires_http_fallback(
+                provider,
+                &headers,
+                OfficialWsPolicy::from_settings(),
+            )
+        {
+            log::debug!(
+                "[Codex WS] Official route '{}' requires HTTP/SSE fallback (managed_oauth/quota_protection/auth policy)",
                 provider.name
             );
-            return upgrade_required_response();
+            if idx == 0 {
+                return upgrade_required_response();
+            }
+            continue;
         }
-        Err(WsDialError::UpstreamHttp {
-            status, message, ..
-        }) => {
-            if status.is_server_error() {
-                if let Some(permit) = permit {
-                    let _ = state
-                        .provider_router
-                        .record_result(
-                            &provider.id,
-                            &AppType::Codex,
-                            permit.used_half_open_permit,
-                            false,
-                            Some(message.clone()),
-                        )
-                        .await;
+
+        let base_url = match adapter.extract_base_url(provider) {
+            Ok(url) => url,
+            Err(e) => {
+                log::warn!(
+                    "[Codex WS] Failed to extract base_url for '{}': {e}",
+                    provider.name
+                );
+                if effective_failover && !is_official && has_more {
+                    continue;
                 }
+                return upgrade_required_response();
             }
-            log::warn!(
-                "[Codex WS] Upstream rejected handshake for '{}' with HTTP {}: {message}",
-                provider.name,
-                status.as_u16()
+        };
+        let (http_url, ws_uri) = match build_upstream_ws_target(&adapter, provider, &base_url, &uri)
+        {
+            Ok(target) => target,
+            Err(e) => {
+                log::warn!(
+                    "[Codex WS] Invalid upstream URL for '{}': {e}",
+                    provider.name
+                );
+                if effective_failover && !is_official && has_more {
+                    continue;
+                }
+                return upgrade_required_response();
+            }
+        };
+
+        if let Err(err) =
+            super::upstream_guard::reject_self_forwarding(&http_url, &listen_address, listen_port)
+                .await
+        {
+            log::warn!("[Codex WS] Blocked self-forwarding loop: {err}");
+            let resp = ws_error_response(
+                StatusCode::BAD_GATEWAY,
+                "upstream_self_forwarding",
+                &err.to_string(),
             );
-            return ws_error_response(status, "upstream_websocket_error", &message);
-        }
-        Err(WsDialError::Transport {
-            is_timeout,
-            message,
-            ..
-        }) => {
-            if let Some(permit) = permit {
-                let _ = state
-                    .provider_router
-                    .record_result(
-                        &provider.id,
-                        &AppType::Codex,
-                        permit.used_half_open_permit,
-                        false,
-                        Some(message.clone()),
-                    )
-                    .await;
+            if effective_failover && !is_official && has_more {
+                last_error_response = Some(resp);
+                continue;
             }
-            let status = if is_timeout {
-                StatusCode::GATEWAY_TIMEOUT
-            } else {
-                StatusCode::BAD_GATEWAY
+            return resp;
+        }
+
+        let outbound_headers =
+            match build_outbound_ws_headers(&headers, provider, &adapter, is_official) {
+                Ok(h) => h,
+                Err(err) => {
+                    log::warn!("[Codex WS] Failed to prepare outbound headers: {err}");
+                    if effective_failover && !is_official && has_more {
+                        continue;
+                    }
+                    return upgrade_required_response();
+                }
             };
-            log::warn!(
-                "[Codex WS] Upstream dial failed for '{}': {message}",
-                provider.name
-            );
-            return ws_error_response(status, "upstream_websocket_dial_failed", &message);
+        if is_managed_or_official_host(ws_uri.host())
+            && headers_contain_proxy_placeholder(&outbound_headers)
+        {
+            return upgrade_required_response();
         }
+
+        let permit = if effective_failover {
+            let permit = state
+                .provider_router
+                .allow_provider_request(&provider.id, &AppType::Codex)
+                .await;
+            if !permit.allowed {
+                log::debug!(
+                    "[Codex WS] Circuit breaker rejected '{}' (open/HalfOpen busy); trying next provider",
+                    provider.name
+                );
+                saw_circuit_rejected = true;
+                continue;
+            }
+            Some(permit)
+        } else {
+            None
+        };
+
+        // Dial upstream WS *before* upgrading the client socket so 426 / 502 / multi-provider failover work cleanly.
+        let dial_result = dial_upstream_ws_with_failover(
+            &ws_uri,
+            &outbound_headers,
+            handshake_timeout,
+            global_ws_luchikey_domain_health(),
+        )
+        .await;
+
+        match dial_result {
+            Ok(dialed) => {
+                if let Some(permit) = permit {
+                    if permit.used_half_open_permit {
+                        let _ = state
+                            .provider_router
+                            .record_result(&provider.id, &AppType::Codex, true, true, None)
+                            .await;
+                    } else {
+                        let router = state.provider_router.clone();
+                        let provider_id = provider.id.clone();
+                        tokio::spawn(async move {
+                            let _ = router
+                                .record_result(&provider_id, &AppType::Codex, false, true, None)
+                                .await;
+                        });
+                    }
+                }
+                chosen = Some((provider.clone(), dialed));
+                break;
+            }
+            Err(WsDialError::FallbackToHttp(reason)) => {
+                log::info!(
+                    "[Codex WS] Upstream requested HTTP fallback for '{}': {reason}",
+                    provider.name
+                );
+                return upgrade_required_response();
+            }
+            // Not a failure of the provider: the same request goes through over HTTP, so the
+            // circuit breaker must not hear about it and we must not fail over onto a backup.
+            Err(WsDialError::Filtered(reason)) => {
+                log::warn!(
+                    "[Codex WS] This network filters WebSocket, using HTTP for '{}': {reason}",
+                    provider.name
+                );
+                return upgrade_required_response();
+            }
+            Err(WsDialError::UpstreamHttp {
+                status,
+                message,
+                error_code,
+                error_type,
+                retry_after,
+                should_retry,
+                ..
+            }) => {
+                let retryable = !is_official && is_ws_provider_retryable_status(status);
+                if retryable {
+                    if let Some(permit) = permit {
+                        let _ = state
+                            .provider_router
+                            .record_result(
+                                &provider.id,
+                                &AppType::Codex,
+                                permit.used_half_open_permit,
+                                false,
+                                Some(message.clone()),
+                            )
+                            .await;
+                    }
+                }
+                log::warn!(
+                    "[Codex WS] Upstream rejected handshake for '{}' with HTTP {}: {message}",
+                    provider.name,
+                    status.as_u16()
+                );
+                let resp = ws_upstream_http_error_response(
+                    status,
+                    error_type.as_deref(),
+                    error_code.as_deref(),
+                    &message,
+                    retry_after.as_deref(),
+                    should_retry.as_deref(),
+                );
+                if effective_failover && retryable && has_more {
+                    log::warn!(
+                        "[Codex WS] Provider '{}' failed with retryable HTTP {}; failing over to next provider ({}/{})",
+                        provider.name,
+                        status.as_u16(),
+                        idx + 1,
+                        candidates.len()
+                    );
+                    last_error_response = Some(resp);
+                    continue;
+                }
+                return resp;
+            }
+            Err(WsDialError::Transport {
+                is_timeout,
+                message,
+                ..
+            }) => {
+                if !is_official {
+                    if let Some(permit) = permit {
+                        let _ = state
+                            .provider_router
+                            .record_result(
+                                &provider.id,
+                                &AppType::Codex,
+                                permit.used_half_open_permit,
+                                false,
+                                Some(message.clone()),
+                            )
+                            .await;
+                    }
+                }
+                let status = if is_timeout {
+                    StatusCode::GATEWAY_TIMEOUT
+                } else {
+                    StatusCode::BAD_GATEWAY
+                };
+                log::warn!(
+                    "[Codex WS] Upstream dial failed for '{}': {message}",
+                    provider.name
+                );
+                let resp = ws_error_response(status, "upstream_websocket_dial_failed", &message);
+                if effective_failover && !is_official && has_more {
+                    log::warn!(
+                        "[Codex WS] Provider '{}' transport dial failed; failing over to next provider ({}/{})",
+                        provider.name,
+                        idx + 1,
+                        candidates.len()
+                    );
+                    last_error_response = Some(resp);
+                    continue;
+                }
+                return resp;
+            }
+        }
+    }
+
+    let Some((provider, dialed)) = chosen else {
+        if let Some(resp) = last_error_response {
+            return resp;
+        }
+        if saw_circuit_rejected {
+            return upgrade_required_response();
+        }
+        return upgrade_required_response();
     };
 
     // 6. Track active provider & connection lifecycle across the WebSocket session.
@@ -742,18 +835,45 @@ pub async fn handle_responses_websocket(
     response
 }
 
+/// Mirror HTTP `forwarder::categorize_proxy_error` semantics: client-level 4xx/499/501
+/// never fail over onto a backup provider and never penalize the circuit breaker.
+fn is_ws_provider_retryable_status(status: StatusCode) -> bool {
+    !matches!(
+        status.as_u16(),
+        400 | 405 | 406 | 413 | 414 | 415 | 422 | 499 | 501
+    )
+}
+
 fn ws_error_response(status: StatusCode, code: &str, message: &str) -> Response {
-    (
+    ws_upstream_http_error_response(status, None, Some(code), message, None, None)
+}
+
+fn ws_upstream_http_error_response(
+    status: StatusCode,
+    error_type: Option<&str>,
+    error_code: Option<&str>,
+    message: &str,
+    retry_after: Option<&str>,
+    should_retry: Option<&str>,
+) -> Response {
+    let mut response = (
         status,
         Json(json!({
             "error": {
-                "type": "upstream_error",
-                "code": code,
+                "type": error_type.unwrap_or("upstream_error"),
+                "code": error_code.unwrap_or("upstream_websocket_error"),
                 "message": message,
             }
         })),
     )
-        .into_response()
+        .into_response();
+    super::error::apply_upstream_retry_headers(
+        response.headers_mut(),
+        status,
+        retry_after,
+        should_retry,
+    );
+    response
 }
 
 fn has_valid_official_bearer_token(headers: &HeaderMap) -> bool {
@@ -1896,8 +2016,14 @@ enum WsDialError {
     UpstreamHttp {
         status: StatusCode,
         message: String,
+        error_code: Option<String>,
+        error_type: Option<String>,
+        retry_after: Option<String>,
+        should_retry: Option<String>,
         /// The gateway application answered, so the domain itself works.
         from_gateway: bool,
+        /// Non-gateway HTML response (e.g. captive portal or ISP intercept page).
+        is_html: bool,
     },
     Transport {
         is_timeout: bool,
@@ -1931,8 +2057,32 @@ fn is_luchikey_failover_status(status: StatusCode) -> bool {
 }
 
 fn is_luchikey_sticky_healthy_status(status: StatusCode) -> bool {
-    let code = status.as_u16();
-    code < 500 && code != 408 && code != 429
+    super::forwarder::is_luchikey_sticky_healthy_status(status)
+}
+
+fn extract_json_error_code(sanitized: &Value) -> Option<String> {
+    let raw = sanitized
+        .get("error")
+        .and_then(|e| e.get("code"))
+        .or_else(|| sanitized.get("code"))?;
+    match raw {
+        Value::String(s) => {
+            let trimmed = s.trim();
+            (!trimmed.is_empty()).then(|| trimmed.to_string())
+        }
+        Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn extract_json_error_type(sanitized: &Value) -> Option<String> {
+    sanitized
+        .get("error")
+        .and_then(|e| e.get("type"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 fn host_header_for_uri(uri: &Uri) -> String {
@@ -2172,9 +2322,18 @@ async fn dial_candidates(
             Err(WsDialError::UpstreamHttp {
                 status,
                 message,
+                error_code,
+                error_type,
+                retry_after,
+                should_retry,
                 from_gateway,
+                is_html,
             }) => {
-                if !from_gateway && is_luchikey_failover_status(status) {
+                let should_rotate_mirror = !from_gateway
+                    && (is_luchikey_failover_status(status)
+                        || (status.is_redirection() && status != StatusCode::NOT_MODIFIED)
+                        || is_html);
+                if should_rotate_mirror {
                     if let Some((health, family_key, configured_idx, plan)) = domain_failover {
                         if plan.probe_primary && idx == 0 {
                             health.refresh_fallback_timer_at(
@@ -2186,24 +2345,29 @@ async fn dial_candidates(
                     }
                     if has_next {
                         log::warn!(
-                            "[Codex WS] LuchiKey mirror {} returned HTTP {}, rotating to next domain",
+                            "[Codex WS] LuchiKey mirror {} returned non-gateway HTTP {} (is_html={is_html}), rotating to next domain",
                             candidate.log_display,
                             status.as_u16()
                         );
                         last_error = Some(WsDialError::UpstreamHttp {
                             status,
                             message,
+                            error_code,
+                            error_type,
+                            retry_after,
+                            should_retry,
                             from_gateway,
+                            is_html,
                         });
                         continue;
                     }
                 }
+                let sticky_healthy = status.as_u16() != 499
+                    && (from_gateway || (is_luchikey_sticky_healthy_status(status) && !is_html));
                 if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                     (domain_failover, candidate.domain_index)
                 {
-                    if (from_gateway || is_luchikey_sticky_healthy_status(status))
-                        && (idx > 0 || plan.probe_primary)
-                    {
+                    if sticky_healthy && (idx > 0 || plan.probe_primary) {
                         health.commit_healthy_at(
                             family_key,
                             configured_idx,
@@ -2216,7 +2380,12 @@ async fn dial_candidates(
                 return Err(WsDialError::UpstreamHttp {
                     status,
                     message,
+                    error_code,
+                    error_type,
+                    retry_after,
+                    should_retry,
                     from_gateway,
+                    is_html,
                 });
             }
             Err(filtered @ WsDialError::Filtered(_)) => return Err(filtered),
@@ -2331,6 +2500,9 @@ async fn dial_single_candidate(
             Err(tungstenite::Error::Http(resp)) => {
                 let status = resp.status();
                 let from_gateway = super::forwarder::is_luchikey_gateway_answer(resp.headers());
+                let retry_after = super::error::extract_safe_retry_after(resp.headers());
+                let should_retry = super::error::extract_safe_should_retry(resp.headers());
+                let html_header = super::forwarder::is_html_content_type(resp.headers());
                 let raw_preview = resp
                     .body()
                     .as_deref()
@@ -2339,22 +2511,31 @@ async fn dial_single_candidate(
                         String::from_utf8_lossy(snippet).trim().to_string()
                     })
                     .unwrap_or_default();
-                let preview = if raw_preview.is_empty() {
-                    format!("HTTP {}", status.as_u16())
+                let is_html = html_header || super::error::looks_like_html(&raw_preview);
+                let (preview, error_code, error_type) = if raw_preview.is_empty() {
+                    (format!("HTTP {}", status.as_u16()), None, None)
                 } else if let Ok(json_body @ Value::Object(_)) =
                     serde_json::from_str::<Value>(&raw_preview)
                 {
                     let sanitized = super::error::sanitize_upstream_json_error(json_body);
-                    sanitized
+                    let code = extract_json_error_code(&sanitized);
+                    let err_type = extract_json_error_type(&sanitized);
+                    let msg = sanitized
                         .get("error")
                         .and_then(|e| e.get("message"))
                         .and_then(Value::as_str)
+                        .or_else(|| sanitized.get("message").and_then(Value::as_str))
                         .map(str::to_string)
-                        .unwrap_or_else(|| sanitized.to_string())
+                        .unwrap_or_else(|| sanitized.to_string());
+                    (msg, code, err_type)
                 } else {
-                    super::error::sanitize_upstream_error_body(status.as_u16(), &raw_preview)
+                    (
+                        super::error::sanitize_upstream_error_body(status.as_u16(), &raw_preview),
+                        None,
+                        None,
+                    )
                 };
-                if is_ws_fallback_status(status) {
+                if is_ws_fallback_status(status) && !is_html {
                     Err(WsDialError::FallbackToHttp(format!(
                         "upstream returned HTTP {}: {preview}",
                         status.as_u16()
@@ -2363,7 +2544,12 @@ async fn dial_single_candidate(
                     Err(WsDialError::UpstreamHttp {
                         status,
                         message: preview,
+                        error_code,
+                        error_type,
+                        retry_after,
+                        should_retry,
                         from_gateway,
+                        is_html,
                     })
                 }
             }
@@ -7162,5 +7348,429 @@ mod tests {
             !flag.load(Ordering::Acquire),
             "terminal frame must reset fast_delta_allowed before next turn"
         );
+    }
+
+    async fn spawn_custom_http_response_server(
+        status: StatusCode,
+        extra_headers: Vec<(&'static str, &'static str)>,
+        body: &'static str,
+    ) -> (u16, Arc<AtomicUsize>) {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let app = Router::new().route(
+            "/v1/responses",
+            get(move || {
+                let hits = Arc::clone(&hits_clone);
+                let extra_headers = extra_headers.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let mut resp = (status, body).into_response();
+                    for (k, v) in extra_headers {
+                        resp.headers_mut()
+                            .insert(HeaderName::from_static(k), HeaderValue::from_static(v));
+                    }
+                    resp
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (port, hits)
+    }
+
+    async fn spawn_local_proxy_with_failover_providers(
+        providers: Vec<Provider>,
+        auto_failover: bool,
+    ) -> (ProxyServer, u16, Arc<Database>) {
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let mut cfg = db.get_proxy_config_for_app(&AppType::Codex).await.unwrap();
+        cfg.auto_failover_enabled = auto_failover;
+        cfg.circuit_failure_threshold = 2;
+        db.update_proxy_config_for_app(cfg).await.unwrap();
+
+        for (idx, mut provider) in providers.into_iter().enumerate() {
+            provider.sort_index = Some(idx);
+            db.save_provider(&AppType::Codex, &provider).unwrap();
+            if idx == 0 {
+                db.set_current_provider(&AppType::Codex, &provider.id)
+                    .unwrap();
+            }
+            if auto_failover {
+                db.add_to_failover_queue(&AppType::Codex, &provider.id)
+                    .unwrap();
+            }
+        }
+        let proxy = ProxyServer::new(
+            ProxyConfig {
+                listen_address: "127.0.0.1".to_string(),
+                listen_port: 0,
+                enable_logging: false,
+            },
+            db.clone(),
+            None,
+        );
+        let info = proxy.start().await.expect("start proxy");
+        (proxy, info.port, db)
+    }
+
+    fn ws_client_request(proxy_port: u16) -> http::Request<()> {
+        http::Request::builder()
+            .method(http::Method::GET)
+            .uri(format!("ws://127.0.0.1:{proxy_port}/v1/responses"))
+            .header(header::HOST, format!("127.0.0.1:{proxy_port}"))
+            .header(header::CONNECTION, "Upgrade")
+            .header(header::UPGRADE, "websocket")
+            .header(header::SEC_WEBSOCKET_VERSION, "13")
+            .header(
+                header::SEC_WEBSOCKET_KEY,
+                tungstenite::handshake::client::generate_key(),
+            )
+            .header(header::AUTHORIZATION, "Bearer PROXY_MANAGED")
+            .body(())
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn ws_multi_provider_failover_switches_on_502_401_403_429_and_transport() {
+        for failure_case in ["502", "401", "403", "429", "transport"] {
+            let (backup_port, backup_captured) = spawn_mock_responses_ws_server().await;
+            let (primary_port, primary_hits) = match failure_case {
+                "502" => spawn_http_status_server(StatusCode::BAD_GATEWAY).await,
+                "401" => spawn_http_status_server(StatusCode::UNAUTHORIZED).await,
+                "403" => spawn_http_status_server(StatusCode::FORBIDDEN).await,
+                "429" => spawn_http_status_server(StatusCode::TOO_MANY_REQUESTS).await,
+                "transport" => {
+                    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+                    let closed_port = listener.local_addr().unwrap().port();
+                    drop(listener);
+                    (closed_port, Arc::new(AtomicUsize::new(0)))
+                }
+                _ => unreachable!(),
+            };
+
+            let primary = make_codex_provider(
+                "primary",
+                &format!("http://127.0.0.1:{primary_port}/v1"),
+                "supports_websockets = true\n",
+            );
+            let backup = make_codex_provider(
+                "backup",
+                &format!("http://127.0.0.1:{backup_port}/v1"),
+                "supports_websockets = true\n",
+            );
+
+            let (proxy, proxy_port, db) =
+                spawn_local_proxy_with_failover_providers(vec![primary, backup], true).await;
+
+            let (mut ws_client, resp) =
+                tokio_tungstenite::connect_async(ws_client_request(proxy_port))
+                    .await
+                    .unwrap_or_else(|e| {
+                        panic!("case={failure_case} must fail over to backup: {e}")
+                    });
+            assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+
+            ws_client
+                .send(TsMessage::Text(
+                    json!({"type":"response.create","model":"gpt-5.4","input":[]}).to_string(),
+                ))
+                .await
+                .unwrap();
+            let _ = ws_client.next().await;
+            let _ = ws_client.close(None).await;
+
+            if failure_case != "transport" {
+                assert_eq!(
+                    primary_hits.load(Ordering::SeqCst),
+                    1,
+                    "case={failure_case} must try primary once"
+                );
+            }
+            assert!(
+                backup_captured
+                    .lock()
+                    .unwrap()
+                    .host
+                    .as_deref()
+                    .is_some_and(|h| h.ends_with(&format!(":{backup_port}"))),
+                "case={failure_case} must connect to backup provider"
+            );
+            let primary_health = db
+                .get_provider_health("primary", &AppType::Codex)
+                .await
+                .unwrap();
+            assert_eq!(
+                primary_health.consecutive_failures, 1,
+                "case={failure_case} must record primary failure in circuit/DB health"
+            );
+
+            proxy.stop().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn ws_499_and_400_never_failover_or_penalize_circuit_breaker() {
+        for status_code in [499u16, 400u16] {
+            let status = StatusCode::from_u16(status_code).unwrap();
+            let (primary_port, primary_hits) = spawn_custom_http_response_server(
+                status,
+                vec![
+                    ("content-type", "application/json"),
+                    ("x-client-request-id", "req-cancel"),
+                ],
+                r#"{"error":{"type":"invalid_request_error","code":"CLIENT_CLOSED_REQUEST","message":"client canceled"}}"#,
+            )
+            .await;
+            let (backup_port, backup_hits) =
+                spawn_http_status_server(StatusCode::SWITCHING_PROTOCOLS).await;
+
+            let primary = make_codex_provider(
+                "primary",
+                &format!("http://127.0.0.1:{primary_port}/v1"),
+                "supports_websockets = true\n",
+            );
+            let backup = make_codex_provider(
+                "backup",
+                &format!("http://127.0.0.1:{backup_port}/v1"),
+                "supports_websockets = true\n",
+            );
+
+            let (proxy, proxy_port, db) =
+                spawn_local_proxy_with_failover_providers(vec![primary, backup], true).await;
+
+            let err = tokio_tungstenite::connect_async(ws_client_request(proxy_port))
+                .await
+                .expect_err("non-retryable status must not upgrade");
+            match err {
+                tungstenite::Error::Http(resp) => {
+                    assert_eq!(resp.status().as_u16(), status_code);
+                    let body: Value =
+                        serde_json::from_slice(resp.body().as_deref().unwrap()).unwrap();
+                    assert_eq!(body["error"]["code"], "CLIENT_CLOSED_REQUEST");
+                }
+                other => panic!("expected HTTP error {status_code}, got {other:?}"),
+            }
+            assert_eq!(primary_hits.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                backup_hits.load(Ordering::SeqCst),
+                0,
+                "HTTP {status_code} must NEVER fail over onto backup provider"
+            );
+            let primary_health = db
+                .get_provider_health("primary", &AppType::Codex)
+                .await
+                .unwrap();
+            assert_eq!(
+                primary_health.consecutive_failures, 0,
+                "HTTP {status_code} must NEVER penalize circuit breaker"
+            );
+
+            proxy.stop().await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn ws_handshake_rejection_preserves_json_code_type_retry_after_and_should_retry() {
+        let quota_body = r#"{"error":{"type":"insufficient_quota","code":"insufficient_quota","message":"API key 额度已用完（请前往控制台 /keys 提高配额）"}}"#;
+        let (upstream_port, _) = spawn_custom_http_response_server(
+            StatusCode::TOO_MANY_REQUESTS,
+            vec![
+                ("content-type", "application/json"),
+                ("x-client-request-id", "req-quota-1"),
+                ("x-should-retry", "false"),
+                ("retry-after", "42"),
+            ],
+            quota_body,
+        )
+        .await;
+        let provider = make_codex_provider(
+            "lk-ws",
+            &format!("http://127.0.0.1:{upstream_port}/v1"),
+            "supports_websockets = true\n",
+        );
+        let (proxy, proxy_port, _) =
+            spawn_local_proxy_with_failover_providers(vec![provider], false).await;
+
+        let err = tokio_tungstenite::connect_async(ws_client_request(proxy_port))
+            .await
+            .expect_err("429 handshake rejection must return HTTP error");
+        match err {
+            tungstenite::Error::Http(resp) => {
+                assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+                assert_eq!(
+                    resp.headers()
+                        .get("x-should-retry")
+                        .and_then(|v| v.to_str().ok()),
+                    Some("false")
+                );
+                assert_eq!(
+                    resp.headers()
+                        .get(header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("42")
+                );
+                let body: Value = serde_json::from_slice(resp.body().as_deref().unwrap()).unwrap();
+                assert_eq!(body["error"]["code"], "insufficient_quota");
+                assert_eq!(body["error"]["type"], "insufficient_quota");
+                assert!(body["error"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("API key 额度已用完"));
+            }
+            other => panic!("expected Http 429 error, got {other:?}"),
+        }
+
+        proxy.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ws_captive_portal_302_and_html_rotate_mirrors_and_499_never_locks_healthy() {
+        let (portal_302_port, hits_302) = spawn_custom_http_response_server(
+            StatusCode::FOUND,
+            vec![("location", "http://portal.local/login")],
+            "",
+        )
+        .await;
+        let (portal_html_port, hits_html) = spawn_custom_http_response_server(
+            StatusCode::OK,
+            vec![("content-type", "text/html; charset=utf-8")],
+            "<html><body>Captive Portal</body></html>",
+        )
+        .await;
+        let (good_port, _) = spawn_mock_responses_ws_server().await;
+
+        let health = WsLuchiKeyDomainHealth::new();
+        let mut dialed = dial_upstream_ws_with_luchikey_targets(
+            "sub2api.luchi.cc",
+            [
+                &format!("ws://127.0.0.1:{portal_302_port}/v1/responses"),
+                &format!("ws://127.0.0.1:{portal_html_port}/v1/responses"),
+                &format!("ws://127.0.0.1:{good_port}/v1/responses"),
+            ],
+            &health,
+            &HeaderMap::new(),
+            Duration::from_secs(2),
+        )
+        .await
+        .expect("captive portal 302 and HTML must rotate to healthy WS mirror");
+        let _ = dialed.stream.close(None).await;
+        assert_eq!(hits_302.load(Ordering::SeqCst), 1);
+        assert_eq!(hits_html.load(Ordering::SeqCst), 1);
+        assert_eq!(health.active_index_for("sub2api"), Some(2));
+
+        // 499 from mirror 1 (even with x-client-request-id) must NEVER lock mirror 1 healthy.
+        let (bad_gw_port, _) = spawn_http_status_server(StatusCode::BAD_GATEWAY).await;
+        let (cancel_port, _) = spawn_custom_http_response_server(
+            StatusCode::from_u16(499).unwrap(),
+            vec![
+                ("content-type", "application/json"),
+                ("x-client-request-id", "req-ws-499"),
+            ],
+            r#"{"error":{"code":"CLIENT_CLOSED_REQUEST","message":"canceled"}}"#,
+        )
+        .await;
+        let health_499 = WsLuchiKeyDomainHealth::new();
+        let err = dial_upstream_ws_with_luchikey_targets(
+            "sub2api.luchi.cc",
+            [
+                &format!("ws://127.0.0.1:{bad_gw_port}/v1/responses"),
+                &format!("ws://127.0.0.1:{cancel_port}/v1/responses"),
+                &format!("ws://127.0.0.1:{good_port}/v1/responses"),
+            ],
+            &health_499,
+            &HeaderMap::new(),
+            Duration::from_secs(2),
+        )
+        .await
+        .err()
+        .expect("499 must return error");
+        assert!(matches!(
+            err,
+            WsDialError::UpstreamHttp { status, .. } if status.as_u16() == 499
+        ));
+        assert_eq!(
+            health_499.active_index_for("sub2api"),
+            None,
+            "WS 499 must NEVER commit mirror as sticky healthy"
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_failover_disabled_does_not_switch_and_open_circuit_skips_to_healthy_backup() {
+        // 1. auto_failover_enabled = false: primary 502 must NOT try backup.
+        let (primary_port, primary_hits) = spawn_http_status_server(StatusCode::BAD_GATEWAY).await;
+        let (backup_port, backup_captured) = spawn_mock_responses_ws_server().await;
+        let primary = make_codex_provider(
+            "primary-no-fo",
+            &format!("http://127.0.0.1:{primary_port}/v1"),
+            "supports_websockets = true\n",
+        );
+        let backup = make_codex_provider(
+            "backup-no-fo",
+            &format!("http://127.0.0.1:{backup_port}/v1"),
+            "supports_websockets = true\n",
+        );
+        let (proxy, proxy_port, _) =
+            spawn_local_proxy_with_failover_providers(vec![primary, backup], false).await;
+
+        let err = tokio_tungstenite::connect_async(ws_client_request(proxy_port))
+            .await
+            .expect_err("502 with failover disabled must fail");
+        assert!(matches!(
+            err,
+            tungstenite::Error::Http(resp) if resp.status() == StatusCode::BAD_GATEWAY
+        ));
+        assert_eq!(primary_hits.load(Ordering::SeqCst), 1);
+        assert!(backup_captured.lock().unwrap().host.is_none());
+        proxy.stop().await.unwrap();
+
+        // 2. HalfOpen / circuit-open rejection on primary skips straight to healthy backup.
+        let (p_port, p_hits) = spawn_http_status_server(StatusCode::BAD_GATEWAY).await;
+        let (b_port, b_captured) = spawn_mock_responses_ws_server().await;
+        let primary2 = make_codex_provider(
+            "primary-cb",
+            &format!("http://127.0.0.1:{p_port}/v1"),
+            "supports_websockets = true\n",
+        );
+        let backup2 = make_codex_provider(
+            "backup-cb",
+            &format!("http://127.0.0.1:{b_port}/v1"),
+            "supports_websockets = true\n",
+        );
+        let (proxy2, proxy_port2, _db2) =
+            spawn_local_proxy_with_failover_providers(vec![primary2, backup2], true).await;
+
+        // First 2 connections fail on primary (circuit_failure_threshold = 2) and succeed on backup,
+        // tripping primary's circuit breaker to Open.
+        for _ in 0..2 {
+            let (mut ws, resp) = tokio_tungstenite::connect_async(ws_client_request(proxy_port2))
+                .await
+                .expect("should fail over to backup");
+            assert_eq!(resp.status(), StatusCode::SWITCHING_PROTOCOLS);
+            let _ = ws.close(None).await;
+        }
+        assert_eq!(p_hits.load(Ordering::SeqCst), 2);
+
+        // Third connection must skip the open primary (zero new hits on primary!) and dial backup directly.
+        let (mut ws3, resp3) = tokio_tungstenite::connect_async(ws_client_request(proxy_port2))
+            .await
+            .expect("open primary must skip directly to healthy backup");
+        assert_eq!(resp3.status(), StatusCode::SWITCHING_PROTOCOLS);
+        let _ = ws3.close(None).await;
+        assert_eq!(
+            p_hits.load(Ordering::SeqCst),
+            2,
+            "tripped primary must not be dialed again while circuit is open"
+        );
+        assert!(b_captured
+            .lock()
+            .unwrap()
+            .host
+            .as_deref()
+            .is_some_and(|h| h.ends_with(&format!(":{b_port}"))));
+        proxy2.stop().await.unwrap();
     }
 }

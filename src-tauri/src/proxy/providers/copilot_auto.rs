@@ -433,10 +433,15 @@ impl CopilotAutoClient {
 
         let status = response.status();
         if !status.is_success() {
+            let retry_after = crate::proxy::error::extract_safe_retry_after(response.headers());
+            let should_retry = crate::proxy::error::extract_safe_should_retry(response.headers());
             let err_body = response.text().await.unwrap_or_default();
             return Err(ProxyError::UpstreamError {
                 status: status.as_u16(),
                 body: Some(err_body),
+                retry_after,
+                should_retry,
+                from_luchikey_gateway: false,
             });
         }
 

@@ -76,7 +76,7 @@ pub fn replace_image_blocks_with_marker(body: &mut Value) -> usize {
 }
 
 pub fn is_unsupported_image_error(error: &ProxyError) -> bool {
-    let ProxyError::UpstreamError { status, body } = error else {
+    let ProxyError::UpstreamError { status, body, .. } = error else {
         return false;
     };
 
@@ -1052,10 +1052,7 @@ mod tests {
                 true,
             ),
         ] {
-            let error = ProxyError::UpstreamError {
-                status,
-                body: Some(body.to_string()),
-            };
+            let error = ProxyError::upstream_http(status, Some(body.to_string()));
 
             assert_eq!(is_unsupported_image_error(&error), unsupported, "{case}");
         }
@@ -1672,10 +1669,10 @@ mod tests {
             "Route not found",
             "No endpoints found that support image generation",
         ] {
-            let error = ProxyError::UpstreamError {
-                status: 404,
-                body: Some(json!({ "error": { "message": message } }).to_string()),
-            };
+            let error = ProxyError::upstream_http(
+                404,
+                Some(json!({ "error": { "message": message } }).to_string()),
+            );
 
             assert!(!is_unsupported_image_error(&error));
         }
@@ -1719,18 +1716,16 @@ mod tests {
 
     #[test]
     fn detects_media_and_attachment_error_phrasings() {
-        let media_error = ProxyError::UpstreamError {
-            status: 400,
-            body: Some(
-                r#"{"error":{"message":"This model cannot process media inputs"}}"#.to_string(),
-            ),
-        };
+        let media_error = ProxyError::upstream_http(
+            400,
+            Some(r#"{"error":{"message":"This model cannot process media inputs"}}"#.to_string()),
+        );
         assert!(is_unsupported_image_error(&media_error));
 
-        let attachment_error = ProxyError::UpstreamError {
-            status: 422,
-            body: Some(r#"{"message":"attachments are not supported by this model"}"#.to_string()),
-        };
+        let attachment_error = ProxyError::upstream_http(
+            422,
+            Some(r#"{"message":"attachments are not supported by this model"}"#.to_string()),
+        );
         assert!(is_unsupported_image_error(&attachment_error));
     }
 

@@ -167,6 +167,59 @@ impl UpstreamPool {
         }
     }
 
+    /// Evict all idle pooled connections for `host` (case-insensitive, across all schemes,
+    /// ports, and proxy routes) and close them outside the pool lock.
+    pub(crate) fn evict_host(&self, host: &str) -> usize {
+        let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
+        if normalized.is_empty() {
+            return 0;
+        }
+        self.evict_where(|key| {
+            key.host
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(&normalized)
+        })
+    }
+
+    /// Evict idle pooled connections belonging to any LuchiKey gateway host other than
+    /// `keep_host` (or all LuchiKey gateway hosts when `keep_host` is `None`).
+    pub(crate) fn evict_luchikey_hosts_except(&self, keep_host: Option<&str>) -> usize {
+        let keep_normalized = keep_host
+            .map(|h| h.trim().trim_end_matches('.').to_ascii_lowercase())
+            .filter(|h| !h.is_empty());
+        self.evict_where(|key| {
+            let host = key.host.trim_end_matches('.');
+            super::request_compression::is_luchikey_gateway_host(host)
+                && keep_normalized
+                    .as_deref()
+                    .is_none_or(|keep| !host.eq_ignore_ascii_case(keep))
+        })
+    }
+
+    fn evict_where(&self, mut predicate: impl FnMut(&PoolKey) -> bool) -> usize {
+        let mut drained = Vec::new();
+        {
+            let mut pool = self.lock();
+            let matching_keys: Vec<PoolKey> = pool
+                .by_key
+                .keys()
+                .filter(|key| predicate(key))
+                .cloned()
+                .collect();
+            for key in matching_keys {
+                if let Some(mut queue) = pool.by_key.remove(&key) {
+                    pool.total = pool.total.saturating_sub(queue.len());
+                    drained.extend(queue.drain(..));
+                }
+            }
+        }
+        let count = drained.len();
+        for entry in drained {
+            close_stream(entry.stream);
+        }
+        count
+    }
+
     /// Take an idle connection for `key`, if the pool has one that is still usable.
     pub(crate) fn take(&self, key: &PoolKey) -> Taken {
         while let Some(mut entry) = self.pop_newest(key) {
@@ -1949,5 +2002,47 @@ mod tests {
         let mut expected = head.to_vec();
         expected.extend_from_slice(body);
         assert_eq!(received, expected);
+    }
+
+    #[tokio::test]
+    async fn evict_host_and_evict_luchikey_hosts_except_clean_stale_mirrors_without_touching_others(
+    ) {
+        let pool = UpstreamPool::new(config(4, 16, Duration::from_secs(60)));
+        let cc_key = PoolKey::new("https", "sub2api.luchi.cc", 443, None);
+        let ai_key = PoolKey::new("https", "luchikeyai.com", 443, None);
+        let org_key = PoolKey::new("https", "app.luchikey.org", 443, None);
+        let third_party_key = PoolKey::new("https", "api.openai.com", 443, None);
+
+        let (s1, _p1) = tcp_pair().await;
+        let (s2, _p2) = tcp_pair().await;
+        let (s3, _p3) = tcp_pair().await;
+        let (s4, _p4) = tcp_pair().await;
+        let (s5, _p5) = tcp_pair().await;
+        pool.put(cc_key.clone(), s1, Duration::MAX);
+        pool.put(cc_key.clone(), s2, Duration::MAX);
+        pool.put(ai_key.clone(), s3, Duration::MAX);
+        pool.put(org_key.clone(), s4, Duration::MAX);
+        pool.put(third_party_key.clone(), s5, Duration::MAX);
+
+        assert_eq!(pool.lock().total, 5);
+        assert_eq!(pool.evict_host("SUB2API.LUCHI.CC."), 2);
+        assert_eq!(pool.idle_count(&cc_key), 0);
+        assert_eq!(pool.lock().total, 3);
+
+        // Switching to app.luchikey.org evicts luchikeyai.com while preserving app.luchikey.org & api.openai.com.
+        assert_eq!(
+            pool.evict_luchikey_hosts_except(Some("app.luchikey.org")),
+            1
+        );
+        assert_eq!(pool.idle_count(&ai_key), 0);
+        assert_eq!(pool.idle_count(&org_key), 1);
+        assert_eq!(pool.idle_count(&third_party_key), 1);
+        assert_eq!(pool.lock().total, 2);
+
+        // Clearing preferred mirror evicts remaining LuchiKey mirrors but never third-party hosts.
+        assert_eq!(pool.evict_luchikey_hosts_except(None), 1);
+        assert_eq!(pool.idle_count(&org_key), 0);
+        assert_eq!(pool.idle_count(&third_party_key), 1);
+        assert_eq!(pool.lock().total, 1);
     }
 }
