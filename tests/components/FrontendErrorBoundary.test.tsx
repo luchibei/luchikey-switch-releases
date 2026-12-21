@@ -77,4 +77,40 @@ describe("FrontendErrorBoundary", () => {
 
     consoleError.mockRestore();
   });
+
+  it('omits WindowControls and export_diagnostic_bundle on surface="tray" and hides via tray_panel_hide (C3-BLD-05)', async () => {
+    const user = userEvent.setup();
+    const consoleError = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => undefined);
+    const hideSpy = vi.fn();
+    server.use(
+      http.post("http://tauri.local/tray_panel_hide", () => {
+        hideSpy();
+        return HttpResponse.json(null);
+      }),
+    );
+
+    const { container } = render(
+      <FrontendErrorBoundary surface="tray">
+        <ThrowingChild />
+      </FrontendErrorBoundary>,
+    );
+
+    expect(screen.getByRole("alert")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "重新加载界面" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "导出诊断包" }),
+    ).not.toBeInTheDocument();
+    expect(
+      container.querySelector('[data-tauri-drag-region="true"]'),
+    ).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "关闭" }));
+    await waitFor(() => expect(hideSpy).toHaveBeenCalledTimes(1));
+
+    consoleError.mockRestore();
+  });
 });

@@ -197,7 +197,14 @@ function BalanceBreakdownView({
       >
         {t("luchikey.walletBreakdown.title")}
       </h2>
-      <ul className="m-0 grid list-none grid-cols-[repeat(auto-fit,minmax(140px,1fr))] gap-2.5 p-0">
+      <ul
+        className={cn(
+          "m-0 grid list-none gap-2.5 p-0",
+          tiles.length === 4
+            ? "grid-cols-1 sm:grid-cols-2 lg:grid-cols-4"
+            : "grid-cols-[repeat(auto-fit,minmax(min(100%,185px),1fr))]",
+        )}
+      >
         {tiles.map((tile) => (
           <li key={tile.id} className="min-w-0">
             <StatTile

@@ -26,6 +26,9 @@ import {
 import { emitTauriEvent } from "../msw/tauriMocks";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
+const relayDashboardMock = vi.hoisted(() => vi.fn());
+const relaySubscriptionsMock = vi.hoisted(() => vi.fn());
+
 vi.mock("@/tray-panel/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/tray-panel/api")>()),
   trayPanelApi: {
@@ -34,21 +37,15 @@ vi.mock("@/tray-panel/api", async (importOriginal) => ({
     layout: vi.fn().mockResolvedValue(undefined),
     action: vi.fn().mockResolvedValue(undefined),
     hide: vi.fn().mockResolvedValue(undefined),
+    relaySubscriptionsSummary: relaySubscriptionsMock,
   },
 }));
-const relayDashboardMock = vi.hoisted(() => vi.fn());
-const relaySubscriptionsMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/tray-panel/UsageTab", () => ({ UsageTab: () => <div>Usage</div> }));
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi: {
     dashboard: relayDashboardMock,
-  },
-}));
-vi.mock("@/lib/api/relaySubscriptions", () => ({
-  subscriptionsApi: {
-    list: relaySubscriptionsMock,
   },
 }));
 
@@ -1465,6 +1462,46 @@ describe("TrayPanel compact quota presentation", () => {
     });
     await paint();
     // 面板已隐藏，不能在后台开启 relay dashboard 轮询
+    expect(relayDashboardMock).not.toHaveBeenCalled();
+  });
+
+  it("calls markHidden() on transparent backdrop click so cold begin() cannot re-show hidden panel (C3-FE-P2)", async () => {
+    let resolveSecondState!: (value: TrayPanelState) => void;
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    vi.mocked(trayPanelApi.state)
+      .mockResolvedValueOnce(state)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecondState = resolve;
+          }),
+      );
+    relayDashboardMock.mockReset();
+
+    const { container } = renderPanel();
+    await screen.findByText("Claude Code");
+    // 点击外层透明背景触发 markHidden() + hide()
+    const backdrop = container.querySelector('[data-platform="windows"]')!;
+    fireEvent.mouseDown(backdrop);
+    expect(trayPanelApi.hide).toHaveBeenCalledTimes(1);
+
+    // 紧接着一次热弹出尚未完成时又被点背景隐藏，不能被滞后的 state 翻回 visible
+    await act(async () => {
+      emitTauriEvent(SHOW_EVENT, { ...windows, seq: windows.seq + 1 });
+    });
+    fireEvent.mouseDown(backdrop);
+    await act(async () => {
+      resolveSecondState({
+        ...state,
+        luchikey: {
+          signedIn: true,
+          accountLabel: "backdrop@example.com",
+          balance: 20,
+          quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+        },
+      });
+    });
+    await paint();
     expect(relayDashboardMock).not.toHaveBeenCalled();
   });
 

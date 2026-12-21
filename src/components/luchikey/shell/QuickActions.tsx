@@ -190,9 +190,10 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
             badge={
               <RoundBadge tone={action.tone} size={32} icon={action.icon} />
             }
-            // 字号照效果图 13.5；行高跟在字号后面写，不然 tailwind-merge 会把 leading-none 去掉
+            title={action.label}
+            // 字号收紧并压低左右内边距，确保英文「Redeem / Check in」与中文四格在 280px 侧栏内不裁切
             className={cn(
-              "h-[var(--lk-pane-action-h)] justify-start text-[13.5px] leading-none",
+              "h-[var(--lk-pane-action-h)] justify-start gap-1.5 pe-2.5 ps-1.5 text-[13px] leading-none",
               spansRow(index) && "col-span-2",
             )}
             onClick={signedIn ? action.run : openLogin}

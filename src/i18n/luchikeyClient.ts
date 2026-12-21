@@ -1848,7 +1848,7 @@ const en: Messages = {
     bonusLine: "Includes {{amount}} check-in bonus, expires {{date}}",
     bonusLineNoDate: "Includes {{amount}} check-in bonus",
     recharge: "Top up",
-    redeem: "Redeem code",
+    redeem: "Redeem",
     todayCost: "Spent today",
     todayRequests: "Requests today",
     totalCost: "Total spent",
@@ -1857,7 +1857,7 @@ const en: Messages = {
     toolsTitle: "My tools",
     quickTitle: "Shortcuts",
     newKey: "New key",
-    checkin: "Daily check-in",
+    checkin: "Check in",
     signedOutTitle: "Sign in to see your balance and keys",
     signedOutBody:
       "Sign in to your LuchiKey account to see your balance, manage API keys and top up here. Switching tools works without signing in.",

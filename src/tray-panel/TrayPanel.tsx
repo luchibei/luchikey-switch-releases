@@ -1692,7 +1692,7 @@ export function TrayPanel() {
           if (event.target !== event.currentTarget) return;
           if (openApp) openSub(null);
           else {
-            setPanelVisible(false);
+            markHidden();
             void Promise.resolve(trayPanelApi.hide()).catch(
               reportTrayInvokeError("hide"),
             );
@@ -2070,11 +2070,8 @@ function LuchikeyTrayCard({
   });
   const subscriptionsQuery = useQuery({
     queryKey: ["tray-panel-relay-subscriptions", cacheIdentity, cacheOrigin],
-    // zod 模式与订阅接口只在托盘弹窗真正需要订阅进度时才加载，不拖慢弹出首帧
-    queryFn: async () => {
-      const { subscriptionsApi } = await import("@/lib/api/relaySubscriptions");
-      return subscriptionsApi.list();
-    },
+    // 托盘专用只读命令（避免经由被 ipc_guard 拦截的通用 relay_call）
+    queryFn: () => trayPanelApi.relaySubscriptionsSummary(),
     enabled: needSubscriptions,
     staleTime: 60_000,
     retry: false,

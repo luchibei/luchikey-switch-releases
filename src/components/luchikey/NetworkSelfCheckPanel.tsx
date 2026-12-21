@@ -131,6 +131,8 @@ function localizedRegionLabel(region: string, t: TFunction): string {
 interface NetworkSelfCheckPanelProps {
   /** 紧凑内联（用于关于页操作栏下方）或卡片块（用于设置 → 高级） */
   variant?: "inline" | "card";
+  /** 外层弹窗已渲染独立标题和说明时隐藏重复页头 */
+  hideHeader?: boolean;
 }
 
 /**
@@ -139,6 +141,7 @@ interface NetworkSelfCheckPanelProps {
  */
 export function NetworkSelfCheckPanel({
   variant = "inline",
+  hideHeader = false,
 }: NetworkSelfCheckPanelProps) {
   const { t, i18n } = useTranslation();
   const [running, setRunning] = useState(false);
@@ -183,24 +186,34 @@ export function NetworkSelfCheckPanel({
   const containerClass =
     variant === "card"
       ? "space-y-3 rounded-panel border border-border bg-surface p-5"
-      : "space-y-3 px-5 py-4";
+      : hideHeader
+        ? "space-y-3 px-3 pb-2 pt-1"
+        : "space-y-3 px-5 py-4";
 
   return (
     <div className={containerClass} data-testid="network-self-check-panel">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="min-w-0 flex-1">
-          <p className="text-body font-medium text-fg-1">
-            {t("luchikey.networkSelfCheck.title", {
-              defaultValue: "网络与代理自检",
-            })}
-          </p>
-          <p className="text-caption text-fg-2">
-            {t("luchikey.networkSelfCheck.description", {
-              defaultValue:
-                "检测 LuchiKey 多域连通性、本地代理端口、系统代理与 WebSocket 状态。",
-            })}
-          </p>
-        </div>
+      <div
+        className={
+          hideHeader
+            ? "flex flex-wrap items-center justify-end gap-2"
+            : "flex flex-wrap items-center justify-between gap-2"
+        }
+      >
+        {!hideHeader && (
+          <div className="min-w-0 flex-1">
+            <p className="text-body font-medium text-fg-1">
+              {t("luchikey.networkSelfCheck.title", {
+                defaultValue: "网络与代理自检",
+              })}
+            </p>
+            <p className="text-caption text-fg-2">
+              {t("luchikey.networkSelfCheck.description", {
+                defaultValue:
+                  "检测 LuchiKey 多域连通性、本地代理端口、系统代理与 WebSocket 状态。",
+              })}
+            </p>
+          </div>
+        )}
         <Button
           type="button"
           variant="neutral"
@@ -251,10 +264,7 @@ export function NetworkSelfCheckPanel({
             >
               {buildLocalizedSelfCheckSummary(report, t)}
             </span>
-            <span
-              title={report.checkedAt}
-              className="tabular-nums text-fg-3"
-            >
+            <span title={report.checkedAt} className="tabular-nums text-fg-3">
               {formatDateTime(report.checkedAt, i18n.language)}
             </span>
           </div>
@@ -399,7 +409,9 @@ export function NetworkSelfCheckPanel({
                       {item.ok
                         ? `${item.statusCode ?? "OK"} · ${item.latencyMs ?? 0}ms`
                         : item.error ||
-                          (item.statusCode ? `HTTP ${item.statusCode}` : "FAIL")}
+                          (item.statusCode
+                            ? `HTTP ${item.statusCode}`
+                            : "FAIL")}
                     </span>
                   </div>
                 );

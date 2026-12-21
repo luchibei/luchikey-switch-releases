@@ -230,7 +230,24 @@ describe("BalanceBreakdown", () => {
 
   it("does not query checkin status when activeTemporaryBalance is 0", async () => {
     renderBreakdown(profileOf(2.25));
-    await waitFor(() => expect(screen.getByText("冻结金额")).toBeInTheDocument());
+    await waitFor(() =>
+      expect(screen.getByText("冻结金额")).toBeInTheDocument(),
+    );
     expect(checkinApi.status).not.toHaveBeenCalled();
+  });
+
+  it("uses 2x2 / 4x1 responsive grid for 4 tiles so narrow 900px viewports avoid clipping and orphans (C3-P2-5)", () => {
+    withStats({
+      balance: 36.5,
+      availableBalance: 40,
+      activeTemporaryBalance: 3.5,
+      temporaryBalanceExpiresAt: EXPIRES,
+    });
+    renderBreakdown(profileOf(2.25));
+    const region = screen.getByRole("region", { name: "余额明细" });
+    const list = within(region).getByRole("list");
+    expect(within(list).getAllByRole("listitem")).toHaveLength(4);
+    expect(list.className).toContain("sm:grid-cols-2");
+    expect(list.className).toContain("lg:grid-cols-4");
   });
 });

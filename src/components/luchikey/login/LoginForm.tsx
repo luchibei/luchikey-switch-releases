@@ -423,7 +423,7 @@ export function LoginForm({
 
   return (
     <form
-      className="flex flex-col gap-3 [@media(max-height:820px)]:gap-2"
+      className="flex flex-col gap-3 [@media(max-height:860px)]:gap-1.5"
       onSubmit={handleSubmit}
       noValidate
     >
@@ -457,7 +457,7 @@ export function LoginForm({
         />
       )}
 
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-1.5 [@media(max-height:860px)]:gap-1">
         <Label htmlFor={ids.email} className={FIELD_LABEL_CLASS}>
           {t("luchikey.login.email")}
         </Label>
@@ -468,7 +468,7 @@ export function LoginForm({
           autoComplete="username"
           autoFocus={!prefilled}
           readOnly={formBusy}
-          className={FIELD_CLASS}
+          className={cn(FIELD_CLASS, "[@media(max-height:860px)]:h-9")}
           placeholder={t("luchikey.login.emailPlaceholder")}
           value={email}
           onChange={(event) => {
@@ -476,9 +476,7 @@ export function LoginForm({
             setEmail(nextEmail);
             onEmailChange?.(nextEmail);
             setCreateConfirm(null);
-            setCodeSentTo((sent) =>
-              sent === nextEmail.trim() ? sent : null,
-            );
+            setCodeSentTo((sent) => (sent === nextEmail.trim() ? sent : null));
           }}
         />
       </div>
@@ -603,7 +601,7 @@ export function LoginForm({
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1.5">
+          <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1.5 [@media(max-height:860px)]:gap-y-1">
             <Label
               htmlFor={ids.password}
               className={cn(FIELD_LABEL_CLASS, "col-start-1 row-start-1")}
@@ -644,7 +642,7 @@ export function LoginForm({
             </div>
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-1.5 [@media(max-height:860px)]:gap-1">
             <Label htmlFor={ids.captcha} className={FIELD_LABEL_CLASS}>
               {t("luchikey.login.captcha")}
             </Label>
@@ -658,7 +656,7 @@ export function LoginForm({
                 readOnly={formBusy}
                 className={cn(
                   FIELD_CLASS,
-                  "min-w-0 flex-1 uppercase tracking-[0.2em] placeholder:normal-case placeholder:tracking-normal",
+                  "min-w-0 flex-1 uppercase tracking-[0.2em] placeholder:normal-case placeholder:tracking-normal [@media(max-height:860px)]:h-9",
                 )}
                 placeholder={t("luchikey.login.captchaPlaceholder")}
                 value={captchaAnswer}
@@ -673,7 +671,7 @@ export function LoginForm({
               />
             </div>
             {!captchaQuery.isError && (
-              <p className="m-0 text-end text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+              <p className="m-0 text-end text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
                 {t("luchikey.login.captchaHint")}
               </p>
             )}
@@ -739,7 +737,7 @@ export function LoginForm({
           type="submit"
           size="lg"
           fullWidth
-          className="mt-1"
+          className="mt-1 [@media(max-height:860px)]:mt-0 [@media(max-height:860px)]:h-10"
           loading={submitting}
           disabled={!canSubmit}
         >

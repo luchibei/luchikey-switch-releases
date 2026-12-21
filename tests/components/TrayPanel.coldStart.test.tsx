@@ -35,6 +35,7 @@ vi.mock("@/tray-panel/api", async (importOriginal) => ({
     layout: vi.fn().mockResolvedValue(undefined),
     action: vi.fn().mockResolvedValue(undefined),
     hide: vi.fn().mockResolvedValue(undefined),
+    relaySubscriptionsSummary: vi.fn().mockResolvedValue([]),
   },
 }));
 

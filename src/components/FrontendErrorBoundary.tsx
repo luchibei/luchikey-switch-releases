@@ -6,6 +6,7 @@ import {
   Loader2,
   RefreshCw,
   TriangleAlert,
+  X,
 } from "lucide-react";
 import i18n from "i18next";
 import { LUCHIKEY_SHELL_ENABLED } from "@/config/editionCore";
@@ -15,6 +16,11 @@ import { isWindows } from "@/lib/platform";
 import { Button } from "@/components/ui/button";
 import { WindowControls } from "@/components/shell/WindowControls";
 
+interface FrontendErrorBoundaryProps extends React.PropsWithChildren {
+  /** 所在窗口面：托盘面板隐藏被 ACL/ipc_guard 限制的窗口控制条与诊断包导出 */
+  surface?: "main" | "tray";
+}
+
 interface FrontendErrorBoundaryState {
   hasError: boolean;
   exportingBundle: boolean;
@@ -23,7 +29,7 @@ interface FrontendErrorBoundaryState {
 }
 
 export class FrontendErrorBoundary extends React.Component<
-  React.PropsWithChildren,
+  FrontendErrorBoundaryProps,
   FrontendErrorBoundaryState
 > {
   state: FrontendErrorBoundaryState = {
@@ -46,13 +52,21 @@ export class FrontendErrorBoundary extends React.Component<
   }
 
   private handleRecoverReload = (): void => {
-    try {
-      // 重载前清掉可能导致反复崩在同一个崩溃页的上次视图缓存
-      localStorage.removeItem(VIEW_STORAGE_KEY);
-    } catch {
-      // 存储不可用时照常重载
+    if (this.props.surface !== "tray") {
+      try {
+        // 重载前清掉可能导致反复崩在同一个崩溃页的上次视图缓存
+        localStorage.removeItem(VIEW_STORAGE_KEY);
+      } catch {
+        // 存储不可用时照常重载
+      }
     }
     window.location.reload();
+  };
+
+  private handleCloseTray = (): void => {
+    void invoke("tray_panel_hide").catch(() => {
+      // 忽略关闭失败，避免崩溃兜底页再次抛错
+    });
   };
 
   private handleExportDiagnosticBundle = async (): Promise<void> => {
@@ -95,6 +109,7 @@ export class FrontendErrorBoundary extends React.Component<
       return this.props.children;
     }
 
+    const isTray = this.props.surface === "tray";
     const message = LUCHIKEY_SHELL_ENABLED
       ? i18n.t("luchikey.errors.crashRecoveryHint", {
           defaultValue:
@@ -106,21 +121,33 @@ export class FrontendErrorBoundary extends React.Component<
         });
 
     return (
-      <main className="relative flex min-h-screen items-center justify-center bg-[var(--lk-window,var(--bg-app))] p-6 text-fg-1">
-        {/* 无边框窗口崩溃时保留顶部可拖拽区域及 Windows 窗口控制按钮 */}
-        <div
-          data-tauri-drag-region="true"
-          className="fixed inset-x-0 top-0 flex h-11 items-center justify-end px-3"
-        >
-          {isWindows() && (
-            <div className="flex items-center gap-0.5">
-              <WindowControls />
-            </div>
-          )}
-        </div>
+      <main
+        className={
+          isTray
+            ? "relative flex min-h-screen items-center justify-center bg-[var(--lk-window,var(--bg-app))] p-3 text-fg-1"
+            : "relative flex min-h-screen items-center justify-center bg-[var(--lk-window,var(--bg-app))] p-6 text-fg-1"
+        }
+      >
+        {/* 主窗口崩溃时保留顶部可拖拽区域及 Windows 窗口控制按钮；托盘面板不渲染被 ACL 拒绝的窗口按钮 */}
+        {!isTray && (
+          <div
+            data-tauri-drag-region="true"
+            className="fixed inset-x-0 top-0 flex h-11 items-center justify-end px-3"
+          >
+            {isWindows() && (
+              <div className="flex items-center gap-0.5">
+                <WindowControls />
+              </div>
+            )}
+          </div>
+        )}
         <section
           role="alert"
-          className="w-full max-w-md space-y-5 rounded-[var(--lk-radius-card,18px)] border border-border bg-[var(--lk-page,hsl(var(--card)))] p-6 shadow-md"
+          className={
+            isTray
+              ? "w-full max-w-sm space-y-4 rounded-[var(--lk-radius-card,18px)] border border-border bg-[var(--lk-page,hsl(var(--card)))] p-4 shadow-md"
+              : "w-full max-w-md space-y-5 rounded-[var(--lk-radius-card,18px)] border border-border bg-[var(--lk-page,hsl(var(--card)))] p-6 shadow-md"
+          }
         >
           <div className="flex items-start gap-3">
             <TriangleAlert className="mt-0.5 size-5 shrink-0 text-danger-text" />
@@ -140,28 +167,39 @@ export class FrontendErrorBoundary extends React.Component<
                 defaultValue: "重新加载界面",
               })}
             </Button>
-            <Button
-              variant="outline"
-              className="w-full"
-              disabled={this.state.exportingBundle}
-              onClick={() => void this.handleExportDiagnosticBundle()}
-            >
-              {this.state.exportingBundle ? (
-                <Loader2 className="mr-2 size-4 motion-safe:animate-spin" />
-              ) : (
-                <Download className="mr-2 size-4" />
-              )}
-              {i18n.t("settings.advanced.logConfig.exportBundle", {
-                defaultValue: "导出诊断包",
-              })}
-            </Button>
+            {isTray ? (
+              <Button
+                variant="outline"
+                className="w-full"
+                onClick={this.handleCloseTray}
+              >
+                <X className="mr-2 size-4" />
+                {i18n.t("common.close", { defaultValue: "关闭" })}
+              </Button>
+            ) : (
+              <Button
+                variant="outline"
+                className="w-full"
+                disabled={this.state.exportingBundle}
+                onClick={() => void this.handleExportDiagnosticBundle()}
+              >
+                {this.state.exportingBundle ? (
+                  <Loader2 className="mr-2 size-4 motion-safe:animate-spin" />
+                ) : (
+                  <Download className="mr-2 size-4" />
+                )}
+                {i18n.t("settings.advanced.logConfig.exportBundle", {
+                  defaultValue: "导出诊断包",
+                })}
+              </Button>
+            )}
           </div>
-          {this.state.bundleFeedback && (
+          {!isTray && this.state.bundleFeedback && (
             <p className="break-all text-xs text-fg-2">
               {this.state.bundleFeedback}
             </p>
           )}
-          {this.state.bundleError && (
+          {!isTray && this.state.bundleError && (
             <p className="break-all text-xs text-danger-text">
               {this.state.bundleError}
             </p>

@@ -69,8 +69,7 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => {
   };
 });
 vi.mock("@/lib/api/relayUsage", async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import("@/lib/api/relayUsage")>();
+  const actual = await importOriginal<typeof import("@/lib/api/relayUsage")>();
   return {
     ...actual,
     usageApi: {
@@ -594,5 +593,60 @@ describe("RelaySetupDialog", () => {
     );
     expect(onOpenChange).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "保存并切换" })).toBeEnabled();
+  });
+
+  it("loads Codex image fallback and renders image badges when Codex is ticked after opening from Claude (C3-FE-P2)", async () => {
+    usageApi.publicSettings.mockResolvedValue({
+      codexImageFallbackEnabled: true,
+      codexImageFallbackGroupName: "Image Fallback",
+      codexImageFallbackPrice: 0.08,
+    });
+    relayAccountApi.groups.mockResolvedValue([
+      {
+        id: 10,
+        name: "Multi Group",
+        description: "",
+        platform: "openai",
+        rateMultiplier: 1,
+        subscriptionType: "standard",
+        claudeCodeOnly: false,
+        allowMessagesDispatch: true,
+        allowImageGeneration: true,
+      },
+    ]);
+    relayAccountApi.keys.mockResolvedValue([
+      {
+        id: 7,
+        key: "sk-multi-codex-0123456789",
+        name: "Multi Tool Key",
+        groupId: 10,
+        groupIds: [10],
+        status: "active",
+        quota: 0,
+        quotaUsed: 0,
+        expiresAt: null,
+        rateLimit5h: 0,
+        usage5h: 0,
+        reset5hAt: null,
+        rateLimit1d: 0,
+        usage1d: 0,
+        rateLimit7d: 0,
+        usage7d: 0,
+        group: null,
+      },
+    ]);
+
+    const user = userEvent.setup();
+    renderDialog({ initialApp: "claude" }, { signedIn: true });
+
+    expect(await screen.findByText("Multi Tool Key")).toBeInTheDocument();
+    // 未勾选 Codex 时不查 Codex 公开设置，也不展示 Codex 生图徽标
+    expect(usageApi.publicSettings).not.toHaveBeenCalled();
+    expect(screen.queryByText("支持生图")).toBeNull();
+
+    // 勾选 Codex 后立即触发 publicSettings 查询并展示生图徽标
+    await user.click(checkbox("Codex"));
+    await waitFor(() => expect(usageApi.publicSettings).toHaveBeenCalled());
+    expect(await screen.findByText("支持生图")).toBeInTheDocument();
   });
 });

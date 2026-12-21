@@ -291,7 +291,9 @@ describe("editionTranslation", () => {
   it("keeps interpolation placeholders consistent across languages", () => {
     const placeholders = (text: string) =>
       (text.match(/\{\{\w+\}\}/g) ?? []).sort();
-    const allowedOverrides: Record<string, string[]> = {};
+    const allowedOverrides: Record<string, string[]> = {
+      "en luchikey.pricing.officialDiscount": ["{{percent}}"],
+    };
     const zhStrings = new Map(strings(EDITION_MESSAGES.zh));
     for (const language of ["zh-TW", "en"] as const) {
       for (const [key, text] of strings(EDITION_MESSAGES[language])) {

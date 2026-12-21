@@ -153,4 +153,33 @@ describe("tray panel UsageTab", () => {
     expect(bar).toHaveAttribute("data-exhausted", "true");
     expect(bar.style.width).toBe("100%");
   });
+
+  it("renders -- instead of NaN% for non-finite cacheHitRate and uses accessible unselected tab contrast (C3-P2-3)", async () => {
+    const { usageApi } = await import("@/lib/api");
+    vi.mocked(usageApi.getUsageSummary).mockResolvedValueOnce({
+      totalRequests: 3,
+      totalCost: "1.5",
+      totalInputTokens: 100,
+      totalOutputTokens: 50,
+      totalCacheCreationTokens: 0,
+      totalCacheReadTokens: 0,
+      successRate: 1,
+      realTotalTokens: 150,
+      cacheHitRate: Number.NaN,
+    });
+
+    const { container } = renderTab({});
+    await screen.findByText("usage.cacheHitRate");
+    expect(container.textContent).not.toContain("NaN%");
+    expect(screen.getByText("--")).toBeInTheDocument();
+
+    // 未选中的分段按钮使用 text-foreground/75 确保浅色与深色对比度均 >= 4.5:1
+    const unselectedTabs = screen
+      .getAllByRole("tab")
+      .filter((tab) => tab.getAttribute("aria-selected") === "false");
+    expect(unselectedTabs.length).toBeGreaterThan(0);
+    for (const tab of unselectedTabs) {
+      expect(tab.className).toContain("text-foreground/75");
+    }
+  });
 });
