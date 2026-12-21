@@ -253,20 +253,27 @@ pub fn relay_browser_auth_cancel() -> Result<(), RelayError> {
 
 #[tauri::command]
 pub async fn relay_dashboard(
+    webview: tauri::Webview,
     state: State<'_, RelayAccountState>,
 ) -> Result<DashboardStats, RelayError> {
-    state.account()?.dashboard().await
+    let account = state.account()?;
+    if webview.label() == crate::tray_panel::PANEL_LABEL {
+        account.dashboard_read_only_no_logout().await
+    } else {
+        account.dashboard().await
+    }
 }
 
-/// 托盘面板专用的只读活跃订阅查询：固定调用白名单里的只读 `subscriptions.list`，
-/// 返回与 `subscriptionsApi.list()` 一致的解包 JSON 载荷，避免将通用 `relay_call` 暴露给 `tray-panel`。
+/// 托盘面板专用的只读活跃订阅查询：固定调用白名单里的只读 `subscriptions.list`（软鉴权无登出路径），
+/// 返回与 `subscriptionsApi.list()` 一致的解包 JSON 载荷，避免将通用 `relay_call` 暴露给 `tray-panel`，
+/// 且后台轮询遇到 401 时绝不静默清除主应用会话。
 #[tauri::command]
 pub async fn relay_tray_subscriptions_summary(
     state: State<'_, RelayAccountState>,
 ) -> Result<serde_json::Value, RelayError> {
     state
         .account()?
-        .call("subscriptions.list", CallArgs::default())
+        .call_read_only_soft_auth("subscriptions.list", CallArgs::default())
         .await
 }
 
@@ -459,6 +466,20 @@ pub async fn relay_open_shop_sso(
         .open_shop_sso(&app, theme.as_deref(), lang.as_deref())
         .await
         .map(|_| ())
+}
+
+/// 一键免密在用户默认系统浏览器中打开中转站网页控制台（用于 Passkey / WebAuthn 等需要系统浏览器的页面）。
+/// `path` 为可选站内相对路径（如 `/profile`），严格校验防开放重定向；一次性换票码仅在 Rust 内消费。
+#[tauri::command]
+pub async fn relay_open_console_external(
+    app: tauri::AppHandle,
+    state: State<'_, RelayAccountState>,
+    path: Option<String>,
+) -> Result<StudioOpenOutcome, RelayError> {
+    state
+        .account()?
+        .open_console_external(&app, path.as_deref())
+        .await
 }
 
 #[tauri::command]

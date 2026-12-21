@@ -140,6 +140,39 @@ pub(crate) fn sanitize_console_next_path(raw: Option<&str>) -> Option<String> {
     Some(trimmed.to_string())
 }
 
+/// 校验可选控制台站内路径：`None` 或纯空白视为根路径；非空时必须通过 [`sanitize_console_next_path`]，
+/// 否则直接拒绝（防止静默吞掉非法外域或注入路径）。
+pub(crate) fn validate_optional_console_path(
+    raw: Option<&str>,
+) -> Result<Option<String>, RelayError> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    sanitize_console_next_path(Some(trimmed))
+        .map(Some)
+        .ok_or_else(|| RelayError::invalid_input("invalid console path"))
+}
+
+fn build_console_fallback_url(
+    relay_origin: &str,
+    next_path: Option<&str>,
+) -> Result<String, RelayError> {
+    let base = Url::parse(relay_origin)
+        .map_err(|e| RelayError::bad_gateway_address(format!("bad console origin: {e}")))?;
+    match next_path {
+        Some(next) => {
+            let joined = base
+                .join(next)
+                .map_err(|_| RelayError::invalid_input("invalid console path"))?;
+            if joined.origin() != base.origin() {
+                return Err(RelayError::invalid_input("invalid console path"));
+            }
+            Ok(joined.to_string())
+        }
+        None => Ok(base.to_string()),
+    }
+}
+
 fn build_console_sso_url(origin: &str, code: &str, next: Option<&str>) -> Result<Url, RelayError> {
     let base = Url::parse(origin)
         .map_err(|e| RelayError::bad_gateway_address(format!("bad console origin: {e}")))?;
@@ -427,6 +460,120 @@ impl RelayAccount {
             return None;
         }
         build_console_sso_url(self.client.effective_origin(), &code, next_path).ok()
+    }
+
+    /// 申请控制台一次性免密登录链接并在用户默认系统浏览器中打开（供 Passkey/WebAuthn 等场景使用）。
+    /// `path` 若提供则严格校验为安全站内相对路径（如 `/profile`）；未登录或发码失败时降级打开普通控制台地址。
+    /// `code` 仅在 Rust 内消费，绝不返回前端或写入日志。
+    pub async fn open_console_external(
+        &self,
+        app: &tauri::AppHandle,
+        path: Option<&str>,
+    ) -> Result<StudioOpenOutcome, RelayError> {
+        self.open_console_external_with_async(path, |url| {
+            let app = app.clone();
+            let url = url.to_string();
+            async move {
+                tokio::task::spawn_blocking(move || crate::host_open::open_url(&app, &url))
+                    .await
+                    .map_err(|e| e.to_string())?
+            }
+        })
+        .await
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn open_console_external_with<F>(
+        &self,
+        path: Option<&str>,
+        mut open_url: F,
+    ) -> Result<StudioOpenOutcome, RelayError>
+    where
+        F: FnMut(&str) -> Result<(), String>,
+    {
+        self.open_console_external_with_async(path, |url| {
+            let result = open_url(url);
+            async move { result }
+        })
+        .await
+    }
+
+    async fn open_console_external_with_async<F, Fut>(
+        &self,
+        path: Option<&str>,
+        mut open_url: F,
+    ) -> Result<StudioOpenOutcome, RelayError>
+    where
+        F: FnMut(&str) -> Fut,
+        Fut: std::future::Future<Output = Result<(), String>>,
+    {
+        let next_path = validate_optional_console_path(path)?;
+        let open_failed = |err: String, relay_origin: &str, secret_code: Option<&str>| {
+            let bare = StudioTarget::Console.fallback_url(relay_origin);
+            log::warn!(
+                "failed to open console externally at {bare}: {}",
+                redact_open_error_for_log(&err, secret_code)
+            );
+            RelayError::with_reason(
+                RelayErrorKind::Local,
+                "CONSOLE_OPEN_FAILED",
+                format!("failed to open console at {bare}"),
+            )
+        };
+
+        match self.mint_handoff_code(StudioTarget::Console).await {
+            Ok((code, session_id)) => {
+                let active_origin = self.client.effective_origin().to_string();
+                let still_same_session = {
+                    let state = self.state.lock().await;
+                    state
+                        .session
+                        .as_ref()
+                        .is_some_and(|session| session.id() == session_id)
+                };
+                if !still_same_session {
+                    drop(code);
+                    let fallback =
+                        build_console_fallback_url(&active_origin, next_path.as_deref())?;
+                    if let Err(err) = open_url(&fallback).await {
+                        return Err(open_failed(err, &active_origin, None));
+                    }
+                    return Ok(StudioOpenOutcome {
+                        outcome: StudioOpenKind::Plain,
+                        fallback_kind: Some(RelayErrorKind::SessionExpired),
+                    });
+                }
+                let sso_url = build_console_sso_url(&active_origin, &code, next_path.as_deref())?;
+                let opened = open_url(sso_url.as_str()).await;
+                drop(sso_url);
+                if let Err(err) = opened {
+                    let res = open_failed(err, &active_origin, Some(&code));
+                    drop(code);
+                    return Err(res);
+                }
+                drop(code);
+                Ok(StudioOpenOutcome {
+                    outcome: StudioOpenKind::SignedIn,
+                    fallback_kind: None,
+                })
+            }
+            Err(error) => {
+                log::debug!(
+                    "external console SSO handoff unavailable, falling back to plain console URL: {}",
+                    crate::error_for_log(&error.to_string())
+                );
+                self.client.ensure_preferred_origin().await;
+                let active_origin = self.client.effective_origin();
+                let fallback = build_console_fallback_url(active_origin, next_path.as_deref())?;
+                if let Err(err) = open_url(&fallback).await {
+                    return Err(open_failed(err, active_origin, None));
+                }
+                Ok(StudioOpenOutcome {
+                    outcome: StudioOpenKind::Plain,
+                    fallback_kind: Some(error.kind),
+                })
+            }
+        }
     }
 
     /// 申请官方代充商店一次性换票码并用系统浏览器免密打开；发码失败或未登录时降级打开普通商店 URL。
@@ -925,5 +1072,129 @@ mod unit_tests {
         );
 
         backup_task.abort();
+    }
+
+    #[tokio::test]
+    async fn open_console_external_validates_path_mints_sso_and_falls_back_safely() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = srv.local_addr().unwrap().port();
+        let task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = srv.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    assert!(req.contains(r#""target":"console""#));
+                    let body = r#"{"code":0,"message":"ok","data":{"code":"console_handoff_token_987654","expires_in":45}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let origin = format!("http://127.0.0.1:{port}");
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::super::session::SessionStore::new(
+            Some(dir.path().join("relay-account.json")),
+            Some(Box::new(
+                super::super::secrets::memory::MemoryStore::default(),
+            )),
+            "127.0.0.1".to_string(),
+        );
+        let client = super::super::client::GatewayClient::new(&origin).unwrap();
+        let account = RelayAccount::new(client, store);
+
+        // 1) 非法/开放重定向路径直接被拒，不打开浏览器也不发请求
+        let mut opened = Vec::new();
+        for bad in [
+            "profile",
+            "//evil.example/profile",
+            "https://evil.example/profile",
+            "/profile\\evil",
+            "/profile\r\nX-Inject: 1",
+        ] {
+            let err = account
+                .open_console_external_with(Some(bad), |url| {
+                    opened.push(url.to_string());
+                    Ok(())
+                })
+                .await
+                .unwrap_err();
+            assert_eq!(err.kind, RelayErrorKind::InvalidRequest, "{bad:?}");
+        }
+        assert!(opened.is_empty());
+
+        // 2) 未登录时降级打开普通控制台目标路径
+        let plain = account
+            .open_console_external_with(Some("/profile"), |url| {
+                opened.push(url.to_string());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(plain.outcome, StudioOpenKind::Plain);
+        assert_eq!(plain.fallback_kind, Some(RelayErrorKind::NotSignedIn));
+        assert_eq!(
+            opened.last().map(String::as_str),
+            Some(format!("{origin}/profile").as_str())
+        );
+
+        // 3) 已登录时申请一次性 console handoff 并在默认浏览器打开 `/desktop-auth/console?code=...&next=/profile`
+        account
+            .establish_async(
+                super::super::types::AuthTokens {
+                    access_token: "at-console".into(),
+                    refresh_token: None,
+                    expires_in: Some(3600),
+                    user: Some(super::super::types::AccountUser {
+                        id: 7,
+                        email: "u@example.com".into(),
+                        username: "u".into(),
+                    }),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+
+        let signed_in = account
+            .open_console_external_with(Some(" /profile "), |url| {
+                opened.push(url.to_string());
+                Ok(())
+            })
+            .await
+            .unwrap();
+        assert_eq!(signed_in.outcome, StudioOpenKind::SignedIn);
+        assert_eq!(signed_in.fallback_kind, None);
+        let opened_url = Url::parse(opened.last().unwrap()).unwrap();
+        assert_eq!(opened_url.path(), "/desktop-auth/console");
+        let params: std::collections::HashMap<String, String> = opened_url
+            .query_pairs()
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect();
+        assert_eq!(
+            params.get("code").map(String::as_str),
+            Some("console_handoff_token_987654")
+        );
+        assert_eq!(params.get("next").map(String::as_str), Some("/profile"));
+
+        // 4) 浏览器启动失败时报错不泄露 code
+        let open_err = account
+            .open_console_external_with(Some("/profile"), |url| {
+                Err(format!("browser launch failed for {url}"))
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(open_err.kind, RelayErrorKind::Local);
+        assert_eq!(open_err.reason.as_deref(), Some("CONSOLE_OPEN_FAILED"));
+        assert!(!open_err.message.contains("console_handoff_token_987654"));
+
+        task.abort();
     }
 }

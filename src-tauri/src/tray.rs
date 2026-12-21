@@ -2412,7 +2412,12 @@ fn mark_attention(snapshots: &mut [AppSnapshot], problems: &[TrayProblem]) {
     for snapshot in snapshots.iter_mut() {
         snapshot.needs_attention = snapshot.service_down
             || problems.iter().any(|problem| {
-                matches!(problem, TrayProblem::AttachFailed { app, .. } if *app == snapshot.app)
+                matches!(
+                    problem,
+                    TrayProblem::AttachFailed { app, .. }
+                        | TrayProblem::SwitchFailed { app, .. }
+                        if *app == snapshot.app
+                )
             });
     }
 }
@@ -4461,6 +4466,12 @@ pub fn take_tray_navigation() -> Option<TrayNavigation> {
 }
 
 fn navigate(app: &tauri::AppHandle, navigation: TrayNavigation) {
+    if let Err(e) = navigate_checked(app, navigation) {
+        log::error!("托盘跳转主窗口失败: {e}");
+    }
+}
+
+fn navigate_checked(app: &tauri::AppHandle, navigation: TrayNavigation) -> Result<(), String> {
     if let Some(app_type) = navigation
         .app
         .as_deref()
@@ -4473,13 +4484,14 @@ fn navigate(app: &tauri::AppHandle, navigation: TrayNavigation) {
     if pending {
         *PENDING_NAVIGATION.lock_recover() = Some(navigation);
     }
-    show_main_window(app);
-    if pending {
+    let show_result = show_main_window_checked(app);
+    if pending && show_result.is_ok() {
         if let Err(e) = app.emit("tray-navigate", ()) {
             log::error!("发射 tray-navigate 事件失败: {e}");
         }
     }
     refresh_tray_menu(app);
+    show_result
 }
 
 pub(crate) fn hide_main_to_tray(window: &tauri::Window) -> bool {
@@ -4521,14 +4533,22 @@ pub(crate) fn reveal_main_window(window: &tauri::WebviewWindow, _source: &'stati
     crate::linux_fix::nudge_main_window(window.clone(), _source);
 }
 
-/// 显示并聚焦主窗口；轻量模式下重建窗口。
-pub fn show_main_window(app: &tauri::AppHandle) {
+/// 显示并聚焦主窗口；轻量模式下重建窗口（向调用方透出失败原因）。
+fn show_main_window_checked(app: &tauri::AppHandle) -> Result<(), String> {
     if let Some(window) = app.get_webview_window("main") {
         reveal_main_window(&window, "tray-show-main");
+        Ok(())
     } else if crate::lightweight::is_lightweight_mode() {
-        if let Err(e) = crate::lightweight::exit_lightweight_mode(app) {
-            log::error!("退出轻量模式重建窗口失败: {e}");
-        }
+        crate::lightweight::exit_lightweight_mode(app)
+    } else {
+        Ok(())
+    }
+}
+
+/// 显示并聚焦主窗口；轻量模式下重建窗口。
+pub fn show_main_window(app: &tauri::AppHandle) {
+    if let Err(e) = show_main_window_checked(app) {
+        log::error!("退出轻量模式重建窗口失败: {e}");
     }
 }
 
@@ -4812,6 +4832,226 @@ pub fn apply_tray_policy(app: &tauri::AppHandle, dock_visible: bool) {
     }
 }
 
+fn run_profile_none_blocking(
+    app_handle: &tauri::AppHandle,
+    scope: crate::services::profile::ProfileScope,
+) -> Result<(), String> {
+    let _serial = crate::commands::PROFILE_LOCK.blocking_lock();
+    let app_state = app_handle
+        .try_state::<AppState>()
+        .ok_or_else(|| "应用状态尚未就绪".to_string())?;
+    app_state
+        .db
+        .set_current_profile_id(scope.as_str(), None)
+        .map_err(|e| {
+            log::error!("清除当前项目失败: {e}");
+            e.to_string()
+        })?;
+    // 通知主窗口刷新（profileId=null 表示该分组已清除当前项目）
+    if let Err(e) = app_handle.emit(
+        "profile-applied",
+        serde_json::json!({ "profileId": null, "scope": scope.as_str() }),
+    ) {
+        log::error!("发射 profile-applied 事件失败: {e}");
+    }
+    refresh_tray_menu(app_handle);
+    Ok(())
+}
+
+fn run_profile_apply_blocking(
+    app_handle: &tauri::AppHandle,
+    scope: crate::services::profile::ProfileScope,
+    profile_id: &str,
+) -> Result<(), String> {
+    let _serial = crate::commands::PROFILE_LOCK.blocking_lock();
+    let app_state = app_handle
+        .try_state::<AppState>()
+        .ok_or_else(|| "应用状态尚未就绪".to_string())?;
+    match crate::services::profile::ProfileService::apply(app_state.inner(), profile_id, scope) {
+        Ok(warnings) => {
+            for warning in &warnings {
+                log::warn!("[Profile] 应用项目 {profile_id} 警告: {warning}");
+            }
+            for app_type in scope.apps() {
+                clear_app_problems(app_type);
+            }
+            // 应用项目会同时改供应商、MCP、Skills、提示词，值得说一声。
+            let profile_name = app_state
+                .db
+                .get_profile(profile_id)
+                .ok()
+                .flatten()
+                .map(|profile| profile.name);
+            if let (Some(name), Some(app_type)) = (profile_name, scope.apps().first()) {
+                record_feedback(
+                    app_handle,
+                    TrayFeedback::ProfileApplied {
+                        app: app_type.clone(),
+                        name,
+                    },
+                );
+            }
+            crate::commands::emit_profile_apply_events(
+                app_handle,
+                app_state.inner(),
+                profile_id,
+                scope,
+            );
+            Ok(())
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            log::error!("应用项目 {profile_id} 失败: {msg}");
+            if let Some(app_type) = scope.apps().first() {
+                record_switch_failure(app_type, msg.clone());
+            }
+            refresh_tray_menu(app_handle);
+            Err(msg)
+        }
+    }
+}
+
+fn run_provider_click_blocking(
+    app_handle: &tauri::AppHandle,
+    app_type: &AppType,
+    provider_id: &str,
+) -> Result<(), String> {
+    let outcome = handle_provider_click(app_handle, app_type, provider_id);
+    match outcome {
+        Ok(ClickOutcome::Switched { mode, name }) => {
+            clear_app_problems(app_type);
+            if let Some(feedback) = switch_feedback(app_type, mode, name) {
+                record_feedback(app_handle, feedback);
+            }
+            emit_switched(app_handle, app_type, provider_id);
+            refresh_tray_menu(app_handle);
+            Ok(())
+        }
+        Ok(ClickOutcome::NeedsRoute) => navigate_checked(
+            app_handle,
+            TrayNavigation {
+                app: Some(app_type.as_str().to_string()),
+                intent: Some("needsRoute".to_string()),
+                provider_id: Some(provider_id.to_string()),
+                ..Default::default()
+            },
+        ),
+        Ok(ClickOutcome::Unchanged) => {
+            refresh_tray_menu(app_handle);
+            Ok(())
+        }
+        Err(e) => {
+            let msg = e.to_string();
+            log::error!("托盘切换{}失败: {msg}", app_type.display_name());
+            record_switch_failure(app_type, msg.clone());
+            refresh_tray_menu(app_handle);
+            Err(msg)
+        }
+    }
+}
+
+fn open_website_blocking(app: &tauri::AppHandle) -> Result<(), String> {
+    let origin = app
+        .try_state::<crate::commands::RelayAccountState>()
+        .and_then(|state| state.effective_origin_opt());
+    let url = crate::edition::map_url_for_host(crate::edition::HOME_URL, origin.as_deref());
+    crate::host_open::open_url(app, &url).map_err(|e| {
+        log::error!("打开官方网站失败: {e}");
+        e
+    })
+}
+
+fn toggle_lightweight_mode_blocking(app: &tauri::AppHandle) -> Result<(), String> {
+    if crate::lightweight::is_lightweight_mode() {
+        crate::lightweight::exit_lightweight_mode(app).map_err(|e| {
+            log::error!("退出轻量模式失败: {e}");
+            e
+        })
+    } else {
+        crate::lightweight::enter_lightweight_mode(app).map_err(|e| {
+            log::error!("进入轻量模式失败: {e}");
+            e
+        })
+    }
+}
+
+/// 供 `tray_panel_action`（已在阻塞线程池运行）同步执行托盘面板动作并向前端返回真实结果，
+/// 任何供应商切换、项目应用、轻量模式、外链打开、主窗口恢复或非法动作失败都不会被静默吞掉。
+pub(crate) fn handle_tray_panel_action_blocking(
+    app: &tauri::AppHandle,
+    event_id: &str,
+) -> Result<(), String> {
+    log::info!("处理托盘面板动作: {event_id}");
+
+    match event_id {
+        "show_main" => show_main_window_checked(app),
+        INSTALL_UPDATE_ID => {
+            if !crate::app_update::is_installing() {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(e) = crate::commands::install_update_and_restart(app.clone()).await {
+                        log::error!("托盘安装更新失败: {e}");
+                        let nav_app = app.clone();
+                        let _ = tauri::async_runtime::spawn_blocking(move || {
+                            navigate(
+                                &nav_app,
+                                TrayNavigation {
+                                    section: Some("about".to_string()),
+                                    ..Default::default()
+                                },
+                            );
+                        })
+                        .await;
+                    }
+                });
+            }
+            Ok(())
+        }
+        "open_website" => open_website_blocking(app),
+        "lightweight_mode" => toggle_lightweight_mode_blocking(app),
+        "quit" => {
+            log::info!("退出应用");
+            app.exit(0);
+            Ok(())
+        }
+        crate::tray_panel::OPEN_PANEL_ID => {
+            crate::tray_panel::show_at_cursor(app);
+            Ok(())
+        }
+        _ => {
+            if let Some(navigation) = parse_nav_id(event_id) {
+                return navigate_checked(app, navigation);
+            }
+            if let Some(suffix) = event_id.strip_prefix("profile_") {
+                if let Some(scope_str) = suffix.strip_prefix("none_") {
+                    let scope = crate::services::profile::ProfileScope::parse(scope_str)
+                        .map_err(|_| format!("未知的项目分组托盘事件: {event_id}"))?;
+                    return run_profile_none_blocking(app, scope);
+                }
+                let Some((scope_str, profile_id)) = suffix.split_once('_') else {
+                    return Err(format!("无法解析项目托盘事件: {event_id}"));
+                };
+                let scope = crate::services::profile::ProfileScope::parse(scope_str)
+                    .map_err(|_| format!("未知的项目分组托盘事件: {event_id}"))?;
+                log::info!("应用项目: {profile_id}（{scope_str} 组）");
+                return run_profile_apply_blocking(app, scope, profile_id);
+            }
+            if let Some(rest) = event_id.strip_prefix("prov:") {
+                let Some((app_str, provider_id)) = rest.split_once(':') else {
+                    return Err(format!("无法解析供应商托盘事件: {event_id}"));
+                };
+                let app_type = app_str
+                    .parse::<AppType>()
+                    .map_err(|_| format!("未知应用的供应商托盘事件: {event_id}"))?;
+                log::info!("托盘切换 {} 到 {provider_id}", app_type.display_name());
+                return run_provider_click_blocking(app, &app_type, provider_id);
+            }
+            log::warn!("未处理的托盘面板动作: {event_id}");
+            Err(format!("未知的托盘操作: {event_id}"))
+        }
+    }
+}
+
 /// 处理托盘菜单事件
 pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
     log::info!("处理托盘菜单事件: {event_id}");
@@ -4852,26 +5092,13 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
         "open_website" => {
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                let origin = app
-                    .try_state::<crate::commands::RelayAccountState>()
-                    .and_then(|state| state.effective_origin_opt());
-                let url =
-                    crate::edition::map_url_for_host(crate::edition::HOME_URL, origin.as_deref());
-                if let Err(e) = crate::host_open::open_url(&app, &url) {
-                    log::error!("打开官方网站失败: {e}");
-                }
+                let _ = open_website_blocking(&app);
             });
         }
         "lightweight_mode" => {
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                if crate::lightweight::is_lightweight_mode() {
-                    if let Err(e) = crate::lightweight::exit_lightweight_mode(&app) {
-                        log::error!("退出轻量模式失败: {e}");
-                    }
-                } else if let Err(e) = crate::lightweight::enter_lightweight_mode(&app) {
-                    log::error!("进入轻量模式失败: {e}");
-                }
+                let _ = toggle_lightweight_mode_blocking(&app);
             });
         }
         "quit" => {
@@ -5345,5 +5572,55 @@ mod luchikey_summary_tests {
         let g2 = counter.fetch_add(1, Ordering::AcqRel) + 1;
         assert!(!is_current_generation(&counter, g1));
         assert!(is_current_generation(&counter, g2));
+    }
+
+    #[test]
+    fn mark_attention_highlights_switch_failed_and_attach_failed() {
+        let make_snapshot = |app: AppType, service_down: bool| AppSnapshot {
+            app,
+            mode: TrayMode::Direct,
+            providers: Vec::new(),
+            current_id: None,
+            queue: Vec::new(),
+            stack_members: Vec::new(),
+            added: None,
+            quota: None,
+            service_down,
+            needs_attention: false,
+            profiles: None,
+        };
+        let mut snapshots = vec![
+            make_snapshot(AppType::Claude, false),
+            make_snapshot(AppType::Codex, false),
+            make_snapshot(AppType::Gemini, false),
+            make_snapshot(AppType::OpenCode, true),
+        ];
+        let problems = vec![
+            TrayProblem::SwitchFailed {
+                app: AppType::Codex,
+                reason: "config write failed".to_string(),
+            },
+            TrayProblem::AttachFailed {
+                app: AppType::Gemini,
+                stack: false,
+            },
+        ];
+        mark_attention(&mut snapshots, &problems);
+        assert!(
+            !snapshots[0].needs_attention,
+            "unaffected Claude stays clean"
+        );
+        assert!(
+            snapshots[1].needs_attention,
+            "SwitchFailed must light up needs_attention on Codex"
+        );
+        assert!(
+            snapshots[2].needs_attention,
+            "AttachFailed must light up needs_attention on Gemini"
+        );
+        assert!(
+            snapshots[3].needs_attention,
+            "service_down must light up needs_attention on OpenCode"
+        );
     }
 }

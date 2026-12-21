@@ -2362,6 +2362,7 @@ pub fn run() {
             commands::relay_reset_password,
             commands::relay_open_studio,
             commands::relay_open_shop_sso,
+            commands::relay_open_console_external,
             commands::relay_mcp_consent_open,
             commands::relay_mcp_consent_decide,
             commands::relay_take_pending_mcp_authorize_link,

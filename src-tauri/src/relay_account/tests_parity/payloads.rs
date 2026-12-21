@@ -158,6 +158,11 @@ fn parity_dashboard_parses_new_and_old_payloads() {
              "today_actual_cost": 0.5},
             {"platform": "anthropic"},
         ],
+        "usage_discount_ranks": [
+            {"group_id": 18, "day": "2026-12-20", "rank": 3,
+             "chart": {"top_percent": 5, "own_bin": 9, "bars": [1, 2, 3], "points": [10, 20]}},
+        ],
+        "yesterday_site_rank": {"day": "2026-12-20", "rank": 12},
     }))
     .unwrap();
     assert_eq!((stats.today_requests, stats.total_requests), (100, 1000));
@@ -208,6 +213,23 @@ fn parity_dashboard_parses_new_and_old_payloads() {
     }
     assert_eq!(sent["byPlatform"][0]["todayActualCost"], json!(0.5));
     assert_eq!(sent["byPlatform"][0]["totalTokens"], json!(30));
+    assert_eq!(stats.usage_discount_ranks.len(), 1);
+    assert_eq!(stats.usage_discount_ranks[0].group_id, 18);
+    assert_eq!(stats.usage_discount_ranks[0].rank, 3);
+    assert_eq!(
+        stats.usage_discount_ranks[0]
+            .chart
+            .as_ref()
+            .map(|c| c.top_percent),
+        Some(5)
+    );
+    assert_eq!(stats.yesterday_site_rank.as_ref().map(|r| r.rank), Some(12));
+    assert_eq!(sent["usageDiscountRanks"][0]["groupId"], json!(18));
+    assert_eq!(
+        sent["usageDiscountRanks"][0]["chart"]["topPercent"],
+        json!(5)
+    );
+    assert_eq!(sent["yesterdaySiteRank"]["rank"], json!(12));
 
     // 旧网关只有这几项；`by_platform` 是 null 的也读得出来
     for payload in [

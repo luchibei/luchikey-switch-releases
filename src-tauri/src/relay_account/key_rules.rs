@@ -18,13 +18,14 @@ pub(super) const MAX_CONCURRENCY_LIMIT: i64 = 1_000_000;
 /// 一份 IP 名单最多几条、每条最长几个字符（和编辑框 `editKeyForm.ts` 一样）
 pub(super) const MAX_IP_RULES: usize = 100;
 pub(super) const MAX_IP_RULE_CHARS: usize = 64;
-/// 允许模型白名单上限
-pub(super) const MAX_ALLOWED_MODELS: usize = 200;
-pub(super) const MAX_ALLOWED_MODEL_CHARS: usize = 128;
+/// 允许模型白名单上限：与线上网关 `api_key_allowed_models.go` 对齐（最多 100 条，每条最多 200 UTF-8 字节）
+pub(super) const MAX_ALLOWED_MODELS: usize = 100;
+pub(super) const MAX_ALLOWED_MODEL_BYTES: usize = 200;
 
 const IP_PATTERN_INVALID: &str = "INVALID_IP_PATTERN";
 const CONCURRENCY_INVALID: &str = "INVALID_CONCURRENCY_LIMIT";
 const LIMIT_INVALID: &str = "API_KEY_LIMIT_INVALID";
+const ALLOWED_MODELS_INVALID: &str = "INVALID_ALLOWED_MODELS";
 
 fn refuse(reason: &str, message: &str) -> RelayError {
     RelayError::with_reason(RelayErrorKind::InvalidRequest, reason, message)
@@ -97,33 +98,34 @@ pub(super) fn check_spend_limit(
     Ok(())
 }
 
-/// 清理允许模型白名单：去掉首尾空白、空项与重复项（保持原顺序）。
+/// 清理允许模型白名单：去掉首尾空白、空项，并按大小写不敏感去重（保留首次出现的原始写法与顺序），
+/// 与线上网关 `NormalizeAPIKeyAllowedModels` 对齐。支持 `*` 通配符模式（如 `claude-sonnet-*`）。
 pub(super) fn clean_allowed_models(models: Option<&[String]>) -> Vec<String> {
-    let mut seen: HashSet<&str> = HashSet::new();
+    let mut seen: HashSet<String> = HashSet::new();
     models
         .unwrap_or_default()
         .iter()
         .map(|model| model.trim())
-        .filter(|model| !model.is_empty() && seen.insert(*model))
+        .filter(|model| !model.is_empty() && seen.insert(model.to_lowercase()))
         .map(str::to_string)
         .collect()
 }
 
-/// 校验清理后的允许模型白名单：最多 [`MAX_ALLOWED_MODELS`] 条，每条不超过
-/// [`MAX_ALLOWED_MODEL_CHARS`] 个字符且不含空白或控制字符。
+/// 校验清理后的允许模型白名单：最多 [`MAX_ALLOWED_MODELS`]（100）条，每条不超过
+/// [`MAX_ALLOWED_MODEL_BYTES`]（200）UTF-8 字节，允许 `*` 通配符，拒绝空项、空白或控制字符。
 pub(super) fn check_allowed_models(models: &[String]) -> Result<(), RelayError> {
     if models.len() > MAX_ALLOWED_MODELS {
-        return Err(RelayError::invalid_input("too many allowed models"));
+        return Err(refuse(ALLOWED_MODELS_INVALID, "too many allowed models"));
     }
     let valid = models.iter().all(|model| {
         !model.is_empty()
-            && model.chars().count() <= MAX_ALLOWED_MODEL_CHARS
+            && model.len() <= MAX_ALLOWED_MODEL_BYTES
             && !model.chars().any(|c| c.is_control() || c.is_whitespace())
     });
     if valid {
         Ok(())
     } else {
-        Err(RelayError::invalid_input("invalid allowed models"))
+        Err(refuse(ALLOWED_MODELS_INVALID, "invalid allowed models"))
     }
 }
 
@@ -247,6 +249,67 @@ mod tests {
             assert_eq!(error.kind, RelayErrorKind::InvalidRequest);
             assert_eq!(error.reason.as_deref(), Some("API_KEY_LIMIT_INVALID"));
             assert_eq!(error.message, "invalid rate limit");
+        }
+    }
+
+    #[test]
+    fn allowed_models_match_live_gateway_limits_and_wildcards() {
+        // 清理：裁空白、丢空串、大小写不敏感去重并保留首次写法，支持 `*` 通配符
+        let raw = rules(&[
+            " claude-sonnet-* ",
+            "",
+            "CLAUDE-SONNET-*",
+            "gpt-6.*",
+            "  ",
+            "*image*",
+            "*",
+            "GPT-6.*",
+        ]);
+        let cleaned = clean_allowed_models(Some(&raw));
+        assert_eq!(
+            cleaned,
+            rules(&["claude-sonnet-*", "gpt-6.*", "*image*", "*"])
+        );
+        assert!(check_allowed_models(&cleaned).is_ok());
+
+        // 上限 100 条放行，101 条拒绝（带 INVALID_ALLOWED_MODELS）
+        let hundred: Vec<String> = (0..MAX_ALLOWED_MODELS)
+            .map(|i| format!("model-{i:03}"))
+            .collect();
+        assert_eq!(hundred.len(), 100);
+        assert!(check_allowed_models(&hundred).is_ok());
+
+        let too_many = [hundred, rules(&["model-100"])].concat();
+        let err = check_allowed_models(&too_many).unwrap_err();
+        assert_eq!(err.kind, RelayErrorKind::InvalidRequest);
+        assert_eq!(err.reason.as_deref(), Some("INVALID_ALLOWED_MODELS"));
+
+        // 单条上限按 UTF-8 字节计（最多 200 字节）
+        let ascii_200 = "a".repeat(MAX_ALLOWED_MODEL_BYTES);
+        assert!(check_allowed_models(&[ascii_200]).is_ok());
+        let ascii_201 = "a".repeat(MAX_ALLOWED_MODEL_BYTES + 1);
+        let utf8_201 = format!("{}a", "模".repeat(66)); // 66*3 + 1 = 199 bytes -> ok
+        assert_eq!(utf8_201.len(), 199);
+        assert!(check_allowed_models(&[utf8_201]).is_ok());
+        let utf8_over = "模".repeat(67); // 67*3 = 201 UTF-8 bytes > 200 even though 67 chars
+        assert_eq!(utf8_over.len(), 201);
+
+        for bad in [
+            rules(&[""]),
+            rules(&["claude sonnet"]),
+            rules(&["claude\tsonnet"]),
+            rules(&["claude\nsonnet"]),
+            rules(&["claude\x00sonnet"]),
+            vec![ascii_201],
+            vec![utf8_over],
+        ] {
+            let err = check_allowed_models(&bad).unwrap_err();
+            assert_eq!(err.kind, RelayErrorKind::InvalidRequest, "{bad:?}");
+            assert_eq!(
+                err.reason.as_deref(),
+                Some("INVALID_ALLOWED_MODELS"),
+                "{bad:?}"
+            );
         }
     }
 }
