@@ -10,18 +10,39 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { HoverTip } from "@/components/ui/hover-tip";
-import { RELAY_ORIGINS } from "@/config/edition";
+import { RELAY_ORIGINS } from "@/config/editionCore";
 import {
   relayAccountApi,
   type RelayAccountStatus,
 } from "@/lib/api/relayAccount";
-import { setPreferredRelayOrigin } from "@/lib/luchikey/relay";
+import { setPreferredRelayOrigin } from "@/lib/luchikey/preferredRelayOrigin";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys } from "../account/queries";
 import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
-import { formatMirrorDomain } from "../home/toolQuickActions";
+
+/** 格式化当前命中的镜像域：短展示去掉 `sub2api.` 前缀，悬停保留完整 host。 */
+function formatMirrorDomain(
+  originOrHost: string | null | undefined,
+): { display: string; full: string } | null {
+  const raw = originOrHost?.trim();
+  if (!raw) return null;
+  let full = raw;
+  if (raw.includes("://")) {
+    try {
+      full = new URL(raw).hostname;
+    } catch {
+      full = raw.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+    }
+  } else {
+    full = raw.replace(/\/.*$/, "").replace(/:\d+$/, "");
+  }
+  full = full.replace(/\.+$/, "").toLowerCase();
+  if (!full) return null;
+  const display = full.replace(/^sub2api\./i, "");
+  return { display, full };
+}
 
 export interface MirrorOriginState {
   status: RelayAccountStatus | undefined;
@@ -35,7 +56,7 @@ export interface MirrorOriginState {
 
 /**
  * 标题条、窄窗账号子菜单和登录页标题条共用的镜像域状态与切换动作。
- * 切换成功后同步 `relay.ts` 模块域、清除陈旧网关错误横幅并重试出错查询。
+ * 切换成功后同步 preferredRelayOrigin 模块域、清除陈旧网关错误横幅并重试出错查询。
  */
 export function useMirrorOriginSwitch(
   fallbackWhenEmpty = false,

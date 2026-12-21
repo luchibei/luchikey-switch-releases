@@ -95,25 +95,27 @@ export function useSettingsForm(): UseSettingsFormResult {
 
   const syncLanguage = useCallback(
     (lang: Language) => {
+      // 必须先递增序号再早退：例如 zh -> en（异步加载中）-> zh 时，第二次切回 zh 必须作废未决的 en 切换
+      const seq = ++langSyncSeqRef.current;
       const current = normalizeLanguage(i18n.language);
       if (current === lang) return;
-      const seq = ++langSyncSeqRef.current;
       const loader = getRegisteredLocaleLoader();
       if (!loader) {
         void i18n.changeLanguage(lang);
         return;
       }
-      // 先完成目标语言包（含拆分品牌词典）加载再切换，避免语言切换瞬间闪现原始 key 或英文回退
-      void loader(lang)
-        .catch((error) => {
-          console.warn("[i18n] Failed to preload locale before switch", error);
-        })
-        .then(() => {
+      // 先完成目标语言包（含拆分品牌词典）加载再切换，加载失败时不再强行 changeLanguage 以防重复拉取或闪现原始 key
+      void loader(lang).then(
+        () => {
           if (seq !== langSyncSeqRef.current) return;
           if (normalizeLanguage(i18n.language) !== lang) {
             void i18n.changeLanguage(lang);
           }
-        });
+        },
+        (error) => {
+          console.warn("[i18n] Failed to preload locale before switch", error);
+        },
+      );
     },
     [i18n],
   );

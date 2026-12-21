@@ -10,6 +10,7 @@ const mocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
   authGetStatus: vi.fn(),
   getAppMode: vi.fn(),
+  getProxyStatus: vi.fn(),
 }));
 
 vi.mock("@/lib/api/settings", () => ({
@@ -31,7 +32,7 @@ vi.mock("@/lib/api/auth", () => ({
 vi.mock("@/lib/api/proxy", () => ({
   proxyApi: {
     getAppMode: (...args: unknown[]) => mocks.getAppMode(...args),
-    getProxyStatus: async () => ({ running: false }),
+    getProxyStatus: (...args: unknown[]) => mocks.getProxyStatus(...args),
   },
 }));
 
@@ -85,6 +86,7 @@ describe("useSidebarStatus authNeedsAttention", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     mocks.getAppMode.mockResolvedValue({ mode: "direct" });
+    mocks.getProxyStatus.mockResolvedValue({ running: false });
     mocks.authGetStatus.mockResolvedValue({ accounts: [] });
   });
 
@@ -149,5 +151,67 @@ describe("useSidebarStatus authNeedsAttention", () => {
 
     expect(result.current.authNeedsAttention).toBe(false);
     expect(mocks.authGetStatus).not.toHaveBeenCalled();
+  });
+});
+
+describe("useSidebarStatus proxyStatus polling deduplication (R1)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    mocks.getAppMode.mockResolvedValue({ mode: "route" });
+    mocks.getProxyStatus.mockResolvedValue({ running: true });
+    mocks.authGetStatus.mockResolvedValue({ accounts: [] });
+  });
+
+  it("subscribes to shared proxyStatus without enabling a duplicate 2s refetchInterval", async () => {
+    const { queryClient, wrapper } = createWrapper({
+      visibleApps: onlyVisibleApps("claude"),
+    } as Settings);
+
+    const { result } = renderHook(() => useSidebarStatus({ includeUsage: false }), {
+      wrapper,
+    });
+
+    await waitFor(() => {
+      expect(result.current.appStatus("claude")).toEqual({
+        mode: "route",
+        alert: false,
+      });
+    });
+
+    const query = queryClient
+      .getQueryCache()
+      .find({ queryKey: ["proxy", "status"] });
+    expect(query).toBeDefined();
+    expect(query!.observers).toHaveLength(1);
+    expect(query!.observers[0].options.refetchInterval).toBe(false);
+  });
+
+  it("does not flash a false alert while proxyStatus is loading and alerts when stopped", async () => {
+    let resolveStatus!: (value: { running: boolean }) => void;
+    mocks.getProxyStatus.mockImplementation(
+      () =>
+        new Promise<{ running: boolean }>((resolve) => {
+          resolveStatus = resolve;
+        }),
+    );
+
+    const { wrapper } = createWrapper({
+      visibleApps: onlyVisibleApps("claude"),
+    } as Settings);
+
+    const { result } = renderHook(() => useSidebarStatus({ includeUsage: false }), {
+      wrapper,
+    });
+
+    await waitFor(() => {
+      expect(result.current.appStatus("claude").mode).toBe("route");
+    });
+    // 代理状态未返回前不能误报红色提醒
+    expect(result.current.appStatus("claude").alert).toBe(false);
+
+    resolveStatus({ running: false });
+    await waitFor(() => {
+      expect(result.current.appStatus("claude").alert).toBe(true);
+    });
   });
 });

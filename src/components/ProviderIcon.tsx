@@ -62,7 +62,9 @@ export const ProviderIcon: React.FC<ProviderIconProps> = ({
       !isCustomIcon(icon) &&
       mayExistInIconCatalog(icon)
     ) {
-      void ensureIconCatalogLoaded();
+      void ensureIconCatalogLoaded().catch((error) => {
+        console.warn("[ProviderIcon] Failed to load icon catalog", error);
+      });
     }
   }, [catalogLoaded, icon]);
 

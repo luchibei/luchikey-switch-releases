@@ -39,7 +39,7 @@ const zh: Messages = {
     topUp: "去充值",
     drawFailed: "抽奖没有成功：{{error}}",
     retryHint:
-      "{{error}} 结果还没确认，点「查询上次抽奖结果」继续，不会多扣次数。",
+      "{{error}}。结果还没确认，点「查询上次抽奖结果」继续，不会多扣次数。",
     pendingHint:
       "上次抽奖还有结果没确认，点「查询上次抽奖结果」继续，不会多扣次数。",
     pendingHintSplit:
@@ -235,7 +235,7 @@ const zhTW: Messages = {
     topUp: "去儲值",
     drawFailed: "抽獎沒有成功：{{error}}",
     retryHint:
-      "{{error}} 結果還沒確認，點「查詢上次抽獎結果」繼續，不會多扣次數。",
+      "{{error}}。結果還沒確認，點「查詢上次抽獎結果」繼續，不會多扣次數。",
     pendingHint:
       "上次抽獎還有結果沒確認，點「查詢上次抽獎結果」繼續，不會多扣次數。",
     pendingHintSplit:
@@ -435,7 +435,7 @@ const en: Messages = {
     topUp: "Top up",
     drawFailed: "The draw did not go through: {{error}}",
     retryHint:
-      "{{error}} The result is not confirmed yet. Use Check last draw to continue; it will not use another draw.",
+      "{{error}} — The result is not confirmed yet. Use Check last draw to continue; it will not use another draw.",
     pendingHint:
       "Your last draw has unconfirmed results. Use Check last draw to continue; it will not use another draw.",
     pendingHintSplit:

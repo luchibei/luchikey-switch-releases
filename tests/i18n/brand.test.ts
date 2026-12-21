@@ -352,6 +352,11 @@ describe("editionTranslation", () => {
     expect(zhTwLk.billingLedger.types.concurrency).toBe("並行額度");
     expect(zhTwLk.billingLedger.types.admin_concurrency).toBe("管理員並行");
 
+    // Cycle 3 visual P2-8: lottery retryHint cleanly separates {{error}} from recovery hint
+    expect(zhLk.lottery.retryHint).toMatch(/^\{\{error\}\}。/);
+    expect(zhTwLk.lottery.retryHint).toMatch(/^\{\{error\}\}。/);
+    expect(enLk.lottery.retryHint).toMatch(/^\{\{error\}\} — /);
+
     // Verify all Cycle 1 coordinated keys (#568, #575, #576) exist as non-empty strings across all 3 locales
     const requiredCycle1Keys = [
       "luchikey.tools.codexImageSiteDefault",
