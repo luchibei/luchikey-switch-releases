@@ -10,7 +10,7 @@ import {
 import type { CreatedOrder, PaymentOrder } from "@/lib/api/relayPayment";
 import { formatUsd } from "@/lib/luchikey/format";
 import { formatPayAmount } from "@/lib/luchikey/payment";
-import { relayQueryKeys } from "../../account/queries";
+import { relayQueryKeys, usePublicSettings } from "../../account/queries";
 import { openInvoicesPage } from "../../invoices/invoiceIntent";
 import { invoiceQueryKeys } from "../../invoices/invoiceQueries";
 import { LotteryAfterCredit } from "../../lottery/LotteryAfterCredit";
@@ -79,8 +79,14 @@ export function PaidPanel({
 }: PaidPanelProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
+  const invoiceEnabled = usePublicSettings().data?.invoiceEnabled === true;
   const isSubscription = order.orderType === "subscription";
   const isInvoiceFee = order.orderType === "invoice_fee";
+  const canRequestInvoice =
+    !isInvoiceFee &&
+    credited &&
+    invoiceEnabled &&
+    (!order.currency || order.currency.trim().toUpperCase() === "CNY");
   const payAmount = formatPayAmount(order.payAmount, order.currency, locale);
   return (
     <>
@@ -155,13 +161,30 @@ export function PaidPanel({
             })}
           </PillButton>
         ) : (
-          <PillButton
-            variant="outline"
-            icon={ListOrdered}
-            onClick={onOpenOrders}
-          >
-            {t("luchikey.pay.openOrders")}
-          </PillButton>
+          <>
+            <PillButton
+              variant="outline"
+              icon={ListOrdered}
+              onClick={onOpenOrders}
+            >
+              {t("luchikey.pay.openOrders")}
+            </PillButton>
+            {canRequestInvoice && (
+              <PillButton
+                variant="soft"
+                icon={FileText}
+                onClick={() => {
+                  onClose();
+                  openInvoicesPage({
+                    source: "gateway",
+                    orderId: order.orderId,
+                  });
+                }}
+              >
+                {t("luchikey.walletMoney.payExtra.goInvoices")}
+              </PillButton>
+            )}
+          </>
         )}
         <PillButton onClick={onClose}>{t("luchikey.pay.done")}</PillButton>
       </DialogActions>

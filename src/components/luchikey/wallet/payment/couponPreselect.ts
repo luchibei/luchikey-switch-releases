@@ -3,6 +3,7 @@ import type { PayMethod } from "@/lib/api/relayPayment";
 import {
   currencyDigits,
   isCardMethod,
+  isUidTransferMethod,
   normalizeCurrency,
   roundAmount,
 } from "@/lib/luchikey/payment";
@@ -15,7 +16,9 @@ import {
 type Methods = ReadonlyMap<string, PayMethod>;
 
 const usableInApp = (name: string, methods: Methods) =>
-  methods.get(name)?.available !== false && !isCardMethod(name);
+  methods.get(name)?.available !== false &&
+  !isCardMethod(name) &&
+  !isUidTransferMethod(name);
 
 const currencyOf = (name: string, methods: Methods) =>
   normalizeCurrency(methods.get(name)?.currency);

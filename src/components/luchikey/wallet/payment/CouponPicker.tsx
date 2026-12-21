@@ -1,13 +1,15 @@
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { RefreshCw } from "lucide-react";
+import { RefreshCw, Sparkles } from "lucide-react";
 import {
   FIELD_LABEL_CLASS,
   FormErrorAlert,
   PillButton,
 } from "@/components/luchikey/kit";
 import type { UserCoupon } from "@/lib/api/relayCoupons";
+import { formatShortPayAmount } from "@/lib/luchikey/payment";
 import { cn } from "@/lib/utils";
+import type { NextUnlockCoupon } from "./useTopUpCoupon";
 import {
   couponErrorText,
   couponExpiryText,
@@ -42,6 +44,12 @@ interface CouponPickerProps {
   /** 输入的金额；还没填或填错时 null（先能选券，再提示门槛） */
   amount: number | null;
   currency: string;
+  /** 选中的券是不是系统自动择优勾选的 */
+  autoApplied?: boolean;
+  /** 没有立即可用的券时，距离最近的门槛凑单推荐 */
+  nextUnlock?: NextUnlockCoupon | null;
+  /** 一键凑单：把充值金额调到该券门槛 */
+  onApplyMinAmount?: (minAmount: number) => void;
   disabled: boolean;
   quote: CouponQuoteState;
 }
@@ -51,7 +59,8 @@ interface CouponPickerProps {
  * 写明原因（满 ¥100 可用）。选中的券这次用不了时提示「这次不会使用它」，金额改回来又会用上。
  */
 export function CouponPicker(props: CouponPickerProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
   const labelId = useId();
   const [expanded, setExpanded] = useState(false);
   const { coupons, loadFailed, selectedId } = props;
@@ -69,6 +78,10 @@ export function CouponPicker(props: CouponPickerProps) {
   if (coupons.length === 0 && selectedId === null && props.goneName === null) {
     return null;
   }
+  const selectedCoupon =
+    selectedId !== null
+      ? (coupons.find((coupon) => coupon.id === selectedId) ?? null)
+      : null;
   // 「N 张可用」只数这次金额、币种能用的（灰掉的不算）
   const usableCount = coupons.filter(
     (coupon) => couponUnusable(coupon, props.amount, props.currency) === null,
@@ -81,13 +94,72 @@ export function CouponPicker(props: CouponPickerProps) {
     <fieldset className="m-0 flex min-w-0 flex-col gap-2 border-0 p-0">
       <legend
         id={labelId}
-        className={cn(FIELD_LABEL_CLASS, "mb-1.5 flex w-full p-0")}
+        className={cn(
+          FIELD_LABEL_CLASS,
+          "mb-1.5 flex w-full items-center gap-2 p-0",
+        )}
       >
         <span className="flex-1">{t("luchikey.coupons.picker.label")}</span>
         <span className="lk-num font-normal text-[var(--lk-ink-3)]">
           {t("luchikey.coupons.picker.count", { count: usableCount })}
         </span>
       </legend>
+      {props.autoApplied && selectedCoupon && (
+        <div
+          data-testid="lk-coupon-auto-applied"
+          className="inline-flex items-center gap-1.5 self-start rounded-full bg-[var(--lk-status-ok-bg)] px-2.5 py-1 text-[11.5px] font-semibold leading-4 text-[var(--lk-status-ok-fg)]"
+        >
+          <Sparkles aria-hidden="true" className="h-3.5 w-3.5 shrink-0" />
+          <span>
+            {t("luchikey.coupons.picker.autoApplied", {
+              name:
+                selectedCoupon.name ||
+                couponValueText(t, selectedCoupon.template, locale),
+              benefit: couponValueText(t, selectedCoupon.template, locale),
+            })}
+          </span>
+        </div>
+      )}
+      {usableCount === 0 && props.nextUnlock && props.onApplyMinAmount && (
+        <div
+          data-testid="lk-coupon-unlock-banner"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[12px] leading-[17px] text-[var(--lk-status-warn-fg)]"
+        >
+          <span className="min-w-0 flex-1">
+            {t("luchikey.coupons.picker.unlockHint", {
+              gap: formatShortPayAmount(
+                props.nextUnlock.gap,
+                props.currency,
+                locale,
+              ),
+              name:
+                props.nextUnlock.coupon.name ||
+                couponValueText(t, props.nextUnlock.coupon.template, locale),
+              benefit: couponValueText(
+                t,
+                props.nextUnlock.coupon.template,
+                locale,
+              ),
+            })}
+          </span>
+          <PillButton
+            size="sm"
+            variant="outline"
+            disabled={props.disabled}
+            onClick={() =>
+              props.onApplyMinAmount?.(props.nextUnlock!.minAmount)
+            }
+          >
+            {t("luchikey.coupons.picker.unlockFill", {
+              amount: formatShortPayAmount(
+                props.nextUnlock.minAmount,
+                props.currency,
+                locale,
+              ),
+            })}
+          </PillButton>
+        </div>
+      )}
       <div
         role="radiogroup"
         aria-labelledby={labelId}
@@ -204,6 +276,9 @@ function CouponOption({
         className="peer sr-only"
         checked={checked}
         disabled={disabled}
+        onClick={() => {
+          if (checked && !disabled) onSelect();
+        }}
         onChange={onSelect}
       />
       {/* lk-choice + data-checked：Windows 对比度主题里补边框、选中的换高亮色，键盘焦点画在这里（kit.css） */}

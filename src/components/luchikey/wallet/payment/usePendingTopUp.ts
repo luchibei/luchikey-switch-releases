@@ -5,6 +5,7 @@ import {
   type CreatedOrder,
   type PaymentOrder,
 } from "@/lib/api/relayPayment";
+import { getCalibratedNowMs } from "@/lib/luchikey/paymentClock";
 import { recallPayment } from "@/lib/luchikey/paymentStore";
 import { relayQueryKeys, useRelaySignedIn } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
@@ -43,7 +44,7 @@ export function usePendingTopUp(
   const { status } = useRelayAccount();
   const userId = status?.user?.id ?? null;
   const consoleOrigin = status?.effectiveOrigin ?? status?.host;
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => getCalibratedNowMs());
 
   const query = useQuery({
     queryKey: [...relayQueryKeys.paymentOrders("PENDING"), "resume"],
@@ -64,7 +65,7 @@ export function usePendingTopUp(
     let timer: number | null = null;
     const start = () => {
       if (timer !== null || document.hidden) return;
-      timer = window.setInterval(() => setNow(Date.now()), TICK_MS);
+      timer = window.setInterval(() => setNow(getCalibratedNowMs()), TICK_MS);
     };
     const stop = () => {
       if (timer === null) return;
@@ -75,7 +76,7 @@ export function usePendingTopUp(
       if (document.hidden) {
         stop();
       } else {
-        setNow(Date.now());
+        setNow(getCalibratedNowMs());
         start();
       }
     };

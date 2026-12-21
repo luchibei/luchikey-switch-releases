@@ -75,7 +75,7 @@ vi.mock("@/lib/toast", () => ({ toast }));
 import { WalletMoreLinks } from "@/components/luchikey/wallet/WalletMoreLinks";
 import { takeCouponsViewRequest } from "@/components/luchikey/wallet/coupons/couponsIntent";
 
-const SHOP_URL = "https://shop.luchi.cc/?theme=light&lang=zh-CN";
+const SHOP_URL = "https://shop.luchi.cc/?src=cc&theme=light&lang=zh-CN";
 
 const DETAIL: AffiliateDetail = {
   code: "ABCDEFGHJKLM",
@@ -439,5 +439,19 @@ describe("WalletMoreLinks", () => {
     expect(referrals).toHaveTextContent("可转入 $12.50");
     await waitFor(() => expect(usageApi.publicSettings).toHaveBeenCalled());
     expect(affiliateApi.detail).not.toHaveBeenCalled();
+  });
+
+  it("shows referrals/agent tile when affiliateEnabled is false but user is an agent (P1-1)", async () => {
+    usageApi.publicSettings.mockResolvedValue(settings(false));
+    support.enabled = false;
+    affiliateApi.detail.mockResolvedValue({
+      ...DETAIL,
+      available: 0,
+      isAgent: true,
+    });
+    renderLinks(vi.fn());
+
+    const referrals = await screen.findByRole("button", { name: /邀请返利/ });
+    expect(referrals).toHaveTextContent("代理商分销");
   });
 });

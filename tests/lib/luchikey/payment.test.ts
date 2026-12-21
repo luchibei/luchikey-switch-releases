@@ -9,7 +9,10 @@ import {
   formatShortPayAmount,
   formatRate,
   hasAmountPrecision,
+  isBinanceMethod,
   isCardMethod,
+  isOkxMethod,
+  isUidTransferMethod,
   matchTier,
   normalizeTiers,
   orderMethods,
@@ -251,10 +254,18 @@ describe("helpers", () => {
       "zzz",
     ]);
     expect(isCardMethod("stripe")).toBe(true);
-    expect(isCardMethod("binance_pay")).toBe(true);
-    expect(isCardMethod("okx_pay")).toBe(true);
-    expect(isCardMethod("binance_uid")).toBe(true);
-    expect(isCardMethod("okx_uid")).toBe(true);
+    expect(isCardMethod("airwallex")).toBe(true);
+    expect(isCardMethod("binance_pay")).toBe(false);
+    expect(isCardMethod("okx_pay")).toBe(false);
+    expect(isCardMethod("binance_uid")).toBe(false);
+    expect(isCardMethod("okx_uid")).toBe(false);
+    expect(isUidTransferMethod("binance_pay")).toBe(true);
+    expect(isUidTransferMethod("okx_pay")).toBe(true);
+    expect(isUidTransferMethod("binance_uid")).toBe(true);
+    expect(isUidTransferMethod("okx_uid")).toBe(true);
+    expect(isBinanceMethod("binance_uid")).toBe(true);
+    expect(isOkxMethod("okx_uid")).toBe(true);
+    expect(isUidTransferMethod("stripe")).toBe(false);
     expect(isCardMethod("alipay")).toBe(false);
     expect(canVerifyWithProvider("alipay")).toBe(true);
     expect(canVerifyWithProvider("usdt_trc20")).toBe(true);

@@ -10,7 +10,11 @@ import {
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { isRelayError } from "@/lib/api/relayAccount";
-import { paymentApi, type CreatedOrder } from "@/lib/api/relayPayment";
+import {
+  paymentApi,
+  type CreatedOrder,
+  type PaymentOrder,
+} from "@/lib/api/relayPayment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import {
   relayQueryKeys,
@@ -19,8 +23,10 @@ import {
 } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import { openInvoicesPage } from "../../invoices/invoiceIntent";
+import { useGatewayOrderInvoiceStatus } from "../../invoices/invoiceQueries";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import { OrderRow } from "./OrderRow";
+import { RefundDialog } from "./RefundDialog";
 import { useOrderTicketOpener } from "./useOrderTicketOpener";
 
 const DETAIL_STALE_MS = 10_000;
@@ -124,6 +130,7 @@ function OrderDetailBody({
   const { status } = useRelayAccount();
   const consoleOrigin = status?.effectiveOrigin ?? status?.host;
   const onTicket = useOrderTicketOpener(onClose);
+  const [refunding, setRefunding] = useState<PaymentOrder | null>(null);
   // 和付款这一步共用一个 key（那边带轮询）；这里只读，不加轮询
   const detail = useQuery({
     queryKey: relayQueryKeys.paymentOrder(orderId),
@@ -136,23 +143,51 @@ function OrderDetailBody({
     retry: retryTransient,
   });
   const order = detail.data;
+  const mayRefund =
+    Boolean(order) &&
+    order!.orderType === "balance" &&
+    order!.status.toUpperCase() === "COMPLETED" &&
+    order!.providerInstanceId !== null;
+  const refundable = useQuery({
+    queryKey: relayQueryKeys.refundProviders,
+    queryFn: () => paymentApi.refundProviders(),
+    staleTime: 5 * 60_000,
+    enabled: signedIn && mayRefund,
+    retry: false,
+  });
+  const isCompletedNonFee =
+    Boolean(order) &&
+    order!.status.toUpperCase() === "COMPLETED" &&
+    order!.orderType !== "invoice_fee";
+  const invoiceStatusQuery = useGatewayOrderInvoiceStatus(
+    isCompletedNonFee ? [orderId] : [],
+    signedIn && isCompletedNonFee,
+  );
+  const invoiceInfo =
+    invoiceStatusQuery.data?.items?.find((item) => item.id === orderId) ?? null;
+  const canRefund =
+    mayRefund && (refundable.data ?? []).includes(order!.providerInstanceId!);
   return (
     <div className="flex max-h-[min(56vh,480px)] flex-col gap-3 overflow-y-auto px-7 py-2">
       {order ? (
-        <ul className="m-0 flex list-none flex-col gap-2 p-0">
-          <OrderRow
-            order={order}
-            canRefund={false}
-            onOpenInvoices={(payload) => {
-              onClose();
-              openInvoicesPage(payload);
-            }}
-            onResume={onResume}
-            onRefund={() => undefined}
-            onTicket={onTicket ? (kind) => onTicket(order, kind) : null}
-            onCancellingChange={onCancellingChange}
-          />
-        </ul>
+        <>
+          <ul className="m-0 flex list-none flex-col gap-2 p-0">
+            <OrderRow
+              order={order}
+              canRefund={canRefund}
+              invoiceInfo={invoiceInfo}
+              onOpenInvoices={(payload) => {
+                onClose();
+                openInvoicesPage(payload);
+              }}
+              onResume={onResume}
+              onRefund={() => setRefunding(order)}
+              onTicket={onTicket ? (kind) => onTicket(order, kind) : null}
+              onCancellingChange={onCancellingChange}
+            />
+          </ul>
+          <RefundDialog order={refunding} onClose={() => setRefunding(null)} />
+        </>
       ) : detail.isError ? (
         <DetailError
           orderId={orderId}

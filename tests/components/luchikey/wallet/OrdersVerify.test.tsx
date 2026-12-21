@@ -288,7 +288,7 @@ describe("Orders verify status", () => {
     ).toBe(true);
     expect(
       canVerifyOrder(order(33, "CANCELLED", { paymentType: "alipay" })),
-    ).toBe(false);
+    ).toBe(true);
 
     const feeOrder = order(40, "PENDING", {
       orderType: "invoice_fee",

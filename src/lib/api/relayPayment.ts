@@ -6,6 +6,7 @@ import type {
   PayMethodLimits,
 } from "@/lib/luchikey/payment";
 import { parseHelpImage, type HelpImage } from "@/lib/luchikey/helpImage";
+import { recordServerTime } from "@/lib/luchikey/paymentClock";
 import { safePaymentUrl } from "@/lib/luchikey/safeUrl";
 import {
   bool,
@@ -44,6 +45,20 @@ export function getPaymentReturnUrl(relayBaseOrHost?: string | null): string {
   return PAYMENT_RETURN_URL;
 }
 
+const MethodFeeRatesSchema = z
+  .object({
+    fee_rate: num(),
+    fee_rate_min: optionalNum(),
+    fee_rate_max: optionalNum(),
+  })
+  .transform((r) => ({
+    feeRate: r.fee_rate,
+    feeRateMin: r.fee_rate_min,
+    feeRateMax: r.fee_rate_max,
+  }));
+
+export type MethodFeeRates = z.output<typeof MethodFeeRatesSchema>;
+
 const MethodSchema = z
   .object({
     payment_type: str(),
@@ -52,6 +67,7 @@ const MethodSchema = z
     fee_rate: num(),
     fee_rate_min: optionalNum(),
     fee_rate_max: optionalNum(),
+    sub_methods: z.record(z.string(), MethodFeeRatesSchema).nullish(),
     single_min: num(),
     single_max: num(),
     /** 当天额度用完、没有可用渠道时 false（字段没有时当可用） */
@@ -65,6 +81,7 @@ const MethodSchema = z
       feeRate: method.fee_rate,
       feeRateMin: method.fee_rate_min,
       feeRateMax: method.fee_rate_max,
+      ...(method.sub_methods ? { subMethods: method.sub_methods } : {}),
       singleMin: method.single_min,
       singleMax: method.single_max,
     }),
@@ -73,6 +90,7 @@ const MethodSchema = z
 export interface PayMethod extends PayMethodLimits {
   displayName: string;
   available: boolean;
+  subMethods?: Record<string, MethodFeeRates>;
 }
 
 const TierSchema = z
@@ -229,6 +247,36 @@ export function normalizePaymentOrderType(
   return "balance";
 }
 
+const BinancePayDetailsSchema = z
+  .object({
+    reference: str(),
+    receiver_id: str(),
+    exact_amount: str(),
+    receive_link: optionalStr(),
+  })
+  .transform((d) => ({
+    reference: d.reference,
+    receiverId: d.receiver_id,
+    exactAmount: d.exact_amount,
+    receiveLink: d.receive_link,
+  }));
+
+export type BinancePayDetails = z.output<typeof BinancePayDetailsSchema>;
+
+const OkxPayDetailsSchema = z
+  .object({
+    reference: str(),
+    receiver_id: str(),
+    exact_amount: str(),
+  })
+  .transform((d) => ({
+    reference: d.reference,
+    receiverId: d.receiver_id,
+    exactAmount: d.exact_amount,
+  }));
+
+export type OkxPayDetails = z.output<typeof OkxPayDetailsSchema>;
+
 function createCreatedSchema(consoleOrigin?: string | null) {
   return z
     .object({
@@ -240,6 +288,7 @@ function createCreatedSchema(consoleOrigin?: string | null) {
       bonus_amount: num(),
       status: str("PENDING"),
       payment_type: str(),
+      payment_subtype: optionalStr(),
       order_type: optionalStr(),
       invoice_id: optionalNum(),
       invoice_no: optionalStr(),
@@ -253,34 +302,46 @@ function createCreatedSchema(consoleOrigin?: string | null) {
       crypto_address: optionalStr(),
       crypto_network: optionalStr(),
       crypto_token: optionalStr(),
+      binance_pay: BinancePayDetailsSchema.nullish().transform(
+        (v) => v ?? null,
+      ),
+      okx_pay: OkxPayDetailsSchema.nullish().transform((v) => v ?? null),
+      server_time: optionalStr(),
     })
-    .transform((order) => ({
-      orderId: order.order_id,
-      outTradeNo: order.out_trade_no,
-      /** 到账的美元（含赠送） */
-      amount: order.amount,
-      /** 要付的钱（支付币种，含手续费） */
-      payAmount: order.pay_amount,
-      feeRate: order.fee_rate,
-      bonusAmount: order.bonus_amount,
-      status: order.status,
-      paymentType: order.payment_type,
-      orderType: normalizePaymentOrderType(order.order_type),
-      invoiceId: order.invoice_id,
-      invoiceNo: order.invoice_no,
-      currency: order.currency,
-      /** 只认 https（站内相对路径按当前控制台补全）；不合规时当没有付款页 */
-      payUrl: safePaymentUrl(order.pay_url, consoleOrigin),
-      qrCode: order.qr_code,
-      /** 银行卡（Stripe、Airwallex）才有：要在网页里填卡 */
-      hasCardSecret: Boolean(order.client_secret),
-      expiresAt: order.expires_at,
-      paymentMode: order.payment_mode,
-      cryptoAmount: order.crypto_amount,
-      cryptoAddress: order.crypto_address,
-      cryptoNetwork: order.crypto_network,
-      cryptoToken: order.crypto_token,
-    }));
+    .transform((order) => {
+      if (order.server_time) recordServerTime(order.server_time);
+      return {
+        orderId: order.order_id,
+        outTradeNo: order.out_trade_no,
+        /** 到账的美元（含赠送） */
+        amount: order.amount,
+        /** 要付的钱（支付币种，含手续费） */
+        payAmount: order.pay_amount,
+        feeRate: order.fee_rate,
+        bonusAmount: order.bonus_amount,
+        status: order.status,
+        paymentType: order.payment_type,
+        paymentSubtype: order.payment_subtype,
+        orderType: normalizePaymentOrderType(order.order_type),
+        invoiceId: order.invoice_id,
+        invoiceNo: order.invoice_no,
+        currency: order.currency,
+        /** 只认 https（站内相对路径按当前控制台补全）；不合规时当没有付款页 */
+        payUrl: safePaymentUrl(order.pay_url, consoleOrigin),
+        qrCode: order.qr_code,
+        /** 银行卡（Stripe、Airwallex）才有：要在网页里填卡 */
+        hasCardSecret: Boolean(order.client_secret),
+        expiresAt: order.expires_at,
+        paymentMode: order.payment_mode,
+        cryptoAmount: order.crypto_amount,
+        cryptoAddress: order.crypto_address,
+        cryptoNetwork: order.crypto_network,
+        cryptoToken: order.crypto_token,
+        binancePay: order.binance_pay,
+        okxPay: order.okx_pay,
+        serverTime: order.server_time,
+      };
+    });
 }
 
 const CreatedSchema = createCreatedSchema();
@@ -288,10 +349,19 @@ const CreatedSchema = createCreatedSchema();
 type ParsedCreatedOrder = z.output<typeof CreatedSchema>;
 export type CreatedOrder = Omit<
   ParsedCreatedOrder,
-  "invoiceId" | "invoiceNo"
+  | "invoiceId"
+  | "invoiceNo"
+  | "paymentSubtype"
+  | "binancePay"
+  | "okxPay"
+  | "serverTime"
 > & {
   invoiceId?: number | null;
   invoiceNo?: string | null;
+  paymentSubtype?: string | null;
+  binancePay?: BinancePayDetails | null;
+  okxPay?: OkxPayDetails | null;
+  serverTime?: string | null;
 };
 
 /** 订单用了的券（网关 `coupon`）：券名、减免、加赠；付了款但券冲突时要人工核对 */
@@ -323,6 +393,7 @@ function createOrderSchema(consoleOrigin?: string | null) {
       currency: optionalStr(),
       amount_currency: optionalStr(),
       payment_type: str(),
+      payment_subtype: optionalStr(),
       order_type: str("balance"),
       invoice_id: optionalNum(),
       invoice_no: optionalStr(),
@@ -333,11 +404,21 @@ function createOrderSchema(consoleOrigin?: string | null) {
       completed_at: optionalStr(),
       refund_amount: optionalNum(),
       refund_reason: optionalStr(),
+      fail_reason: optionalStr(),
       payment_review_required: bool(),
       coupon: OrderCouponSchema.nullish().transform((value) => value ?? null),
-      /** 待支付时网关才给：付款页 / 二维码（换了电脑、本机没记下也能继续付） */
+      /** 待支付时网关才给：付款页 / 二维码 / USDT 精确地址与金额（换了电脑、本机没记下也能继续付） */
       pay_url: optionalStr(),
       qr_code: optionalStr(),
+      crypto_amount: optionalStr(),
+      crypto_address: optionalStr(),
+      crypto_network: optionalStr(),
+      crypto_token: optionalStr(),
+      binance_pay: BinancePayDetailsSchema.nullish().transform(
+        (v) => v ?? null,
+      ),
+      okx_pay: OkxPayDetailsSchema.nullish().transform((v) => v ?? null),
+      server_time: optionalStr(),
       provider_instance_id: z
         .union([z.string(), z.number()])
         .nullish()
@@ -345,35 +426,48 @@ function createOrderSchema(consoleOrigin?: string | null) {
           value === null || value === undefined ? null : String(value),
         ),
     })
-    .transform((order) => ({
-      id: order.id,
-      outTradeNo: order.out_trade_no,
-      amount: order.amount,
-      payAmount: order.pay_amount,
-      feeRate: order.fee_rate,
-      bonusAmount: order.bonus_amount,
-      currency: order.currency,
-      amountCurrency: order.amount_currency,
-      paymentType: order.payment_type,
-      orderType: normalizePaymentOrderType(order.order_type),
-      invoiceId: order.invoice_id,
-      invoiceNo: order.invoice_no,
-      status: order.status,
-      createdAt: order.created_at,
-      expiresAt: order.expires_at,
-      paidAt: order.paid_at,
-      completedAt: order.completed_at,
-      refundAmount: order.refund_amount,
-      refundReason: order.refund_reason,
-      /** 付了款但优惠券冲突，平台在人工核对（别再付一次） */
-      reviewRequired:
-        order.payment_review_required || Boolean(order.coupon?.reviewRequired),
-      coupon: order.coupon,
-      /** 只认 https（站内相对路径按当前控制台补全）；不合规时当没有付款页 */
-      payUrl: safePaymentUrl(order.pay_url, consoleOrigin),
-      qrCode: order.qr_code,
-      providerInstanceId: order.provider_instance_id,
-    }));
+    .transform((order) => {
+      if (order.server_time) recordServerTime(order.server_time);
+      return {
+        id: order.id,
+        outTradeNo: order.out_trade_no,
+        amount: order.amount,
+        payAmount: order.pay_amount,
+        feeRate: order.fee_rate,
+        bonusAmount: order.bonus_amount,
+        currency: order.currency,
+        amountCurrency: order.amount_currency,
+        paymentType: order.payment_type,
+        paymentSubtype: order.payment_subtype,
+        orderType: normalizePaymentOrderType(order.order_type),
+        invoiceId: order.invoice_id,
+        invoiceNo: order.invoice_no,
+        status: order.status,
+        createdAt: order.created_at,
+        expiresAt: order.expires_at,
+        paidAt: order.paid_at,
+        completedAt: order.completed_at,
+        refundAmount: order.refund_amount,
+        refundReason: order.refund_reason,
+        failReason: order.fail_reason,
+        /** 付了款但优惠券冲突，平台在人工核对（别再付一次） */
+        reviewRequired:
+          order.payment_review_required ||
+          Boolean(order.coupon?.reviewRequired),
+        coupon: order.coupon,
+        /** 只认 https（站内相对路径按当前控制台补全）；不合规时当没有付款页 */
+        payUrl: safePaymentUrl(order.pay_url, consoleOrigin),
+        qrCode: order.qr_code,
+        cryptoAmount: order.crypto_amount,
+        cryptoAddress: order.crypto_address,
+        cryptoNetwork: order.crypto_network,
+        cryptoToken: order.crypto_token,
+        binancePay: order.binance_pay,
+        okxPay: order.okx_pay,
+        serverTime: order.server_time,
+        providerInstanceId: order.provider_instance_id,
+      };
+    });
 }
 
 const OrderSchema = createOrderSchema();
@@ -381,11 +475,31 @@ const OrderSchema = createOrderSchema();
 type ParsedPaymentOrder = z.output<typeof OrderSchema>;
 export type PaymentOrder = Omit<
   ParsedPaymentOrder,
-  "invoiceId" | "invoiceNo" | "amountCurrency"
+  | "invoiceId"
+  | "invoiceNo"
+  | "amountCurrency"
+  | "paymentSubtype"
+  | "failReason"
+  | "cryptoAmount"
+  | "cryptoAddress"
+  | "cryptoNetwork"
+  | "cryptoToken"
+  | "binancePay"
+  | "okxPay"
+  | "serverTime"
 > & {
   invoiceId?: number | null;
   invoiceNo?: string | null;
   amountCurrency?: string | null;
+  paymentSubtype?: string | null;
+  failReason?: string | null;
+  cryptoAmount?: string | null;
+  cryptoAddress?: string | null;
+  cryptoNetwork?: string | null;
+  cryptoToken?: string | null;
+  binancePay?: BinancePayDetails | null;
+  okxPay?: OkxPayDetails | null;
+  serverTime?: string | null;
 };
 
 const CancelSchema = z.object({ message: str() }).transform((result) => ({
@@ -416,6 +530,8 @@ export interface CreateOrderInput {
   /** 输入的金额（支付币种）；网关自己算优惠和手续费 */
   amount: number;
   paymentType: string;
+  /** 可选：支付子方式（如 Stripe 子方式 `card`/`alipay`/`wechat_pay`） */
+  paymentSubtype?: string;
   /** 用的券（UserCoupon.id）；不用券时不给 */
   couponId?: number | null;
   /**
@@ -431,6 +547,7 @@ export interface CreateSubscriptionInput {
   planId: number;
   price: number;
   paymentType: string;
+  paymentSubtype?: string;
   renewalMode: "extend" | "restart";
   /** 幂等键（UUID）；不给时每次调用新生成一个（每次都是一次新的下单） */
   idempotencyKey?: string;
@@ -448,6 +565,8 @@ export interface OrderListQuery {
   pageSize: number;
   /** 不给 = 全部 */
   status?: string;
+  /** 按订单号或 `#id` 搜索 */
+  keyword?: string;
 }
 
 const orderPath = (id: number) => ({ id: String(id) });
@@ -465,6 +584,9 @@ export const paymentApi = {
       body: {
         amount: input.amount,
         payment_type: input.paymentType,
+        ...(input.paymentSubtype?.trim()
+          ? { payment_subtype: input.paymentSubtype.trim() }
+          : {}),
         order_type: "balance",
         is_mobile: false,
         payment_source: "hosted_redirect",
@@ -487,6 +609,9 @@ export const paymentApi = {
         body: {
           amount: input.price,
           payment_type: input.paymentType,
+          ...(input.paymentSubtype?.trim()
+            ? { payment_subtype: input.paymentSubtype.trim() }
+            : {}),
           order_type: "subscription",
           plan_id: input.planId,
           renewal_mode: input.renewalMode,
@@ -514,6 +639,17 @@ export const paymentApi = {
       body: { out_trade_no: outTradeNo },
     }),
 
+  /** Binance Pay UID 转账：提交币安回执单号（6–32 位数字）人工/自动核验入账 */
+  binanceClaim: (
+    id: number,
+    binanceOrderId: string,
+    relayBaseUrl?: string | null,
+  ): Promise<PaymentOrder> =>
+    relayCall("payment.binanceClaim", createOrderSchema(relayBaseUrl), {
+      path: orderPath(id),
+      body: { binance_order_id: binanceOrderId.trim() },
+    }),
+
   cancel: (id: number): Promise<{ alreadyPaid: boolean }> =>
     relayCall("payment.cancel", CancelSchema, { path: orderPath(id) }),
 
@@ -527,8 +663,9 @@ export const paymentApi = {
   myOrders: (
     query: OrderListQuery,
     relayBaseUrl?: string | null,
-  ): Promise<Page<PaymentOrder>> =>
-    relayCall(
+  ): Promise<Page<PaymentOrder>> => {
+    const keyword = query.keyword?.trim();
+    return relayCall(
       "payment.myOrders",
       page(relayBaseUrl ? createOrderSchema(relayBaseUrl) : OrderSchema),
       {
@@ -536,9 +673,11 @@ export const paymentApi = {
           page: String(query.page),
           page_size: String(query.pageSize),
           ...(query.status ? { status: query.status } : {}),
+          ...(keyword ? { keyword } : {}),
         },
       },
-    ),
+    );
+  },
 
   /** 能申请退款的渠道（订单的 providerInstanceId 在里面才能申请） */
   refundProviders: (): Promise<string[]> =>

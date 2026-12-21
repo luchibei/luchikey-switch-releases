@@ -29,6 +29,7 @@ const couponsApi = vi.hoisted(() => ({ mine: vi.fn(), quote: vi.fn() }));
 const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
 const affiliateApi = vi.hoisted(() => ({ detail: vi.fn() }));
 const checkinApi = vi.hoisted(() => ({ status: vi.fn() }));
+const fetchAutoCredit = vi.hoisted(() => vi.fn());
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -66,6 +67,10 @@ vi.mock("@/lib/api/relayAffiliate", async (importOriginal) => ({
 vi.mock("@/lib/api/relayCheckin", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayCheckin")>()),
   checkinApi,
+}));
+vi.mock("@/lib/api/relayBilling", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayBilling")>()),
+  fetchAutoCredit,
 }));
 vi.mock("@/lib/api/relayPlatformQuotas", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayPlatformQuotas")>()),
@@ -231,6 +236,13 @@ beforeEach(() => {
     nextMilestoneDays: 7,
     weekRecords: [],
     temporaryExpiresAt: "",
+  });
+  fetchAutoCredit.mockReset().mockResolvedValue({
+    enabled: false,
+    outstanding: 0,
+    entries: [],
+    hasMore: false,
+    nextBeforeId: null,
   });
   toast.success.mockReset();
   toast.error.mockReset();

@@ -26,9 +26,15 @@ const SAME_REQUEST_REASONS = new Set([
 export function orderFingerprint(parts: {
   amount: number;
   method: string;
+  paymentSubtype?: string | null;
   couponId: number | null;
 }): string {
-  return [parts.amount, parts.method, parts.couponId ?? 0].join("|");
+  return [
+    parts.amount,
+    parts.method,
+    parts.paymentSubtype ?? "",
+    parts.couponId ?? 0,
+  ].join("|");
 }
 
 /** 这次下单用哪个键：同样的内容、上一次没结果时沿用，其余新生成 */

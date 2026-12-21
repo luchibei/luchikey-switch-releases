@@ -14,13 +14,15 @@ import {
  */
 export const REDEEM_HISTORY_PAGE_SIZE = 20;
 
-/** 兑换码的类型：余额、并发、订阅、邀请码、返利转入、管理员加 / 扣余额、管理员改并发 */
+/** 兑换码的类型：余额、并发、订阅、邀请码、返利转入、开票手续费、信用额抵扣、管理员加 / 扣余额、管理员改并发 */
 export const REDEEM_TYPES = [
   "balance",
   "concurrency",
   "subscription",
   "invitation",
   "affiliate_balance",
+  "invoice_fee",
+  "auto_credit",
   "admin_balance",
   "admin_concurrency",
 ] as const;

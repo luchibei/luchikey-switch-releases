@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { paymentApi, type PaymentOrder } from "@/lib/api/relayPayment";
-import { orderPhase, visibleMethod } from "@/lib/luchikey/payment";
+import { orderPhase } from "@/lib/luchikey/payment";
 import { forgetPayment } from "@/lib/luchikey/paymentStore";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
@@ -18,25 +18,11 @@ import { paymentErrorText } from "./paymentText";
 
 const COOLDOWN_SECONDS = 5;
 
-function isUidTransferMethod(paymentType: string): boolean {
-  const name = visibleMethod(paymentType).toLowerCase();
-  return (
-    name === "binance_pay" ||
-    name === "okx_pay" ||
-    name === "binance_uid" ||
-    name === "okx_uid"
-  );
-}
-
-/** 网关核验 PENDING、EXPIRED（无 24h 截断），以及已取消的 Binance/OKX UID 转账订单（reviewRequired 不核验） */
+/** 网关支持对 PENDING、EXPIRED、CANCELLED 全渠道订单重新核验（reviewRequired 不核验） */
 export function canVerifyOrder(order: PaymentOrder): boolean {
   if (order.reviewRequired || !order.outTradeNo.trim()) return false;
   const phase = orderPhase(order.status);
-  if (phase === "pending" || phase === "expired") return true;
-  if (phase === "cancelled" && isUidTransferMethod(order.paymentType)) {
-    return true;
-  }
-  return false;
+  return phase === "pending" || phase === "expired" || phase === "cancelled";
 }
 
 /** 订单行「核验状态」：调 `payment.verify`，完成后 5 秒冷却，仍待支付或出错时给出行内提示与求助入口 */

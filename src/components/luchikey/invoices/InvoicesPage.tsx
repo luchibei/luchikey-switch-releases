@@ -9,7 +9,9 @@ import {
   Plus,
   ReceiptText,
   RefreshCw,
+  Search,
   TriangleAlert,
+  X,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
@@ -106,7 +108,22 @@ export function InvoicesPage({
   >(() => new Map());
 
   const [statusFilter, setStatusFilter] = useState<InvoiceStatus | "">("");
+  const [invoiceNoQuery, setInvoiceNoQuery] = useState("");
+  const [debouncedInvoiceNo, setDebouncedInvoiceNo] = useState("");
   const [invoicePage, setInvoicePage] = useState(1);
+
+  useEffect(() => {
+    const trimmed = invoiceNoQuery.trim();
+    if (!trimmed) {
+      setDebouncedInvoiceNo("");
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setDebouncedInvoiceNo(trimmed);
+      setInvoicePage(1);
+    }, 300);
+    return () => window.clearTimeout(timer);
+  }, [invoiceNoQuery]);
 
   const [gatewayState, setGatewayState] = useState<
     "" | "eligible" | "invoiced"
@@ -138,7 +155,17 @@ export function InvoicesPage({
     };
   }, []);
 
-  const listQuery = useInvoiceList(statusFilter, invoicePage, signedIn);
+  const listQuery = useInvoiceList(
+    statusFilter,
+    invoicePage,
+    signedIn,
+    debouncedInvoiceNo,
+  );
+  // 保留最近一条发票（无筛选时读取），在用户未设默认抬头时自动沿用抬头
+  const latestInvoice =
+    !statusFilter && !debouncedInvoiceNo && invoicePage === 1
+      ? (listQuery.data?.items?.[0] ?? null)
+      : null;
   const gatewayOrdersQuery = useInvoiceOrders(
     gatewayState,
     gatewayPage,
@@ -371,7 +398,6 @@ export function InvoicesPage({
   const handleConfirmCancel = async (invoice: Invoice) => {
     if (cancellingRef.current || cancellingId !== null) return;
     cancellingRef.current = true;
-    setCancelTarget(null);
     setCancellingId(invoice.id);
     try {
       await invoicesApi.cancel(invoice.id);
@@ -380,11 +406,15 @@ export function InvoicesPage({
           defaultValue: "开票申请已取消",
         }),
       );
-      if (mountedRef.current && detailTarget?.id === invoice.id) {
-        setDetailTarget(null);
+      if (mountedRef.current) {
+        setCancelTarget(null);
+        if (detailTarget?.id === invoice.id) {
+          setDetailTarget(null);
+        }
       }
       refreshAll();
     } catch (error) {
+      if (mountedRef.current) setCancelTarget(null);
       toast.error(relayErrorMessage(t, error));
       reportError(error);
     } finally {
@@ -533,7 +563,7 @@ export function InvoicesPage({
 
           {signedIn && (
             <>
-              {/* 订单来源分段切换器 */}
+              {/* 订单来源分段切换器（短文案防窄窗截断，右侧显示当前来源完整费率说明） */}
               <div className="flex min-w-0 flex-wrap items-center justify-between gap-3">
                 <SegmentedSwitch
                   className="max-w-full"
@@ -545,19 +575,28 @@ export function InvoicesPage({
                   options={[
                     {
                       value: "gateway",
-                      label: t("luchikey.invoices.sources.gateway", {
-                        rate: gatewaySpecialRate,
-                        defaultValue: `中转站充值（普票免费 / 专票 ${gatewaySpecialRate}%）`,
+                      label: t("luchikey.invoices.sources.gatewayShort", {
+                        defaultValue: "中转站",
                       }),
                     },
                     {
                       value: "shop",
-                      label: t("luchikey.invoices.sources.shop", {
-                        defaultValue: "官方代充（普票 7% / 专票 10%）",
+                      label: t("luchikey.invoices.sources.shopShort", {
+                        defaultValue: "官方代充",
                       }),
                     },
                   ]}
                 />
+                <span className="lk-num text-[12.5px] font-medium text-[var(--lk-ink-3)]">
+                  {source === "shop"
+                    ? t("luchikey.invoices.sources.shop", {
+                        defaultValue: "官方代充（普票 7% / 专票 10%）",
+                      })
+                    : t("luchikey.invoices.sources.gateway", {
+                        rate: gatewaySpecialRate,
+                        defaultValue: `中转站充值（普票免费 / 专票 ${gatewaySpecialRate}%）`,
+                      })}
+                </span>
               </div>
 
               {/* 卡片 1：我的开票记录 */}
@@ -567,6 +606,11 @@ export function InvoicesPage({
                 onStatusFilterChange={(next) => {
                   setStatusFilter(next);
                   setInvoicePage(1);
+                }}
+                invoiceNoQuery={invoiceNoQuery}
+                onInvoiceNoQueryChange={(next) => {
+                  setInvoiceNoQuery(next);
+                  if (!next.trim()) setInvoicePage(1);
                 }}
                 page={invoicePage}
                 onPageChange={setInvoicePage}
@@ -584,6 +628,11 @@ export function InvoicesPage({
               <InvoiceOrderPickerCard
                 locale={locale}
                 source={source}
+                startAt={
+                  source === "shop"
+                    ? (summary?.config.shopStartAt ?? "")
+                    : (summary?.config.startAt ?? "")
+                }
                 enabled={Boolean(summary?.enabled)}
                 maxOrders={maxOrders}
                 gatewayState={gatewayState}
@@ -673,12 +722,29 @@ export function InvoicesPage({
           source={source}
           summary={summary}
           initialOrders={applyOrders}
+          latestInvoice={latestInvoice}
           onOpenChange={setApplyOpen}
           onOpenProfiles={() => setProfilesOpen(true)}
-          onCreated={(created) => {
+          onCreated={(created, submitted) => {
             setApplyOpen(false);
-            setGatewaySelection(new Map());
-            setShopSelection(new Map());
+            if (submitted?.source === "gateway" && submitted.gatewayIds) {
+              const submittedSet = new Set(submitted.gatewayIds);
+              setGatewaySelection((prev) => {
+                const next = new Map(prev);
+                submittedSet.forEach((id) => next.delete(id));
+                return next;
+              });
+            } else if (submitted?.source === "shop" && submitted.shopOrderNos) {
+              const submittedSet = new Set(submitted.shopOrderNos);
+              setShopSelection((prev) => {
+                const next = new Map(prev);
+                submittedSet.forEach((no) => next.delete(no));
+                return next;
+              });
+            } else {
+              setGatewaySelection(new Map());
+              setShopSelection(new Map());
+            }
             if (created.status === "awaiting_fee_payment") {
               setFeePayInvoice(created);
             }
@@ -735,10 +801,13 @@ export function InvoicesPage({
         })}
         variant="destructive"
         zIndex="top"
-        onConfirm={() => {
-          if (cancelTarget) void handleConfirmCancel(cancelTarget);
+        pending={cancellingId !== null}
+        onConfirm={async () => {
+          if (cancelTarget) await handleConfirmCancel(cancelTarget);
         }}
-        onCancel={() => setCancelTarget(null)}
+        onCancel={() => {
+          if (cancellingId === null) setCancelTarget(null);
+        }}
       />
     </>
   );
@@ -748,6 +817,8 @@ function InvoiceListCard({
   locale,
   statusFilter,
   onStatusFilterChange,
+  invoiceNoQuery,
+  onInvoiceNoQueryChange,
   page,
   onPageChange,
   query,
@@ -762,6 +833,8 @@ function InvoiceListCard({
   locale: string;
   statusFilter: InvoiceStatus | "";
   onStatusFilterChange: (next: InvoiceStatus | "") => void;
+  invoiceNoQuery: string;
+  onInvoiceNoQueryChange: (next: string) => void;
   page: number;
   onPageChange: (page: number) => void;
   query: ReturnType<typeof useInvoiceList>;
@@ -790,25 +863,57 @@ function InvoiceListCard({
         >
           {t("luchikey.invoices.list.title", { defaultValue: "我的开票记录" })}
         </h2>
-        <select
-          aria-label={t("luchikey.invoices.list.filterLabel", {
-            defaultValue: "按状态筛选",
-          })}
-          value={statusFilter}
-          onChange={(e) =>
-            onStatusFilterChange(e.target.value as InvoiceStatus | "")
-          }
-          className="h-8 rounded-full border border-[var(--lk-line)] bg-[var(--lk-page)] px-3 text-[12.5px] font-medium text-[var(--lk-ink-1)]"
-        >
-          <option value="">
-            {t("luchikey.invoices.status.all", { defaultValue: "全部状态" })}
-          </option>
-          {INVOICE_STATUSES.map((st) => (
-            <option key={st} value={st}>
-              {invoiceStatusLabel(t, st)}
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="relative flex items-center">
+            <Search
+              aria-hidden="true"
+              className="pointer-events-none absolute start-2.5 h-3.5 w-3.5 text-[var(--lk-ink-3)]"
+            />
+            <input
+              type="search"
+              aria-label={t("luchikey.invoices.list.searchLabel", {
+                defaultValue: "按申请单号搜索",
+              })}
+              placeholder={t("luchikey.invoices.list.searchPlaceholder", {
+                defaultValue: "申请单号（如 INV-...）",
+              })}
+              value={invoiceNoQuery}
+              onChange={(e) => onInvoiceNoQueryChange(e.target.value)}
+              className="lk-num h-8 w-[180px] rounded-full border border-[var(--lk-line)] bg-[var(--lk-page)] pe-7 ps-8 text-[12.5px] text-[var(--lk-ink-1)] placeholder:text-[var(--lk-ink-3)] focus:border-[var(--lk-link)] focus:outline-none"
+            />
+            {invoiceNoQuery && (
+              <button
+                type="button"
+                aria-label={t("luchikey.invoices.list.clearSearch", {
+                  defaultValue: "清除搜索",
+                })}
+                onClick={() => onInvoiceNoQueryChange("")}
+                className="absolute end-1.5 inline-flex h-5 w-5 items-center justify-center rounded-full text-[var(--lk-ink-3)] hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)]"
+              >
+                <X aria-hidden="true" className="h-3 w-3" />
+              </button>
+            )}
+          </div>
+          <select
+            aria-label={t("luchikey.invoices.list.filterLabel", {
+              defaultValue: "按状态筛选",
+            })}
+            value={statusFilter}
+            onChange={(e) =>
+              onStatusFilterChange(e.target.value as InvoiceStatus | "")
+            }
+            className="h-8 rounded-full border border-[var(--lk-line)] bg-[var(--lk-page)] px-3 text-[12.5px] font-medium text-[var(--lk-ink-1)]"
+          >
+            <option value="">
+              {t("luchikey.invoices.status.all", { defaultValue: "全部状态" })}
             </option>
-          ))}
-        </select>
+            {INVOICE_STATUSES.map((st) => (
+              <option key={st} value={st}>
+                {invoiceStatusLabel(t, st)}
+              </option>
+            ))}
+          </select>
+        </div>
       </div>
 
       {query.isError ? (
@@ -1019,6 +1124,7 @@ function InvoiceListCard({
 function InvoiceOrderPickerCard({
   locale,
   source,
+  startAt,
   enabled,
   maxOrders,
   gatewayState,
@@ -1042,6 +1148,7 @@ function InvoiceOrderPickerCard({
 }: {
   locale: string;
   source: InvoiceSourceType;
+  startAt: string;
   enabled: boolean;
   maxOrders: number;
   gatewayState: "" | "eligible" | "invoiced";
@@ -1068,6 +1175,23 @@ function InvoiceOrderPickerCard({
   ) => void;
 }) {
   const { t } = useTranslation();
+  const startAtBanner = startAt.trim() ? (
+    <div
+      data-testid="lk-invoice-start-at-banner"
+      className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-fill)] px-3.5 py-2 text-[12px] leading-[18px] text-[var(--lk-ink-2)]"
+    >
+      <Info
+        aria-hidden="true"
+        className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--lk-ink-3)]"
+      />
+      <span className="lk-num">
+        {t("luchikey.invoices.orders.startAtBanner", {
+          date: formatDateTime(startAt, locale),
+          defaultValue: `仅支持 ${formatDateTime(startAt, locale)} 之后支付完成的订单自助开票；更早的历史订单可提交工单人工处理。`,
+        })}
+      </span>
+    </div>
+  ) : null;
 
   if (source === "gateway") {
     const items = gatewayQuery.data?.items ?? [];
@@ -1145,6 +1269,8 @@ function InvoiceOrderPickerCard({
             )}
           </div>
         </div>
+
+        {startAtBanner}
 
         {gatewayQuery.isError ? (
           <div className="flex flex-col gap-2">
@@ -1366,6 +1492,8 @@ function InvoiceOrderPickerCard({
           )}
         </div>
       </div>
+
+      {startAtBanner}
 
       {shopQuery.isError ? (
         <div className="flex flex-col gap-2">

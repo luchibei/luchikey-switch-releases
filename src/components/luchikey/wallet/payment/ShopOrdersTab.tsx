@@ -30,6 +30,7 @@ import { settingsApi } from "@/lib/api/settings";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { formatPayAmount } from "@/lib/luchikey/payment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { shopUrlFor } from "@/lib/luchikey/shopUrl";
 import { toast } from "@/lib/toast";
 import { useOptionalRelayAccount } from "../../account/RelayAccountProvider";
 import { useRelaySignedIn } from "../../account/queries";
@@ -170,6 +171,21 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
     relayAccount?.status?.effectiveOrigin ?? relayAccount?.status?.host;
   const [invoicableOnly, setInvoicableOnly] = useState(false);
 
+  const openGuestOrders = () => {
+    const dark =
+      typeof document !== "undefined" &&
+      document.documentElement.classList.contains("dark");
+    const guestUrl = shopUrlFor({
+      dark,
+      language: locale,
+      relayHostOrUrl: relayOrigin,
+      path: "guest/orders",
+    });
+    void settingsApi.openExternal(guestUrl).catch(() => {
+      toast.error(t("luchikey.shop.openFailed", { url: guestUrl }));
+    });
+  };
+
   const query = useInfiniteQuery({
     queryKey: ["luchikey-relay", "shop-bridge", "orders", invoicableOnly],
     queryFn: ({ pageParam }) =>
@@ -223,15 +239,25 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
             },
           ]}
         />
-        <PillButton
-          size="sm"
-          variant="muted"
-          icon={RefreshCw}
-          loading={query.isFetching && !query.isFetchingNextPage}
-          onClick={() => void query.refetch()}
-        >
-          {t("luchikey.home.refresh")}
-        </PillButton>
+        <div className="flex items-center gap-1.5">
+          <PillButton
+            size="sm"
+            variant="ghost"
+            icon={ArrowUpRight}
+            onClick={openGuestOrders}
+          >
+            {t("luchikey.walletMoney.shopExtra.guestOrdersAction")}
+          </PillButton>
+          <PillButton
+            size="sm"
+            variant="muted"
+            icon={RefreshCw}
+            loading={query.isFetching && !query.isFetchingNextPage}
+            onClick={() => void query.refetch()}
+          >
+            {t("luchikey.home.refresh")}
+          </PillButton>
+        </div>
       </div>
 
       {query.isError && items.length === 0 ? (
@@ -278,6 +304,14 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
                   defaultValue: "前往官方商店",
                 })}
               </PillButton>
+              <PillButton
+                size="sm"
+                variant="outline"
+                icon={ArrowUpRight}
+                onClick={openGuestOrders}
+              >
+                {t("luchikey.walletMoney.shopExtra.guestOrdersAction")}
+              </PillButton>
             </div>
           </div>
         ) : (
@@ -309,13 +343,28 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
           ))}
         </div>
       ) : items.length === 0 ? (
-        <p className="m-0 py-8 text-center text-[13px] text-[var(--lk-ink-3)]">
-          {invoicableOnly
-            ? t("luchikey.shopOrders.emptyInvoicable", {
-                defaultValue: "暂无可开票的商店订单",
-              })
-            : t("luchikey.shopOrders.empty", { defaultValue: "暂无商店订单" })}
-        </p>
+        <div className="flex flex-col items-center gap-2 py-8 text-center">
+          <p className="m-0 text-[13px] text-[var(--lk-ink-3)]">
+            {invoicableOnly
+              ? t("luchikey.shopOrders.emptyInvoicable", {
+                  defaultValue: "暂无可开票的商店订单",
+                })
+              : t("luchikey.shopOrders.empty", {
+                  defaultValue: "暂无商店订单",
+                })}
+          </p>
+          <p className="m-0 max-w-[380px] text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+            {t("luchikey.walletMoney.shopExtra.guestOrdersHint")}
+          </p>
+          <PillButton
+            size="sm"
+            variant="outline"
+            icon={ArrowUpRight}
+            onClick={openGuestOrders}
+          >
+            {t("luchikey.walletMoney.shopExtra.guestOrdersAction")}
+          </PillButton>
+        </div>
       ) : (
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {items.map((order) => (
@@ -439,6 +488,20 @@ function FulfillmentEntryRow({
   );
 }
 
+function isSmsRedemption(
+  order: ShopBridgeOrder,
+  safeUrl: string | null,
+): boolean {
+  const kind = (order.redemptionKind ?? "").trim().toLowerCase();
+  if (kind === "sms" || kind === "sms_vip996") return true;
+  if (!safeUrl) return false;
+  try {
+    return new URL(safeUrl).hostname.toLowerCase() === "sms.vip996.pro";
+  } catch {
+    return false;
+  }
+}
+
 function ShopOrderRow({
   order,
   locale,
@@ -450,23 +513,25 @@ function ShopOrderRow({
 }) {
   const { t } = useTranslation();
   const orderCopy = useCopyFeedback();
+  const copyAll = useCopyFeedback();
   const fulfilled = isFulfilledOrderStatus(order.status);
   const fulfillmentEntries = fulfilled ? extractFulfillmentEntries(order) : [];
   const safeRedemptionUrl = fulfilled
     ? parseSafeHttpsUrl(order.redemptionUrl)
     : null;
+  const redemptionActionLabel = isSmsRedemption(order, safeRedemptionUrl)
+    ? t("luchikey.walletMoney.shopExtra.openSmsRedemption")
+    : t("luchikey.walletMoney.shopExtra.openRechargeRedemption");
 
-  const firstProduct = order.products[0];
-  const title = firstProduct
-    ? `${firstProduct.title}${
-        order.products.length > 1
-          ? ` ${t("luchikey.shopOrders.moreProducts", {
-              count: order.products.length - 1,
-              defaultValue: `+${order.products.length - 1} 件商品`,
-            })}`
-          : ""
-      }`
-    : order.orderNo;
+  const productSummary = order.products
+    .map((item) => {
+      const name = (item.title || item.slug || "").trim();
+      if (!name) return "";
+      return item.quantity > 1 ? `${name} ×${item.quantity}` : name;
+    })
+    .filter(Boolean)
+    .join(" / ");
+  const title = productSummary || order.orderNo;
 
   const blockedHint =
     !order.invoiceEligible && !order.invoiceNo && order.invoiceBlockedReason
@@ -489,7 +554,10 @@ function ShopOrderRow({
     <li className="lk-row flex flex-col gap-2 px-3.5 py-3">
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <span className="truncate text-[13.5px] font-bold text-[var(--lk-ink-1)]">
+          <span
+            title={title}
+            className="truncate text-[13.5px] font-bold text-[var(--lk-ink-1)]"
+          >
             {title}
           </span>
           <div className="lk-num flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] text-[var(--lk-ink-3)]">
@@ -565,6 +633,33 @@ function ShopOrderRow({
 
       {fulfillmentEntries.length > 0 && (
         <div className="flex flex-col gap-1.5">
+          {fulfillmentEntries.length > 1 && (
+            <div className="flex justify-end">
+              <PillButton
+                size="sm"
+                variant="outline"
+                icon={copyAll.copied ? Check : Copy}
+                onClick={() =>
+                  void copyAll.copy(
+                    fulfillmentEntries.map((entry) => entry.raw).join("\n"),
+                    {
+                      successMessage: t(
+                        "luchikey.walletMoney.shopExtra.copiedAllCodes",
+                        { count: fulfillmentEntries.length },
+                      ),
+                      errorMessage: t("luchikey.invoices.detail.copyFailed", {
+                        defaultValue: "复制失败",
+                      }),
+                    },
+                  )
+                }
+              >
+                {t("luchikey.walletMoney.shopExtra.copyAllCodes", {
+                  count: fulfillmentEntries.length,
+                })}
+              </PillButton>
+            </div>
+          )}
           {fulfillmentEntries.map((entry, idx) => (
             <FulfillmentEntryRow
               key={`${order.orderNo}-code-${idx}`}
@@ -601,9 +696,7 @@ function ShopOrderRow({
                   })
                 }
               >
-                {t("luchikey.shopOrders.openRedemption", {
-                  defaultValue: "前往激活",
-                })}
+                {redemptionActionLabel}
               </PillButton>
             )}
             {order.invoiceEligible ? (

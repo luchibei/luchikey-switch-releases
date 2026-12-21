@@ -246,13 +246,15 @@ export function hasInviteeSignupRewards(detail: AffiliateDetail): boolean {
   );
 }
 
-/** 邀请人 $50 累计充值解锁「受邀好友注册奖励」进度条（邀请人自身返利无此门槛） */
+/** 邀请人累计充值解锁「受邀好友注册奖励」进度条（邀请人自身返利无此门槛） */
 export function AffiliateUnlockProgress({
   totalRecharged,
   hasInviteeRewards = true,
+  thresholdUsd = INVITER_RECHARGE_THRESHOLD_USD,
 }: {
   totalRecharged?: number;
   hasInviteeRewards?: boolean;
+  thresholdUsd?: number;
 }) {
   const { t, i18n } = useTranslation();
   if (
@@ -263,14 +265,13 @@ export function AffiliateUnlockProgress({
     return null;
   }
   const locale = i18n.language;
+  const threshold =
+    thresholdUsd > 0 ? thresholdUsd : INVITER_RECHARGE_THRESHOLD_USD;
   const recharged = Math.max(0, totalRecharged);
-  const remaining = Math.max(0, INVITER_RECHARGE_THRESHOLD_USD - recharged);
+  const remaining = Math.max(0, threshold - recharged);
   const unlocked = remaining <= 0;
-  const percent = Math.min(
-    100,
-    Math.round((recharged / INVITER_RECHARGE_THRESHOLD_USD) * 100),
-  );
-  const targetText = formatUsd(INVITER_RECHARGE_THRESHOLD_USD, locale);
+  const percent = Math.min(100, Math.round((recharged / threshold) * 100));
+  const targetText = formatUsd(threshold, locale);
   const paidText = formatUsd(recharged, locale);
 
   return (
@@ -302,8 +303,8 @@ export function AffiliateUnlockProgress({
           defaultValue: `已累计充值 ${paidText}，目标 ${targetText}`,
         })}
         aria-valuemin={0}
-        aria-valuemax={INVITER_RECHARGE_THRESHOLD_USD}
-        aria-valuenow={Math.min(recharged, INVITER_RECHARGE_THRESHOLD_USD)}
+        aria-valuemax={threshold}
+        aria-valuenow={Math.min(recharged, threshold)}
         className="h-2 w-full overflow-hidden rounded-full bg-[var(--lk-fill)]"
       >
         <div
@@ -386,27 +387,65 @@ export function AffiliateInviteeRewards({
         }),
       );
     } else if (c.kind === "percent") {
-      const percent = formatRate(c.value, locale);
-      if (c.maxDiscount > 0) {
-        const maxStr = formatShortPayAmount(c.maxDiscount, c.currency, locale);
-        lines.push(
-          t("luchikey.affiliate.inviteeCouponPercentWithCap", {
-            min: minStr,
-            percent,
-            max: maxStr,
-            days,
-            defaultValue: `受邀注册赠满 ${minStr} 立减 ${percent} 充值券（最多减 ${maxStr}，${days} 天有效）`,
-          }),
-        );
+      const isZh = locale.toLowerCase().startsWith("zh");
+      const discountNumber =
+        c.value > 0 && c.value < 100
+          ? Math.round((100 - c.value) * 10) / 100
+          : null;
+      if (isZh && discountNumber !== null && discountNumber > 0) {
+        const discount = String(discountNumber);
+        if (c.maxDiscount > 0) {
+          const maxStr = formatShortPayAmount(
+            c.maxDiscount,
+            c.currency,
+            locale,
+          );
+          lines.push(
+            t("luchikey.affiliate.inviteeCouponDiscountWithCap", {
+              min: minStr,
+              discount,
+              max: maxStr,
+              days,
+              defaultValue: `受邀注册赠满 ${minStr} ${discount} 折充值券（最多减 ${maxStr}，${days} 天有效）`,
+            }),
+          );
+        } else {
+          lines.push(
+            t("luchikey.affiliate.inviteeCouponDiscount", {
+              min: minStr,
+              discount,
+              days,
+              defaultValue: `受邀注册赠满 ${minStr} ${discount} 折充值券（${days} 天有效）`,
+            }),
+          );
+        }
       } else {
-        lines.push(
-          t("luchikey.affiliate.inviteeCouponPercent", {
-            min: minStr,
-            percent,
-            days,
-            defaultValue: `受邀注册赠满 ${minStr} 立减 ${percent} 充值券（${days} 天有效）`,
-          }),
-        );
+        const percent = formatRate(c.value, locale);
+        if (c.maxDiscount > 0) {
+          const maxStr = formatShortPayAmount(
+            c.maxDiscount,
+            c.currency,
+            locale,
+          );
+          lines.push(
+            t("luchikey.affiliate.inviteeCouponPercentWithCap", {
+              min: minStr,
+              percent,
+              max: maxStr,
+              days,
+              defaultValue: `受邀注册赠满 ${minStr} 立减 ${percent} 充值券（最多减 ${maxStr}，${days} 天有效）`,
+            }),
+          );
+        } else {
+          lines.push(
+            t("luchikey.affiliate.inviteeCouponPercent", {
+              min: minStr,
+              percent,
+              days,
+              defaultValue: `受邀注册赠满 ${minStr} 立减 ${percent} 充值券（${days} 天有效）`,
+            }),
+          );
+        }
       }
     } else if (c.kind === "bonus") {
       const percent = formatRate(c.value, locale);
@@ -456,12 +495,15 @@ export function AffiliateHowTo({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const rate = formatRate(detail.ratePercent, locale);
-  const capText = formatUsd(INVITEE_REBATE_CAP_USD, locale);
-  const thresholdText = formatUsd(INVITER_RECHARGE_THRESHOLD_USD, locale);
+  const capUsd = detail.inviteeRebateCapUsd ?? INVITEE_REBATE_CAP_USD;
+  const thresholdUsd =
+    detail.inviterRechargeThresholdUsd ?? INVITER_RECHARGE_THRESHOLD_USD;
+  const capText = formatUsd(capUsd, locale);
+  const thresholdText = formatUsd(thresholdUsd, locale);
   const showInviteeThreshold = hasInviteeSignupRewards(detail);
   const thresholdStep = showInviteeThreshold
     ? typeof totalRecharged === "number" && Number.isFinite(totalRecharged)
-      ? totalRecharged >= INVITER_RECHARGE_THRESHOLD_USD
+      ? totalRecharged >= thresholdUsd
         ? t("luchikey.affiliate.howThresholdMet", {
             target: thresholdText,
             defaultValue: `你累计充值已满 ${thresholdText}，新邀请的好友可领取注册奖励（你自己的充值返利无此门槛）。`,
@@ -469,11 +511,8 @@ export function AffiliateHowTo({
         : t("luchikey.affiliate.howThresholdGap", {
             target: thresholdText,
             paid: formatUsd(Math.max(0, totalRecharged), locale),
-            gap: formatUsd(
-              Math.max(0, INVITER_RECHARGE_THRESHOLD_USD - totalRecharged),
-              locale,
-            ),
-            defaultValue: `邀请人累计充值满 ${thresholdText} 后，新邀请的好友才可领取注册奖励（当前已充 ${formatUsd(Math.max(0, totalRecharged), locale)}，还差 ${formatUsd(Math.max(0, INVITER_RECHARGE_THRESHOLD_USD - totalRecharged), locale)}）；你自己的充值返利无此门槛。`,
+            gap: formatUsd(Math.max(0, thresholdUsd - totalRecharged), locale),
+            defaultValue: `邀请人累计充值满 ${thresholdText} 后，新邀请的好友才可领取注册奖励（当前已充 ${formatUsd(Math.max(0, totalRecharged), locale)}，还差 ${formatUsd(Math.max(0, thresholdUsd - totalRecharged), locale)}）；你自己的充值返利无此门槛。`,
           })
       : t("luchikey.affiliate.howThresholdGeneral", {
           target: thresholdText,
@@ -511,8 +550,10 @@ export function AffiliateHowTo({
  */
 export function AffiliateInvitees({
   invitees,
+  capUsd = INVITEE_REBATE_CAP_USD,
 }: {
   invitees: readonly AffiliateInvitee[];
+  capUsd?: number;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -542,6 +583,7 @@ export function AffiliateInvitees({
               key={`${invitee.userId}:${index}`}
               invitee={invitee}
               locale={locale}
+              capUsd={capUsd}
             />
           ))}
         </ul>
@@ -553,9 +595,11 @@ export function AffiliateInvitees({
 function InviteeRow({
   invitee,
   locale,
+  capUsd,
 }: {
   invitee: AffiliateInvitee;
   locale: string;
+  capUsd: number;
 }) {
   const { t } = useTranslation();
   const name = invitee.email || invitee.username || "—";
@@ -594,7 +638,7 @@ function InviteeRow({
             amount: formatUsd(invitee.totalRebate, locale),
           })}
         </span>
-        {invitee.totalRebate >= INVITEE_REBATE_CAP_USD && (
+        {invitee.totalRebate >= capUsd && (
           <StatusPill tone="warn" size="sm" dot={false}>
             {t("luchikey.affiliate.inviteeCapReached", {
               defaultValue: "已达上限",

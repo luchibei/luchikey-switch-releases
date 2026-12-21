@@ -8,6 +8,7 @@ import {
   formatPayAmount,
   formatRate,
   isCardMethod,
+  isUidTransferMethod,
 } from "@/lib/luchikey/payment";
 import { cn } from "@/lib/utils";
 import { MethodBadge } from "./MethodBadge";
@@ -116,14 +117,23 @@ function MethodOption({
           })
         : isCardMethod(name)
           ? t("luchikey.pay.cardInBrowser")
-          : range.max <= 0
-            ? t("luchikey.pay.noFee")
-            : range.min === range.max
-              ? t("luchikey.pay.feeRate", { rate: formatRate(range.max) })
-              : t("luchikey.pay.feeRateRange", {
-                  min: formatRate(range.min),
-                  max: formatRate(range.max),
-                });
+          : isUidTransferMethod(name)
+            ? range.max <= 0
+              ? t("luchikey.walletMoney.uidPay.subtitle")
+              : range.min === range.max
+                ? t("luchikey.pay.feeRate", { rate: formatRate(range.max) })
+                : t("luchikey.pay.feeRateRange", {
+                    min: formatRate(range.min),
+                    max: formatRate(range.max),
+                  })
+            : range.max <= 0
+              ? t("luchikey.pay.noFee")
+              : range.min === range.max
+                ? t("luchikey.pay.feeRate", { rate: formatRate(range.max) })
+                : t("luchikey.pay.feeRateRange", {
+                    min: formatRate(range.min),
+                    max: formatRate(range.max),
+                  });
   return (
     <button
       type="button"
