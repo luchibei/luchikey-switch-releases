@@ -188,6 +188,11 @@ const zh: Messages = {
     advanced: "高级设置",
     keyProblem: "正在用的 Key：{{status}}",
     fixKey: "去处理",
+    swapKey: "更换 Key",
+    reenableKey: "重新启用",
+    reenablingKey: "启用中…",
+    reenableKeyOk: "已重新启用 Key：{{name}}",
+    reenableKeyFailed: "重新启用 Key 失败：{{error}}",
     relayConfigured: "中转站 · 已配置",
     quickSetupTitle: "为 {{app}} 配置中转站",
     quickSetupSubtitle: "选一把已有 Key，或者当场建一把新 Key 并切过去",
@@ -211,8 +216,22 @@ const zh: Messages = {
     testConnection: "测试连通性",
     testingConnection: "测试中…",
     connectionOk: "连通正常（{{models}} 个模型，{{ms}}ms）",
+    connectionOkZeroBalance:
+      "密钥可达，但账户余额不足（{{models}} 个模型，{{ms}}ms）",
+    connectionTopUp: "去充值",
     connectionInvalid: "Key 无效或已失效",
     connectionFailed: "连接失败：{{error}}",
+    connectionNetworkFailed: "暂时连不上中转站，请检查网络或代理设置后重试",
+    speedtestBypassedDeadProxy:
+      "检测到本机代理无法连接，已自动回退直连完成测速（请检查代理工具是否运行）。",
+    speedtestDirectBadge: "直连回退",
+    streamCheckHttpStatus: "响应状态：HTTP {{status}}",
+    streamCheckAuthRequired:
+      "{{providerName}} 鉴权或权限被拒（HTTP {{status}}）",
+    streamCheckAuthHint:
+      "端点可达，但当前 API Key 无效、已停用、余额不足或无权访问。",
+    streamCheckUpstreamError: "{{providerName}} 上游异常（HTTP {{status}}）",
+    streamCheckUpstreamHint: "服务端返回 5xx 错误，请稍后重试或切换备用镜像。",
     codexImageLabel: "直接生图",
     codexImageSwitchAria: "Codex 直接生图开关，当前{{state}}",
     codexImageStateOn: "已开启",
@@ -827,6 +846,19 @@ const zh: Messages = {
       "区域线路建议：推荐直连 {{endpoint}}（仅作参考，不覆盖手动选择）",
     regionalHintWithRegion:
       "区域线路建议（{{region}}）：推荐直连 {{endpoint}}（仅作参考，不覆盖手动选择）",
+    pinMirror: "固定推荐镜像",
+    mirrorPinned: "已固定推荐镜像：{{origin}}",
+    mirrorPinFailed: "固定镜像失败：{{error}}",
+    startProxy: "启动本地代理",
+    proxyStarted: "本地代理已启动（:{{port}}）",
+    proxyStartFailed: "启动本地代理失败：{{error}}",
+    switchFreePort: "自动换空闲端口",
+    portSwitched: "已切换到空闲端口 :{{port}} 并启动本地代理",
+    portSwitchFailed: "自动切换空闲端口失败：{{error}}",
+    copySummary: "复制脱敏诊断摘要",
+    summaryCopied: "已复制脱敏诊断摘要",
+    copySummaryFailed: "复制诊断摘要失败：{{error}}",
+    localRoutingSwitchPort: "改用空闲端口并启动",
   },
   updatePrompt: {
     title: "新版本 v{{version}} 可以更新了",
@@ -853,6 +885,9 @@ const zh: Messages = {
     autoUpdateUnsupportedMac:
       "当前 macOS 运行位置不支持自动更新（请将应用拖入「应用程序」目录后重试）",
     rejectedKey: "这把 Key 当前不可用（{{error}}），无法保存。",
+    paymentRequiredKey: "账户余额不足（HTTP 402），请充值后再试。",
+    forbiddenKey:
+      "这把 Key 暂无权限（HTTP 403，可能已停用、过期、超额或受限）。",
     uncheckedKey:
       "没能连上服务器核对这把 Key，已先保存，模型用的是默认值。请检查网络后再切换一次。",
     rateLimitedKey: "请求过于频繁（HTTP 429），请稍后再试。",
@@ -1054,6 +1089,11 @@ const zhTW: Messages = {
     advanced: "進階設定",
     keyProblem: "正在用的 Key：{{status}}",
     fixKey: "去處理",
+    swapKey: "更換 Key",
+    reenableKey: "重新啟用",
+    reenablingKey: "啟用中…",
+    reenableKeyOk: "已重新啟用 Key：{{name}}",
+    reenableKeyFailed: "重新啟用 Key 失敗：{{error}}",
     relayConfigured: "中轉站 · 已設定",
     quickSetupTitle: "為 {{app}} 設定中轉站",
     quickSetupSubtitle: "選擇一把現有 Key，或當場建立一把新 Key 並切過去",
@@ -1077,8 +1117,22 @@ const zhTW: Messages = {
     testConnection: "測試連通性",
     testingConnection: "測試中…",
     connectionOk: "連線正常（{{models}} 個模型，{{ms}}ms）",
+    connectionOkZeroBalance:
+      "Key 可連通，但帳號餘額不足（{{models}} 個模型，{{ms}}ms）",
+    connectionTopUp: "前往儲值",
     connectionInvalid: "Key 無效或已失效",
     connectionFailed: "連線失敗：{{error}}",
+    connectionNetworkFailed: "暫時連不上中轉站，請檢查網路或代理設定後重試",
+    speedtestBypassedDeadProxy:
+      "偵測到本機代理無法連線，已自動回退直連完成測速（請檢查代理工具是否執行中）。",
+    speedtestDirectBadge: "直連回退",
+    streamCheckHttpStatus: "回應狀態：HTTP {{status}}",
+    streamCheckAuthRequired:
+      "{{providerName}} 驗證或權限被拒（HTTP {{status}}）",
+    streamCheckAuthHint:
+      "端點可達，但目前 API Key 無效、已停用、餘額不足或無權存取。",
+    streamCheckUpstreamError: "{{providerName}} 上游異常（HTTP {{status}}）",
+    streamCheckUpstreamHint: "伺服器回傳 5xx 錯誤，請稍後重試或切換備用鏡像。",
     codexImageLabel: "直接生圖",
     codexImageSwitchAria: "Codex 直接生圖開關，目前{{state}}",
     codexImageStateOn: "已開啟",
@@ -1691,6 +1745,19 @@ const zhTW: Messages = {
       "區域線路建議：推薦直連 {{endpoint}}（僅供參考，不覆蓋手動選擇）",
     regionalHintWithRegion:
       "區域線路建議（{{region}}）：推薦直連 {{endpoint}}（僅供參考，不覆蓋手動選擇）",
+    pinMirror: "固定推薦鏡像",
+    mirrorPinned: "已固定推薦鏡像：{{origin}}",
+    mirrorPinFailed: "固定鏡像失敗：{{error}}",
+    startProxy: "啟動本機代理",
+    proxyStarted: "本機代理已啟動（:{{port}}）",
+    proxyStartFailed: "啟動本機代理失敗：{{error}}",
+    switchFreePort: "自動換空閒連接埠",
+    portSwitched: "已切換至空閒連接埠 :{{port}} 並啟動本機代理",
+    portSwitchFailed: "自動切換空閒連接埠失敗：{{error}}",
+    copySummary: "複製脫敏診斷摘要",
+    summaryCopied: "已複製脫敏診斷摘要",
+    copySummaryFailed: "複製診斷摘要失敗：{{error}}",
+    localRoutingSwitchPort: "改用空閒連接埠並啟動",
   },
   updatePrompt: {
     title: "新版本 v{{version}} 可以更新了",
@@ -1717,6 +1784,9 @@ const zhTW: Messages = {
     autoUpdateUnsupportedMac:
       "目前 macOS 執行位置不支援自動更新（請將應用程式拖入「應用程式」目錄後重試）",
     rejectedKey: "這把 Key 目前無法使用（{{error}}），無法儲存。",
+    paymentRequiredKey: "帳號餘額不足（HTTP 402），請儲值後再試。",
+    forbiddenKey:
+      "這把 Key 暫無權限（HTTP 403，可能已停用、過期、超額或受限）。",
     uncheckedKey:
       "無法連上伺服器核對這把 Key，已先儲存，模型使用預設值。請檢查網路後再切換一次。",
     rateLimitedKey: "請求過於頻繁（HTTP 429），請稍後再試。",
@@ -1932,6 +2002,11 @@ const en: Messages = {
     advanced: "Advanced",
     keyProblem: "Key in use: {{status}}",
     fixKey: "Fix",
+    swapKey: "Switch key",
+    reenableKey: "Re-enable",
+    reenablingKey: "Re-enabling…",
+    reenableKeyOk: "Re-enabled key: {{name}}",
+    reenableKeyFailed: "Could not re-enable key: {{error}}",
     relayConfigured: "Relay · configured",
     quickSetupTitle: "Set up relay for {{app}}",
     quickSetupSubtitle:
@@ -1957,8 +2032,25 @@ const en: Messages = {
     testConnection: "Test connection",
     testingConnection: "Testing…",
     connectionOk: "Connected ({{models}} models, {{ms}}ms)",
+    connectionOkZeroBalance:
+      "Key reachable, but account balance is $0 ({{models}} models, {{ms}}ms)",
+    connectionTopUp: "Top up",
     connectionInvalid: "Key is invalid or expired",
     connectionFailed: "Connection failed: {{error}}",
+    connectionNetworkFailed:
+      "Could not reach the relay. Check your network or proxy settings and retry.",
+    speedtestBypassedDeadProxy:
+      "Local proxy was unreachable; speed test bypassed it directly. Check whether your proxy app is running.",
+    speedtestDirectBadge: "Direct fallback",
+    streamCheckHttpStatus: "Response status: HTTP {{status}}",
+    streamCheckAuthRequired:
+      "{{providerName}} rejected auth or permission (HTTP {{status}})",
+    streamCheckAuthHint:
+      "Endpoint is reachable, but the API key is invalid, disabled, out of balance, or restricted.",
+    streamCheckUpstreamError:
+      "{{providerName}} upstream error (HTTP {{status}})",
+    streamCheckUpstreamHint:
+      "Server returned a 5xx error. Retry shortly or switch to another mirror.",
     codexImageLabel: "Image gen",
     codexImageSwitchAria: "Codex direct image generation, currently {{state}}",
     codexImageStateOn: "on",
@@ -2633,6 +2725,19 @@ const en: Messages = {
       "Regional tip: {{endpoint}} is recommended for direct access (advisory only; does not override your manual selection)",
     regionalHintWithRegion:
       "Regional tip ({{region}}): {{endpoint}} is recommended for direct access (advisory only; does not override your manual selection)",
+    pinMirror: "Pin recommended mirror",
+    mirrorPinned: "Pinned mirror: {{origin}}",
+    mirrorPinFailed: "Failed to pin mirror: {{error}}",
+    startProxy: "Start local proxy",
+    proxyStarted: "Local proxy started (:{{port}})",
+    proxyStartFailed: "Failed to start local proxy: {{error}}",
+    switchFreePort: "Auto-pick free port",
+    portSwitched: "Switched to free port :{{port}} and started local proxy",
+    portSwitchFailed: "Could not find an available port: {{error}}",
+    copySummary: "Copy diagnostic summary",
+    summaryCopied: "Sanitized diagnostic summary copied",
+    copySummaryFailed: "Failed to copy diagnostic summary: {{error}}",
+    localRoutingSwitchPort: "Use free port & start",
   },
   updatePrompt: {
     title: "v{{version}} is available",
@@ -2660,6 +2765,10 @@ const en: Messages = {
     autoUpdateUnsupportedMac:
       "Auto-update is unavailable from the current macOS location (move the app to /Applications and retry)",
     rejectedKey: "This API key cannot be used ({{error}}) and was not saved.",
+    paymentRequiredKey:
+      "Insufficient balance (HTTP 402). Please top up and try again.",
+    forbiddenKey:
+      "Access denied for this key (HTTP 403 — disabled, expired, out of quota, or restricted).",
     uncheckedKey:
       "The server could not be reached to check this key. It was saved with the default model. Check your network, then switch again.",
     rateLimitedKey: "Too many requests (HTTP 429). Please try again shortly.",

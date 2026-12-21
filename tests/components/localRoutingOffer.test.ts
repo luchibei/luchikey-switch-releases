@@ -3,6 +3,7 @@ import {
   CODEX_COMPRESSION_HOSTS,
   decideLocalRoutingOffer,
   isCodexCompressionEligibleProvider,
+  isPortBindError,
 } from "@/components/luchikey/localRoutingOffer";
 import type { Provider, Settings } from "@/types";
 import type { AppModeView } from "@/types/proxy";
@@ -205,5 +206,22 @@ describe("decideLocalRoutingOffer", () => {
 
   it("asks an upgrading direct-mode user whose Codex points at LuchiKey relay", () => {
     expect(decideLocalRoutingOffer(settings(), mode(), true)).toBe("ask");
+  });
+
+  it("includes luchikeyai.com and app.luchikey.org in CODEX_COMPRESSION_HOSTS (M3-09)", () => {
+    expect(CODEX_COMPRESSION_HOSTS.has("luchikeyai.com")).toBe(true);
+    expect(CODEX_COMPRESSION_HOSTS.has("app.luchikey.org")).toBe(true);
+    expect(
+      isCodexCompressionEligibleProvider(
+        codexProvider("https://luchikeyai.com/v1"),
+      ),
+    ).toBe(true);
+  });
+
+  it("detects port conflict errors cleanly for 1-click free port repair (M3-06)", () => {
+    expect(isPortBindError("BindFailed: address already in use")).toBe(true);
+    expect(isPortBindError("port 15721 in use")).toBe(true);
+    expect(isPortBindError("端口 15721 已被占用")).toBe(true);
+    expect(isPortBindError("permission denied")).toBe(false);
   });
 });

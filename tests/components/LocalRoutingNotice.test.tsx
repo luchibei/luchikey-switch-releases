@@ -26,6 +26,9 @@ const { settingsApiMock, providersApiMock, proxyApiMock, toastMock } =
       getAppMode: vi.fn(),
       getCodexWebSocketState: vi.fn(),
       setProxyTakeoverForApp: vi.fn(),
+      getGlobalProxyConfig: vi.fn(),
+      updateGlobalProxyConfig: vi.fn(),
+      startProxyServer: vi.fn(),
     },
     toastMock: {
       success: vi.fn(),
@@ -132,6 +135,18 @@ describe("LocalRoutingNotice", () => {
     settingsApiMock.save.mockResolvedValue(true);
     proxyApiMock.setProxyTakeoverForApp.mockResolvedValue(undefined);
     proxyApiMock.getCodexWebSocketState.mockResolvedValue("upgradable");
+    proxyApiMock.getGlobalProxyConfig.mockResolvedValue({
+      proxyEnabled: false,
+      listenAddress: "127.0.0.1",
+      listenPort: 15721,
+      enableLogging: false,
+    });
+    proxyApiMock.updateGlobalProxyConfig.mockResolvedValue(undefined);
+    proxyApiMock.startProxyServer.mockResolvedValue({
+      address: "127.0.0.1",
+      port: 15722,
+      started_at: "",
+    });
   });
 
   it("auto-enables Codex local routing for a brand-new install without showing the upgrade prompt", async () => {
@@ -315,6 +330,19 @@ describe("LocalRoutingNotice", () => {
       expect(toastMock.error).toHaveBeenCalledTimes(1);
     });
     expect(settingsApiMock.save).not.toHaveBeenCalled();
+    // Dialog stays open on port conflict and exposes 1-click free-port repair (M3-06)
+    expect(screen.getByTestId("local-routing-error")).toBeInTheDocument();
+    const switchPortBtn = screen.getByTestId("local-routing-switch-port");
+    await user.click(switchPortBtn);
+
+    await waitFor(() => {
+      expect(proxyApiMock.updateGlobalProxyConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ listenPort: 15722 }),
+      );
+      expect(proxyApiMock.startProxyServer).toHaveBeenCalledTimes(1);
+      expect(proxyApiMock.setProxyTakeoverForApp).toHaveBeenCalledTimes(2);
+      expect(settingsApiMock.save).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("does not burn codexAutoLocalRoutingPending when auto takeover fails and falls back to ask dialog", async () => {

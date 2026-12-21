@@ -875,8 +875,17 @@ export function WebdavSyncSection({
     closeDialog();
     setActionState("downloading");
     try {
-      await settingsApi.webdavSyncDownload();
-      toast.success(t("settings.webdavSync.downloadSuccess"));
+      const result = await settingsApi.webdavSyncDownload();
+      const warning = result?.warning?.trim();
+      if (warning) {
+        toast.warning(t("settings.webdavSync.downloadSuccess"), {
+          description: warning,
+          duration: 8000,
+          closeButton: true,
+        });
+      } else {
+        toast.success(t("settings.webdavSync.downloadSuccess"));
+      }
       await queryClient.invalidateQueries();
       void providersApi.updateTrayMenu().catch(() => {});
     } catch (error) {
@@ -1190,8 +1199,17 @@ export function WebdavSyncSection({
     closeS3Dialog();
     setS3ActionState("downloading");
     try {
-      await settingsApi.s3SyncDownload();
-      toast.success(t("settings.s3Sync.downloadSuccess"));
+      const result = await settingsApi.s3SyncDownload();
+      const warning = result?.warning?.trim();
+      if (warning) {
+        toast.warning(t("settings.s3Sync.downloadSuccess"), {
+          description: warning,
+          duration: 8000,
+          closeButton: true,
+        });
+      } else {
+        toast.success(t("settings.s3Sync.downloadSuccess"));
+      }
       await queryClient.invalidateQueries();
       void providersApi.updateTrayMenu().catch(() => {});
     } catch (error) {

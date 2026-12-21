@@ -167,6 +167,32 @@ export interface RelayDashboardStats {
   tpm?: number;
   /** 按平台拆分（没有用量的平台网关不给） */
   byPlatform?: RelayPlatformStats[];
+  /** 昨日阶梯用量折扣排名（仅已发布快照时网关返回） */
+  usageDiscountRanks?: RelayPrivateUsageRank[];
+  /** 昨日个人全站消费排名（仅已发布快照时网关返回） */
+  yesterdaySiteRank?: RelayPersonalSiteRank | null;
+}
+
+/** 阶梯用量折扣排名迷你分布图（对齐后端 `PrivateRankChart`） */
+export interface RelayPrivateRankChart {
+  topPercent: number;
+  ownBin: number;
+  bars: number[];
+  points: number[];
+}
+
+/** 单个分组的昨日用量折扣排名（对齐后端 `PrivateUsageRank`） */
+export interface RelayPrivateUsageRank {
+  chart?: RelayPrivateRankChart | null;
+  groupId: number;
+  day: string;
+  rank: number;
+}
+
+/** 昨日个人全站消费排名（对齐后端 `PersonalSiteRank`） */
+export interface RelayPersonalSiteRank {
+  day: string;
+  rank: number;
 }
 
 /** 首页统计里一个平台的用量 */

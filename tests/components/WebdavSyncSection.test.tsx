@@ -1255,5 +1255,83 @@ describe("WebdavSyncSection", () => {
       });
       expect(settingsApiMock.webdavSyncDownload).not.toHaveBeenCalled();
     });
+
+    it("surfaces result.warning toast when WebDAV or S3 download returns a post-sync warning (M4-14)", async () => {
+      settingsApiMock.webdavSyncFetchRemoteInfo.mockResolvedValueOnce({
+        deviceName: "Device A",
+        createdAt: "2026-11-30T00:00:00Z",
+        snapshotId: "snap-1",
+        version: 2,
+        protocolVersion: 2,
+        dbCompatVersion: 6,
+        compatible: true,
+        artifacts: ["db.sql"],
+        layout: "current",
+        remotePath: "/cc-switch-sync/v2/db-v6/default",
+      });
+      settingsApiMock.webdavSyncDownload.mockResolvedValueOnce({
+        status: "ok",
+        warning: "Post-sync warning: live reload skipped",
+      });
+
+      const { unmount } = renderSection(baseConfig);
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.webdavSync.download" }),
+      );
+      const confirmWebdav = await screen.findByRole("button", {
+        name: "settings.webdavSync.confirmDownload.confirm",
+      });
+      fireEvent.click(confirmWebdav);
+
+      await waitFor(() => {
+        expect(toastWarningMock).toHaveBeenCalledWith(
+          "settings.webdavSync.downloadSuccess",
+          expect.objectContaining({
+            description: "Post-sync warning: live reload skipped",
+          }),
+        );
+      });
+      expect(toastSuccessMock).not.toHaveBeenCalledWith(
+        "settings.webdavSync.downloadSuccess",
+      );
+      unmount();
+
+      // S3 download warning path
+      toastWarningMock.mockClear();
+      settingsApiMock.s3SyncFetchRemoteInfo.mockResolvedValueOnce({
+        deviceName: "Device B",
+        createdAt: "2026-11-30T00:00:00Z",
+        snapshotId: "snap-2",
+        version: 2,
+        protocolVersion: 2,
+        dbCompatVersion: 6,
+        compatible: true,
+        artifacts: ["db.sql"],
+        layout: "current",
+        remotePath: "my-bucket/cc-switch-sync/v2/db-v6/default",
+      });
+      settingsApiMock.s3SyncDownload.mockResolvedValueOnce({
+        status: "ok",
+        warning: "S3 post-sync partial failure",
+      });
+
+      renderSection(undefined, baseS3Config);
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.s3Sync.download" }),
+      );
+      const confirmS3 = await screen.findByRole("button", {
+        name: "settings.s3Sync.confirmDownload.confirm",
+      });
+      fireEvent.click(confirmS3);
+
+      await waitFor(() => {
+        expect(toastWarningMock).toHaveBeenCalledWith(
+          "settings.s3Sync.downloadSuccess",
+          expect.objectContaining({
+            description: "S3 post-sync partial failure",
+          }),
+        );
+      });
+    });
   });
 });

@@ -1,5 +1,6 @@
 import type { ProviderCategory } from "@/types";
 import type { PresetTheme } from "./claudeProviderPresets";
+import { EDITION } from "./editionCore";
 import {
   getPiModelCatalogReference,
   piModel,
@@ -3531,6 +3532,24 @@ const piProviderPresetDefinitions: PiProviderPreset[] = [
     },
     category: "third_party",
     icon: "opendesign",
+  },
+  // ===== LuchiKey 版：中转站自己的预设（同步生成 Pi 与 Qoder 预设）=====
+  {
+    name: EDITION.relayName,
+    providerKey: "cc-switch-luchikey",
+    websiteUrl: EDITION.consoleUrl,
+    apiKeyUrl: EDITION.apiKeysUrl,
+    settingsConfig: {
+      name: EDITION.relayName,
+      baseUrl: EDITION.relayBaseUrl,
+      api: "anthropic-messages",
+      apiKey: "",
+      models: openModelModels(),
+    },
+    category: "third_party",
+    isPartner: true,
+    partnerPromotionKey: "luchikey",
+    icon: "luchikey",
   },
 ];
 

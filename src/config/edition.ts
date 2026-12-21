@@ -88,11 +88,13 @@ const tomlString = (value: string) => JSON.stringify(value);
 export function buildRelayCodexConfig(
   model: string = RELAY_DEFAULT_MODELS.codex,
   baseUrl?: string,
-  options: { allowImageGeneration?: boolean } = {},
+  options: { allowImageGeneration?: boolean; pinCatalogModel?: boolean } = {},
 ): string {
   const contextWindow = CODEX_CONTEXT_WINDOWS[model];
   const endpoint = codexRelayBaseUrl(baseUrl);
-  const catalog = buildRelayCodexCatalogUrl(endpoint, model);
+  const catalog = buildRelayCodexCatalogUrl(endpoint, model, {
+    pinModel: options.pinCatalogModel,
+  });
   const lines = [
     `model_provider = "custom"`,
     `model = ${tomlString(model)}`,

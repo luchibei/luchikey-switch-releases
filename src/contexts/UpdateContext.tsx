@@ -161,7 +161,12 @@ export function UpdateProvider({
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(false);
   const [backendDownloading, setBackendDownloading] = useState(false);
   const [downloadRequested, setDownloadRequested] = useState(false);
-  const [isInstalling, setIsInstalling] = useState(false);
+  const [isInstalling, setIsInstallingState] = useState(false);
+  const isInstallingRef = useRef(false);
+  const setIsInstalling = useCallback((installing: boolean) => {
+    isInstallingRef.current = installing;
+    setIsInstallingState(installing);
+  }, []);
   // 下载进度放入独立外部 store：字节进度事件不再触发 UpdateProvider 重渲染
   const progressStore = useMemo(() => createDownloadProgressStore(), []);
 
@@ -188,7 +193,7 @@ export function UpdateProvider({
       setBackendDownloading(status.downloading);
       setReadyUpdate(status.ready);
       setRoutingInUse(status.routingInUse);
-      if (!status.downloading) {
+      if (!status.downloading && !isInstallingRef.current) {
         progressStore.set(null);
       }
     } catch (err) {
@@ -231,7 +236,9 @@ export function UpdateProvider({
       const next = event.payload ?? null;
       setReadyUpdate(next);
       setBackendDownloading(false);
-      progressStore.set(null);
+      if (!isInstallingRef.current) {
+        progressStore.set(null);
+      }
       if (!next) {
         setHasUpdate(false);
         setUpdateInfo(null);
@@ -502,6 +509,7 @@ export function UpdateProvider({
       routingInUse,
       autoUpdateDownloading,
       isInstalling,
+      setIsInstalling,
       clearDownloadProgress,
       refreshAutoUpdate,
       startAutoDownload,

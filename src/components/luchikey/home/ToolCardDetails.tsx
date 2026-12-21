@@ -18,8 +18,16 @@ import type { RelayAppId } from "@/config/edition";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import type { CodexImageGroupSelection } from "@/lib/luchikey/keyTools";
 import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
-import { checkRelayKey, type RelayMode } from "@/lib/luchikey/relay";
-import { isKnownKeyStatus, keyStatusTone } from "@/lib/luchikey/keyTools";
+import {
+  checkRelayKey,
+  formatRelayKeyCheckError,
+  type RelayMode,
+} from "@/lib/luchikey/relay";
+import {
+  isKeyExpiredByTime,
+  isKnownKeyStatus,
+  keyStatusTone,
+} from "@/lib/luchikey/keyTools";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { AppMode, CodexWebSocketState } from "@/types/proxy";
@@ -116,14 +124,30 @@ interface ToolCardDetailsProps {
   onOpenStatus?: () => void;
   /** 正在用的 Key 不属于当前账号时的「换成我的 Key」（直接打开快捷换 Key 弹窗） */
   onUseMine?: () => void;
+  /** 正在用的 Key 处于停用态时的一键重新启用 */
+  onReenableKey?: (key: RelayApiKey) => void;
+  reenablingKey?: boolean;
+  /** 当前账号可用余额（用于避免 `$0` 余额时 `/v1/models` 误报绿灯） */
+  accountBalance?: number;
+  /** 当前账号是否有生效订阅（有订阅时 `$0` 余额仍可正常使用） */
+  hasActiveSubscription?: boolean;
+  /** 余额不足时的快捷充值回调 */
+  onTopUp?: () => void;
   /** 正在用的 Key 有问题时的「去处理」 */
   onFixKey: () => void;
 }
 
 type TestResultState =
   | { kind: "ok"; models: number; ms: number }
+  | { kind: "okZeroBalance"; models: number; ms: number }
   | { kind: "invalid" }
-  | { kind: "error"; message: string };
+  | {
+      kind: "rejected";
+      httpStatus?: 402 | 403 | 429;
+      message: string;
+      rawMessage?: string;
+    }
+  | { kind: "error"; message: string; rawMessage?: string };
 
 /** 额度用完用橙色（和 Key 页一致），其余状态沿用 Key 页的语气 */
 function problemTone(status: string): StatusTone {
@@ -164,6 +188,11 @@ export function ToolCardDetails({
   onInstallCli,
   onOpenStatus,
   onUseMine,
+  onReenableKey,
+  reenablingKey = false,
+  accountBalance,
+  hasActiveSubscription = false,
+  onTopUp,
   onFixKey,
 }: ToolCardDetailsProps) {
   const { t } = useTranslation();
@@ -204,16 +233,39 @@ export function ToolCardDetails({
       const ms = Math.max(1, Date.now() - startedAt);
       if (res.status === "ok") {
         const models = res.chatModelCount || res.apps.length;
-        setTestResult({ kind: "ok", models, ms });
-        toast.success(t("luchikey.tools.connectionOk", { models, ms }));
+        const zeroBalanceNoSub =
+          typeof accountBalance === "number" &&
+          accountBalance <= 0 &&
+          !hasActiveSubscription;
+        if (zeroBalanceNoSub) {
+          setTestResult({ kind: "okZeroBalance", models, ms });
+          toast.warning(
+            t("luchikey.tools.connectionOkZeroBalance", { models, ms }),
+          );
+        } else {
+          setTestResult({ kind: "ok", models, ms });
+          toast.success(t("luchikey.tools.connectionOk", { models, ms }));
+        }
       } else if (res.status === "invalid") {
         setTestResult({ kind: "invalid" });
         toast.error(t("luchikey.tools.connectionInvalid"));
+      } else if (res.status === "rejected") {
+        const friendly = formatRelayKeyCheckError(t, res);
+        setTestResult({
+          kind: "rejected",
+          httpStatus: res.httpStatus,
+          message: friendly,
+          rawMessage: res.message,
+        });
+        toast.error(friendly);
       } else {
-        setTestResult({ kind: "error", message: res.message });
-        toast.error(
-          t("luchikey.tools.connectionFailed", { error: res.message }),
-        );
+        const friendly = formatRelayKeyCheckError(t, res);
+        setTestResult({
+          kind: "error",
+          message: friendly,
+          rawMessage: res.message,
+        });
+        toast.error(t("luchikey.tools.connectionFailed", { error: friendly }));
       }
     } finally {
       testingRef.current = false;
@@ -224,11 +276,17 @@ export function ToolCardDetails({
   // Key 和模型只在正在用中转站时显示：切在官方账号时写着中转站的模型，会被当成官方在用的模型
   const keyInUse = mode === "relay" ? accountKey : undefined;
   const modelInUse = mode === "relay" ? model : undefined;
+  // 按时间兜底检测已过期 Key（后端状态字段未及时回写时仍为 "active"）
+  const effectiveKeyStatus = keyInUse
+    ? keyInUse.status === "active" && isKeyExpiredByTime(keyInUse)
+      ? "expired"
+      : keyInUse.status
+    : null;
   const problem =
-    keyInUse && keyInUse.status !== "active"
-      ? isKnownKeyStatus(keyInUse.status)
-        ? t(`luchikey.keys.status.${keyInUse.status}`)
-        : t("luchikey.keys.status.unknown", { status: keyInUse.status })
+    effectiveKeyStatus && effectiveKeyStatus !== "active"
+      ? isKnownKeyStatus(effectiveKeyStatus)
+        ? t(`luchikey.keys.status.${effectiveKeyStatus}`)
+        : t("luchikey.keys.status.unknown", { status: effectiveKeyStatus })
       : null;
   const groupIssue =
     mode === "relay" && (groupHealth === "down" || groupHealth === "degraded")
@@ -420,19 +478,45 @@ export function ToolCardDetails({
             {t("luchikey.tools.model", { model: modelInUse })}
           </p>
         ))}
-      {keyInUse && problem && (
-        <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5">
+      {keyInUse && effectiveKeyStatus && problem && (
+        <div
+          data-testid="lk-tool-key-problem"
+          className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5"
+        >
           <StatusPill
-            tone={problemTone(keyInUse.status)}
+            tone={problemTone(effectiveKeyStatus)}
             size="sm"
             title={t("luchikey.tools.keyProblem", { status: problem })}
             className="max-w-full"
           >
             {t("luchikey.tools.keyProblem", { status: problem })}
           </StatusPill>
+          {effectiveKeyStatus === "inactive" && onReenableKey && (
+            <PillButton
+              variant="link"
+              data-testid="lk-tool-reenable-key"
+              disabled={reenablingKey}
+              className="-my-1.5 px-2 text-[12.5px] leading-none"
+              onClick={() => onReenableKey(keyInUse)}
+            >
+              {reenablingKey
+                ? t("luchikey.tools.reenablingKey")
+                : t("luchikey.tools.reenableKey")}
+            </PillButton>
+          )}
+          {onUseMine && (
+            <PillButton
+              variant="link"
+              data-testid="lk-tool-swap-key"
+              className="-my-1.5 px-2 text-[12.5px] leading-none"
+              onClick={onUseMine}
+            >
+              {t("luchikey.tools.swapKey")}
+            </PillButton>
+          )}
           <PillButton
             variant="link"
-            className="-my-1.5 px-2.5 text-[12.5px] leading-none"
+            className="-my-1.5 px-2 text-[12.5px] leading-none"
             onClick={onFixKey}
           >
             {t("luchikey.tools.fixKey")}
@@ -640,34 +724,78 @@ export function ToolCardDetails({
               : t("luchikey.tools.testConnection")}
           </PillButton>
           {testResult && (
-            <StatusPill
-              tone={testResult.kind === "ok" ? "ok" : "warn"}
-              size="sm"
-              title={
-                testResult.kind === "ok"
+            <>
+              <StatusPill
+                data-testid="lk-tool-connection-result"
+                tone={testResult.kind === "ok" ? "ok" : "warn"}
+                size="sm"
+                title={
+                  testResult.kind === "ok"
+                    ? t("luchikey.tools.connectionOk", {
+                        models: testResult.models,
+                        ms: testResult.ms,
+                      })
+                    : testResult.kind === "okZeroBalance"
+                      ? t("luchikey.tools.connectionOkZeroBalance", {
+                          models: testResult.models,
+                          ms: testResult.ms,
+                        })
+                      : testResult.kind === "invalid"
+                        ? t("luchikey.tools.connectionInvalid")
+                        : testResult.kind === "rejected"
+                          ? testResult.rawMessage || testResult.message
+                          : testResult.rawMessage ||
+                            t("luchikey.tools.connectionFailed", {
+                              error: testResult.message,
+                            })
+                }
+                className="max-w-full"
+              >
+                {testResult.kind === "ok"
                   ? t("luchikey.tools.connectionOk", {
                       models: testResult.models,
                       ms: testResult.ms,
                     })
-                  : testResult.kind === "invalid"
-                    ? t("luchikey.tools.connectionInvalid")
-                    : t("luchikey.tools.connectionFailed", {
-                        error: testResult.message,
+                  : testResult.kind === "okZeroBalance"
+                    ? t("luchikey.tools.connectionOkZeroBalance", {
+                        models: testResult.models,
+                        ms: testResult.ms,
                       })
-              }
-              className="max-w-full"
-            >
-              {testResult.kind === "ok"
-                ? t("luchikey.tools.connectionOk", {
-                    models: testResult.models,
-                    ms: testResult.ms,
-                  })
-                : testResult.kind === "invalid"
-                  ? t("luchikey.tools.connectionInvalid")
-                  : t("luchikey.tools.connectionFailed", {
-                      error: testResult.message,
-                    })}
-            </StatusPill>
+                    : testResult.kind === "invalid"
+                      ? t("luchikey.tools.connectionInvalid")
+                      : testResult.kind === "rejected"
+                        ? testResult.message
+                        : t("luchikey.tools.connectionFailed", {
+                            error: testResult.message,
+                          })}
+              </StatusPill>
+              {(testResult.kind === "okZeroBalance" ||
+                (testResult.kind === "rejected" &&
+                  testResult.httpStatus === 402)) &&
+                onTopUp && (
+                  <PillButton
+                    variant="link"
+                    data-testid="lk-tool-connection-topup"
+                    className="-my-1 px-1.5 text-[12px] leading-none"
+                    onClick={onTopUp}
+                  >
+                    {t("luchikey.tools.connectionTopUp")}
+                  </PillButton>
+                )}
+              {(testResult.kind === "invalid" ||
+                (testResult.kind === "rejected" &&
+                  testResult.httpStatus === 403)) &&
+                onUseMine && (
+                  <PillButton
+                    variant="link"
+                    data-testid="lk-tool-connection-swap-key"
+                    className="-my-1 px-1.5 text-[12px] leading-none"
+                    onClick={onUseMine}
+                  >
+                    {t("luchikey.tools.swapKey")}
+                  </PillButton>
+                )}
+            </>
           )}
         </div>
       )}

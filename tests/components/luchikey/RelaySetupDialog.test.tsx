@@ -200,10 +200,10 @@ describe("RelaySetupDialog", () => {
     expect(appId).toBe("codex");
     expect(provider.id).toBe("luchikey-codex");
     expect(provider.settingsConfig.auth).toEqual({ OPENAI_API_KEY: KEY });
-    // 用的是这把 Key 实际有的模型，并写入带 model 的 model_catalog_url 且保留生图扩展标记
+    // 用的是这把 Key 实际有的模型，常规模型使用裸 ?format=codex 保留多分组聚合，且保留生图扩展标记
     expect(provider.settingsConfig.config).toContain('model = "gpt-7-test"');
     expect(provider.settingsConfig.config).toContain(
-      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-7-test"',
+      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex"',
     );
     expect(provider.settingsConfig.config).toContain(
       '"x-openai-actor-authorization" = "local-image-extension"',
@@ -211,6 +211,9 @@ describe("RelaySetupDialog", () => {
     expect(providersApi.switch).toHaveBeenCalledWith("luchikey-codex", "codex");
     expect(invalidate).toHaveBeenCalledWith({
       queryKey: ["providers", "codex"],
+    });
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: ["codexWebSocketState"],
     });
     expect(providersApi.updateTrayMenu).toHaveBeenCalled();
     expect(toast.success).toHaveBeenCalledWith(
@@ -281,17 +284,17 @@ describe("RelaySetupDialog", () => {
     expect(providersApi.add).not.toHaveBeenCalled();
   });
 
-  it("still lets the user save by hand when recognition cannot reach the relay", async () => {
+  it("still lets the user save by hand when recognition cannot reach the relay without leaking raw error text", async () => {
     fetchModelsForConfig.mockRejectedValue(new Error("network unreachable"));
     const user = userEvent.setup();
     const { onOpenChange } = renderDialog({ initialApp: "claude" });
 
     await user.type(screen.getByLabelText("API Key"), KEY);
-    expect(
-      await screen.findByText(
-        "没能自动识别（network unreachable），可以手动勾选后保存。",
-      ),
-    ).toBeInTheDocument();
+    const notice = await screen.findByText(
+      "没能自动识别（暂时连不上中转站，请检查网络或代理设置后重试），可以手动勾选后保存。",
+    );
+    expect(notice).toBeInTheDocument();
+    expect(notice).toHaveAttribute("title", "network unreachable");
     // 原来勾着的不动
     expect(checkbox("Claude Code").checked).toBe(true);
     await user.click(screen.getByRole("button", { name: "保存并切换" }));
@@ -455,7 +458,7 @@ describe("RelaySetupDialog", () => {
       "local-image-extension",
     );
     expect(created.settingsConfig.config).toContain(
-      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.2-sol"',
+      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex"',
     );
   });
 

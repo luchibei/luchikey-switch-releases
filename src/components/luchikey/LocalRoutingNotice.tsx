@@ -22,6 +22,8 @@ import { deferPopupsThisSession } from "./notices/noticeSession";
 import {
   decideLocalRoutingOffer,
   isCodexCompressionEligibleProvider,
+  isPortBindError,
+  switchToFreeProxyPortAndStart,
 } from "./localRoutingOffer";
 import { maybePromptAutostartForLocalRouting } from "./localRoutingAutostart";
 
@@ -85,6 +87,7 @@ export function LocalRoutingNotice() {
   const [closed, setClosed] = useState(false);
   const [autoFallbackToAsk, setAutoFallbackToAsk] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [enableError, setEnableError] = useState<string | null>(null);
   const markedRef = useRef(false);
   const autoTriggeredRef = useRef(false);
 
@@ -189,40 +192,18 @@ export function LocalRoutingNotice() {
     }
   };
 
-  const handleEnable = async () => {
-    if (busy || !directProviderId) return;
-    setBusy(true);
-    try {
-      await proxyApi.setProxyTakeoverForApp(
-        "codex",
-        true,
-        false,
-        directProviderId,
-      );
-    } catch (error) {
-      // 没开成就不记已处理：用户可以稍后在 Codex 页面的「路由」页签再试
-      const detail =
-        extractErrorMessage(error) ||
-        tRef.current("common.unknown", { defaultValue: "未知错误" });
-      if (mountedRef.current) {
-        toast.error(
-          tRef.current("luchikey.localRoutingNotice.failed", { detail }),
-        );
-        setClosed(true);
-        setBusy(false);
-      }
-      return;
-    }
-
+  const finishEnabled = async () => {
     // 先标 markedRef 防止 invalidateQueries 把 offer 切到 "mark" 时重复写设置
     markedRef.current = true;
     if (mountedRef.current) {
+      setEnableError(null);
       setClosed(true);
     }
     try {
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: proxyKeys.status }),
         queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus }),
+        queryClient.invalidateQueries({ queryKey: proxyKeys.globalConfig }),
         queryClient.invalidateQueries({ queryKey: ["providers", "codex"] }),
       ]);
       if (mountedRef.current) {
@@ -249,6 +230,70 @@ export function LocalRoutingNotice() {
     }
   };
 
+  const handleEnable = async () => {
+    if (busy || !directProviderId) return;
+    setBusy(true);
+    setEnableError(null);
+    try {
+      await proxyApi.setProxyTakeoverForApp(
+        "codex",
+        true,
+        false,
+        directProviderId,
+      );
+    } catch (error) {
+      // 没开成就不记已处理，并保留弹窗显示原因（端口冲突时支持一键改用空闲端口）
+      const detail =
+        extractErrorMessage(error) ||
+        tRef.current("common.unknown", { defaultValue: "未知错误" });
+      if (mountedRef.current) {
+        toast.error(
+          tRef.current("luchikey.localRoutingNotice.failed", { detail }),
+        );
+        setEnableError(detail);
+        setBusy(false);
+      }
+      return;
+    }
+    await finishEnabled();
+  };
+
+  const handleSwitchPortAndEnable = async () => {
+    if (busy || !directProviderId) return;
+    setBusy(true);
+    setEnableError(null);
+    try {
+      const { port } = await switchToFreeProxyPortAndStart();
+      await proxyApi.setProxyTakeoverForApp(
+        "codex",
+        true,
+        false,
+        directProviderId,
+      );
+      if (mountedRef.current) {
+        toast.info(
+          tRef.current("luchikey.networkSelfCheck.portSwitched", {
+            port,
+            defaultValue: `已切换到空闲端口 :${port} 并启动本地代理`,
+          }),
+        );
+      }
+    } catch (error) {
+      const detail =
+        extractErrorMessage(error) ||
+        tRef.current("common.unknown", { defaultValue: "未知错误" });
+      if (mountedRef.current) {
+        toast.error(
+          tRef.current("luchikey.localRoutingNotice.failed", { detail }),
+        );
+        setEnableError(detail);
+        setBusy(false);
+      }
+      return;
+    }
+    await finishEnabled();
+  };
+
   return (
     <Dialog
       open={isOpen}
@@ -263,10 +308,19 @@ export function LocalRoutingNotice() {
             {t("luchikey.localRoutingNotice.title")}
           </DialogTitle>
         </DialogHeader>
-        <div className="px-6 py-5">
+        <div className="space-y-3 px-6 py-5">
           <DialogDescription className="whitespace-pre-line leading-relaxed">
             {t("luchikey.localRoutingNotice.body")}
           </DialogDescription>
+          {enableError && (
+            <p
+              role="alert"
+              data-testid="local-routing-error"
+              className="m-0 rounded-md border border-danger/30 bg-danger-bg/40 px-3 py-2 text-xs text-danger-text"
+            >
+              {t("luchikey.localRoutingNotice.failed", { detail: enableError })}
+            </p>
+          )}
         </div>
         <DialogFooter>
           <Button
@@ -276,6 +330,18 @@ export function LocalRoutingNotice() {
           >
             {t("luchikey.localRoutingNotice.later")}
           </Button>
+          {enableError && isPortBindError(enableError) && (
+            <Button
+              variant="neutral"
+              data-testid="local-routing-switch-port"
+              onClick={() => void handleSwitchPortAndEnable()}
+              disabled={busy}
+            >
+              {t("luchikey.networkSelfCheck.localRoutingSwitchPort", {
+                defaultValue: "改用空闲端口并启动",
+              })}
+            </Button>
+          )}
           <Button onClick={() => void handleEnable()} disabled={busy}>
             {t("luchikey.localRoutingNotice.enable")}
           </Button>

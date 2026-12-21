@@ -8,6 +8,7 @@ import {
   Clock,
   CloudOff,
   Coins,
+  Gauge,
   Gift,
   Hash,
   Layers,
@@ -34,6 +35,7 @@ import { HomeSection } from "./HomeSection";
 import { ModelDistribution } from "./ModelDistribution";
 import { PlatformBreakdown } from "./PlatformBreakdown";
 import { SpendChart } from "./SpendChart";
+import { UsageRankStrip } from "./UsageRankStrip";
 
 /** 「用量概览」标题的 id（首页的今日概况条要滚到这里） */
 export const USAGE_HEADING_ID = "lk-home-usage";
@@ -214,6 +216,8 @@ export function UsageOverview({ onOpenDetails }: UsageOverviewProps) {
         )}
         <SpendChart />
       </div>
+      {data && <LiveRateStrip data={data} locale={i18n.language} />}
+      {data && <UsageRankStrip data={data} locale={i18n.language} />}
       {data && <PlatformBreakdown stats={data} />}
       {data && <ModelDistribution />}
       {data && (
@@ -230,6 +234,55 @@ export function UsageOverview({ onOpenDetails }: UsageOverviewProps) {
 interface StatPanelProps {
   data: RelayDashboardStats;
   locale: string;
+}
+
+function formatAvgDuration(ms: number): string {
+  if (ms >= 1000) {
+    return `${(ms / 1000).toFixed(1)}s`;
+  }
+  return `${Math.round(ms)}ms`;
+}
+
+function LiveRateStrip({
+  data,
+  locale,
+}: {
+  data: RelayDashboardStats;
+  locale: string;
+}) {
+  const { t } = useTranslation();
+  const rpm = data.rpm ?? 0;
+  const tpm = data.tpm ?? 0;
+  const avgMs = data.averageDurationMs ?? 0;
+  if (rpm <= 0 && tpm <= 0 && avgMs <= 0) return null;
+
+  return (
+    <div
+      data-testid="lk-home-live-rate"
+      className="lk-panel mt-3.5 flex flex-wrap items-center gap-x-4 gap-y-1.5 px-3.5 py-2 text-[12.5px] text-[var(--lk-ink-2)]"
+    >
+      <span className="flex items-center gap-1.5 font-semibold text-[var(--lk-ink-1)]">
+        <Gauge
+          aria-hidden="true"
+          className="h-3.5 w-3.5 shrink-0 text-[var(--lk-badge-blue-fg)]"
+        />
+        {t("luchikey.dashboard.loadLabel")}
+      </span>
+      <span className="lk-num font-bold text-[var(--lk-ink-1)]">
+        {t("luchikey.dashboard.loadValue", { rpm: formatCount(rpm, locale) })}
+      </span>
+      <span className="lk-num text-[var(--lk-ink-3)]">
+        {t("luchikey.dashboard.loadHint", { tpm: formatTokens(tpm, locale) })}
+      </span>
+      {avgMs > 0 && (
+        <span className="lk-num ms-auto text-[var(--lk-ink-3)]">
+          {t("luchikey.dashboard.avgDuration", {
+            duration: formatAvgDuration(avgMs),
+          })}
+        </span>
+      )}
+    </div>
+  );
 }
 
 /** 四格：Token 一行、累计一行（2×2） */

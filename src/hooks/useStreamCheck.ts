@@ -54,6 +54,14 @@ export function useStreamCheck(appId: AppId) {
       try {
         const result = await streamCheckProvider(appId, providerId);
 
+        const httpStatusDescription =
+          result.httpStatus != null
+            ? t("luchikey.tools.streamCheckHttpStatus", {
+                status: result.httpStatus,
+                defaultValue: `响应状态：HTTP ${result.httpStatus}`,
+              })
+            : undefined;
+
         if (result.status === "operational") {
           toast.success(
             t("streamCheck.reachable", {
@@ -61,18 +69,61 @@ export function useStreamCheck(appId: AppId) {
               responseTimeMs: result.responseTimeMs,
               defaultValue: `${providerName} 连通正常 (${result.responseTimeMs}ms)`,
             }),
-            { closeButton: true },
+            {
+              description: httpStatusDescription,
+              closeButton: true,
+            },
           );
         } else if (result.status === "degraded") {
-          toast.warning(
-            t("streamCheck.reachableSlow", {
-              providerName: providerName,
-              responseTimeMs: result.responseTimeMs,
-              defaultValue: `${providerName} 连通但较慢 (${result.responseTimeMs}ms)`,
+          if (
+            !result.success &&
+            (result.httpStatus === 401 || result.httpStatus === 403)
+          ) {
+            toast.warning(
+              t("luchikey.tools.streamCheckAuthRequired", {
+                providerName,
+                status: result.httpStatus,
+                defaultValue: `${providerName} 鉴权或权限被拒（HTTP ${result.httpStatus}）`,
+              }),
+              {
+                description: t("luchikey.tools.streamCheckAuthHint", {
+                  defaultValue:
+                    "端点可达，但当前 API Key 无效、已停用、余额不足或无权访问。",
+                }),
+                duration: 8000,
+                closeButton: true,
+              },
+            );
+          } else {
+            toast.warning(
+              t("streamCheck.reachableSlow", {
+                providerName: providerName,
+                responseTimeMs: result.responseTimeMs,
+                defaultValue: `${providerName} 连通但较慢 (${result.responseTimeMs}ms)`,
+              }),
+              {
+                description: httpStatusDescription,
+                closeButton: true,
+              },
+            );
+          }
+        } else if (result.httpStatus != null && result.httpStatus >= 500) {
+          toast.error(
+            t("luchikey.tools.streamCheckUpstreamError", {
+              providerName,
+              status: result.httpStatus,
+              defaultValue: `${providerName} 上游异常（HTTP ${result.httpStatus}）`,
             }),
+            {
+              description: t("luchikey.tools.streamCheckUpstreamHint", {
+                defaultValue: "服务端返回 5xx 错误，请稍后重试或切换备用镜像。",
+              }),
+              duration: 8000,
+              closeButton: true,
+            },
           );
         } else {
-          // 仅当无法建立连接（DNS / 连接被拒 / TLS / 超时）才会到这里
+          // 无法建立连接（DNS / 连接被拒 / TLS / 超时）
           toast.error(
             t("streamCheck.unreachable", {
               providerName: providerName,

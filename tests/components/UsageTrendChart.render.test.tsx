@@ -5,8 +5,46 @@ import {
   createTestQueryClient,
   renderWithQueryClient as render,
 } from "../utils/testQueryClient";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it, vi, beforeEach } from "vitest";
 import { UsageTrendChart } from "@/components/usage/UsageTrendChart";
+
+const defaultTrendData = [
+  {
+    date: "2026-09-30T00:00:00Z",
+    requestCount: 12,
+    totalInputTokens: 100,
+    totalOutputTokens: 50,
+    totalCacheCreationTokens: 0,
+    totalCacheReadTokens: 0,
+    totalCost: "0.01",
+  },
+];
+
+const useUsageTrendsMock = vi.hoisted(() =>
+  vi.fn(() => ({
+    data: [
+      {
+        date: "2026-09-30T00:00:00Z",
+        requestCount: 12,
+        totalInputTokens: 100,
+        totalOutputTokens: 50,
+        totalCacheCreationTokens: 0,
+        totalCacheReadTokens: 0,
+        totalCost: "0.01",
+      },
+    ] as Array<{
+      date: string;
+      requestCount: number;
+      totalInputTokens: number;
+      totalOutputTokens: number;
+      totalCacheCreationTokens: number;
+      totalCacheReadTokens: number;
+      totalCost: string;
+      archivedDailyFallback?: boolean;
+    }>,
+    isLoading: false,
+  })),
+);
 
 vi.mock("recharts", async (importOriginal) => {
   const recharts = await importOriginal<typeof import("recharts")>();
@@ -40,23 +78,17 @@ vi.mock("react-i18next", () => ({
 }));
 
 vi.mock("@/lib/query/usage", () => ({
-  useUsageTrends: () => ({
-    data: [
-      {
-        date: "2026-09-30T00:00:00Z",
-        requestCount: 12,
-        totalInputTokens: 100,
-        totalOutputTokens: 50,
-        totalCacheCreationTokens: 0,
-        totalCacheReadTokens: 0,
-        totalCost: "0.01",
-      },
-    ],
-    isLoading: false,
-  }),
+  useUsageTrends: () => useUsageTrendsMock(),
 }));
 
 describe("UsageTrendChart (single metric)", () => {
+  beforeEach(() => {
+    useUsageTrendsMock.mockReturnValue({
+      data: defaultTrendData,
+      isLoading: false,
+    });
+  });
+
   it("titles the chart with the metric picked on the metric strip", () => {
     const { rerender } = render(
       <UsageTrendChart
@@ -84,10 +116,51 @@ describe("UsageTrendChart (single metric)", () => {
     expect(
       screen.getByRole("heading", { name: "usage.trend.titleMetric" }),
     ).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("usage-trend-archived-fallback"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("renders a subtle archived-rollup indicator when archivedDailyFallback is true", () => {
+    useUsageTrendsMock.mockReturnValue({
+      data: [
+        {
+          date: "2026-09-30",
+          requestCount: 42,
+          totalInputTokens: 1000,
+          totalOutputTokens: 500,
+          totalCacheCreationTokens: 0,
+          totalCacheReadTokens: 0,
+          totalCost: "0.25",
+          archivedDailyFallback: true,
+        },
+      ],
+      isLoading: false,
+    });
+
+    render(
+      <UsageTrendChart
+        range={{ preset: "1d" }}
+        metric="requests"
+        refreshIntervalMs={0}
+      />,
+    );
+
+    const indicator = screen.getByTestId("usage-trend-archived-fallback");
+    expect(indicator).toBeInTheDocument();
+    expect(indicator).toHaveTextContent(
+      "luchikey.dashboard.archivedDailyFallbackHint",
+    );
   });
 });
 
 describe("UsageTrendChart styles", () => {
+  beforeEach(() => {
+    useUsageTrendsMock.mockReturnValue({
+      data: defaultTrendData,
+      isLoading: false,
+    });
+  });
   // 样式在用量「设置」里选，存在 settings.usageDisplay.trendChartType
   const renderWithChartType = (
     trendChartType?: string,

@@ -1,0 +1,185 @@
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import i18n from "i18next";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+import type { RelayApiKey } from "@/lib/api/relayAccount";
+
+const checkRelayKeyMock = vi.hoisted(() => vi.fn());
+const toastMock = vi.hoisted(() => ({
+  success: vi.fn(),
+  warning: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+}));
+
+vi.mock("@/lib/luchikey/relay", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/luchikey/relay")>()),
+  checkRelayKey: checkRelayKeyMock,
+}));
+
+vi.mock("@/lib/toast", () => ({
+  toast: toastMock,
+}));
+
+import { ToolCardDetails } from "@/components/luchikey/home/ToolCardDetails";
+
+function makeKey(overrides: Partial<RelayApiKey> = {}): RelayApiKey {
+  return {
+    id: 42,
+    key: "sk-test-key-0123456789",
+    name: "Codex Dev",
+    groupId: 1,
+    groupIds: [1],
+    status: "active",
+    quota: 0,
+    quotaUsed: 0,
+    expiresAt: null,
+    rateLimit5h: 0,
+    usage5h: 0,
+    reset5hAt: null,
+    rateLimit1d: 0,
+    usage1d: 0,
+    rateLimit7d: 0,
+    usage7d: 0,
+    group: null,
+    ...overrides,
+  };
+}
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+beforeEach(() => {
+  checkRelayKeyMock.mockReset();
+  toastMock.success.mockReset();
+  toastMock.warning.mockReset();
+  toastMock.error.mockReset();
+});
+
+describe("ToolCardDetails Wave 2 fixes (UX-03, P1-17, M1-07, UX-08)", () => {
+  it("detects time-expired key even when backend status is still 'active' and offers instant 1-click swap", async () => {
+    const user = userEvent.setup();
+    const onUseMine = vi.fn();
+    const onFixKey = vi.fn();
+
+    render(
+      <ToolCardDetails
+        appId="codex"
+        mode="relay"
+        configuredKey="sk-test-key-0123456789"
+        accountKey={makeKey({
+          status: "active",
+          expiresAt: "2020-01-01T00:00:00Z",
+        })}
+        keyNotYours={false}
+        model="gpt-6.2-sol"
+        onUseMine={onUseMine}
+        onFixKey={onFixKey}
+      />,
+    );
+
+    const problemRow = screen.getByTestId("lk-tool-key-problem");
+    expect(problemRow).toHaveTextContent("已过期");
+    await user.click(screen.getByTestId("lk-tool-swap-key"));
+    expect(onUseMine).toHaveBeenCalledTimes(1);
+    expect(onFixKey).not.toHaveBeenCalled();
+  });
+
+  it("offers inline 1-click re-enable alongside swap key when key status is inactive", async () => {
+    const user = userEvent.setup();
+    const inactiveKey = makeKey({ status: "inactive" });
+    const onReenableKey = vi.fn();
+
+    render(
+      <ToolCardDetails
+        appId="claude"
+        mode="relay"
+        configuredKey={inactiveKey.key}
+        accountKey={inactiveKey}
+        keyNotYours={false}
+        model={undefined}
+        onUseMine={vi.fn()}
+        onReenableKey={onReenableKey}
+        onFixKey={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByTestId("lk-tool-reenable-key"));
+    expect(onReenableKey).toHaveBeenCalledWith(inactiveKey);
+  });
+
+  it("warns instead of green OK when connection succeeds on a $0 balance account without active subscription (M1-07)", async () => {
+    const user = userEvent.setup();
+    const onTopUp = vi.fn();
+    checkRelayKeyMock.mockResolvedValueOnce({
+      status: "ok",
+      apps: ["codex"],
+      models: { codex: "gpt-6.2-sol" },
+      catalog: { codex: ["gpt-6.2-sol"], gemini: [] },
+      chatModelCount: 3,
+    });
+
+    render(
+      <ToolCardDetails
+        appId="codex"
+        mode="relay"
+        configuredKey="sk-test-key-0123456789"
+        accountKey={makeKey()}
+        keyNotYours={false}
+        model="gpt-6.2-sol"
+        accountBalance={0}
+        hasActiveSubscription={false}
+        onTopUp={onTopUp}
+        onFixKey={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "测试连通性" }));
+
+    const resultPill = await screen.findByTestId("lk-tool-connection-result");
+    expect(resultPill).toHaveTextContent("余额不足");
+    expect(toastMock.warning).toHaveBeenCalledTimes(1);
+    expect(toastMock.success).not.toHaveBeenCalled();
+
+    await user.click(screen.getByTestId("lk-tool-connection-topup"));
+    expect(onTopUp).toHaveBeenCalledTimes(1);
+  });
+
+  it("sanitizes raw backend errors and exposes inline swap-key action on 403 rejected connection test (UX-08/M1-07)", async () => {
+    const user = userEvent.setup();
+    const onUseMine = vi.fn();
+    checkRelayKeyMock.mockResolvedValueOnce({
+      status: "rejected",
+      httpStatus: 403,
+      message: "HTTP 403 Forbidden: raw upstream detail",
+    });
+
+    render(
+      <ToolCardDetails
+        appId="codex"
+        mode="relay"
+        configuredKey="sk-test-key-0123456789"
+        accountKey={makeKey()}
+        keyNotYours={false}
+        model="gpt-6.2-sol"
+        onUseMine={onUseMine}
+        onFixKey={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "测试连通性" }));
+
+    const resultPill = await screen.findByTestId("lk-tool-connection-result");
+    expect(resultPill).toHaveTextContent("HTTP 403");
+    expect(resultPill).not.toHaveTextContent("raw upstream detail");
+    expect(resultPill).toHaveAttribute(
+      "title",
+      "HTTP 403 Forbidden: raw upstream detail",
+    );
+
+    await user.click(screen.getByTestId("lk-tool-connection-swap-key"));
+    await waitFor(() => expect(onUseMine).toHaveBeenCalledTimes(1));
+  });
+});
