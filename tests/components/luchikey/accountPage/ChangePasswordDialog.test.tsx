@@ -11,6 +11,7 @@ import {
 } from "./accountBasicsFixtures";
 
 const relayAccountApi = vi.hoisted(() => ({ changePassword: vi.fn() }));
+const authApi = vi.hoisted(() => ({ forgotPassword: vi.fn() }));
 const account = vi.hoisted(() => ({
   reportError: vi.fn(),
   endSession: vi.fn(),
@@ -24,6 +25,10 @@ const toast = vi.hoisted(() => ({
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
+}));
+vi.mock("@/lib/api/relayAuthPublic", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAuthPublic")>()),
+  authApi,
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -66,6 +71,7 @@ beforeEach(() => {
   relayAccountApi.changePassword
     .mockReset()
     .mockResolvedValue({ signedOut: true });
+  authApi.forgotPassword.mockReset().mockResolvedValue(undefined);
   account.reportError.mockReset();
   account.endSession.mockReset().mockResolvedValue(undefined);
   toast.success.mockReset();
@@ -268,5 +274,21 @@ describe("ChangePasswordDialog", () => {
     expect(next).toHaveValue("");
     expect(confirm).toHaveValue("");
     expect(relayAccountApi.changePassword).not.toHaveBeenCalled();
+  });
+
+  it("offers a forgot/reset password escape hatch for email-code-registered users (P1-5)", async () => {
+    const user = userEvent.setup();
+    render(<PasswordRow profile={PROFILE} />);
+    const dialog = await openDialog(user);
+
+    const hatch = within(dialog).getByTestId("lk-forgot-password-hatch");
+    expect(hatch).toHaveTextContent(/从未设过密码/);
+    await user.click(
+      within(hatch).getByRole("button", { name: "发送重设密码邮件" }),
+    );
+    await waitFor(() =>
+      expect(authApi.forgotPassword).toHaveBeenCalledWith("user@example.com"),
+    );
+    expect(hatch).toHaveTextContent("重设密码邮件已发往 user@example.com");
   });
 });

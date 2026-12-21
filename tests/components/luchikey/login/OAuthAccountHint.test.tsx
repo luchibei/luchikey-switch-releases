@@ -128,4 +128,17 @@ describe("OAuthAccountHint", () => {
     ).toBeNull();
     expect(screen.getByText(/站点没开放找回密码/)).toBeInTheDocument();
   });
+
+  it("includes QQ when qqOAuthEnabled is true (P1-1)", async () => {
+    usageApi.publicSettings.mockResolvedValueOnce({
+      githubOAuthEnabled: false,
+      googleOAuthEnabled: false,
+      qqOAuthEnabled: true,
+      otherOAuthProviders: ["linuxdo"],
+    });
+    renderHint();
+    expect(
+      await screen.findByText(/用 QQ、LinuxDo 注册的：/),
+    ).toBeInTheDocument();
+  });
 });

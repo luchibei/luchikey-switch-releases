@@ -5,8 +5,8 @@ const zh: Messages = {
     menuLabel: "AI 工作室",
     sectionTitle: "在线工作室",
     sectionHint: "免密一键进入网页工作台，使用账号额度",
-    imageTitle: "生图工作台",
-    imageDesc: "直接调用绘图与多模态生成模型",
+    imageTitle: "创作工作台",
+    imageDesc: "画布创作、AI 生图与 Agent 协作",
     chatTitle: "对话工作台",
     chatDesc: "浏览器内快速对话与模型对比",
     openAction: "打开",
@@ -18,7 +18,7 @@ const zh: Messages = {
     managedGroupTitle: "工作台自动管理的 Key（{{n}} 张）",
     managedGroupHint: "这些 Key 由在线工作室自动创建与维护，正常无需手动修改。",
     managedDisableWarn:
-      "这把 Key 由工作台自动使用，停用后正在进行的生成任务或生图工作台将立即失败。",
+      "这把 Key 由工作台自动使用，停用后正在进行的生成任务或创作工作台将立即失败。",
     managedDeleteWarn:
       "这把 Key 由工作台自动管理，删除后可能影响工作台当前会话，下次使用会自动重建。",
     errors: {
@@ -32,8 +32,8 @@ const zhTW: Messages = {
     menuLabel: "AI 工作室",
     sectionTitle: "線上工作室",
     sectionHint: "免密一鍵進入網頁工作台，使用帳號額度",
-    imageTitle: "生圖工作台",
-    imageDesc: "直接呼叫繪圖與多模態生成模型",
+    imageTitle: "創作工作台",
+    imageDesc: "畫布創作、AI 生圖與 Agent 協作",
     chatTitle: "對話工作台",
     chatDesc: "瀏覽器內快速對話與模型對比",
     openAction: "開啟",
@@ -45,7 +45,7 @@ const zhTW: Messages = {
     managedGroupTitle: "工作台自動管理的 Key（{{n}} 張）",
     managedGroupHint: "這些 Key 由線上工作室自動建立與維護，正常無需手動修改。",
     managedDisableWarn:
-      "這把 Key 由工作台自動使用，停用後進行中的生成任務或生圖工作台將立即失敗。",
+      "這把 Key 由工作台自動使用，停用後進行中的生成任務或創作工作台將立即失敗。",
     managedDeleteWarn:
       "這把 Key 由工作台自動管理，刪除後可能影響工作台目前工作階段，下次使用會自動重建。",
     errors: {
@@ -59,8 +59,8 @@ const en: Messages = {
     menuLabel: "AI Studio",
     sectionTitle: "Online Studios",
     sectionHint: "One-click browser launch using your account session",
-    imageTitle: "Image Studio",
-    imageDesc: "Generate and edit images directly in your browser",
+    imageTitle: "Creative Studio",
+    imageDesc: "Image generation, infinite canvas, and AI Agent workspace",
     chatTitle: "Chat Studio",
     chatDesc: "Quick multi-model chat playground",
     openAction: "Open",

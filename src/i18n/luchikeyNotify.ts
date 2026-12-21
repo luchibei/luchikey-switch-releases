@@ -89,7 +89,10 @@ const zh: Messages = {
     loadFailed: "没读到通行密钥：{{reason}}",
     retry: "重试",
     addOnWeb: "在网页上添加",
-    addOnWebHint: "在浏览器里打开控制台的个人资料页添加（要先在网页上登录）",
+    addOnWebHint: "在系统浏览器中免密打开控制台个人资料页添加通行密钥",
+    addOnWebSignedIn: "已在系统浏览器打开个人资料页，正在自动登录",
+    addOnWebPlain:
+      "暂未完成免密登录，已直接打开网页个人资料页，请登录后添加通行密钥",
     openFailed: "打不开浏览器，请手动访问 {{url}}",
     webOnlyNote:
       "添加通行密钥、用通行密钥登录都在网页上做（要用浏览器的通行密钥功能）；在本应用里用邮箱和密码登录。",
@@ -201,7 +204,10 @@ const zhTW: Messages = {
     loadFailed: "沒讀到通行密鑰：{{reason}}",
     retry: "重試",
     addOnWeb: "在網頁上新增",
-    addOnWebHint: "在瀏覽器裡開啟控制台的個人資料頁新增（要先在網頁上登入）",
+    addOnWebHint: "在系統瀏覽器中免密開啟控制台個人資料頁新增通行金鑰",
+    addOnWebSignedIn: "已在系統瀏覽器開啟個人資料頁，正在自動登入",
+    addOnWebPlain:
+      "暫未完成免密登入，已直接開啟網頁個人資料頁，請登入後新增通行金鑰",
     openFailed: "打不開瀏覽器，請手動前往 {{url}}",
     webOnlyNote:
       "新增通行密鑰、用通行密鑰登入都在網頁上做（要用瀏覽器的通行密鑰功能）；在本應用程式裡用信箱和密碼登入。",
@@ -322,7 +328,11 @@ const en: Messages = {
     retry: "Retry",
     addOnWeb: "Add on the web",
     addOnWebHint:
-      "Opens the console's profile page in your browser (sign in there first)",
+      "Opens the console's profile page in your system browser with single sign-on",
+    addOnWebSignedIn:
+      "Opened the profile page in your browser; signing in automatically",
+    addOnWebPlain:
+      "Single sign-on was unavailable; opened the profile page directly — sign in there to add a passkey",
     openFailed: "Could not open the browser. Go to {{url}} yourself",
     webOnlyNote:
       "Adding a passkey and signing in with one happen on the web, because they need the browser's passkey support. In this app, sign in with your email and password.",

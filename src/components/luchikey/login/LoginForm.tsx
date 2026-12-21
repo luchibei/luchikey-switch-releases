@@ -20,9 +20,10 @@ import {
 } from "@/lib/api/relayAccount";
 import { authApi } from "@/lib/api/relayAuthPublic";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys, useGatewaySettings } from "../account/queries";
-import { emailProblem } from "./authRules";
+import { affCodeFrom, emailProblem, suggestEmailTypo } from "./authRules";
 import { AgreementGateField, useAgreementGate } from "./AgreementGate";
 import { BrowserAuthSection } from "./BrowserAuthSection";
 import { CaptchaImage } from "./CaptchaImage";
@@ -30,6 +31,7 @@ import { InlineNote } from "./FieldNotes";
 import { ForgotNudge } from "./ForgotNudge";
 import { FormAlert } from "./FormAlert";
 import { OAuthAccountHint } from "./OAuthAccountHint";
+import { ReferralField } from "./ReferralField";
 import { TwoFactorStep } from "./TwoFactorStep";
 
 /** 验证码到期前这么久就自动换一张 */
@@ -48,6 +50,8 @@ function cleanCaptchaAnswer(typed: string): string {
 
 interface LoginFormProps {
   onSignedIn: (status: RelayAccountStatus) => void;
+  /** 邮箱验证码首次创建账号并登录成功时的专用回调（未传时退回 onSignedIn 并弹欢迎提示） */
+  onCreatedAccount?: (status: RelayAccountStatus) => void;
   /** 预先填好的邮箱（改密码后回来、从注册或找回密码回来）：填了时光标直接放在密码框 */
   initialEmail?: string;
   /** 邮箱改了：登录页记着，到注册、找回密码里接着用 */
@@ -64,10 +68,15 @@ interface LoginFormProps {
   onBusyChange?: (busy: boolean) => void;
   /** 网络/代理异常时跳转到「网络与代理设置」 */
   onOpenProxy?: () => void;
+  /** 退出登录 / 切号场景下提前提示系统浏览器可能持有旧账号会话 */
+  preferSwitchAccountHint?: boolean;
 }
+
+const SIX_DIGIT_CODE = /^\d{6}$/;
 
 export function LoginForm({
   onSignedIn,
+  onCreatedAccount,
   initialEmail = "",
   onEmailChange,
   onForgot,
@@ -76,6 +85,7 @@ export function LoginForm({
   noticeId,
   onBusyChange,
   onOpenProxy,
+  preferSwitchAccountHint = false,
 }: LoginFormProps) {
   const { t } = useTranslation();
   const ids = {
@@ -83,9 +93,11 @@ export function LoginForm({
     password: useId(),
     captcha: useId(),
     emailCode: useId(),
+    inviteCode: useId(),
   };
   const gatewaySettings = useGatewaySettings(true).data;
-  const emailCodeAllowed = gatewaySettings?.externalCaptcha !== true;
+  const externalCaptcha = gatewaySettings?.externalCaptcha === true;
+  const emailCodeAllowed = !externalCaptcha;
   // 只看打开时：邮箱带过来了，下一步是输密码
   const prefilled = initialEmail.trim() !== "";
 
@@ -101,6 +113,9 @@ export function LoginForm({
     email: string;
     suggestedEmail?: string;
   } | null>(null);
+  const [createInviteCode, setCreateInviteCode] = useState("");
+  const [createAffCode, setCreateAffCode] = useState("");
+  const inviteInputRef = useRef<HTMLInputElement>(null);
   // kind：agreement 没勾协议、submit 没填好（本地就能说清）、request 网关拒绝或连不上
   // （只有这种在提示下面放「联系客服」）
   const [errorState, setErrorState] = useState<{
@@ -152,7 +167,8 @@ export function LoginForm({
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
-    enabled: twoFactorEmail === null && loginMode === "password",
+    enabled:
+      twoFactorEmail === null && loginMode === "password" && !externalCaptcha,
   });
   const captcha = captchaQuery.data;
   const refetchCaptcha = captchaQuery.refetch;
@@ -168,7 +184,11 @@ export function LoginForm({
   // 已经填的答案对应旧图，一起清掉；进入两步验证或切到邮箱验证码登录时暂停定时刷新；
   // 窗口未聚焦或在后台时不空转拉取新验证码，回到前台聚焦时再补刷。
   useEffect(() => {
-    if (loginMode !== "password" || twoFactorEmail !== null) {
+    if (
+      loginMode !== "password" ||
+      twoFactorEmail !== null ||
+      externalCaptcha
+    ) {
       captchaExpiredWhileHiddenRef.current = false;
       return;
     }
@@ -190,7 +210,7 @@ export function LoginForm({
       void refetchCaptcha();
     }, delay);
     return () => clearTimeout(timer);
-  }, [captcha, refetchCaptcha, twoFactorEmail, loginMode]);
+  }, [captcha, refetchCaptcha, twoFactorEmail, loginMode, externalCaptcha]);
 
   useEffect(() => {
     return focusManager.subscribe((focused) => {
@@ -199,6 +219,7 @@ export function LoginForm({
         !focusManager.isFocused() ||
         loginMode !== "password" ||
         twoFactorEmail !== null ||
+        externalCaptcha ||
         !captchaExpiredWhileHiddenRef.current ||
         (typeof document !== "undefined" && document.hidden)
       ) {
@@ -208,7 +229,7 @@ export function LoginForm({
       setCaptchaAnswer("");
       void refetchCaptcha();
     });
-  }, [refetchCaptcha, twoFactorEmail, loginMode]);
+  }, [refetchCaptcha, twoFactorEmail, loginMode, externalCaptcha]);
 
   const canSubmit =
     loginMode === "emailCode"
@@ -220,6 +241,10 @@ export function LoginForm({
         !captchaQuery.isFetching;
 
   const emailReady = emailProblem(email, []) === null;
+  const emailTypoSuggestion =
+    loginMode === "emailCode" && !createConfirm
+      ? suggestEmailTypo(email)
+      : null;
 
   const sendLoginCode = async () => {
     const target = email.trim();
@@ -235,7 +260,15 @@ export function LoginForm({
   };
 
   const submitEmailCode = async (confirmCreate: boolean) => {
-    if (browserAuthBusy || inFlightRef.current) return;
+    if (browserAuthBusy || inFlightRef.current || !agreement.ready) return;
+    if (agreement.missing) {
+      setErrorState({
+        message: t("luchikey.login.agreementNeeded"),
+        kind: "agreement",
+      });
+      setAgreementAttention((n) => n + 1);
+      return;
+    }
     const trimmedEmail = email.trim();
     const trimmedCode = emailCode.trim();
     if (!trimmedEmail) {
@@ -256,12 +289,26 @@ export function LoginForm({
       emailCodeInputRef.current?.focus();
       return;
     }
-    if (agreement.missing) {
+    if (!SIX_DIGIT_CODE.test(trimmedCode)) {
       setErrorState({
-        message: t("luchikey.login.agreementNeeded"),
-        kind: "agreement",
+        message: t("luchikey.auth.emailCode.invalidCode"),
+        kind: "submit",
       });
-      setAgreementAttention((n) => n + 1);
+      emailCodeInputRef.current?.focus();
+      return;
+    }
+    const trimmedInvite = createInviteCode.trim();
+    const trimmedAff = affCodeFrom(createAffCode).trim();
+    if (
+      confirmCreate &&
+      gatewaySettings?.invitationCodeEnabled &&
+      !trimmedInvite
+    ) {
+      setErrorState({
+        message: t("luchikey.auth.register.invitationRequired"),
+        kind: "submit",
+      });
+      inviteInputRef.current?.focus();
       return;
     }
     inFlightRef.current = true;
@@ -273,6 +320,10 @@ export function LoginForm({
         email: trimmedEmail,
         code: trimmedCode,
         ...(confirmCreate ? { confirmCreate: true } : {}),
+        ...(confirmCreate && trimmedInvite
+          ? { inviteCode: trimmedInvite }
+          : {}),
+        ...(confirmCreate && trimmedAff ? { affCode: trimmedAff } : {}),
         agreementAccepted: true,
       });
       if (!mountedRef.current) return;
@@ -285,9 +336,20 @@ export function LoginForm({
       }
       agreement.remember();
       setCreateConfirm(null);
+      setCreateInviteCode("");
+      setCreateAffCode("");
       if (outcome.status === "twoFactorRequired") {
         setTwoFactorEmail(outcome.emailMasked || trimmedEmail);
+      } else if (outcome.createdAccount && onCreatedAccount) {
+        onCreatedAccount(outcome.account);
       } else {
+        if (outcome.createdAccount) {
+          toast.success(
+            t("luchikey.auth.emailCode.createdSignedIn", {
+              email: outcome.account.user?.email ?? trimmedEmail,
+            }),
+          );
+        }
         onSignedIn(outcome.account);
       }
     } catch (err) {
@@ -307,12 +369,14 @@ export function LoginForm({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
+    if (externalCaptcha) return;
     if (loginMode === "emailCode") {
       await submitEmailCode(createConfirm !== null);
       return;
     }
     if (
       browserAuthBusy ||
+      !agreement.ready ||
       !captcha ||
       captchaQuery.isError ||
       captchaQuery.isFetching ||
@@ -457,243 +521,338 @@ export function LoginForm({
         />
       )}
 
-      <div className="flex flex-col gap-1.5 [@media(max-height:860px)]:gap-1">
-        <Label htmlFor={ids.email} className={FIELD_LABEL_CLASS}>
-          {t("luchikey.login.email")}
-        </Label>
-        <Input
-          ref={emailInputRef}
-          id={ids.email}
-          type="email"
-          autoComplete="username"
-          autoFocus={!prefilled}
-          readOnly={formBusy}
-          className={cn(FIELD_CLASS, "[@media(max-height:860px)]:h-9")}
-          placeholder={t("luchikey.login.emailPlaceholder")}
-          value={email}
-          onChange={(event) => {
-            const nextEmail = event.target.value;
-            setEmail(nextEmail);
-            onEmailChange?.(nextEmail);
-            setCreateConfirm(null);
-            setCodeSentTo((sent) => (sent === nextEmail.trim() ? sent : null));
-          }}
-        />
-      </div>
-
-      {loginMode === "emailCode" ? (
-        <div className="flex flex-col gap-1.5">
-          <Label htmlFor={ids.emailCode} className={FIELD_LABEL_CLASS}>
-            {t("luchikey.emailCodeLogin.codeLabel", {
-              defaultValue: "邮箱验证码",
-            })}
-          </Label>
-          <div className="flex gap-2">
-            <CodeInput
-              ref={emailCodeInputRef}
-              id={ids.emailCode}
-              compact
-              disabled={formBusy}
-              className="min-w-0 flex-1 placeholder:font-sans placeholder:tracking-normal"
-              placeholder={t("luchikey.emailCodeLogin.codePlaceholder", {
-                defaultValue: "输入 6 位验证码",
-              })}
-              value={emailCode}
-              onValueChange={(digits) => {
-                setEmailCode(digits);
-                setCreateConfirm(null);
-              }}
-            />
-            <SendCodeButton
-              resetKey={email.trim().toLowerCase()}
-              className="h-10"
-              disabled={formBusy || !emailReady}
-              onSend={sendLoginCode}
-              onError={(err) =>
-                setErrorState({
-                  message: relayErrorMessage(t, err),
-                  kind: "request",
-                })
-              }
-            />
-          </div>
-          {codeSentTo && (
-            <p className="m-0 text-[12px] leading-4 text-[var(--lk-status-ok-fg)]">
-              {t("luchikey.emailCodeLogin.codeSent", {
-                email: codeSentTo,
-                defaultValue: `验证码已发送至 ${codeSentTo}，15 分钟内有效`,
-              })}
-            </p>
-          )}
-          {createConfirm && (
-            <div
-              role="status"
-              data-testid="lk-email-code-create-confirm"
-              className="flex flex-col gap-2 rounded-[14px] border border-[var(--lk-line)] bg-[var(--lk-fill)] p-3 text-[12.5px] leading-[18px]"
-            >
-              <strong className="text-[var(--lk-ink-1)]">
-                {t("luchikey.emailCodeLogin.createConfirmTitle", {
-                  defaultValue: "该邮箱尚未注册账号",
-                })}
-              </strong>
-              <p className="m-0 text-[var(--lk-ink-2)]">
-                {t("luchikey.emailCodeLogin.createConfirmDesc", {
-                  email: createConfirm.email,
-                  defaultValue: `确认使用 ${createConfirm.email} 创建新账号并直接登录吗？`,
-                })}
-              </p>
-              {createConfirm.suggestedEmail && (
-                <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--lk-status-warn-fg)]">
-                  <span>
-                    {t("luchikey.emailCodeLogin.typoHint", {
-                      defaultValue: "你是不是想输入",
-                    })}
-                  </span>
-                  <PillButton
-                    size="sm"
-                    variant="link"
-                    disabled={formBusy}
-                    className="h-auto p-0 text-[12px]"
-                    onClick={() => {
-                      const suggested = createConfirm.suggestedEmail ?? "";
-                      setEmail(suggested);
-                      onEmailChange?.(suggested);
-                      setEmailCode("");
-                      setCodeSentTo(null);
-                      setCreateConfirm(null);
-                      emailInputRef.current?.focus();
-                    }}
-                  >
-                    {t("luchikey.emailCodeLogin.useSuggested", {
-                      email: createConfirm.suggestedEmail,
-                      defaultValue: `改用 ${createConfirm.suggestedEmail}`,
-                    })}
-                  </PillButton>
-                </div>
-              )}
-              <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                <PillButton
-                  type="submit"
-                  size="sm"
-                  loading={submitting}
-                  disabled={!canSubmit}
-                >
-                  {t("luchikey.emailCodeLogin.confirmCreate", {
-                    defaultValue: "确认创建并登录",
-                  })}
-                </PillButton>
-                <PillButton
-                  size="sm"
-                  variant="outline"
-                  disabled={formBusy}
-                  onClick={() => {
-                    setCreateConfirm(null);
-                    emailInputRef.current?.focus();
-                  }}
-                >
-                  {t("luchikey.emailCodeLogin.cancelCreate", {
-                    defaultValue: "返回修改邮箱",
-                  })}
-                </PillButton>
-              </div>
-            </div>
-          )}
-        </div>
-      ) : (
-        <>
-          <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1.5 [@media(max-height:860px)]:gap-y-1">
-            <Label
-              htmlFor={ids.password}
-              className={cn(FIELD_LABEL_CLASS, "col-start-1 row-start-1")}
-            >
-              {t("luchikey.login.password")}
-            </Label>
-            <div className="col-span-2 row-start-2">
-              <PasswordInput
-                ref={passwordInputRef}
-                id={ids.password}
-                autoComplete="current-password"
-                autoFocus={prefilled}
-                readOnly={formBusy}
-                aria-describedby={noticeId}
-                value={password}
-                onValueChange={setPassword}
-              />
-            </div>
-            {/* 「忘记密码」高 36 好点，上下负边距把它压进标签那一行的高度里；放在输入框后使 Tab 顺着填表走 */}
+      {externalCaptcha ? (
+        <div
+          data-testid="lk-external-captcha-notice"
+          className="flex flex-col gap-2 rounded-[14px] bg-[var(--lk-fill)] px-3.5 py-3 text-[12.5px] leading-[18px] text-[var(--lk-ink-2)]"
+        >
+          <p className="m-0">
+            {t("luchikey.auth.browserAuth.externalCaptchaNotice")}
+          </p>
+          <div className="flex items-center justify-end">
             <PillButton
+              type="button"
               variant="link"
-              className="col-start-2 row-start-1 -my-[9px] -me-4 justify-self-end"
+              size="sm"
+              className="-me-2 h-auto px-2 py-0.5 text-[12.5px]"
               loading={forgotBusy}
               disabled={formBusy}
               onClick={askForgot}
             >
               {t("luchikey.login.forgot")}
             </PillButton>
-            <div
-              aria-live="polite"
-              className="col-span-2 row-start-3 empty:hidden"
-            >
-              {forgotClosed && forgotAsked && !nudging && (
-                <InlineNote icon={Info}>
-                  {t("luchikey.accountErrors.passwordResetDisabled")}
-                </InlineNote>
-              )}
-            </div>
           </div>
-
+          {forgotClosed && forgotAsked && (
+            <InlineNote icon={Info}>
+              {t("luchikey.accountErrors.passwordResetDisabled")}
+            </InlineNote>
+          )}
+        </div>
+      ) : (
+        <>
           <div className="flex flex-col gap-1.5 [@media(max-height:860px)]:gap-1">
-            <Label htmlFor={ids.captcha} className={FIELD_LABEL_CLASS}>
-              {t("luchikey.login.captcha")}
+            <Label htmlFor={ids.email} className={FIELD_LABEL_CLASS}>
+              {t("luchikey.login.email")}
             </Label>
-            <div className="flex items-center gap-2">
-              <Input
-                ref={captchaInputRef}
-                id={ids.captcha}
-                autoComplete="off"
-                spellCheck={false}
-                maxLength={CAPTCHA_MAX_LENGTH}
-                readOnly={formBusy}
-                className={cn(
-                  FIELD_CLASS,
-                  "min-w-0 flex-1 uppercase tracking-[0.2em] placeholder:normal-case placeholder:tracking-normal [@media(max-height:860px)]:h-9",
-                )}
-                placeholder={t("luchikey.login.captchaPlaceholder")}
-                value={captchaAnswer}
-                onChange={(event) => setCaptchaAnswer(event.target.value)}
-              />
-              <CaptchaImage
-                imageDataUrl={captcha?.imageDataUrl}
-                loading={captchaQuery.isFetching}
-                failed={captchaQuery.isError}
-                disabled={formBusy}
-                onRefresh={refreshCaptcha}
-              />
-            </div>
-            {!captchaQuery.isError && (
-              <p className="m-0 text-end text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-                {t("luchikey.login.captchaHint")}
-              </p>
-            )}
-            {captchaQuery.isError && (
-              <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] leading-[17px] text-[var(--lk-danger-fg)]">
-                <span className="min-w-0 flex-1">
-                  {relayErrorMessage(t, captchaQuery.error)}
-                </span>
-                {onOpenProxy && (
-                  <PillButton
-                    type="button"
-                    variant="link"
-                    size="sm"
-                    className="-me-2 h-auto px-2 py-0.5 text-[12px]"
-                    onClick={onOpenProxy}
-                  >
-                    {t("luchikey.nav.checkProxy")}
-                  </PillButton>
-                )}
+            <Input
+              ref={emailInputRef}
+              id={ids.email}
+              type="email"
+              autoComplete="username"
+              autoFocus={!prefilled}
+              readOnly={formBusy}
+              className={cn(FIELD_CLASS, "[@media(max-height:860px)]:h-9")}
+              placeholder={t("luchikey.login.emailPlaceholder")}
+              value={email}
+              onChange={(event) => {
+                const nextEmail = event.target.value;
+                setEmail(nextEmail);
+                onEmailChange?.(nextEmail);
+                setCreateConfirm(null);
+                setCodeSentTo((sent) =>
+                  sent === nextEmail.trim() ? sent : null,
+                );
+              }}
+            />
+            {emailTypoSuggestion && (
+              <div
+                data-testid="lk-email-typo-suggestion"
+                className="flex flex-wrap items-center gap-1.5 text-[12px] leading-4 text-[var(--lk-status-warn-fg)]"
+              >
+                <span>{t("luchikey.auth.emailCode.typoSuggestion")}</span>
+                <PillButton
+                  type="button"
+                  size="sm"
+                  variant="link"
+                  disabled={formBusy}
+                  className="h-auto p-0 text-[12px]"
+                  onClick={() => {
+                    setEmail(emailTypoSuggestion);
+                    onEmailChange?.(emailTypoSuggestion);
+                    setCodeSentTo(null);
+                    setCreateConfirm(null);
+                    emailInputRef.current?.focus();
+                  }}
+                >
+                  {t("luchikey.emailCodeLogin.useSuggested", {
+                    email: emailTypoSuggestion,
+                    defaultValue: `改用 ${emailTypoSuggestion}`,
+                  })}
+                </PillButton>
               </div>
             )}
           </div>
+
+          {loginMode === "emailCode" ? (
+            <div className="flex flex-col gap-1.5">
+              <Label htmlFor={ids.emailCode} className={FIELD_LABEL_CLASS}>
+                {t("luchikey.emailCodeLogin.codeLabel", {
+                  defaultValue: "邮箱验证码",
+                })}
+              </Label>
+              <div className="flex gap-2">
+                <CodeInput
+                  ref={emailCodeInputRef}
+                  id={ids.emailCode}
+                  compact
+                  disabled={formBusy}
+                  className="min-w-0 flex-1 placeholder:font-sans placeholder:tracking-normal"
+                  placeholder={t("luchikey.emailCodeLogin.codePlaceholder", {
+                    defaultValue: "输入 6 位验证码",
+                  })}
+                  value={emailCode}
+                  onValueChange={(digits) => {
+                    setEmailCode(digits);
+                    setCreateConfirm(null);
+                  }}
+                />
+                <SendCodeButton
+                  resetKey={email.trim().toLowerCase()}
+                  className="h-10"
+                  disabled={formBusy || !emailReady}
+                  onSend={sendLoginCode}
+                  onError={(err) =>
+                    setErrorState({
+                      message: relayErrorMessage(t, err),
+                      kind: "request",
+                    })
+                  }
+                />
+              </div>
+              {codeSentTo && (
+                <p className="m-0 text-[12px] leading-4 text-[var(--lk-status-ok-fg)]">
+                  {t("luchikey.emailCodeLogin.codeSent", {
+                    email: codeSentTo,
+                    defaultValue: `验证码已发送至 ${codeSentTo}，15 分钟内有效`,
+                  })}
+                </p>
+              )}
+              {createConfirm && (
+                <div
+                  role="status"
+                  data-testid="lk-email-code-create-confirm"
+                  className="flex flex-col gap-2 rounded-[14px] border border-[var(--lk-line)] bg-[var(--lk-fill)] p-3 text-[12.5px] leading-[18px]"
+                >
+                  <strong className="text-[var(--lk-ink-1)]">
+                    {t("luchikey.emailCodeLogin.createConfirmTitle", {
+                      defaultValue: "该邮箱尚未注册账号",
+                    })}
+                  </strong>
+                  <p className="m-0 text-[var(--lk-ink-2)]">
+                    {t("luchikey.emailCodeLogin.createConfirmDesc", {
+                      email: createConfirm.email,
+                      defaultValue: `确认使用 ${createConfirm.email} 创建新账号并直接登录吗？`,
+                    })}
+                  </p>
+                  {createConfirm.suggestedEmail && (
+                    <div className="flex flex-wrap items-center gap-1.5 text-[12px] text-[var(--lk-status-warn-fg)]">
+                      <span>
+                        {t("luchikey.emailCodeLogin.typoHint", {
+                          defaultValue: "你是不是想输入",
+                        })}
+                      </span>
+                      <PillButton
+                        type="button"
+                        size="sm"
+                        variant="link"
+                        disabled={formBusy}
+                        className="h-auto p-0 text-[12px]"
+                        onClick={() => {
+                          const suggested = createConfirm.suggestedEmail ?? "";
+                          setEmail(suggested);
+                          onEmailChange?.(suggested);
+                          setEmailCode("");
+                          setCodeSentTo(null);
+                          setCreateConfirm(null);
+                          emailInputRef.current?.focus();
+                        }}
+                      >
+                        {t("luchikey.emailCodeLogin.useSuggested", {
+                          email: createConfirm.suggestedEmail,
+                          defaultValue: `改用 ${createConfirm.suggestedEmail}`,
+                        })}
+                      </PillButton>
+                    </div>
+                  )}
+                  {gatewaySettings?.invitationCodeEnabled && (
+                    <div className="flex flex-col gap-1">
+                      <Label
+                        htmlFor={ids.inviteCode}
+                        className={FIELD_LABEL_CLASS}
+                      >
+                        {t("luchikey.auth.register.invitationCode")}
+                      </Label>
+                      <Input
+                        ref={inviteInputRef}
+                        id={ids.inviteCode}
+                        data-testid="lk-email-code-invite-input"
+                        autoComplete="off"
+                        spellCheck={false}
+                        readOnly={formBusy}
+                        className={cn(FIELD_CLASS, "h-9")}
+                        placeholder={t(
+                          "luchikey.auth.register.invitationPlaceholder",
+                        )}
+                        value={createInviteCode}
+                        onChange={(event) =>
+                          setCreateInviteCode(event.target.value)
+                        }
+                      />
+                    </div>
+                  )}
+                  {gatewaySettings?.affiliateEnabled && (
+                    <ReferralField
+                      value={createAffCode}
+                      onValueChange={setCreateAffCode}
+                      disabled={formBusy}
+                    />
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <PillButton
+                      type="submit"
+                      size="sm"
+                      loading={submitting}
+                      disabled={!canSubmit}
+                    >
+                      {t("luchikey.emailCodeLogin.confirmCreate", {
+                        defaultValue: "确认创建并登录",
+                      })}
+                    </PillButton>
+                    <PillButton
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      disabled={formBusy}
+                      onClick={() => {
+                        setCreateConfirm(null);
+                        emailInputRef.current?.focus();
+                      }}
+                    >
+                      {t("luchikey.emailCodeLogin.cancelCreate", {
+                        defaultValue: "返回修改邮箱",
+                      })}
+                    </PillButton>
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1.5 [@media(max-height:860px)]:gap-y-1">
+                <Label
+                  htmlFor={ids.password}
+                  className={cn(FIELD_LABEL_CLASS, "col-start-1 row-start-1")}
+                >
+                  {t("luchikey.login.password")}
+                </Label>
+                <div className="col-span-2 row-start-2">
+                  <PasswordInput
+                    ref={passwordInputRef}
+                    id={ids.password}
+                    autoComplete="current-password"
+                    autoFocus={prefilled}
+                    readOnly={formBusy}
+                    aria-describedby={noticeId}
+                    value={password}
+                    onValueChange={setPassword}
+                  />
+                </div>
+                {/* 「忘记密码」高 36 好点，上下负边距把它压进标签那一行的高度里；放在输入框后使 Tab 顺着填表走 */}
+                <PillButton
+                  variant="link"
+                  className="col-start-2 row-start-1 -my-[9px] -me-4 justify-self-end"
+                  loading={forgotBusy}
+                  disabled={formBusy}
+                  onClick={askForgot}
+                >
+                  {t("luchikey.login.forgot")}
+                </PillButton>
+                <div
+                  aria-live="polite"
+                  className="col-span-2 row-start-3 empty:hidden"
+                >
+                  {forgotClosed && forgotAsked && !nudging && (
+                    <InlineNote icon={Info}>
+                      {t("luchikey.accountErrors.passwordResetDisabled")}
+                    </InlineNote>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1.5 [@media(max-height:860px)]:gap-1">
+                <Label htmlFor={ids.captcha} className={FIELD_LABEL_CLASS}>
+                  {t("luchikey.login.captcha")}
+                </Label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    ref={captchaInputRef}
+                    id={ids.captcha}
+                    autoComplete="off"
+                    spellCheck={false}
+                    maxLength={CAPTCHA_MAX_LENGTH}
+                    readOnly={formBusy}
+                    className={cn(
+                      FIELD_CLASS,
+                      "min-w-0 flex-1 uppercase tracking-[0.2em] placeholder:normal-case placeholder:tracking-normal [@media(max-height:860px)]:h-9",
+                    )}
+                    placeholder={t("luchikey.login.captchaPlaceholder")}
+                    value={captchaAnswer}
+                    onChange={(event) => setCaptchaAnswer(event.target.value)}
+                  />
+                  <CaptchaImage
+                    imageDataUrl={captcha?.imageDataUrl}
+                    loading={captchaQuery.isFetching}
+                    failed={captchaQuery.isError}
+                    disabled={formBusy}
+                    onRefresh={refreshCaptcha}
+                  />
+                </div>
+                {!captchaQuery.isError && (
+                  <p className="m-0 text-end text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                    {t("luchikey.login.captchaHint")}
+                  </p>
+                )}
+                {captchaQuery.isError && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] leading-[17px] text-[var(--lk-danger-fg)]">
+                    <span className="min-w-0 flex-1">
+                      {relayErrorMessage(t, captchaQuery.error)}
+                    </span>
+                    {onOpenProxy && (
+                      <PillButton
+                        type="button"
+                        variant="link"
+                        size="sm"
+                        className="-me-2 h-auto px-2 py-0.5 text-[12px]"
+                        onClick={onOpenProxy}
+                      >
+                        {t("luchikey.nav.checkProxy")}
+                      </PillButton>
+                    )}
+                  </div>
+                )}
+              </div>
+            </>
+          )}
         </>
       )}
 
@@ -732,31 +891,35 @@ export function LoginForm({
       )}
       {nudging && <ForgotNudge closed={forgotClosed} onForgot={askForgot} />}
 
-      {!(loginMode === "emailCode" && createConfirm !== null) && (
-        <PillButton
-          type="submit"
-          size="lg"
-          fullWidth
-          className="mt-1 [@media(max-height:860px)]:mt-0 [@media(max-height:860px)]:h-10"
-          loading={submitting}
-          disabled={!canSubmit}
-        >
-          {loginMode === "emailCode"
-            ? submitting
-              ? t("luchikey.emailCodeLogin.submitting", {
-                  defaultValue: "登录中…",
-                })
-              : t("luchikey.emailCodeLogin.submit", {
-                  defaultValue: "验证码登录",
-                })
-            : submitting
-              ? t("luchikey.login.submitting")
-              : t("luchikey.login.submit")}
-        </PillButton>
-      )}
+      {!externalCaptcha &&
+        !(loginMode === "emailCode" && createConfirm !== null) && (
+          <PillButton
+            type="submit"
+            size="lg"
+            fullWidth
+            className="mt-1 [@media(max-height:860px)]:mt-0 [@media(max-height:860px)]:h-10"
+            loading={submitting}
+            disabled={!canSubmit}
+          >
+            {loginMode === "emailCode"
+              ? submitting
+                ? t("luchikey.emailCodeLogin.submitting", {
+                    defaultValue: "登录中…",
+                  })
+                : t("luchikey.emailCodeLogin.submit", {
+                    defaultValue: "验证码登录",
+                  })
+              : submitting
+                ? t("luchikey.login.submitting")
+                : t("luchikey.login.submit")}
+          </PillButton>
+        )}
 
       <BrowserAuthSection
         context="login"
+        hideDivider={externalCaptcha}
+        emphasizeCaptcha={externalCaptcha}
+        preferSwitchAccountHint={preferSwitchAccountHint}
         beforeStart={() => {
           if (!agreement.ready) return false;
           if (agreement.missing) {

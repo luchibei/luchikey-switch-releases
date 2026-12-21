@@ -416,13 +416,229 @@ describe("CheckinDialog", () => {
     expect(
       within(dialog).getByTestId("lk-checkin-principal-unlock"),
     ).toHaveTextContent(/去充值/);
-    expect(within(dialog).getByTestId("lk-checkin-zero-cap")).toHaveTextContent(
-      /去充值/,
-    );
+    // P0-1: 混合模式下 hybridRemainingCapUsd > 0 时不得误显 $0.00 终身上限警告
+    expect(within(dialog).queryByTestId("lk-checkin-zero-cap")).toBeNull();
+    expect(
+      within(dialog).getByTestId("lk-checkin-lifetime-granted"),
+    ).toHaveTextContent(/累计已获签到额度 \$0\.00/);
     expect(
       within(dialog).getByText(/达充值门槛解锁 \$5\.00/),
     ).toBeInTheDocument();
     expect(within(dialog).getByText(/未达充值门槛，降档/)).toBeInTheDocument();
+  });
+
+  it("P0-1 & P2-7: shows zero-cap warning only for real hybrid cap=0 or legacy cap=0, plus collapsible policy rules", async () => {
+    const user = userEvent.setup();
+    const basePolicy = {
+      enforced: true,
+      hybridEnabled: true,
+      matchPercent: 50,
+      hybridRemainingCapUsd: 0,
+      qualifyingPrincipalBalance: 20,
+      spendableCheckinBalance: 0,
+      netPaidCny: 100,
+      minNetPaidCny: 50,
+      lifetimeCapPercent: 0,
+      lifetimeCapUsd: 0,
+      lifetimeGrantedUsd: 12.5,
+      remainingLifetimeUsd: 0,
+      recentUsageUsd: 1.5,
+      recentUsageMinUsd: 0.05,
+      recentUsageWindowDays: 7,
+      recentUsageQualifies: true,
+      milestones: [
+        {
+          days: 7,
+          standardReward: 2,
+          desiredReward: 2,
+          reward: 0,
+          reached: false,
+          claimed: false,
+          paidEligible: true,
+          fallback: false,
+          capLimited: true,
+        },
+        {
+          days: 15,
+          standardReward: 3,
+          desiredReward: 3,
+          reward: 0,
+          reached: false,
+          claimed: false,
+          paidEligible: true,
+          fallback: false,
+          capLimited: true,
+        },
+        {
+          days: 26,
+          standardReward: 5,
+          desiredReward: 5,
+          reward: 0,
+          reached: false,
+          claimed: false,
+          paidEligible: true,
+          fallback: false,
+          capLimited: true,
+        },
+      ],
+    };
+
+    // Case (b): hybridEnabled=true, hybridRemainingCapUsd=0 -> hybrid cap zero warning + standard milestone display
+    checkinApi.status.mockResolvedValueOnce({
+      ...NOT_YET,
+      policy: basePolicy,
+    });
+    const firstClient = createTestQueryClient();
+    const { unmount } = render(
+      <QueryClientProvider client={firstClient}>
+        <CheckinDialog open onOpenChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const dialog = await screen.findByRole("dialog", { name: "每日签到" });
+    expect(
+      await within(dialog).findByTestId("lk-checkin-zero-cap"),
+    ).toHaveTextContent(/当前可用混合匹配额度为 \$0\.00/);
+    // P1-4: capLimited milestone keeps standard reward instead of $0.00 headline
+    const milestoneList = within(dialog).getByRole("list", {
+      name: "本月累计签到奖励",
+    });
+    expect(milestoneList).toHaveTextContent("$2.00");
+    expect(milestoneList).toHaveTextContent("受上限限制");
+    // P2-7: hybrid mode shows cumulative granted + collapsible 3 rules
+    expect(
+      within(dialog).getByTestId("lk-checkin-lifetime-granted"),
+    ).toHaveTextContent("$12.50");
+    await user.click(
+      within(dialog).getByRole("button", { name: "查看签到规则说明" }),
+    );
+    const rules = within(dialog).getByTestId("lk-checkin-policy-rules");
+    expect(rules).toHaveTextContent(/净充值满 ¥50/);
+    expect(rules).toHaveTextContent(/50% 混合比例/);
+    expect(rules).toHaveTextContent(/\$2\.00/);
+    unmount();
+
+    // Case (c): hybridEnabled=false, remainingLifetimeUsd=0 -> legacy cap warning
+    checkinApi.status.mockResolvedValueOnce({
+      ...NOT_YET,
+      policy: {
+        ...basePolicy,
+        hybridEnabled: false,
+        hybridRemainingCapUsd: null,
+        lifetimeCapPercent: 10,
+        lifetimeCapUsd: 10,
+        remainingLifetimeUsd: 0,
+      },
+    });
+    renderDialog();
+    const legacyDialog = await screen.findByRole("dialog", {
+      name: "每日签到",
+    });
+    expect(
+      await within(legacyDialog).findByTestId("lk-checkin-zero-cap"),
+    ).toHaveTextContent(/累计签到奖励上限已用完/);
+  });
+
+  it("P1-4 & P2-7: uses zero-credit toast, renders $0-truncated milestone badges, and remembers binding block across reopen", async () => {
+    window.sessionStorage.clear();
+    const user = userEvent.setup();
+    const zeroMilestoneToday = {
+      ...TODAY,
+      dailyReward: 0,
+      drawnDailyReward: 0.5,
+      milestoneDays: 7,
+      milestoneReward: 0,
+      totalReward: 0,
+    };
+    checkinApi.checkIn.mockResolvedValueOnce({
+      ...NOT_YET,
+      today: zeroMilestoneToday,
+      totalDays: 7,
+      weekRecords: [zeroMilestoneToday],
+    });
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "每日签到" });
+    await user.click(
+      await within(dialog).findByRole("button", { name: "立即签到" }),
+    );
+    expect(toast.success).toHaveBeenCalledWith(
+      "今日已签到（因额度上限或发放规则本次未入账）",
+    );
+    expect(
+      within(dialog).getByTestId("lk-checkin-milestone-capped"),
+    ).toHaveTextContent("已达成 7 天里程碑（受上限限制本次未发放）");
+    await user.click(
+      within(dialog).getByRole("button", { name: "本月签到日历和记录" }),
+    );
+    expect(
+      within(dialog).getByText("7 天里程碑（受上限限制）"),
+    ).toBeInTheDocument();
+
+    // Re-test binding block persistence across close & reopen (GET omits rewardEligible)
+    const blockedToday = {
+      ...TODAY,
+      signedDate: "2026-11-25",
+      dailyReward: 0,
+      drawnDailyReward: 0.3,
+      milestoneDays: null,
+      milestoneReward: null,
+      totalReward: 0,
+    };
+    checkinApi.status.mockResolvedValueOnce({
+      ...NOT_YET,
+      currentDate: "2026-11-25",
+      today: null,
+    });
+    checkinApi.checkIn.mockResolvedValueOnce({
+      ...NOT_YET,
+      currentDate: "2026-11-25",
+      today: blockedToday,
+      weekRecords: [blockedToday],
+      rewardEligible: false,
+      rewardBlockedReason: "device_already_bound",
+    });
+    const client1 = createTestQueryClient();
+    client1.setQueryData(relayQueryKeys.status, {
+      signedIn: true,
+      user: { id: 77, email: "u@example.com", username: "" },
+    });
+    const first = render(
+      <QueryClientProvider client={client1}>
+        <CheckinDialog open onOpenChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const d1 = (await screen.findAllByRole("dialog", { name: "每日签到" }))[1];
+    await user.click(
+      await within(d1).findByRole("button", { name: "立即签到" }),
+    );
+    expect(within(d1).getByTestId("lk-checkin-blocked-note")).toHaveTextContent(
+      "当前设备已绑定其他账号领取签到奖励",
+    );
+    first.unmount();
+
+    // Reopen with GET /user/check-in (no rewardEligible / rewardBlockedReason)
+    checkinApi.status.mockResolvedValueOnce({
+      ...NOT_YET,
+      currentDate: "2026-11-25",
+      today: blockedToday,
+      weekRecords: [blockedToday],
+    });
+    const client2 = createTestQueryClient();
+    client2.setQueryData(relayQueryKeys.status, {
+      signedIn: true,
+      user: { id: 77, email: "u@example.com", username: "" },
+    });
+    render(
+      <QueryClientProvider client={client2}>
+        <CheckinDialog open onOpenChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      const notes = screen.getAllByTestId("lk-checkin-blocked-note");
+      expect(notes[notes.length - 1]).toHaveTextContent(
+        "当前设备已绑定其他账号领取签到奖励",
+      );
+    });
+    window.sessionStorage.clear();
   });
 
   it("toasts checkin outcome when dialog unmounts mid-spin", async () => {

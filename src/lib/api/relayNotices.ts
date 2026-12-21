@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { isRelayError } from "./relayAccount";
-import { list, num, optionalStr, relayCall, str } from "./relayGateway";
+import { bool, list, num, optionalStr, relayCall, str } from "./relayGateway";
 
 /**
  * 公告（网关 `GET /announcements`、`POST /announcements/:id/read`）。
@@ -16,6 +16,7 @@ const AnnouncementSchema = z
     title: str(),
     content: str(),
     notify_mode: z.string().nullish(),
+    show_in_header: bool(),
     starts_at: optionalStr(),
     ends_at: optionalStr(),
     read_at: optionalStr(),
@@ -28,6 +29,8 @@ const AnnouncementSchema = z
     content: item.content,
     /** 要弹窗提醒（没标已读前每次启动弹一次） */
     popup: item.notify_mode === "popup",
+    /** 是否在顶栏轮播展示（Post-12-19 线上公告字段） */
+    showInHeader: item.show_in_header,
     readAt: item.read_at,
     createdAt: item.created_at,
     updatedAt: item.updated_at,
@@ -37,9 +40,13 @@ const AnnouncementSchema = z
 
 type ParsedAnnouncement = z.output<typeof AnnouncementSchema>;
 
-/** `startsAt` 标为可选，避免测试夹具或旧构造器遗漏字段 */
-export type Announcement = Omit<ParsedAnnouncement, "startsAt"> & {
+/** `startsAt` 与 `showInHeader` 标为可选，避免测试夹具或旧构造器遗漏字段 */
+export type Announcement = Omit<
+  ParsedAnnouncement,
+  "startsAt" | "showInHeader"
+> & {
   startsAt?: string | null;
+  showInHeader?: boolean;
 };
 
 const AnnouncementListSchema = list(AnnouncementSchema).transform((items) =>
@@ -154,4 +161,18 @@ export function popupQueue(
       !shown.has(item.id) &&
       isAnnouncementAfterUserCreated(item, userCreatedAt),
   );
+}
+
+/** 顶栏轮播公告：开启 `show_in_header` 且尚未过期的公告，按 `id` 降序排列 */
+export function headerAnnouncements(
+  items: readonly Announcement[],
+  nowMs: number = Date.now(),
+): Announcement[] {
+  return items
+    .filter((item) => {
+      if (item.showInHeader !== true) return false;
+      const endsMs = parseTimeMs(item.endsAt);
+      return endsMs === null || endsMs > nowMs;
+    })
+    .sort((a, b) => b.id - a.id);
 }

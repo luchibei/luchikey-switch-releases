@@ -28,6 +28,7 @@ export type BrowserAuthSettings = Partial<
     GatewaySettings,
     | "googleOAuthEnabled"
     | "githubOAuthEnabled"
+    | "qqOAuthEnabled"
     | "otherOAuthProviders"
     | "oidcProviderName"
     | "passkeyEnabled"
@@ -44,6 +45,11 @@ interface BrowserAuthSectionProps {
   onBusyChange?: (busy: boolean) => void;
   /** 发起浏览器授权前的门禁校验（如协议勾选）；返回 false 时阻断发起 */
   beforeStart?: () => boolean;
+  /** 外部人机验证替代原生密码表单时隐藏上方分隔线并将验证按钮突出为主操作 */
+  hideDivider?: boolean;
+  emphasizeCaptcha?: boolean;
+  /** 退出登录 / 切号场景下提前提示系统浏览器可能保留旧会话 */
+  preferSwitchAccountHint?: boolean;
 }
 
 interface PendingAuth {
@@ -87,6 +93,9 @@ function BrowserAuthView({
   disabled = false,
   onBusyChange,
   beforeStart,
+  hideDivider = false,
+  emphasizeCaptcha = false,
+  preferSwitchAccountHint = false,
 }: BrowserAuthSectionProps & { data: BrowserAuthSettings | null }) {
   const { t } = useTranslation();
   const [pending, setPending] = useState<PendingAuth | null>(null);
@@ -155,31 +164,31 @@ function BrowserAuthView({
   }
 
   const providers: OAuthProviderItem[] = [];
+  const seenProviders = new Set<string>();
+  const addProvider = (id: string, label: string) => {
+    if (seenProviders.has(id)) return;
+    seenProviders.add(id);
+    providers.push({ id, label });
+  };
   if (context !== "forgot") {
     if (data.googleOAuthEnabled) {
-      providers.push({ id: "google", label: "Google" });
+      addProvider("google", "Google");
     }
     if (data.githubOAuthEnabled) {
-      providers.push({ id: "github", label: "GitHub" });
+      addProvider("github", "GitHub");
+    }
+    if (data.qqOAuthEnabled) {
+      addProvider("qq", t("luchikey.profile.providers.qq"));
     }
     for (const p of data.otherOAuthProviders ?? []) {
       if (p === "linuxdo") {
-        providers.push({ id: "linuxdo", label: "LinuxDo" });
+        addProvider("linuxdo", "LinuxDo");
       } else if (p === "wechat") {
-        providers.push({
-          id: "wechat",
-          label: t("luchikey.auth.oauth.wechat"),
-        });
+        addProvider("wechat", t("luchikey.auth.oauth.wechat"));
       } else if (p === "dingtalk") {
-        providers.push({
-          id: "dingtalk",
-          label: t("luchikey.auth.oauth.dingtalk"),
-        });
+        addProvider("dingtalk", t("luchikey.auth.oauth.dingtalk"));
       } else if (p === "oidc") {
-        providers.push({
-          id: "oidc",
-          label: data.oidcProviderName || "OIDC",
-        });
+        addProvider("oidc", data.oidcProviderName || "OIDC");
       }
     }
   }
@@ -205,11 +214,19 @@ function BrowserAuthView({
       className="flex flex-col gap-2 pt-0.5"
       data-testid="lk-browser-auth-section"
     >
-      <div className="flex items-center gap-2.5 text-[12px] text-[var(--lk-ink-3)]">
-        <span className="h-px flex-1 bg-[var(--lk-line)]" aria-hidden="true" />
-        <span>{t("luchikey.auth.browserAuth.divider")}</span>
-        <span className="h-px flex-1 bg-[var(--lk-line)]" aria-hidden="true" />
-      </div>
+      {!hideDivider && (
+        <div className="flex items-center gap-2.5 text-[12px] text-[var(--lk-ink-3)]">
+          <span
+            className="h-px flex-1 bg-[var(--lk-line)]"
+            aria-hidden="true"
+          />
+          <span>{t("luchikey.auth.browserAuth.divider")}</span>
+          <span
+            className="h-px flex-1 bg-[var(--lk-line)]"
+            aria-hidden="true"
+          />
+        </div>
+      )}
 
       {pending ? (
         <div
@@ -228,6 +245,12 @@ function BrowserAuthView({
             {t("luchikey.auth.browserAuth.waitingHint", {
               method: pending.label,
             })}
+          </p>
+          <p
+            data-testid="lk-browser-auth-switch-hint"
+            className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]"
+          >
+            {t("luchikey.auth.browserAuth.switchAccountHint")}
           </p>
           <div className="flex flex-wrap items-center gap-2">
             <PillButton
@@ -318,8 +341,8 @@ function BrowserAuthView({
           {showCaptcha && (
             <PillButton
               type="button"
-              variant="soft"
-              size="sm"
+              variant={emphasizeCaptcha ? "primary" : "soft"}
+              size={emphasizeCaptcha ? "lg" : "sm"}
               fullWidth
               icon={ShieldCheck}
               trailingIcon={ExternalLink}
@@ -328,6 +351,15 @@ function BrowserAuthView({
             >
               {captchaLabel}
             </PillButton>
+          )}
+
+          {preferSwitchAccountHint && (providers.length > 0 || showPasskey) && (
+            <p
+              data-testid="lk-browser-auth-pre-switch-hint"
+              className="m-0 pt-0.5 text-[11.5px] leading-4 text-[var(--lk-ink-3)]"
+            >
+              {t("luchikey.auth.browserAuth.switchAccountPreHint")}
+            </p>
           )}
         </div>
       )}

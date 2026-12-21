@@ -151,7 +151,9 @@ export function CheckinMonthDetails({
                   const isToday =
                     rec.signedDate.slice(0, 10) ===
                     status.currentDate.slice(0, 10);
-                  const hasMilestone = (rec.milestoneReward ?? 0) > 0;
+                  const milestoneDays = rec.milestoneDays ?? 0;
+                  const milestoneReward = rec.milestoneReward ?? 0;
+                  const hasMilestone = milestoneDays > 0 || milestoneReward > 0;
                   return (
                     <li
                       key={rec.id}
@@ -174,13 +176,17 @@ export function CheckinMonthDetails({
                           </span>
                           {hasMilestone && (
                             <span className="rounded-full bg-[var(--lk-badge-amber-bg)] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-[var(--lk-badge-amber-fg)]">
-                              {t("luchikey.checkinBoard.milestoneTag", {
-                                days: rec.milestoneDays ?? 0,
-                                amount: formatUsd(
-                                  rec.milestoneReward ?? 0,
-                                  locale,
-                                ),
-                              })}
+                              {milestoneReward > 0
+                                ? t("luchikey.checkinBoard.milestoneTag", {
+                                    days: milestoneDays,
+                                    amount: formatUsd(milestoneReward, locale),
+                                  })
+                                : t(
+                                    "luchikey.checkinBoard.milestoneCappedTag",
+                                    {
+                                      days: milestoneDays,
+                                    },
+                                  )}
                             </span>
                           )}
                         </div>

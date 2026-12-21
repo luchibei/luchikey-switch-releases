@@ -102,6 +102,65 @@ export function emailProblem(
   return emailSuffixAllowed(email, suffixes) ? null : "suffix";
 }
 
+/** 常见邮箱域名拼写纠错表（与后端 `auth_email_code_login.go` 及网页登录页保持一致） */
+const COMMON_EMAIL_DOMAIN_TYPOS: Readonly<Record<string, string>> = {
+  "gamil.com": "gmail.com",
+  "gmial.com": "gmail.com",
+  "gmaill.com": "gmail.com",
+  "gnail.com": "gmail.com",
+  "gmail.con": "gmail.com",
+  "gmail.cm": "gmail.com",
+  "gmail.co": "gmail.com",
+  "gmail.cmo": "gmail.com",
+  "qq.con": "qq.com",
+  "qq.cm": "qq.com",
+  "qq.co": "qq.com",
+  "qq.cmo": "qq.com",
+  "q.com": "qq.com",
+  "163.con": "163.com",
+  "163.cm": "163.com",
+  "163.co": "163.com",
+  "163.cmo": "163.com",
+  "16.com": "163.com",
+  "126.con": "126.com",
+  "126.cm": "126.com",
+  "126.co": "126.com",
+  "outlok.com": "outlook.com",
+  "oulook.com": "outlook.com",
+  "outlook.con": "outlook.com",
+  "outlook.cm": "outlook.com",
+  "hotmial.com": "hotmail.com",
+  "hotmal.com": "hotmail.com",
+  "hotmail.con": "hotmail.com",
+  "hotmail.cm": "hotmail.com",
+  "icloud.con": "icloud.com",
+  "icloud.cm": "icloud.com",
+  "iclould.com": "icloud.com",
+  "yaho.com": "yahoo.com",
+  "yahoo.con": "yahoo.com",
+  "yahoo.cm": "yahoo.com",
+  "foxmial.com": "foxmail.com",
+  "foxmail.con": "foxmail.com",
+  "foxmail.cm": "foxmail.com",
+  "sina.con": "sina.com",
+  "sina.cm": "sina.com",
+  "sohu.con": "sohu.com",
+  "sohu.cm": "sohu.com",
+};
+
+/** 命中常见邮箱域名拼写错误时返回建议修正的完整邮箱，否则返回 null */
+export function suggestEmailTypo(email: string): string | null {
+  const normalized = email.trim().toLowerCase();
+  const at = normalized.lastIndexOf("@");
+  if (at <= 0 || at >= normalized.length - 1) return null;
+  if (normalized.indexOf("@") !== at) return null;
+  const local = normalized.slice(0, at);
+  const domain = normalized.slice(at + 1);
+  if (!local || /\s/.test(local)) return null;
+  const fixed = COMMON_EMAIL_DOMAIN_TYPOS[domain];
+  return fixed ? `${local}@${fixed}` : null;
+}
+
 import { parseInviteLink } from "./inviteLink";
 
 /**

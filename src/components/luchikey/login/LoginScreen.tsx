@@ -108,14 +108,16 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
 
   const handleSignedIn = (
     status: RelayAccountStatus,
-    via: "login" | "register",
+    via: "login" | "register" | "emailCodeCreated",
   ) => {
     completeLogin(status);
     toast.success(
       t(
         via === "register"
           ? "luchikey.auth.register.signedIn"
-          : "luchikey.login.signedIn",
+          : via === "emailCodeCreated"
+            ? "luchikey.auth.emailCode.createdSignedIn"
+            : "luchikey.login.signedIn",
         { email: status.user?.email ?? "" },
       ),
       {
@@ -123,7 +125,9 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
           ? undefined
           : t("luchikey.login.notRemembered"),
         duration: status.remembered
-          ? SIGNED_IN_TOAST_MS
+          ? via === "emailCodeCreated"
+            ? 5000
+            : SIGNED_IN_TOAST_MS
           : NOT_REMEMBERED_TOAST_MS,
       },
     );
@@ -262,12 +266,18 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
               initialEmail={email}
               onEmailChange={setEmail}
               onSignedIn={(status) => handleSignedIn(status, "login")}
+              onCreatedAccount={(status) =>
+                handleSignedIn(status, "emailCodeCreated")
+              }
               onForgot={() => openIntent("forgot", modes.forgot)}
               forgotClosed={modes.forgot === "closed"}
               forgotBusy={queued === "forgot"}
               noticeId={loginNotice ? noticeId : undefined}
               onBusyChange={setFormBusy}
               onOpenProxy={onOpenProxy}
+              preferSwitchAccountHint={Boolean(
+                loginNotice || sessionError || email.trim(),
+              )}
             />
           </>
         );

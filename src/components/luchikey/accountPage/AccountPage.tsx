@@ -22,6 +22,10 @@ import {
   takeAccountSectionIntent,
   type AccountSectionId,
 } from "./accountSections";
+import {
+  ACCOUNT_AUTO_CREDIT_QUERY_KEY,
+  AutoCreditCard,
+} from "./AutoCreditCard";
 import { BalanceNotifySection } from "./BalanceNotifySection";
 import { ContactSupportCard } from "./ContactSupportCard";
 import { LoginEmailRow } from "./LoginEmailRow";
@@ -91,6 +95,9 @@ export function AccountPage() {
     });
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.publicSettings,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ACCOUNT_AUTO_CREDIT_QUERY_KEY,
     });
   };
 
@@ -206,6 +213,7 @@ export function AccountPage() {
                 </div>
               )}
               <ProfileSection profile={profile.data} />
+              <AutoCreditCard />
               <ContactSupportCard />
               <AccountSection
                 id="lk-account-security"
@@ -218,7 +226,7 @@ export function AccountPage() {
                 <PasskeysRow profile={profile.data} />
                 <ThirdPartyBindingsRow profile={profile.data} />
               </AccountSection>
-              <McpSection />
+              <McpSection isAdmin={profile.data.role === "admin"} />
               <BalanceNotifySection profile={profile.data} />
               <QqBotSection />
               <SecurityRecordsSection />

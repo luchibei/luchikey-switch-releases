@@ -17,7 +17,7 @@ const passkeysApi = vi.hoisted(() => ({
 }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
-const openExternal = vi.hoisted(() => vi.fn());
+const openRelayConsoleExternal = vi.hoisted(() => vi.fn());
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
@@ -37,10 +37,10 @@ vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
   usageApi,
 }));
-vi.mock("@/lib/api/settings", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api/settings")>();
-  return { ...actual, settingsApi: { ...actual.settingsApi, openExternal } };
-});
+vi.mock("@/lib/api/relayStudio", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayStudio")>()),
+  openRelayConsoleExternal,
+}));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
   useOptionalRelayAccount: () => account,
@@ -128,7 +128,9 @@ beforeEach(() => {
   passkeysApi.list.mockReset().mockResolvedValue([MAC, YUBIKEY]);
   passkeysApi.rename.mockReset().mockResolvedValue(undefined);
   passkeysApi.remove.mockReset();
-  openExternal.mockReset().mockResolvedValue(undefined);
+  openRelayConsoleExternal
+    .mockReset()
+    .mockResolvedValue({ outcome: "signedIn", fallbackKind: null });
   account.reportError.mockReset();
   toast.success.mockReset();
   toast.error.mockReset();
@@ -194,20 +196,44 @@ describe("PasskeysRow", () => {
     expect(screen.queryByRole("list", { name: "通行密钥" })).toBeNull();
   });
 
-  it("opens the console's profile page in the browser to add one", async () => {
+  it("opens the console's profile page in the browser via SSO to add one (P1-5)", async () => {
     const user = userEvent.setup();
     renderRow();
 
     await user.click(
       await screen.findByRole("button", { name: "在网页上添加" }),
     );
-    expect(openExternal).toHaveBeenCalledWith(PROFILE_URL);
+    await waitFor(() =>
+      expect(openRelayConsoleExternal).toHaveBeenCalledWith("/profile"),
+    );
+    expect(toast.success).toHaveBeenCalledWith(
+      "已在系统浏览器打开个人资料页，正在自动登录",
+    );
+    expect(toast.error).not.toHaveBeenCalled();
+  });
+
+  it("shows fallback feedback when SSO falls back to plain console URL (P1-5)", async () => {
+    const user = userEvent.setup();
+    openRelayConsoleExternal.mockResolvedValueOnce({
+      outcome: "plain",
+      fallbackKind: "network",
+    });
+    renderRow();
+
+    await user.click(
+      await screen.findByRole("button", { name: "在网页上添加" }),
+    );
+    await waitFor(() =>
+      expect(toast.info).toHaveBeenCalledWith(
+        "暂未完成免密登录，已直接打开网页个人资料页，请登录后添加通行密钥",
+      ),
+    );
     expect(toast.error).not.toHaveBeenCalled();
   });
 
   it("gives the address when the browser does not open", async () => {
     const user = userEvent.setup();
-    openExternal.mockRejectedValue(new Error("no browser"));
+    openRelayConsoleExternal.mockRejectedValue(new Error("no browser"));
     renderRow();
 
     await user.click(

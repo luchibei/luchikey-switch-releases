@@ -1,5 +1,6 @@
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Check, Info, TriangleAlert } from "lucide-react";
+import { Check, ChevronDown, Info, TriangleAlert } from "lucide-react";
 import { PillButton, StatusPill } from "@/components/luchikey/kit";
 import type { CheckinStatus } from "@/lib/api/relayCheckin";
 import { formatUsd } from "@/lib/luchikey/format";
@@ -24,12 +25,26 @@ export function CheckinMilestones({
   onRecharge,
 }: CheckinMilestonesProps) {
   const { t } = useTranslation();
+  const [rulesOpen, setRulesOpen] = useState(false);
+  const rulesPanelId = useId();
   const states = milestoneStates(status);
   const allDone =
     status.nextMilestoneDays <= 0 || states.every((item) => item.claimed);
   const remaining = Math.max(0, status.nextMilestoneDays - status.totalDays);
   const meterNow = Math.min(status.totalDays, MAX_MILESTONE_DAYS);
   const meterPercent = (meterNow / MAX_MILESTONE_DAYS) * 100;
+  const policy = status.policy;
+  const isLegacyCapReached = Boolean(
+    policy?.enforced &&
+      !policy.hybridEnabled &&
+      policy.remainingLifetimeUsd <= 0,
+  );
+  const isHybridCapZero = Boolean(
+    policy?.enforced &&
+      policy.hybridEnabled &&
+      (policy.hybridRemainingCapUsd ?? 0) <= 0,
+  );
+  const fallbackMilestone7 = policy?.milestones.find((m) => m.days === 7);
 
   return (
     <div className="mt-4 w-full">
@@ -56,7 +71,17 @@ export function CheckinMilestones({
               )}
             </p>
             <p className="lk-num m-0 mt-0.5 text-[16px] font-extrabold leading-5 text-[var(--lk-ink-1)]">
-              {formatUsd(milestone.reward, locale)}
+              {formatUsd(
+                milestone.capLimited &&
+                  milestone.standardReward !== undefined &&
+                  milestone.standardReward > 0
+                  ? milestone.paidEligible === false &&
+                    milestone.desiredReward !== undefined
+                    ? milestone.desiredReward
+                    : milestone.standardReward
+                  : milestone.reward,
+                locale,
+              )}
             </p>
             <p
               className={cn(
@@ -105,10 +130,17 @@ export function CheckinMilestones({
                           defaultValue: `达充值门槛解锁 ${formatUsd(milestone.standardReward, locale)}`,
                         })
                     : milestone.capLimited
-                      ? t("luchikey.checkinPolicy.milestoneCapNote", {
-                          standard: formatUsd(milestone.standardReward, locale),
-                          defaultValue: `受上限限制（标准 ${formatUsd(milestone.standardReward, locale)}）`,
-                        })
+                      ? milestone.reward > 0
+                        ? t("luchikey.checkinBoard.milestoneCapActual", {
+                            actual: formatUsd(milestone.reward, locale),
+                          })
+                        : t("luchikey.checkinPolicy.milestoneCapNote", {
+                            standard: formatUsd(
+                              milestone.standardReward,
+                              locale,
+                            ),
+                            defaultValue: `受上限限制（标准 ${formatUsd(milestone.standardReward, locale)}）`,
+                          })
                       : null}
                 </p>
               )}
@@ -238,19 +270,20 @@ export function CheckinMilestones({
                   )}
                 </div>
               )}
-            {status.policy.enforced &&
-              status.policy.remainingLifetimeUsd <= 0 && (
-                <div
-                  data-testid="lk-checkin-zero-cap"
-                  className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[11.5px] leading-4 text-[var(--lk-status-warn-fg)]"
-                >
-                  <span className="flex min-w-0 flex-1 items-start gap-1.5">
-                    <TriangleAlert
-                      aria-hidden="true"
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                    />
-                    <span>
-                      {status.policy.lifetimeCapUsd <= 0
+            {(isLegacyCapReached || isHybridCapZero) && (
+              <div
+                data-testid="lk-checkin-zero-cap"
+                className="mt-1 flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[11.5px] leading-4 text-[var(--lk-status-warn-fg)]"
+              >
+                <span className="flex min-w-0 flex-1 items-start gap-1.5">
+                  <TriangleAlert
+                    aria-hidden="true"
+                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                  />
+                  <span>
+                    {isHybridCapZero
+                      ? t("luchikey.checkinBoard.hybridCapZeroNotice")
+                      : status.policy.lifetimeCapUsd <= 0
                         ? status.policy.minNetPaidCny > 0
                           ? t("luchikey.checkinPolicy.zeroCapNotice", {
                               min: formatPayAmount(
@@ -268,17 +301,17 @@ export function CheckinMilestones({
                             defaultValue:
                               "累计签到奖励上限已用完，继续充值可提升签到额度上限。",
                           })}
-                    </span>
                   </span>
-                  {onRecharge && (
-                    <PillButton size="sm" variant="soft" onClick={onRecharge}>
-                      {t("luchikey.checkinPolicy.goRecharge", {
-                        defaultValue: "去充值",
-                      })}
-                    </PillButton>
-                  )}
-                </div>
-              )}
+                </span>
+                {onRecharge && (
+                  <PillButton size="sm" variant="soft" onClick={onRecharge}>
+                    {t("luchikey.checkinPolicy.goRecharge", {
+                      defaultValue: "去充值",
+                    })}
+                  </PillButton>
+                )}
+              </div>
+            )}
             {status.policy.minNetPaidCny > 0 && (
               <p className="lk-num m-0 text-[var(--lk-ink-3)]">
                 {t("luchikey.checkinPolicy.netPaid", {
@@ -296,18 +329,32 @@ export function CheckinMilestones({
                 })}
               </p>
             )}
-            {status.policy.lifetimeCapUsd > 0 && (
-              <p className="lk-num m-0 text-[var(--lk-ink-3)]">
-                {t("luchikey.checkinPolicy.lifetimeCap", {
-                  granted: formatUsd(status.policy.lifetimeGrantedUsd, locale),
-                  cap: formatUsd(status.policy.lifetimeCapUsd, locale),
-                  remaining: formatUsd(
-                    status.policy.remainingLifetimeUsd,
-                    locale,
-                  ),
-                  defaultValue: `累计签到上限 ${formatUsd(status.policy.lifetimeGrantedUsd, locale)} / ${formatUsd(status.policy.lifetimeCapUsd, locale)}（剩余 ${formatUsd(status.policy.remainingLifetimeUsd, locale)}）`,
+            {status.policy.hybridEnabled ? (
+              <p
+                data-testid="lk-checkin-lifetime-granted"
+                className="lk-num m-0 text-[var(--lk-ink-3)]"
+              >
+                {t("luchikey.checkinBoard.lifetimeGranted", {
+                  amount: formatUsd(status.policy.lifetimeGrantedUsd, locale),
                 })}
               </p>
+            ) : (
+              status.policy.lifetimeCapUsd > 0 && (
+                <p className="lk-num m-0 text-[var(--lk-ink-3)]">
+                  {t("luchikey.checkinPolicy.lifetimeCap", {
+                    granted: formatUsd(
+                      status.policy.lifetimeGrantedUsd,
+                      locale,
+                    ),
+                    cap: formatUsd(status.policy.lifetimeCapUsd, locale),
+                    remaining: formatUsd(
+                      status.policy.remainingLifetimeUsd,
+                      locale,
+                    ),
+                    defaultValue: `累计签到上限 ${formatUsd(status.policy.lifetimeGrantedUsd, locale)} / ${formatUsd(status.policy.lifetimeCapUsd, locale)}（剩余 ${formatUsd(status.policy.remainingLifetimeUsd, locale)}）`,
+                  })}
+                </p>
+              )
             )}
             {status.policy.recentUsageWindowDays > 0 &&
               status.policy.recentUsageMinUsd > 0 && (
@@ -333,6 +380,64 @@ export function CheckinMilestones({
                       })}
                 </p>
               )}
+            {status.policy.enforced && (
+              <div className="mt-0.5 border-t border-[color:var(--lk-line-soft)] pt-1.5">
+                <button
+                  type="button"
+                  aria-expanded={rulesOpen}
+                  aria-controls={rulesPanelId}
+                  onClick={() => setRulesOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1 text-[11.5px] font-semibold text-[var(--lk-link)] hover:underline"
+                >
+                  <span>{t("luchikey.checkinBoard.policyRulesToggle")}</span>
+                  <ChevronDown
+                    aria-hidden="true"
+                    className={cn(
+                      "h-3 w-3 motion-safe:transition-transform",
+                      rulesOpen && "rotate-180",
+                    )}
+                  />
+                </button>
+                {rulesOpen && (
+                  <ul
+                    id={rulesPanelId}
+                    data-testid="lk-checkin-policy-rules"
+                    className="m-0 mt-1.5 list-disc space-y-0.5 ps-4 text-[11.5px] leading-4 text-[var(--lk-ink-3)]"
+                  >
+                    {status.policy.minNetPaidCny > 0 && (
+                      <li>
+                        {t("luchikey.checkinBoard.policyPaidRule", {
+                          amount: formatPayAmount(
+                            status.policy.minNetPaidCny,
+                            "CNY",
+                            locale,
+                          ),
+                        })}
+                      </li>
+                    )}
+                    <li>
+                      {status.policy.hybridEnabled
+                        ? t("luchikey.checkinBoard.policyHybridRule", {
+                            percent: status.policy.matchPercent,
+                          })
+                        : t("luchikey.checkinBoard.policyLifetimeRule", {
+                            percent: status.policy.lifetimeCapPercent,
+                          })}
+                    </li>
+                    {fallbackMilestone7 && (
+                      <li>
+                        {t("luchikey.checkinBoard.policyFallbackRule", {
+                          amount: formatUsd(
+                            fallbackMilestone7.desiredReward,
+                            locale,
+                          ),
+                        })}
+                      </li>
+                    )}
+                  </ul>
+                )}
+              </div>
+            )}
           </div>
         )}
     </div>

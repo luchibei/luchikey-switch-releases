@@ -16,6 +16,7 @@ const passkeysApi = vi.hoisted(() => ({
 }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
+const authApi = vi.hoisted(() => ({ forgotPassword: vi.fn() }));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
@@ -34,6 +35,10 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
 vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
   usageApi,
+}));
+vi.mock("@/lib/api/relayAuthPublic", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAuthPublic")>()),
+  authApi,
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -260,5 +265,44 @@ describe("PasskeyDeleteDialog", () => {
     // 再打开：密码框是空的
     const again = await openDelete(user, "YubiKey");
     expect(within(again).getByLabelText("当前密码")).toHaveValue("");
+  });
+
+  it("shows forgot/reset password hatch in PasskeyDeleteDialog and hides when passwordResetEnabled is false (P1-5)", async () => {
+    const user = userEvent.setup();
+    authApi.forgotPassword.mockReset().mockResolvedValue(undefined);
+    usageApi.publicSettings.mockResolvedValue({
+      passkeyEnabled: true,
+      passwordResetEnabled: true,
+      externalCaptcha: false,
+    });
+    const firstClient = createTestQueryClient();
+    const first = render(
+      <QueryClientProvider client={firstClient}>
+        <PasskeysRow profile={PROFILE} />
+      </QueryClientProvider>,
+    );
+    const dialog = await openDelete(user, "YubiKey");
+    const hatch = within(dialog).getByTestId("lk-forgot-password-hatch");
+    await user.click(
+      within(hatch).getByRole("button", { name: "发送重设密码邮件" }),
+    );
+    await waitFor(() =>
+      expect(authApi.forgotPassword).toHaveBeenCalledWith("user@example.com"),
+    );
+    first.unmount();
+
+    // Hidden when passwordResetEnabled is false
+    usageApi.publicSettings.mockResolvedValue({
+      passkeyEnabled: true,
+      passwordResetEnabled: false,
+      externalCaptcha: false,
+    });
+    renderRow();
+    const dialog2 = await openDelete(user, "YubiKey");
+    await waitFor(() =>
+      expect(
+        within(dialog2).queryByTestId("lk-forgot-password-hatch"),
+      ).toBeNull(),
+    );
   });
 });

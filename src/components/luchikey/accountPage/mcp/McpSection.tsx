@@ -62,7 +62,7 @@ const DEFAULT_APPS: McpApps = {
  * 账号与安全页：LuchiKey MCP 服务地址、一键写入本机工具、手动 OAuth 授权确认、已授权客户端列表。
  * 网关未启用 `mcp_enabled` 时不渲染。
  */
-export function McpSection() {
+export function McpSection({ isAdmin }: { isAdmin?: boolean } = {}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const queryClient = useQueryClient();
@@ -431,6 +431,7 @@ export function McpSection() {
       <McpConsentDialog
         open={consentOpen}
         onOpenChange={setConsentOpen}
+        isAdmin={isAdmin}
         onCompleted={() =>
           void queryClient.invalidateQueries({
             queryKey: relayQueryKeys.mcpGrants,
