@@ -6,7 +6,7 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpRight,
   ChartColumn,
@@ -26,15 +26,19 @@ import {
   type KitIcon,
 } from "@/components/luchikey/kit";
 import { formatUsd } from "@/lib/luchikey/format";
-import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import {
-  useAffiliate,
+  relayQueryKeys,
+  retryTransient,
+  usePublicSettings,
+  useRelaySignedIn,
+} from "../account/queries";
+import {
   useAffiliateEnabled,
   useTicketSummary,
 } from "../account/supportQueries";
 import { useSupportCenter } from "../support/SupportCenter";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
-import type { AffiliateDetail } from "@/lib/api/relayAffiliate";
+import { affiliateApi, type AffiliateDetail } from "@/lib/api/relayAffiliate";
 import { AffiliateDialog } from "./AffiliateDialog";
 import { BillingLedgerDialog } from "./BillingLedgerDialog";
 import { openInvoicesPage } from "../invoices/invoiceIntent";
@@ -118,8 +122,17 @@ export function WalletMoreLinks({
   const usableCount =
     useCouponList("available", { enabled: couponsOn && settingsKnown }).data
       ?.pages[0]?.total ?? 0;
-  // 开关关闭时后台拉取一次，确保冷启动缓存里未命中时仍能露出剩余可转返利（aff_quota > 0）
-  const residualAffiliate = useAffiliate(settingsKnown && !affiliateOn);
+  // 开关关闭时低频探测一次（10 分钟 staleTime，不随切回窗口重复拉），避免普通用户反复打 /user/aff，
+  // 同时冷启动未命中缓存时仍能露出剩余可转返利（aff_quota > 0）或代理商分销入口（is_agent）
+  const signedIn = useRelaySignedIn();
+  const residualAffiliate = useQuery({
+    queryKey: relayQueryKeys.affiliate,
+    queryFn: () => affiliateApi.detail(),
+    enabled: signedIn && settingsKnown && !affiliateOn,
+    staleTime: 10 * 60_000,
+    refetchOnWindowFocus: false,
+    retry: retryTransient,
+  });
   const subscribeAffiliate = useCallback(
     (listener: () => void) => queryClient.getQueryCache().subscribe(listener),
     [queryClient],
@@ -130,13 +143,25 @@ export function WalletMoreLinks({
         ?.available ?? 0,
     [queryClient],
   );
+  const getCachedIsAgent = useCallback(
+    () =>
+      queryClient.getQueryData<AffiliateDetail>(relayQueryKeys.affiliate)
+        ?.isAgent === true,
+    [queryClient],
+  );
   const cachedTransferable = useSyncExternalStore(
     subscribeAffiliate,
     getTransferable,
     () => 0,
   );
+  const cachedIsAgent = useSyncExternalStore(
+    subscribeAffiliate,
+    getCachedIsAgent,
+    () => false,
+  );
   const transferable = residualAffiliate.data?.available ?? cachedTransferable;
   const hasTransferable = transferable > 0;
+  const isAgent = residualAffiliate.data?.isAgent === true || cachedIsAgent;
   const ticketUnread = useTicketSummary().data?.unreadCount ?? 0;
   const [affiliateOpen, setAffiliateOpen] = useState(false);
   const affiliateButton = useReturnFocus(affiliateOpen);
@@ -204,7 +229,7 @@ export function WalletMoreLinks({
       native: Boolean(onOpenPrices),
       open: onOpenPrices ?? (() => void openConsole("price")),
     },
-    affiliateOn || hasTransferable
+    affiliateOn || hasTransferable || isAgent
       ? {
           id: "affiliate",
           label: t("luchikey.wallet.affiliate"),
@@ -215,7 +240,9 @@ export function WalletMoreLinks({
             ? t("luchikey.wallet.affiliateTransferable", {
                 amount: formatUsd(transferable, i18n.language),
               })
-            : undefined,
+            : isAgent
+              ? t("luchikey.affiliate.tabAgent")
+              : undefined,
           open: () => setAffiliateOpen(true),
           buttonRef: affiliateButton,
         }

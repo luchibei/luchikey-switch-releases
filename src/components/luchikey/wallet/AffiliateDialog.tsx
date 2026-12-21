@@ -8,6 +8,7 @@ import {
   DialogHeading,
   FormErrorAlert,
   PillButton,
+  SegmentedSwitch,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
@@ -28,7 +29,8 @@ import {
   useProfile,
 } from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
-import { useAffiliate } from "../account/supportQueries";
+import { useAffiliate, useAffiliateEnabled } from "../account/supportQueries";
+import { AgentResellerSection } from "./AgentResellerSection";
 import {
   AffiliateHowTo,
   AffiliateInviteCard,
@@ -75,10 +77,71 @@ type AffiliateQuery = ReturnType<typeof useAffiliate>;
 function AffiliateBody({ onClose }: { onClose: () => void }) {
   const { t, i18n } = useTranslation();
   const affiliate = useAffiliate();
+  const isAgent = affiliate.data?.isAgent === true;
+  if (isAgent) {
+    return <AgentAffiliateBody affiliate={affiliate} onClose={onClose} />;
+  }
+  return (
+    <AffiliateBodyInner
+      affiliate={affiliate}
+      isAgent={false}
+      activeTab="referral"
+      onPickTab={() => undefined}
+      onClose={onClose}
+      t={t}
+      language={i18n.language}
+    />
+  );
+}
+
+/** 仅代理商账号才读取站点开关以决定默认页签（避免普通用户多发一次 settings.public 查询） */
+function AgentAffiliateBody({
+  affiliate,
+  onClose,
+}: {
+  affiliate: AffiliateQuery;
+  onClose: () => void;
+}) {
+  const { t, i18n } = useTranslation();
+  const affiliateEnabled = useAffiliateEnabled();
+  const [pickedTab, setPickedTab] = useState<"referral" | "agent" | null>(null);
+  const activeTab: "referral" | "agent" =
+    pickedTab ?? (affiliateEnabled ? "referral" : "agent");
+  return (
+    <AffiliateBodyInner
+      affiliate={affiliate}
+      isAgent
+      activeTab={activeTab}
+      onPickTab={setPickedTab}
+      onClose={onClose}
+      t={t}
+      language={i18n.language}
+    />
+  );
+}
+
+function AffiliateBodyInner({
+  affiliate,
+  isAgent,
+  activeTab,
+  onPickTab,
+  onClose,
+  t,
+  language,
+}: {
+  affiliate: AffiliateQuery;
+  isAgent: boolean;
+  activeTab: "referral" | "agent";
+  onPickTab: (tab: "referral" | "agent") => void;
+  onClose: () => void;
+  t: ReturnType<typeof useTranslation>["t"];
+  language: string;
+}) {
   const available = affiliate.data?.available ?? 0;
   const frozen = affiliate.data?.frozen ?? 0;
   const emptyNoteId = useId();
-  const showEmptyNote = Boolean(affiliate.data) && available <= 0;
+  const showEmptyNote =
+    activeTab === "referral" && Boolean(affiliate.data) && available <= 0;
   const { transferring, transfer } = useAffiliateTransfer();
   // 确认框里的金额在打开时记下：转完缓存里变成 0，关闭的动画里也不会跳成 $0.00
   const [confirm, setConfirm] = useState({ open: false, amount: 0 });
@@ -99,7 +162,28 @@ function AffiliateBody({ onClose }: { onClose: () => void }) {
 
   return (
     <>
-      <AffiliateContent affiliate={affiliate} />
+      {isAgent && (
+        <div className="px-7 pt-1">
+          <SegmentedSwitch
+            value={activeTab}
+            onChange={onPickTab}
+            ariaLabel={t("luchikey.affiliate.tabsLabel")}
+            options={[
+              { value: "referral", label: t("luchikey.affiliate.tabReferral") },
+              { value: "agent", label: t("luchikey.affiliate.tabAgent") },
+            ]}
+          />
+        </div>
+      )}
+      {activeTab === "agent" ? (
+        <div className="min-h-0 flex-auto overflow-y-auto">
+          <div className="flex flex-col gap-4 px-7 pb-2 pt-2">
+            <AgentResellerSection />
+          </div>
+        </div>
+      ) : (
+        <AffiliateContent affiliate={affiliate} />
+      )}
       <DialogActions>
         {showEmptyNote && (
           <p
@@ -108,12 +192,12 @@ function AffiliateBody({ onClose }: { onClose: () => void }) {
           >
             {frozen > 0
               ? t("luchikey.affiliate.quotaEmptyFrozen", {
-                  amount: formatUsd(frozen, i18n.language),
+                  amount: formatUsd(frozen, language),
                 })
               : t("luchikey.affiliate.quotaEmpty")}
           </p>
         )}
-        {affiliate.isError && (
+        {activeTab === "referral" && affiliate.isError && (
           <PillButton
             variant="outline"
             icon={RotateCw}
@@ -126,21 +210,23 @@ function AffiliateBody({ onClose }: { onClose: () => void }) {
         <PillButton variant="muted" onClick={onClose}>
           {t("common.close")}
         </PillButton>
-        <PillButton
-          icon={ArrowDownToLine}
-          loading={transferring}
-          disabled={available <= 0}
-          aria-describedby={showEmptyNote ? emptyNoteId : undefined}
-          onClick={() => setConfirm({ open: true, amount: available })}
-        >
-          {t("luchikey.affiliate.transfer")}
-        </PillButton>
+        {activeTab === "referral" && (
+          <PillButton
+            icon={ArrowDownToLine}
+            loading={transferring}
+            disabled={available <= 0}
+            aria-describedby={showEmptyNote ? emptyNoteId : undefined}
+            onClick={() => setConfirm({ open: true, amount: available })}
+          >
+            {t("luchikey.affiliate.transfer")}
+          </PillButton>
+        )}
       </DialogActions>
       <ConfirmDialog
         isOpen={confirm.open}
         title={t("luchikey.affiliate.transferTitle")}
         message={t("luchikey.affiliate.transferConfirm", {
-          amount: formatUsd(confirm.amount, i18n.language),
+          amount: formatUsd(confirm.amount, language),
         })}
         confirmText={t("luchikey.affiliate.transferConfirmButton")}
         cancelText={t("luchikey.affiliate.transferCancel")}
@@ -182,11 +268,15 @@ function AffiliateContent({ affiliate }: { affiliate: AffiliateQuery }) {
             <AffiliateUnlockProgress
               totalRecharged={totalRecharged}
               hasInviteeRewards={hasInviteeSignupRewards(detail)}
+              thresholdUsd={detail.inviterRechargeThresholdUsd}
             />
             <AffiliateInviteeRewards detail={detail} />
             <AffiliateStats detail={detail} />
             <AffiliateHowTo detail={detail} totalRecharged={totalRecharged} />
-            <AffiliateInvitees invitees={detail.invitees} />
+            <AffiliateInvitees
+              invitees={detail.invitees}
+              capUsd={detail.inviteeRebateCapUsd}
+            />
           </>
         ) : (
           (failed ?? <BodySkeleton />)

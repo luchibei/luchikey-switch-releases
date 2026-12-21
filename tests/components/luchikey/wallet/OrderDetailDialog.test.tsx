@@ -15,7 +15,13 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { PaymentOrder } from "@/lib/api/relayPayment";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 
-const paymentApi = vi.hoisted(() => ({ order: vi.fn(), cancel: vi.fn() }));
+const paymentApi = vi.hoisted(() => ({
+  order: vi.fn(),
+  cancel: vi.fn(),
+  refundProviders: vi.fn(),
+  requestRefund: vi.fn(),
+}));
+const invoicesApi = vi.hoisted(() => ({ orders: vi.fn() }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
@@ -28,6 +34,10 @@ const toast = vi.hoisted(() => ({
 vi.mock("@/lib/api/relayPayment", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayPayment")>()),
   paymentApi,
+}));
+vi.mock("@/lib/api/relayInvoices", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayInvoices")>()),
+  invoicesApi,
 }));
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
@@ -110,6 +120,14 @@ beforeEach(() => {
   });
   usageApi.publicSettings.mockResolvedValue({});
   paymentApi.order.mockResolvedValue(order());
+  paymentApi.refundProviders.mockResolvedValue([]);
+  invoicesApi.orders.mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 20,
+    pages: 0,
+  });
 });
 
 afterEach(() => {

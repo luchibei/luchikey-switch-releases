@@ -40,6 +40,7 @@ interface TopUpRequest {
   /** 输入框里的原文（记下来下次默认填上） */
   amountText: string;
   method: string;
+  paymentSubtype?: string | null;
   couponId: number | null;
 }
 
@@ -163,6 +164,9 @@ export function useTopUpSubmit({
       const order = await paymentApi.createTopUp({
         amount: request.amount,
         paymentType: request.method,
+        ...(request.paymentSubtype
+          ? { paymentSubtype: request.paymentSubtype }
+          : {}),
         idempotencyKey: attempt.key,
         relayBaseUrl,
         ...(request.couponId !== null ? { couponId: request.couponId } : {}),

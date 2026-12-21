@@ -53,6 +53,9 @@ export function WalletPage({
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.redeemHistory,
     });
+    void queryClient.invalidateQueries({
+      queryKey: ["luchikey-relay", "billing"],
+    });
     void queryClient.invalidateQueries({ queryKey: couponKeys.all });
   };
 

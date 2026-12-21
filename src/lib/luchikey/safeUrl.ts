@@ -17,9 +17,18 @@ export function safeHttpsUrl(raw: string | null | undefined): string | null {
   }
 }
 
+const TRUSTED_PAY_HOSTS: ReadonlySet<string> = new Set([
+  "pay.luchi.cc",
+  "pay.luchikey.com",
+  "pay.luchikey.cn",
+  "pay.luchikey.org",
+  "go.luchikey.org",
+]);
+
 /**
  * 网关回的付款页地址：站内相对路径（如 `/payment/airwallex?order_id=1`）按当前控制台地址补全，
- * 其余和 `safeHttpsUrl` 一样只认 https。不合规时当作没有付款页（改用二维码或提示）。
+ * 其余和 `safeHttpsUrl` 一样只认 https（受信任的官方支付镜像域名支持自动升级 http -> https 并跟随镜像切换）。
+ * 不合规时当作没有付款页（改用二维码或提示）。
  */
 export function safePaymentUrl(
   raw: string | null | undefined,
@@ -39,12 +48,8 @@ export function safePaymentUrl(
   }
   try {
     const parsed = new URL(trimmed);
-    const host = parsed.hostname.toLowerCase();
-    if (
-      host === "pay.luchi.cc" ||
-      host === "pay.luchikey.com" ||
-      host === "pay.luchikey.cn"
-    ) {
+    const host = parsed.hostname.toLowerCase().replace(/\.+$/, "");
+    if (TRUSTED_PAY_HOSTS.has(host)) {
       if (parsed.username || parsed.password) return null;
       return safeHttpsUrl(mapEditionUrlForHost(trimmed, consoleOrigin));
     }

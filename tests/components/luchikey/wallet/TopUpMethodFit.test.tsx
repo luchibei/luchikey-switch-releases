@@ -277,9 +277,9 @@ describe("TopUp method fit", () => {
       within(dialog).getByRole("button", { name: "去付款" }),
     ).toBeDisabled();
 
-    // Switch to binance_pay (browser/card checkout): hides AmountField & error and enables submit
+    // Switch to stripe (browser/card checkout): hides AmountField & error and enables submit
     await user.click(
-      within(dialog).getByRole("radio", { name: /Binance Pay/ }),
+      within(dialog).getByRole("radio", { name: /银行卡（Stripe）/ }),
     );
     expect(
       within(dialog).queryByText(/这个金额没有能用的付款方式/),
@@ -289,7 +289,23 @@ describe("TopUp method fit", () => {
     });
     expect(browserPay).toBeEnabled();
 
-    await user.click(browserPay);
+    // Switch to binance_pay (native UID transfer): keeps AmountField in-app, never mislabeled as card
+    const binanceRadio = within(dialog).getByRole("radio", {
+      name: /Binance Pay/,
+    });
+    expect(binanceRadio).not.toHaveTextContent("在网页里填卡");
+    await user.click(binanceRadio);
+    expect(
+      within(dialog).getByTestId("lk-uid-method-hint"),
+    ).toBeInTheDocument();
+
+    // Back to stripe and click browserPay
+    await user.click(
+      within(dialog).getByRole("radio", { name: /银行卡（Stripe）/ }),
+    );
+    await user.click(
+      within(dialog).getByRole("button", { name: "去网页付款" }),
+    );
     expect(openConsole).toHaveBeenCalledWith("purchase");
   });
 });

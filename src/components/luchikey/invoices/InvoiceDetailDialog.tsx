@@ -23,6 +23,7 @@ import {
   openSavedInvoiceFile,
 } from "@/lib/api/relayAccount";
 import type { Invoice, InvoiceFileKind } from "@/lib/api/relayInvoices";
+import { copyText } from "@/lib/clipboard";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
@@ -44,7 +45,7 @@ async function openOrCopySavedPath(
     await openSavedInvoiceFile(path, mode === "reveal");
   } catch {
     try {
-      await navigator.clipboard.writeText(path);
+      await copyText(path);
       toast.info(
         t("luchikey.invoices.list.pathCopied", {
           path,
@@ -52,7 +53,12 @@ async function openOrCopySavedPath(
         }),
       );
     } catch {
-      // 忽略剪贴板权限拒绝
+      toast.error(
+        t("luchikey.invoices.list.pathCopyFailed", {
+          path,
+          defaultValue: `打不开文件且无法复制路径，请手动前往：${path}`,
+        }),
+      );
     }
   }
 }
@@ -336,11 +342,12 @@ export function InvoiceDetailDialog({
                     value={formatCny(invoice.orderAmount, locale)}
                     mono
                   />
-                  <MetaRow
+                  <CopyMetaRow
                     label={t("luchikey.invoices.detail.invoiceAmount", {
                       defaultValue: "票面金额",
                     })}
                     value={formatCny(invoice.amount, locale)}
+                    copyValue={invoice.amount.toFixed(2)}
                     mono
                     strong
                   />
@@ -375,6 +382,15 @@ export function InvoiceDetailDialog({
                             })
                     }
                   />
+                  {invoice.feePaymentOrderNo && (
+                    <CopyMetaRow
+                      label={t("luchikey.invoices.detail.feePaymentOrderNo", {
+                        defaultValue: "手续费单号",
+                      })}
+                      value={invoice.feePaymentOrderNo}
+                      mono
+                    />
+                  )}
                   <MetaRow
                     label={t("luchikey.invoices.detail.createdAt", {
                       defaultValue: "申请时间",
@@ -573,19 +589,28 @@ function MetaRow({
 function CopyMetaRow({
   label,
   value,
+  copyValue,
   mono,
+  strong,
 }: {
   label: string;
   value: string;
+  copyValue?: string;
   mono?: boolean;
+  strong?: boolean;
 }) {
   const { t } = useTranslation();
   const { copied, copy } = useCopyFeedback();
+  const textToCopy = copyValue ?? value;
   return (
     <>
       <dt className="text-[var(--lk-ink-3)]">{label}</dt>
       <dd className="m-0 flex min-w-0 items-center gap-1.5 font-medium text-[var(--lk-ink-1)]">
-        <span className={`break-all ${mono ? "lk-num" : ""}`}>{value}</span>
+        <span
+          className={`break-all ${mono ? "lk-num" : ""} ${strong ? "font-extrabold" : ""}`}
+        >
+          {value}
+        </span>
         <button
           type="button"
           aria-label={t("luchikey.invoices.detail.copyField", {
@@ -593,7 +618,7 @@ function CopyMetaRow({
             defaultValue: `复制${label}`,
           })}
           onClick={() =>
-            void copy(value, {
+            void copy(textToCopy, {
               successMessage: t("luchikey.invoices.detail.copied", {
                 defaultValue: "已复制到剪贴板",
               }),

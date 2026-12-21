@@ -8,8 +8,8 @@ export const invoiceQueryKeys = {
   all: ["luchikey-relay", "invoices"] as const,
   summary: ["luchikey-relay", "invoices", "summary"] as const,
   listAll: ["luchikey-relay", "invoices", "list"] as const,
-  list: (status: InvoiceStatus | "", page: number) =>
-    ["luchikey-relay", "invoices", "list", status, page] as const,
+  list: (status: InvoiceStatus | "", page: number, invoiceNo = "") =>
+    ["luchikey-relay", "invoices", "list", status, page, invoiceNo] as const,
   ordersAll: ["luchikey-relay", "invoices", "orders"] as const,
   orders: (
     state: "" | "eligible" | "invoiced",
@@ -52,11 +52,19 @@ export function useInvoiceList(
   status: InvoiceStatus | "",
   page: number,
   enabled = true,
+  invoiceNo = "",
 ) {
   const signedIn = useRelaySignedIn();
+  const trimmedNo = invoiceNo.trim();
   return useQuery({
-    queryKey: invoiceQueryKeys.list(status, page),
-    queryFn: () => invoicesApi.list({ status, page, pageSize: 20 }),
+    queryKey: invoiceQueryKeys.list(status, page, trimmedNo),
+    queryFn: () =>
+      invoicesApi.list({
+        status,
+        ...(trimmedNo ? { invoiceNo: trimmedNo } : {}),
+        page,
+        pageSize: 20,
+      }),
     enabled: enabled && signedIn,
     staleTime: 15_000,
     retry: retryTransient,

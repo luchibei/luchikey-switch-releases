@@ -14,6 +14,41 @@ export interface QuotaWindowProgress {
   percent: number;
   resetsAtMs: number | null;
   remainingMs: number | null;
+  /** 日卡一次性配额（有效期 <= 1 天）：跨 0 点不重置，随订阅到期结束 */
+  isOneTime?: boolean;
+  /** 日卡一次性配额到期时间戳（毫秒） */
+  oneTimeEndsAtMs?: number | null;
+}
+
+/**
+ * 判断订阅是否属于「日卡一次性配额」（与后端 `HasOneTimeDailyQuota()` 完全一致）：
+ * 当 `startsAt` 与 `expiresAt` 均有效且总有效期不超过 24 小时（`expiresAt <= startsAt + 1 day`）时，
+ * 日额度为整卡一次性配额，跨自然日 0 点绝不重置。
+ */
+export function isOneTimeDailyQuota(
+  sub: Pick<RelaySubscription, "startsAt" | "expiresAt">,
+): boolean {
+  if (!sub.startsAt || !sub.expiresAt) return false;
+  const startMs = Date.parse(sub.startsAt);
+  const expMs = Date.parse(sub.expiresAt);
+  if (!Number.isFinite(startMs) || !Number.isFinite(expMs)) return false;
+  return expMs <= startMs + DAY_MS;
+}
+
+/**
+ * 结合当前时间推导订阅有效状态：服务端状态仍为 `active` 但 `expiresAt <= nowMs` 时按 `expired` 展示。
+ */
+export function effectiveSubscriptionStatus(
+  sub: Pick<RelaySubscription, "status" | "expiresAt">,
+  nowMs: number = Date.now(),
+): string {
+  if (sub.status === "active" && sub.expiresAt) {
+    const expMs = Date.parse(sub.expiresAt);
+    if (Number.isFinite(expMs) && expMs <= nowMs) {
+      return "expired";
+    }
+  }
+  return sub.status;
 }
 
 function parseIsoOffsetMs(iso: string): number | null {
@@ -99,9 +134,28 @@ export function subscriptionWindowProgress(
     },
   ];
 
+  const oneTimeDaily = isOneTimeDailyQuota(sub);
+  const expiresAtMs = sub.expiresAt ? Date.parse(sub.expiresAt) : Number.NaN;
   const rows: QuotaWindowProgress[] = [];
   for (const d of defs) {
     if (d.limit === null && d.used <= 0) continue;
+    if (d.kind === "daily" && oneTimeDaily) {
+      const percent =
+        d.limit !== null && d.limit > 0
+          ? Math.min(100, Math.max(0, (d.used / d.limit) * 100))
+          : 0;
+      rows.push({
+        kind: d.kind,
+        usedUsd: d.used,
+        limitUsd: d.limit,
+        percent,
+        resetsAtMs: null,
+        remainingMs: null,
+        isOneTime: true,
+        oneTimeEndsAtMs: Number.isFinite(expiresAtMs) ? expiresAtMs : null,
+      });
+      continue;
+    }
     const resetsAtMs = computeWindowResetMs(d.start, d.kind);
     const expiredWindow = resetsAtMs !== null && nowMs >= resetsAtMs;
     const effectiveUsed = expiredWindow ? 0 : d.used;
@@ -138,7 +192,11 @@ export function daysUntilExpiry(
 }
 
 export function canRenewSubscription(sub: RelaySubscription): boolean {
-  return sub.status === "active" || sub.status === "expired";
+  return (
+    sub.status === "active" ||
+    sub.status === "expired" ||
+    sub.status === "revoked"
+  );
 }
 
 /** 从激活订阅里选最贴近代表性的一条作会员卡进度条（优先剩余额度比例最低的受限周期） */
@@ -150,7 +208,9 @@ export function primarySubscriptionMeter(
   usedPercent: number;
   remainingPercent: number;
 } | null {
-  const active = subs.filter((s) => s.status === "active");
+  const active = subs.filter(
+    (s) => effectiveSubscriptionStatus(s, nowMs) === "active",
+  );
   if (active.length === 0) return null;
   let chosen: {
     groupName: string;

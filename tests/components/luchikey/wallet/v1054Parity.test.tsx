@@ -12,6 +12,7 @@ import {
   amountProblem,
   effectiveMethodLimits,
   isCardMethod,
+  isUidTransferMethod,
   quoteTopUp,
 } from "@/lib/luchikey/payment";
 import { milestoneStates } from "@/components/luchikey/checkin/checkinBoard";
@@ -255,8 +256,10 @@ describe("AmountForm global clamping & UID browser fallback (#497 P0-5)", () => 
       amountProblem(300, method, quoteOver, { globalMin: 50, globalMax: 200 }),
     ).toEqual({ kind: "tooHigh", max: 200 });
 
-    expect(isCardMethod("binance_uid")).toBe(true);
-    expect(isCardMethod("okx_uid")).toBe(true);
+    expect(isCardMethod("binance_uid")).toBe(false);
+    expect(isCardMethod("okx_uid")).toBe(false);
+    expect(isUidTransferMethod("binance_uid")).toBe(true);
+    expect(isUidTransferMethod("okx_uid")).toBe(true);
     expect(isCardMethod("alipay")).toBe(false);
   });
 
@@ -452,7 +455,7 @@ describe("Shop SSO (#497 P0-3) & Ticket Idempotency-Key (#497 P1-4)", () => {
     openShop(t, "en", "https://sub2api.luchi.cc");
     await waitFor(() =>
       expect(openExternalMock).toHaveBeenCalledWith(
-        "https://shop.luchi.cc/?theme=light&lang=en-US",
+        "https://shop.luchi.cc/?src=cc&theme=light&lang=en-US",
       ),
     );
   });
@@ -763,8 +766,14 @@ describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(takeRedeemCodeRequest()).toBe("CARD-BBB-2222");
 
-    // Only fulfilled (completed/delivered) external order renders "前往激活" (not partially_refunded)
-    const activationBtns = screen.getAllByRole("button", { name: "前往激活" });
+    // Only fulfilled (completed/delivered) external order renders "前往充值激活" (not partially_refunded)
+    expect(screen.getByText("官方充值卡 ×2")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "复制全部卡密（2）" }),
+    ).toBeInTheDocument();
+    const activationBtns = screen.getAllByRole("button", {
+      name: "前往充值激活",
+    });
     expect(activationBtns).toHaveLength(1);
     await user.click(activationBtns[0]);
     expect(openExternalMock).toHaveBeenCalledWith(

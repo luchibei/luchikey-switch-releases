@@ -6,8 +6,10 @@ import type {
   PaymentOrderType,
 } from "@/lib/api/relayPayment";
 import {
+  isBinanceMethod,
   isCrediting,
   isCryptoMethod,
+  isUidTransferMethod,
   orderPhase,
   type OrderPhase,
 } from "@/lib/luchikey/payment";
@@ -92,14 +94,12 @@ export function alreadyPaidMessage(
 }
 
 /**
- * 待支付、本机没记下付款信息（换了电脑、清了缓存）时，用网关给的付款页 / 二维码继续付。
- * USDT 网关不再给金额和地址，不能这样接着付（只给二维码会让人付错数）。
+ * 待支付（或可补交哈希 / 币安回执的订单）在本机没记下付款信息（换了电脑、清了缓存）时，
+ * 直接使用网关下发的付款页 / 二维码 / USDT 精确地址与金额 / 币安欧易 UID 详情续付。
  */
 export function resumeFromServer(order: PaymentOrder): CreatedOrder | null {
-  if (orderPhase(order.status) !== "pending") return null;
-  if (isCryptoMethod(order.paymentType)) return null;
-  if (!order.payUrl && !order.qrCode) return null;
-  return {
+  const phase = orderPhase(order.status);
+  const base = (): CreatedOrder => ({
     orderId: order.id,
     outTradeNo: order.outTradeNo,
     amount: order.amount,
@@ -108,6 +108,7 @@ export function resumeFromServer(order: PaymentOrder): CreatedOrder | null {
     bonusAmount: order.bonusAmount,
     status: order.status,
     paymentType: order.paymentType,
+    paymentSubtype: order.paymentSubtype ?? null,
     orderType:
       order.orderType === "subscription"
         ? "subscription"
@@ -122,9 +123,39 @@ export function resumeFromServer(order: PaymentOrder): CreatedOrder | null {
     hasCardSecret: false,
     expiresAt: order.expiresAt,
     paymentMode: null,
-    cryptoAmount: null,
-    cryptoAddress: null,
-    cryptoNetwork: null,
-    cryptoToken: null,
-  };
+    cryptoAmount: order.cryptoAmount ?? null,
+    cryptoAddress: order.cryptoAddress ?? null,
+    cryptoNetwork: order.cryptoNetwork ?? null,
+    cryptoToken: order.cryptoToken ?? null,
+    binancePay: order.binancePay ?? null,
+    okxPay: order.okxPay ?? null,
+    serverTime: order.serverTime ?? null,
+  });
+
+  if (isCryptoMethod(order.paymentType)) {
+    if (
+      (phase === "pending" || phase === "expired") &&
+      order.cryptoAddress?.trim() &&
+      order.cryptoAmount?.trim()
+    ) {
+      return base();
+    }
+    return null;
+  }
+
+  if (isUidTransferMethod(order.paymentType)) {
+    const canResumeUid =
+      phase === "pending" ||
+      (isBinanceMethod(order.paymentType) &&
+        (phase === "expired" || phase === "cancelled"));
+    if (!canResumeUid) return null;
+    if (order.binancePay || order.okxPay || order.payUrl) {
+      return base();
+    }
+    return null;
+  }
+
+  if (phase !== "pending") return null;
+  if (!order.payUrl && !order.qrCode) return null;
+  return base();
 }

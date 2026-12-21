@@ -21,7 +21,12 @@ const couponsApi = vi.hoisted(() => ({
   quote: vi.fn(),
   usage: vi.fn(),
 }));
-const paymentApi = vi.hoisted(() => ({ order: vi.fn(), cancel: vi.fn() }));
+const paymentApi = vi.hoisted(() => ({
+  order: vi.fn(),
+  cancel: vi.fn(),
+  refundProviders: vi.fn(),
+}));
+const invoicesApi = vi.hoisted(() => ({ orders: vi.fn() }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
@@ -39,6 +44,10 @@ vi.mock("@/lib/api/relayCoupons", async (importOriginal) => ({
 vi.mock("@/lib/api/relayPayment", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayPayment")>()),
   paymentApi,
+}));
+vi.mock("@/lib/api/relayInvoices", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayInvoices")>()),
+  invoicesApi,
 }));
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
@@ -145,6 +154,14 @@ beforeEach(() => {
     ]),
   );
   paymentApi.order.mockResolvedValue(ORDER);
+  paymentApi.refundProviders.mockResolvedValue([]);
+  invoicesApi.orders.mockResolvedValue({
+    items: [],
+    total: 0,
+    page: 1,
+    pageSize: 20,
+    pages: 0,
+  });
 });
 
 afterEach(() => {

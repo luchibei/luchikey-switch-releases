@@ -372,6 +372,8 @@ describe("top-up with a coupon", () => {
       .mockResolvedValue(CREATED);
     const dialog = await openDialog();
     await enterAmount(dialog, "100");
+    // 明确选「不用券」按原价下单，验证网络错误重试复用幂等键
+    await user.click(within(dialog).getByRole("radio", { name: /不用券/ }));
     const pay = within(dialog).getByRole("button", { name: "去付 ¥101.00" });
     await user.click(pay);
     expect(await within(dialog).findByRole("alert")).toHaveTextContent(
@@ -387,6 +389,25 @@ describe("top-up with a coupon", () => {
       expect(paymentApi.createTopUp).toHaveBeenCalledTimes(2),
     );
     expect(keyOfCall(1)).toBe(keyOfCall(0));
+  });
+
+  it("auto-selects the best eligible coupon and offers 1-click threshold bump when below minimum (P1-7)", async () => {
+    const user = userEvent.setup();
+    const dialog = await openDialog();
+    // 金额低于 ¥100 门槛：显示凑单提示与一键调整按钮
+    await enterAmount(dialog, "60");
+    const banner = await within(dialog).findByTestId("lk-coupon-unlock-banner");
+    expect(banner).toHaveTextContent("¥40");
+    await user.click(
+      within(banner).getByRole("button", { name: /一键填入 ¥100/ }),
+    );
+    // 一键调到 ¥100 后自动勾选最优券「满100减10」
+    expect(
+      await within(dialog).findByTestId("lk-coupon-auto-applied"),
+    ).toHaveTextContent("满100减10");
+    expect(
+      await within(dialog).findByRole("button", { name: "去付 ¥90.90" }),
+    ).toBeInTheDocument();
   });
 
   it("says why a coupon gives nothing and does not let it pay", async () => {

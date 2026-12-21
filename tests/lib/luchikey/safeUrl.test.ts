@@ -33,6 +33,28 @@ describe("safePaymentUrl", () => {
     ).toBe("https://sub2api.luchikey.cn/payment/airwallex?order_id=101");
   });
 
+  it("accepts and upgrades/rewrites pay.luchikey.org and go.luchikey.org mirrors (P0-2)", () => {
+    expect(safePaymentUrl("http://pay.luchikey.org/checkout/1")).toBe(
+      "https://pay.luchikey.org/checkout/1",
+    );
+    expect(safePaymentUrl("http://go.luchikey.org/checkout/2")).toBe(
+      "https://go.luchikey.org/checkout/2",
+    );
+    expect(
+      safePaymentUrl(
+        "https://pay.luchikey.org/checkout/1",
+        "https://sub2api.luchikey.cn",
+      ),
+    ).toBe("https://pay.luchikey.cn/checkout/1");
+    expect(
+      safePaymentUrl(
+        "http://go.luchikey.org/checkout/2",
+        "https://sub2api.luchi.cc",
+      ),
+    ).toBe("https://pay.luchi.cc/checkout/2");
+    expect(safePaymentUrl("http://evil.luchikey.org/checkout/3")).toBeNull();
+  });
+
   it("treats downgraded, protocol-relative or odd links as absent", () => {
     expect(safePaymentUrl("http://pay.example.com/session/1")).toBeNull();
     expect(safePaymentUrl("//evil.example.com/pay")).toBeNull();

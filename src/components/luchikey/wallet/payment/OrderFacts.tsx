@@ -120,6 +120,13 @@ export function OrderFacts({ order }: { order: PaymentOrder }) {
           })}
         </p>
       )}
+      {order.failReason && (
+        <p className="m-0 text-[12px] leading-4 text-[var(--lk-danger-fg)]">
+          {t("luchikey.coupons.orders.failReason", {
+            reason: order.failReason,
+          })}
+        </p>
+      )}
       {order.reviewRequired && (
         <p className="m-0 text-[12px] leading-4 text-[var(--lk-status-warn-fg)]">
           {t("luchikey.coupons.orders.reviewHint")}

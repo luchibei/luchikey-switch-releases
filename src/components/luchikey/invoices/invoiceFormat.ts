@@ -134,7 +134,7 @@ const KNOWN_REFUND_NOTES: readonly {
   },
   {
     pattern:
-      /^(?:auto\s+refund\s+failed|alipay\s+refund\s+failed|manual\s+refund\s+required)\b/i,
+      /^(?:auto(?:matic)?\s+refund\s+failed|alipay\s+refund\s+failed|manual\s+refund\s+required|fee\s+payment\s+provider\s+unavailable)\b/i,
     key: "luchikey.invoices.detail.refundNoteManual",
     fallback: "自动退款失败，已转人工处理",
   },

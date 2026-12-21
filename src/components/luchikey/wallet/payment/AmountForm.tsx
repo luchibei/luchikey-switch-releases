@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { ExternalLink, Info, ListOrdered } from "lucide-react";
+import { ExternalLink, FileText, Info, ListOrdered } from "lucide-react";
 import {
   DialogActions,
   FormErrorAlert,
@@ -13,13 +13,17 @@ import type {
   CreatedOrder,
   PayMethod,
 } from "@/lib/api/relayPayment";
+import { formatUsd } from "@/lib/luchikey/format";
 import {
   amountProblem,
   currencyDigits,
   formatPayAmount,
   formatShortPayAmount,
   hasAmountPrecision,
+  isBinanceMethod,
   isCardMethod,
+  isUidTransferMethod,
+  normalizeCurrency,
   orderMethods,
   quoteTopUp,
   type BonusMode,
@@ -31,7 +35,9 @@ import {
   payableRange,
   type MethodIssue,
 } from "@/lib/luchikey/methodFit";
+import { usePublicSettings } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { openInvoicesPage } from "../../invoices/invoiceIntent";
 import { LotteryRechargeHint } from "../../lottery/LotteryRechargeHint";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import { useSupportCenter } from "../../support/SupportCenter";
@@ -169,6 +175,7 @@ export function AmountForm(props: AmountFormProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const { watchRecharge } = useRelayAccount();
+  const invoiceEnabled = usePublicSettings().data?.invoiceEnabled === true;
   const openConsole = useOpenRelayConsole();
   const support = useSupportCenter();
   const methods = useMemo(() => methodsByName(info), [info]);
@@ -200,6 +207,8 @@ export function AmountForm(props: AmountFormProps) {
   const validAmount =
     amountText.trim() !== "" && Number.isFinite(amount) && amount > 0;
   const card = method ? isCardMethod(method) : false;
+  const uidTransfer = method ? isUidTransferMethod(method) : false;
+  const isBinance = method ? isBinanceMethod(method) : false;
   const quote =
     selected && validAmount
       ? quoteTopUp({
@@ -224,9 +233,9 @@ export function AmountForm(props: AmountFormProps) {
         )
       : null;
   const coupon = useTopUpCoupon({
-    enabled: !closed && !card,
+    enabled: !closed && !card && !uidTransfer,
     amount: validAmount ? amount : null,
-    method: card ? null : method,
+    method: card || uidTransfer ? null : method,
     currency,
     initialCoupon,
   });
@@ -279,9 +288,16 @@ export function AmountForm(props: AmountFormProps) {
   const allUnavailable =
     names.length > 0 &&
     names.every((name) => methods.get(name)?.available === false);
-  const nonCardAvailable = names.filter(
-    (name) => !isCardMethod(name) && methods.get(name)?.available !== false,
-  );
+  const targetCurrency = normalizeCurrency(currency);
+  const nonCardAvailable = names.filter((name) => {
+    const infoForMethod = methods.get(name);
+    return (
+      Boolean(infoForMethod) &&
+      infoForMethod?.available !== false &&
+      !isCardMethod(name) &&
+      normalizeCurrency(infoForMethod?.currency) === targetCurrency
+    );
+  });
   const hasPrecisionIssue =
     Boolean(selected) && validAmount && !hasAmountPrecision(amount, currency);
   const allOverLimit =
@@ -338,12 +354,15 @@ export function AmountForm(props: AmountFormProps) {
   // 预选了券、券列表还在取或没取到时也先不让付（不然会悄悄按原价付）：
   // 没取到时等重新加载成功，或用户自己选「不用券」
   const couponLoading =
-    coupon.selectedId !== null && (coupon.loading || coupon.loadFailed);
+    !uidTransfer &&
+    coupon.selectedId !== null &&
+    (coupon.loading || coupon.loadFailed);
   const couponBlocks =
-    couponLoading ||
-    (coupon.activeId !== null &&
-      validAmount &&
-      (coupon.quote === null || coupon.quoteState.settling));
+    !uidTransfer &&
+    (couponLoading ||
+      (coupon.activeId !== null &&
+        validAmount &&
+        (coupon.quote === null || coupon.quoteState.settling)));
 
   const submit = () => {
     if (creating || closed || !method || !selected) return;
@@ -365,7 +384,7 @@ export function AmountForm(props: AmountFormProps) {
       amount,
       amountText: amountText.trim(),
       method,
-      couponId: coupon.activeId,
+      couponId: uidTransfer ? null : coupon.activeId,
     });
   };
 
@@ -426,6 +445,37 @@ export function AmountForm(props: AmountFormProps) {
             onDismiss={() => setPendingDismissed(true)}
             onOpenOrders={onOpenOrders}
           />
+        )}
+        {!closed && (info.multiplier > 0 || invoiceEnabled) && (
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            {info.multiplier > 0 ? (
+              <span
+                data-testid="lk-topup-rate-chip"
+                className="lk-num inline-flex items-center rounded-full bg-[var(--lk-fill)] px-2.5 py-1 text-[11.5px] font-semibold leading-4 text-[var(--lk-ink-2)]"
+              >
+                {t("luchikey.walletMoney.payExtra.rateChip", {
+                  unit: formatShortPayAmount(1, currency, locale),
+                  usd: formatUsd(info.multiplier, locale),
+                })}
+              </span>
+            ) : (
+              <span />
+            )}
+            {invoiceEnabled && (
+              <PillButton
+                size="sm"
+                variant="link"
+                icon={FileText}
+                className="h-auto p-0 text-[12px]"
+                onClick={() => {
+                  onClose();
+                  openInvoicesPage({ source: "gateway" });
+                }}
+              >
+                {t("luchikey.walletMoney.payExtra.invoiceShortcut")}
+              </PillButton>
+            )}
+          </div>
         )}
         {!closed && info.bonusNotice?.trim() && (
           <BonusNoticeCard notice={info.bonusNotice.trim()} />
@@ -499,7 +549,7 @@ export function AmountForm(props: AmountFormProps) {
                 }}
               />
             )}
-            {!card && !closed && (
+            {!card && !uidTransfer && !closed && (
               <CouponPicker
                 coupons={coupon.coupons}
                 loading={coupon.loading}
@@ -509,6 +559,13 @@ export function AmountForm(props: AmountFormProps) {
                 cardOnlyCurrencies={cardOnly}
                 onReload={coupon.reload}
                 selectedId={coupon.selectedId}
+                autoApplied={coupon.autoApplied}
+                nextUnlock={coupon.nextUnlock}
+                onApplyMinAmount={(minAmount) => {
+                  setAmountText(String(minAmount));
+                  setAmountTouched(false);
+                  order.setError(null);
+                }}
                 onChange={(id) => {
                   coupon.select(id);
                   order.setError(null);
@@ -519,16 +576,36 @@ export function AmountForm(props: AmountFormProps) {
                 quote={coupon.quoteState}
               />
             )}
-            {!card && coupon.quote && (
+            {uidTransfer && !closed && (
+              <div
+                data-testid="lk-uid-method-hint"
+                className="flex flex-col gap-1 rounded-[14px] bg-[var(--lk-fill)] px-3 py-2.5 text-[12px] leading-[17px] text-[var(--lk-ink-2)]"
+              >
+                <p className="m-0">
+                  {t(
+                    isBinance
+                      ? "luchikey.walletMoney.uidPay.binanceHint"
+                      : "luchikey.walletMoney.uidPay.okxHint",
+                  )}
+                </p>
+                <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
+                  {t("luchikey.coupons.picker.uidDisabled")}
+                </p>
+              </div>
+            )}
+            {!card && !uidTransfer && coupon.quote && (
               <CouponQuotePanel quote={coupon.quote} locale={locale} />
             )}
-            {!card && coupon.activeId === null && quote && !problem && (
-              <QuotePanel
-                quote={quote}
-                locale={locale}
-                multiplier={info.multiplier}
-              />
-            )}
+            {!card &&
+              (uidTransfer || coupon.activeId === null) &&
+              quote &&
+              !problem && (
+                <QuotePanel
+                  quote={quote}
+                  locale={locale}
+                  multiplier={info.multiplier}
+                />
+              )}
           </>
         )}
         {/* 充值赠送抽奖（抽奖开着、有参与赠送的奖池时）；「查看奖池」先关掉这个对话框 */}
@@ -554,8 +631,26 @@ export function AmountForm(props: AmountFormProps) {
             onOpenOrders={onOpenOrders}
           />
         )}
-        <div className="flex flex-wrap items-center justify-center gap-1 pt-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
-          <span>{t("luchikey.pay.invoiceHint")}</span>
+        <div className="flex flex-wrap items-center justify-center gap-1.5 pt-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+          {invoiceEnabled && (
+            <>
+              <span>
+                {t("luchikey.walletMoney.payExtra.invoiceFooterHint")}
+              </span>
+              <PillButton
+                variant="link"
+                size="sm"
+                className="h-auto p-0 text-[12px]"
+                onClick={() => {
+                  onClose();
+                  openInvoicesPage({ source: "gateway" });
+                }}
+              >
+                {t("luchikey.walletMoney.payExtra.invoiceFooterAction")}
+              </PillButton>
+              <span aria-hidden="true">·</span>
+            </>
+          )}
           {support.enabled ? (
             <PillButton
               variant="link"
@@ -563,12 +658,12 @@ export function AmountForm(props: AmountFormProps) {
               className="h-auto p-0 text-[12px]"
               onClick={onOpenOrders}
             >
-              {t("luchikey.pay.invoiceLink")}
+              {t("luchikey.walletMoney.payExtra.afterSalesLink")}
             </PillButton>
           ) : (
             <ContactSupportLink
               className="text-[12px]"
-              topic={t("luchikey.orders.invoiceTicket")}
+              topic={t("luchikey.coupons.contactTopic")}
             />
           )}
         </div>

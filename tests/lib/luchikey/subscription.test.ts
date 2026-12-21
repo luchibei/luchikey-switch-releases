@@ -5,7 +5,9 @@ import { SubscriptionListSchema } from "@/lib/api/relaySubscriptions";
 import {
   canRenewSubscription,
   daysUntilExpiry,
+  effectiveSubscriptionStatus,
   formatResetCountdown,
+  isOneTimeDailyQuota,
   primarySubscriptionMeter,
   subscriptionWindowProgress,
 } from "@/lib/luchikey/subscription";
@@ -98,5 +100,62 @@ describe("subscription helpers and schema", () => {
     expect(formatResetCountdown(25 * 3600_000, tEn)).toBe("1d 1h");
     expect(formatResetCountdown(Number.NaN, tEn)).toBe("1m");
     expect(formatResetCountdown(-5000, tZh)).toBe("1 分钟");
+  });
+
+  it("never resets 1-day one-time daily quota cards at midnight (P0-1)", () => {
+    const [oneDayCard] = SubscriptionListSchema.parse([
+      {
+        id: 501,
+        group_id: 9,
+        status: "active",
+        starts_at: "2026-12-20T18:00:00Z",
+        expires_at: "2026-12-21T18:00:00Z",
+        daily_usage_usd: 10,
+        daily_window_start: "2026-12-20T18:00:00Z",
+        group: {
+          id: 9,
+          name: "1日体验卡",
+          platform: "anthropic",
+          description: "24小时一次性额度",
+          daily_limit_usd: 10,
+          rate_multiplier: 1,
+          peak_rate_enabled: true,
+          peak_start: "19:00",
+          peak_end: "23:00",
+          peak_rate_multiplier: 1.5,
+        },
+      },
+    ]);
+    expect(isOneTimeDailyQuota(oneDayCard)).toBe(true);
+    expect(oneDayCard.group?.description).toBe("24小时一次性额度");
+    expect(oneDayCard.group?.peakRateEnabled).toBe(true);
+    expect(oneDayCard.group?.peakRateMultiplier).toBe(1.5);
+
+    // 跨自然日 0 点后（仍在 24 小时有效期内）：已用额度保持 $10（100%），绝不清零，也没有 resetsAtMs
+    const afterMidnight = Date.parse("2026-12-21T02:00:00Z");
+    const windows = subscriptionWindowProgress(oneDayCard, afterMidnight);
+    expect(windows).toHaveLength(1);
+    expect(windows[0]).toMatchObject({
+      kind: "daily",
+      usedUsd: 10,
+      limitUsd: 10,
+      percent: 100,
+      resetsAtMs: null,
+      remainingMs: null,
+      isOneTime: true,
+      oneTimeEndsAtMs: Date.parse("2026-12-21T18:00:00Z"),
+    });
+
+    // 超过 expiresAt 后实时推导有效状态为 expired，且 revoked 也允许重购 (P1-9)
+    const afterExpiry = Date.parse("2026-12-21T19:00:00Z");
+    expect(effectiveSubscriptionStatus(oneDayCard, afterMidnight)).toBe(
+      "active",
+    );
+    expect(effectiveSubscriptionStatus(oneDayCard, afterExpiry)).toBe(
+      "expired",
+    );
+    expect(canRenewSubscription({ ...oneDayCard, status: "revoked" })).toBe(
+      true,
+    );
   });
 });

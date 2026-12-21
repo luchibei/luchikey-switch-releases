@@ -87,8 +87,18 @@ export function SubscriptionBars({
           row.limitUsd !== null
             ? `${formatUsd(row.usedUsd, locale)} / ${formatUsd(row.limitUsd, locale)}`
             : formatUsd(row.usedUsd, locale);
-        const hint =
-          row.remainingMs !== null
+        const hint = row.isOneTime
+          ? row.oneTimeEndsAtMs !== null && row.oneTimeEndsAtMs !== undefined
+            ? row.oneTimeEndsAtMs <= effectiveNow
+              ? t("luchikey.subscriptions.oneTimeExpired")
+              : t("luchikey.subscriptions.oneTimeEndsIn", {
+                  time: formatResetCountdown(
+                    row.oneTimeEndsAtMs - effectiveNow,
+                    t,
+                  ),
+                })
+            : undefined
+          : row.remainingMs !== null
             ? row.remainingMs < 60_000
               ? t("luchikey.subscriptions.resettingSoon")
               : t("luchikey.subscriptions.resetsIn", {

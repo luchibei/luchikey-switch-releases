@@ -42,7 +42,10 @@ import {
   type InvoiceSummary,
   type InvoiceType,
 } from "@/lib/api/relayInvoices";
-import type { ShopBridgeOrder } from "@/lib/api/relayShopBridge";
+import {
+  fetchShopBridgeOrders,
+  type ShopBridgeOrder,
+} from "@/lib/api/relayShopBridge";
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
@@ -117,14 +120,22 @@ export function resolveInvoiceIdempotencyAttempt(
   return { fingerprint, key: makeKey() };
 }
 
+export interface SubmittedInvoiceOrders {
+  source: InvoiceSourceType;
+  gatewayIds?: number[];
+  shopOrderNos?: string[];
+}
+
 interface InvoiceApplyDialogProps {
   open: boolean;
   source: InvoiceSourceType;
   summary: InvoiceSummary;
   initialOrders: readonly SelectedApplyOrder[];
+  /** 最近一条历史发票：无默认常用抬头时自动沿用其抬头、税号与开票类目 */
+  latestInvoice?: Invoice | null;
   onOpenChange: (open: boolean) => void;
   onOpenProfiles: () => void;
-  onCreated: (invoice: Invoice) => void;
+  onCreated: (invoice: Invoice, submitted?: SubmittedInvoiceOrders) => void;
 }
 
 export function InvoiceApplyDialog({
@@ -132,6 +143,7 @@ export function InvoiceApplyDialog({
   source,
   summary,
   initialOrders,
+  latestInvoice = null,
   onOpenChange,
   onOpenProfiles,
   onCreated,
@@ -188,6 +200,8 @@ export function InvoiceApplyDialog({
 
   const [submitting, setSubmitting] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
+  const [pruneNotice, setPruneNotice] = useState<string | null>(null);
+  const [prefilledFromLatest, setPrefilledFromLatest] = useState(false);
   const [fieldErrors, setFieldErrors] = useState<{
     orders?: string;
     entity?: string;
@@ -247,6 +261,8 @@ export function InvoiceApplyDialog({
     setSaveProfile(false);
     setSaveAsDefault(false);
     setFormError(null);
+    setPruneNotice(null);
+    setPrefilledFromLatest(false);
     setFieldErrors({});
     defaultAppliedRef.current = false;
     attemptRef.current = null;
@@ -271,16 +287,39 @@ export function InvoiceApplyDialog({
     }
   }, [open, entity, itemName, config.entities, config.items]);
 
-  // 自动填充默认常用抬头（仅打开后首次或切换订单来源后首次）
+  // 自动填充默认常用抬头；无默认抬头时沿用最近一次历史发票的抬头、税号与类目（仅打开/切源后首次）
   useEffect(() => {
-    if (!open || defaultAppliedRef.current || profiles.length === 0) return;
+    if (!open || defaultAppliedRef.current) return;
+    if (profilesQuery.isLoading) return;
     const def = profiles.find((p) => p.isDefault);
     if (def) {
-      setTitle(def.title);
-      setTaxNo(def.taxNo);
+      setTitle((prev) => (prev.trim() ? prev : def.title));
+      setTaxNo((prev) => (prev.trim() ? prev : def.taxNo));
+      setPrefilledFromLatest(false);
+      defaultAppliedRef.current = true;
+      return;
     }
-    defaultAppliedRef.current = true;
-  }, [open, source, profiles]);
+    if (latestInvoice && latestInvoice.title.trim()) {
+      setTitle((prev) => (prev.trim() ? prev : latestInvoice.title));
+      setTaxNo((prev) => (prev.trim() ? prev : latestInvoice.taxNo));
+      if (latestInvoice.itemName.trim()) {
+        setItemName(latestInvoice.itemName);
+      }
+      setPrefilledFromLatest(true);
+      defaultAppliedRef.current = true;
+      return;
+    }
+    if (profilesQuery.isFetched) {
+      defaultAppliedRef.current = true;
+    }
+  }, [
+    open,
+    source,
+    profiles,
+    profilesQuery.isLoading,
+    profilesQuery.isFetched,
+    latestInvoice,
+  ]);
 
   const selectedOrders = useMemo(
     () => Array.from(selectedMap.values()),
@@ -483,6 +522,7 @@ export function InvoiceApplyDialog({
     const sessionTarget = captureProfileTarget(queryClient);
     setSubmitting(true);
     setFormError(null);
+    setPruneNotice(null);
     setFieldErrors({});
     try {
       const created = await invoicesApi.create({
@@ -523,7 +563,11 @@ export function InvoiceApplyDialog({
         );
       }
       if (!mountedRef.current) return;
-      onCreated(created);
+      onCreated(created, {
+        source,
+        ...(orderIds ? { gatewayIds: orderIds } : {}),
+        ...(externalOrderNos ? { shopOrderNos: externalOrderNos } : {}),
+      });
     } catch (error) {
       if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       if (isInvoiceBusinessRefusal(error)) {
@@ -538,6 +582,126 @@ export function InvoiceApplyDialog({
               ? invoiceQueryKeys.shopOrdersAll
               : invoiceQueryKeys.ordersAll,
         });
+
+        const reason = isRelayError(error) ? error.reason : undefined;
+        if (
+          reason === "INVOICE_ORDER_UNAVAILABLE" ||
+          reason === "INVOICE_QUOTE_CHANGED" ||
+          reason === "INVOICE_ORDER_NOT_FOUND"
+        ) {
+          try {
+            const removedLabels: string[] = [];
+            if (source === "gateway" && orderIds && orderIds.length > 0) {
+              const refreshed = await invoicesApi.orders({
+                ids: orderIds,
+                page: 1,
+                pageSize: Math.max(orderIds.length, 20),
+              });
+              if (
+                mountedRef.current &&
+                isSameSessionTarget(queryClient, sessionTarget)
+              ) {
+                const byId = new Map(refreshed.items.map((o) => [o.id, o]));
+                const nextMap = new Map<string, SelectedApplyOrder>();
+                for (const [k, sel] of selectedMap.entries()) {
+                  const fresh =
+                    sel.gatewayId !== undefined
+                      ? byId.get(sel.gatewayId)
+                      : undefined;
+                  if (!fresh || !fresh.eligible) {
+                    removedLabels.push(sel.label);
+                  } else {
+                    nextMap.set(k, fromGatewayOrder(fresh));
+                  }
+                }
+                if (
+                  removedLabels.length > 0 ||
+                  nextMap.size === selectedMap.size
+                ) {
+                  setSelectedMap(nextMap);
+                }
+                if (removedLabels.length > 0) {
+                  setPruneNotice(
+                    nextMap.size === 0
+                      ? t("luchikey.invoices.apply.ordersAllPrunedNotice", {
+                          defaultValue:
+                            "所选订单均已不可开票，请重新选择可开票订单。",
+                        })
+                      : t("luchikey.invoices.apply.ordersPrunedNotice", {
+                          orders: removedLabels.join("、"),
+                          defaultValue: `已自动移除暂不可开票的订单（${removedLabels.join("、")}），请核对最新报价后重试。`,
+                        }),
+                  );
+                }
+              }
+            } else if (
+              source === "shop" &&
+              externalOrderNos &&
+              externalOrderNos.length > 0
+            ) {
+              const targetNos = new Set(externalOrderNos);
+              const foundMap = new Map<string, ShopBridgeOrder>();
+              let exhaustedAll = false;
+              for (let p = 1; p <= 5; p += 1) {
+                const res = await fetchShopBridgeOrders({
+                  page: p,
+                  pageSize: 100,
+                });
+                for (const item of res.items) {
+                  if (targetNos.has(item.orderNo)) {
+                    foundMap.set(item.orderNo, item);
+                  }
+                }
+                if (
+                  foundMap.size >= targetNos.size ||
+                  p >= res.pages ||
+                  res.items.length === 0
+                ) {
+                  exhaustedAll = p >= res.pages || res.items.length === 0;
+                  break;
+                }
+              }
+              if (
+                mountedRef.current &&
+                isSameSessionTarget(queryClient, sessionTarget)
+              ) {
+                const nextMap = new Map<string, SelectedApplyOrder>();
+                for (const [k, sel] of selectedMap.entries()) {
+                  const fresh = sel.shopOrderNo
+                    ? foundMap.get(sel.shopOrderNo)
+                    : undefined;
+                  if (fresh && !fresh.invoiceEligible) {
+                    removedLabels.push(sel.label);
+                  } else if (fresh) {
+                    nextMap.set(k, fromShopOrder(fresh));
+                  } else if (exhaustedAll) {
+                    removedLabels.push(sel.label);
+                  } else {
+                    nextMap.set(k, sel);
+                  }
+                }
+                if (removedLabels.length > 0 || foundMap.size > 0) {
+                  setSelectedMap(nextMap);
+                }
+                if (removedLabels.length > 0) {
+                  setPruneNotice(
+                    nextMap.size === 0
+                      ? t("luchikey.invoices.apply.ordersAllPrunedNotice", {
+                          defaultValue:
+                            "所选订单均已不可开票，请重新选择可开票订单。",
+                        })
+                      : t("luchikey.invoices.apply.ordersPrunedNotice", {
+                          orders: removedLabels.join("、"),
+                          defaultValue: `已自动移除暂不可开票的订单（${removedLabels.join("、")}），请核对最新报价后重试。`,
+                        }),
+                  );
+                }
+              }
+            }
+          } catch {
+            // 同步刷单失败时保留原始业务拒单提示
+          }
+        }
       }
       if (mountedRef.current) {
         const message = relayErrorMessage(t, error);
@@ -565,8 +729,8 @@ export function InvoiceApplyDialog({
         })
       : quote.feePaymentMode === "balance" && quote.fee > 0
         ? t("luchikey.invoices.apply.submitBalance", {
-            fee: formatUsd(quote.fee, locale),
-            defaultValue: `确认扣费 ${formatUsd(quote.fee, locale)} 并提交审核`,
+            fee: formatCny(quote.fee, locale),
+            defaultValue: `确认扣费 ${formatCny(quote.fee, locale)} 并提交审核`,
           })
         : t("luchikey.invoices.apply.submitFree", {
             defaultValue: "提交审核",
@@ -615,6 +779,17 @@ export function InvoiceApplyDialog({
                 <span className="min-w-0 whitespace-pre-wrap">
                   {config.notice}
                 </span>
+              </div>
+            )}
+
+            {pruneNotice && (
+              <div
+                role="status"
+                data-testid="lk-invoice-pruned-notice"
+                className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3.5 py-2.5 text-[12.5px] leading-5 text-[var(--lk-status-warn-fg)]"
+              >
+                <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="min-w-0">{pruneNotice}</span>
               </div>
             )}
 
@@ -984,12 +1159,25 @@ export function InvoiceApplyDialog({
                       size="sm"
                       variant="outline"
                       disabled={submitting}
-                      onClick={() => applyProfile(p)}
+                      onClick={() => {
+                        setPrefilledFromLatest(false);
+                        applyProfile(p);
+                      }}
                     >
                       {p.title}
                     </PillButton>
                   ))}
                 </div>
+              )}
+              {prefilledFromLatest && (
+                <p
+                  data-testid="lk-invoice-prefilled-latest"
+                  className="m-0 text-[11.5px] text-[var(--lk-ink-3)]"
+                >
+                  {t("luchikey.invoices.apply.prefilledFromLatest", {
+                    defaultValue: "已自动沿用最近一次开票抬头",
+                  })}
+                </p>
               )}
             </div>
 
@@ -1271,9 +1459,7 @@ export function InvoiceApplyDialog({
                 </dt>
                 <dd className="lk-num m-0 font-bold text-[var(--lk-ink-1)]">
                   {quote.fee > 0
-                    ? quote.feePaymentMode === "balance"
-                      ? formatUsd(quote.fee, locale)
-                      : formatCny(quote.fee, locale)
+                    ? formatCny(quote.fee, locale)
                     : t("luchikey.invoices.apply.freeLabel", {
                         defaultValue: "免费",
                       })}
@@ -1307,6 +1493,23 @@ export function InvoiceApplyDialog({
                 )}
               </dl>
 
+              {source === "gateway" &&
+                quote.feePaymentMode === "balance" &&
+                quote.fee > 0 && (
+                  <p
+                    data-testid="lk-invoice-balance-fee-note"
+                    className="lk-num m-0 border-t border-[var(--lk-line)] pt-2 text-[12px] text-[var(--lk-ink-3)]"
+                  >
+                    {formatCny(quote.fee, locale)}（
+                    {t("luchikey.invoices.apply.balanceFeeConversionNote", {
+                      balance: formatUsd(balance, locale),
+                      after: formatUsd(balanceAfter, locale),
+                      defaultValue: `按 ¥1 = $1 扣减站内余额（可用 ${formatUsd(balance, locale)} → 扣后 ${formatUsd(balanceAfter, locale)}）`,
+                    })}
+                    ）
+                  </p>
+                )}
+
               {source === "shop" && (
                 <p className="m-0 border-t border-[var(--lk-line)] pt-2 text-[12px] text-[var(--lk-ink-3)]">
                   {t("luchikey.invoices.apply.shopDirectFeeNote", {
@@ -1319,10 +1522,10 @@ export function InvoiceApplyDialog({
               {gatewayBalanceShort && (
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-[var(--lk-danger-bg)] px-3 py-2 text-[12px] font-medium text-[var(--lk-danger-fg)]">
                   <span>
-                    {t("luchikey.invoices.apply.balanceInsufficient", {
-                      fee: formatUsd(quote.fee, locale),
+                    {t("luchikey.invoices.apply.balanceInsufficientCny", {
+                      fee: formatCny(quote.fee, locale),
                       balance: formatUsd(balance, locale),
-                      defaultValue: `余额不足（需 ${formatUsd(quote.fee, locale)}，当前可用 ${formatUsd(balance, locale)}），请先充值。`,
+                      defaultValue: `余额不足（手续费 ${formatCny(quote.fee, locale)}，按 ¥1 = $1 扣减站内余额，当前可用 ${formatUsd(balance, locale)}），请先充值。`,
                     })}
                   </span>
                   <PillButton
