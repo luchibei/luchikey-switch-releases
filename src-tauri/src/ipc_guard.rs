@@ -302,13 +302,26 @@ mod tests {
             call(&main, Some("tauri://localhost"), "tauri://localhost"),
             Ok("pong".to_string())
         );
+        let expected_windows_origin = if cfg!(windows) {
+            Ok("pong".to_string())
+        } else {
+            Err(DENIED_MESSAGE.to_string())
+        };
         assert_eq!(
             call(
                 &main,
                 Some("http://tauri.localhost"),
                 "http://tauri.localhost"
             ),
-            Ok("pong".to_string())
+            expected_windows_origin
+        );
+        assert_eq!(
+            call(
+                &main,
+                Some("https://tauri.localhost"),
+                "https://tauri.localhost"
+            ),
+            expected_windows_origin
         );
         // postMessage 通道没有 Origin 头：看 webview 当前的地址
         assert_eq!(
