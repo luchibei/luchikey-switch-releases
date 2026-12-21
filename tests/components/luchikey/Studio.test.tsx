@@ -45,8 +45,13 @@ describe("HomeStudioSection", () => {
     openExternal.mockReset().mockResolvedValue(undefined);
   });
 
-  it("opens image and chat studio via typed handoff command", async () => {
+  it("opens image and chat studio via typed handoff command and displays v85 creative studio copy (P2-5)", async () => {
     render(<HomeStudioSection />);
+
+    expect(screen.getByText("创作工作台")).toBeInTheDocument();
+    expect(
+      screen.getByText("画布创作、AI 生图与 Agent 协作"),
+    ).toBeInTheDocument();
 
     const buttons = screen.getAllByRole("button", { name: /打开|Open/ });
     expect(buttons).toHaveLength(2);

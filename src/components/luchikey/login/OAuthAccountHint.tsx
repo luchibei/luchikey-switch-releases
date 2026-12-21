@@ -39,12 +39,19 @@ export function OAuthAccountHint({
   if (data.githubOAuthEnabled === true) emailProviders.push("GitHub");
   if (data.googleOAuthEnabled === true) emailProviders.push("Google");
 
-  const others = (data.otherOAuthProviders ?? []).map((p) => {
-    if (p === "linuxdo") return "LinuxDo";
-    if (p === "wechat") return t("luchikey.auth.oauth.wechat");
-    if (p === "dingtalk") return t("luchikey.auth.oauth.dingtalk");
-    return data.oidcProviderName ?? "OIDC";
-  });
+  const others: string[] = [];
+  const pushOther = (label: string) => {
+    if (!others.includes(label)) others.push(label);
+  };
+  if (data.qqOAuthEnabled === true) {
+    pushOther(t("luchikey.profile.providers.qq"));
+  }
+  for (const p of data.otherOAuthProviders ?? []) {
+    if (p === "linuxdo") pushOther("LinuxDo");
+    else if (p === "wechat") pushOther(t("luchikey.auth.oauth.wechat"));
+    else if (p === "dingtalk") pushOther(t("luchikey.auth.oauth.dingtalk"));
+    else pushOther(data.oidcProviderName ?? "OIDC");
+  }
 
   if (emailProviders.length === 0 && others.length === 0) return null;
 

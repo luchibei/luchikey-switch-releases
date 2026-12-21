@@ -1,0 +1,156 @@
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import i18n from "i18next";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { EDITION_MESSAGES } from "@/i18n/brand";
+import { createTestQueryClient } from "../../../utils/testQueryClient";
+import { notice, signedIn } from "./noticeFixtures";
+
+const noticesApi = vi.hoisted(() => ({ list: vi.fn(), markRead: vi.fn() }));
+const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
+const account = vi.hoisted(() => ({
+  signedIn: true,
+  status: undefined as unknown,
+  reportError: vi.fn(),
+}));
+const toast = vi.hoisted(() => ({
+  success: vi.fn(),
+  error: vi.fn(),
+  info: vi.fn(),
+  warning: vi.fn(),
+}));
+
+vi.mock("@/lib/api/relayNotices", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayNotices")>()),
+  noticesApi,
+}));
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
+  relayAccountApi,
+}));
+vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
+  useRelayAccount: () => account,
+}));
+vi.mock("@/lib/toast", () => ({ toast }));
+
+import {
+  AnnouncementTicker,
+  resetAnnouncementTickerDismissedForTest,
+} from "@/components/luchikey/notices/AnnouncementTicker";
+
+function renderTicker() {
+  return render(
+    <QueryClientProvider client={createTestQueryClient()}>
+      <AnnouncementTicker />
+    </QueryClientProvider>,
+  );
+}
+
+beforeAll(() => {
+  i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+});
+
+beforeEach(() => {
+  window.sessionStorage.clear();
+  resetAnnouncementTickerDismissedForTest();
+  account.signedIn = true;
+  account.status = signedIn(7);
+  account.reportError.mockReset();
+  relayAccountApi.status.mockReset().mockResolvedValue(signedIn(7));
+  noticesApi.list.mockReset().mockResolvedValue([]);
+  noticesApi.markRead.mockReset().mockResolvedValue(undefined);
+  toast.success.mockReset();
+  toast.error.mockReset();
+});
+
+afterEach(() => {
+  window.sessionStorage.clear();
+  resetAnnouncementTickerDismissedForTest();
+});
+
+describe("AnnouncementTicker (P1-6)", () => {
+  it("renders nothing when signed out or when no active show_in_header announcement exists", async () => {
+    account.signedIn = false;
+    const out = renderTicker();
+    expect(out.container).toBeEmptyDOMElement();
+    out.unmount();
+
+    account.signedIn = true;
+    noticesApi.list.mockResolvedValue([
+      notice(1, { title: "仅铃铛公告", showInHeader: false }),
+      notice(2, {
+        title: "已过期广播",
+        showInHeader: true,
+        endsAt: "2020-01-01T00:00:00Z",
+      }),
+    ]);
+    const none = renderTicker();
+    await waitFor(() => expect(noticesApi.list).toHaveBeenCalledTimes(1));
+    expect(none.queryByTestId("lk-announcement-ticker")).toBeNull();
+  });
+
+  it("displays active show_in_header items sorted desc by id, opens detail and marks read, and supports stepping & session dismiss", async () => {
+    const user = userEvent.setup();
+    noticesApi.list.mockResolvedValue([
+      notice(10, {
+        title: "旧广播",
+        content: "旧内容详情",
+        showInHeader: true,
+      }),
+      notice(20, {
+        title: "线路维护通知",
+        content: "**今晚 02:00** 临时割接 5 分钟",
+        showInHeader: true,
+      }),
+    ]);
+
+    renderTicker();
+    const ticker = await screen.findByTestId("lk-announcement-ticker");
+    expect(ticker).toHaveTextContent("线路维护通知");
+    expect(ticker).toHaveTextContent("今晚 02:00");
+    expect(ticker).toHaveTextContent("1/2");
+
+    // Step to next header announcement
+    await user.click(
+      within(ticker).getByRole("button", { name: "下一条广播公告" }),
+    );
+    expect(ticker).toHaveTextContent("旧广播");
+    expect(ticker).toHaveTextContent("2/2");
+
+    // Click opens detail dialog and marks unread announcement as read
+    await user.click(within(ticker).getByRole("button", { name: /旧广播/ }));
+    const dialog = await screen.findByTestId("lk-announcement-ticker-detail");
+    expect(within(dialog).getByText("旧内容详情")).toBeInTheDocument();
+    await waitFor(() => expect(noticesApi.markRead).toHaveBeenCalledWith(10));
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("lk-announcement-ticker-detail"),
+      ).not.toBeInTheDocument(),
+    );
+
+    // Dismiss hides the current item locally without marking the other item read
+    await user.click(
+      within(ticker).getByRole("button", { name: "暂时收起这条顶栏公告" }),
+    );
+    expect(ticker).toHaveTextContent("线路维护通知");
+    expect(
+      within(ticker).queryByRole("button", { name: "下一条广播公告" }),
+    ).toBeNull();
+
+    // Dismissing the remaining item hides the ticker entirely
+    await user.click(
+      within(ticker).getByRole("button", { name: "暂时收起这条顶栏公告" }),
+    );
+    expect(screen.queryByTestId("lk-announcement-ticker")).toBeNull();
+  });
+});

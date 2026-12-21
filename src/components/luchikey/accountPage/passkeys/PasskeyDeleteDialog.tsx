@@ -28,6 +28,7 @@ import {
 } from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
 import { FieldError } from "../notify/NoteParts";
+import { ForgotCurrentPasswordLink } from "../profile/ForgotCurrentPasswordLink";
 import { useOpenGeneration } from "../profile/dialogState";
 
 /** 网关说是密码的问题：提示放在密码框下面 */
@@ -43,6 +44,7 @@ type DeleteOutcome =
 interface PasskeyDeleteDialogProps {
   /** 要删的那一把；关的动画里还留着它，标题不会一下子变空 */
   passkey: Passkey | null;
+  email?: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onCloseAutoFocus?: (event: Event) => void;
@@ -54,6 +56,7 @@ interface PasskeyDeleteDialogProps {
  */
 export function PasskeyDeleteDialog({
   passkey,
+  email,
   open,
   onOpenChange,
   onCloseAutoFocus,
@@ -85,6 +88,7 @@ export function PasskeyDeleteDialog({
           <DeleteForm
             key={generation}
             passkey={passkey}
+            email={email}
             name={name}
             deleting={deleting}
             onDelete={remove}
@@ -98,12 +102,14 @@ export function PasskeyDeleteDialog({
 
 function DeleteForm({
   passkey,
+  email,
   name,
   deleting,
   onDelete,
   onClose,
 }: {
   passkey: Passkey;
+  email?: string;
   name: string;
   deleting: boolean;
   onDelete: (
@@ -179,6 +185,7 @@ function DeleteForm({
             {passwordError && (
               <FieldError id={ids.error}>{passwordError}</FieldError>
             )}
+            <ForgotCurrentPasswordLink email={email} disabled={deleting} />
           </div>
           {formError && <FormErrorAlert>{formError}</FormErrorAlert>}
         </div>

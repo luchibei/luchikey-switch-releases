@@ -131,6 +131,18 @@ const zh: Messages = {
       reopen: "重新打开",
       cancel: "取消",
       timeout: "浏览器验证已超时，请重试。",
+      externalCaptchaNotice:
+        "站点已开启安全人机验证，无法在应用内直接提交密码，请点击下方按钮在浏览器中完成验证并登录。",
+      switchAccountHint:
+        "若系统浏览器已登录其他账号，请先在网页右上角退出登录，再授权目标账号。",
+      switchAccountPreHint:
+        "切换账号提示：若系统浏览器仍登录着旧账号，请先在网页退出后再使用浏览器登录。",
+    },
+    emailCode: {
+      invalidCode: "请输入 6 位数字验证码",
+      createdSignedIn:
+        "已为你创建新账号 {{email}} 并登录，可稍后在「账号与安全」设置登录密码",
+      typoSuggestion: "邮箱域名可能拼写有误，你是不是想输入",
     },
     legal: {
       entry: "用户协议与隐私",
@@ -286,6 +298,18 @@ const zhTW: Messages = {
       reopen: "重新開啟",
       cancel: "取消",
       timeout: "瀏覽器驗證已逾時，請重試。",
+      externalCaptchaNotice:
+        "網站已啟用安全人機驗證，無法在應用程式內直接送出密碼，請點選下方按鈕在瀏覽器中完成驗證並登入。",
+      switchAccountHint:
+        "若系統瀏覽器已登入其他帳號，請先在網頁右上角登出，再授權目標帳號。",
+      switchAccountPreHint:
+        "切換帳號提示：若系統瀏覽器仍登入舊帳號，請先在網頁登出後再使用瀏覽器登入。",
+    },
+    emailCode: {
+      invalidCode: "請輸入 6 位數字驗證碼",
+      createdSignedIn:
+        "已為你建立新帳號 {{email}} 並登入，可稍後在「帳號與安全」設定登入密碼",
+      typoSuggestion: "信箱網域可能拼寫有誤，你是不是想輸入",
     },
     legal: {
       entry: "使用者協議與隱私",
@@ -452,6 +476,18 @@ const en: Messages = {
       reopen: "Reopen",
       cancel: "Cancel",
       timeout: "Browser verification timed out. Please try again.",
+      externalCaptchaNotice:
+        "This site requires an external security check. Complete sign-in in your browser using the button below.",
+      switchAccountHint:
+        "If your system browser is already signed into another account, sign out on the webpage first before authorizing.",
+      switchAccountPreHint:
+        "Switching accounts? If your system browser is still signed into a previous account, sign out on the webpage first.",
+    },
+    emailCode: {
+      invalidCode: "Enter a 6-digit numeric verification code",
+      createdSignedIn:
+        "Created your new account {{email}} and signed in. You can set a sign-in password later under Account & security",
+      typoSuggestion: "Check your email domain — did you mean",
     },
     legal: {
       entry: "Terms & Privacy",

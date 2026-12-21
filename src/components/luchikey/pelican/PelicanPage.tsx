@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bird, Code, RefreshCw } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
+import { isRelayError } from "@/lib/api/relayAccount";
 import type { GlobalPage } from "@/lib/navigation";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { relayQueryKeys } from "../account/queries";
@@ -14,6 +15,7 @@ import { usePelicanList } from "./pelicanQueries";
 import {
   PelicanAllFeaturesButton,
   PelicanEmpty,
+  PelicanForbidden,
   PelicanLoadFailed,
   PelicanSignedOut,
   PelicanSkeleton,
@@ -171,14 +173,21 @@ interface PelicanBodyProps {
 /** 列表的各种状态；重新加载失败时保留旧列表，只在上面加一条提示 */
 function PelicanBody({ list, onNavigate, ...gallery }: PelicanBodyProps) {
   const { t } = useTranslation();
+  const isForbidden =
+    list.isError && isRelayError(list.error) && list.error.kind === "forbidden";
   const failure = list.isError ? (
-    <PelicanLoadFailed
-      error={list.error}
-      retrying={list.isFetching}
-      onRetry={() => void list.refetch()}
-    />
+    isForbidden ? (
+      <PelicanForbidden onNavigate={onNavigate} />
+    ) : (
+      <PelicanLoadFailed
+        error={list.error}
+        retrying={list.isFetching}
+        onRetry={() => void list.refetch()}
+      />
+    )
   ) : null;
   const data = list.data;
+  if (isForbidden) return failure;
   if (!data) return failure ?? <PelicanSkeleton />;
 
   let content;

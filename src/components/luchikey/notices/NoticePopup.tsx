@@ -91,10 +91,10 @@ function SignedInNoticePopup({ userId }: { userId: number }) {
   );
   const userCreatedAt = profile.data?.createdAt ?? null;
   const queue = useMemo(() => {
-    // 每次会话最多自动弹 1 条公告（其余留在铃铛红点中），且需等待用户注册时间加载完成以过滤注册前旧公告
-    if (profile.isPending || shownIds.size >= 1) return [];
+    // 每次会话最多自动弹 1 条公告（其余留在铃铛红点中），且需等待用户资料加载成功以过滤注册前旧公告
+    if (!profile.data || shownIds.size >= 1) return [];
     return popupQueue(items ?? [], shownIds, userCreatedAt);
-  }, [items, profile.isPending, shownIds, userCreatedAt]);
+  }, [items, profile.data, shownIds, userCreatedAt]);
   const [currentId, setCurrentId] = useState<number | null>(null);
   // 关掉后的淡出动画里还画刚才那条（不然先变成空白再消失）
   const [lastShown, setLastShown] = useState<Announcement | null>(null);

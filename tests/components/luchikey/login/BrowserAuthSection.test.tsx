@@ -51,6 +51,7 @@ beforeEach(() => {
   settingsState.data = {
     googleOAuthEnabled: true,
     githubOAuthEnabled: true,
+    qqOAuthEnabled: true,
     otherOAuthProviders: ["linuxdo", "wechat", "dingtalk", "oidc"],
     oidcProviderName: "Corp SSO",
     passkeyEnabled: true,
@@ -75,6 +76,9 @@ describe("BrowserAuthSection", () => {
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "使用 GitHub 登录" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "使用 QQ 登录" }),
     ).toBeInTheDocument();
     expect(
       screen.getByRole("button", { name: "使用 LinuxDo 登录" }),
@@ -197,5 +201,25 @@ describe("BrowserAuthSection", () => {
     await user.click(screen.getByRole("button", { name: /Google/ }));
     expect(beforeStart).toHaveBeenCalledTimes(1);
     expect(browserAuthApi.start).not.toHaveBeenCalled();
+  });
+
+  it("P1-1 & P1-2: starts QQ OAuth and surfaces account-switch tips before and during browser auth", async () => {
+    const user = userEvent.setup();
+    browserAuthApi.start.mockReturnValueOnce(new Promise(() => {}));
+    render(
+      <BrowserAuthSection
+        context="login"
+        preferSwitchAccountHint
+        settings={{ qqOAuthEnabled: true }}
+      />,
+    );
+    expect(
+      screen.getByTestId("lk-browser-auth-pre-switch-hint"),
+    ).toHaveTextContent(/切换账号提示/);
+    await user.click(screen.getByRole("button", { name: "使用 QQ 登录" }));
+    expect(browserAuthApi.start).toHaveBeenCalledWith("oauth", "qq");
+    expect(screen.getByTestId("lk-browser-auth-switch-hint")).toHaveTextContent(
+      /若系统浏览器已登录其他账号/,
+    );
   });
 });

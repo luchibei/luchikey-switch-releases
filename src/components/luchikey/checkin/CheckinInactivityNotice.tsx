@@ -1,6 +1,10 @@
 import { useTranslation } from "react-i18next";
 import { Lock, TriangleAlert } from "lucide-react";
-import type { CheckinInactivity } from "@/lib/api/relayCheckin";
+import type {
+  CheckinInactivity,
+  CheckinPolicyStatus,
+} from "@/lib/api/relayCheckin";
+import { formatUsd } from "@/lib/luchikey/format";
 import { cn } from "@/lib/utils";
 import { inactivityNotice } from "./inactivity";
 
@@ -10,28 +14,59 @@ import { inactivityNotice } from "./inactivity";
  */
 export function CheckinInactivityNotice({
   inactivity,
+  policy,
+  locale,
 }: {
   inactivity: CheckinInactivity | undefined;
+  policy?: CheckinPolicyStatus | null;
+  locale?: string;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const notice = inactivityNotice(inactivity);
   if (!notice) return null;
+
+  const hasDynamicUsageRule = Boolean(
+    policy && policy.recentUsageWindowDays > 0 && policy.recentUsageMinUsd > 0,
+  );
+  const windowDays = policy?.recentUsageWindowDays ?? 7;
+  const minUsd = formatUsd(
+    policy?.recentUsageMinUsd ?? 0.05,
+    locale ?? i18n.language,
+  );
 
   const danger = notice.kind === "locked" || notice.urgent;
   const Icon = notice.kind === "locked" ? Lock : TriangleAlert;
   const text =
     notice.kind === "locked"
-      ? t("luchikey.checkinAlert.locked")
-      : t(
-          notice.urgent
-            ? "luchikey.checkinAlert.urgent"
-            : "luchikey.checkinAlert.warning",
-          {
-            days: notice.days,
-            remaining: notice.remaining,
-            limit: notice.limit,
-          },
-        );
+      ? hasDynamicUsageRule
+        ? t("luchikey.checkinBoard.inactivityLockedUsage", {
+            windowDays,
+            minUsd,
+          })
+        : t("luchikey.checkinAlert.locked")
+      : hasDynamicUsageRule
+        ? t(
+            notice.urgent
+              ? "luchikey.checkinBoard.inactivityUrgentUsage"
+              : "luchikey.checkinBoard.inactivityWarningUsage",
+            {
+              days: notice.days,
+              remaining: notice.remaining,
+              limit: notice.limit,
+              windowDays,
+              minUsd,
+            },
+          )
+        : t(
+            notice.urgent
+              ? "luchikey.checkinAlert.urgent"
+              : "luchikey.checkinAlert.warning",
+            {
+              days: notice.days,
+              remaining: notice.remaining,
+              limit: notice.limit,
+            },
+          );
 
   return (
     <div

@@ -38,6 +38,8 @@ const zh: Messages = {
     readOnlyHint: "开启后工具仅可读取余额、Key 与用量，不能修改或扣费",
     readWriteNotice:
       "未勾选「仅授予只读权限」时，该工具将获得账户的读写权限（包含管理 Key 等操作），请确认信任该本地客户端。",
+    adminScopeNote:
+      "管理员提示：应用内授权默认仅授予普通用户权限（user scope）；如需管理员级权限（admin scope），请前往网页控制台完成两步验证后授权。",
     approveAction: "允许授权",
     denyAction: "拒绝",
     submitting: "正在提交…",
@@ -127,6 +129,8 @@ const zhTW: Messages = {
     readOnlyHint: "開啟後工具僅可讀取餘額、Key 與用量，無法修改或扣費",
     readWriteNotice:
       "未勾選「僅授予唯讀權限」時，該工具將獲得帳號的讀寫權限（包含管理 Key 等操作），請確認信任該本機用戶端。",
+    adminScopeNote:
+      "管理員提示：應用程式內授權預設僅授予一般使用者權限（user scope）；如需管理員級權限（admin scope），請前往網頁控制台完成兩步驟驗證後授權。",
     approveAction: "允許授權",
     denyAction: "拒絕",
     submitting: "正在送出…",
@@ -218,6 +222,8 @@ const en: Messages = {
       "Restricts this tool to reading balance, keys, and usage with no mutations",
     readWriteNotice:
       "Without read-only mode, this tool receives read & write access to your account (including key management). Only approve trusted local clients.",
+    adminScopeNote:
+      "Admin note: in-app approval grants standard user scope. To grant admin scope, authorize in the web console after two-step verification.",
     approveAction: "Authorize",
     denyAction: "Deny",
     submitting: "Submitting…",

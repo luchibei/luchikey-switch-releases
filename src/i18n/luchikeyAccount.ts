@@ -92,6 +92,14 @@ const zh: Messages = {
     submit: "修改密码",
     cancel: "取消",
     changed: "密码已修改",
+    forgotCurrentHint: "忘记当前密码，或通过邮箱验证码注册从未设过密码？",
+    forgotCurrentAction: "发送重设密码邮件",
+    forgotCurrentWebAction: "前往网页重设密码",
+    forgotCurrentSending: "正在发送…",
+    forgotCurrentSent:
+      "重设密码邮件已发往 {{email}}，请在邮件里设好新密码后重新登录。",
+    forgotCurrentFailed: "重设邮件没发出去：{{reason}}",
+    forgotCurrentOpenFailed: "打不开浏览器，请手动访问 {{url}}",
     rules: {
       currentRequired: "请输入当前密码",
       newRequired: "请输入新密码",
@@ -252,6 +260,14 @@ const zhTW: Messages = {
     submit: "修改密碼",
     cancel: "取消",
     changed: "密碼已修改",
+    forgotCurrentHint: "忘記目前密碼，或透過信箱驗證碼註冊從未設過密碼？",
+    forgotCurrentAction: "寄送重設密碼郵件",
+    forgotCurrentWebAction: "前往網頁重設密碼",
+    forgotCurrentSending: "正在寄送…",
+    forgotCurrentSent:
+      "重設密碼郵件已寄至 {{email}}，請在郵件裡設好新密碼後重新登入。",
+    forgotCurrentFailed: "重設郵件沒有寄出：{{reason}}",
+    forgotCurrentOpenFailed: "打不開瀏覽器，請手動前往 {{url}}",
     rules: {
       currentRequired: "請輸入目前的密碼",
       newRequired: "請輸入新密碼",
@@ -414,6 +430,16 @@ const en: Messages = {
     submit: "Change password",
     cancel: "Cancel",
     changed: "Password changed",
+    forgotCurrentHint:
+      "Forgot your password or signed up with an email code without setting one?",
+    forgotCurrentAction: "Send password reset email",
+    forgotCurrentWebAction: "Reset password on the web",
+    forgotCurrentSending: "Sending…",
+    forgotCurrentSent:
+      "Password reset email sent to {{email}}. Set a new password from the email link, then sign in again.",
+    forgotCurrentFailed: "Could not send reset email: {{reason}}",
+    forgotCurrentOpenFailed:
+      "Could not open the browser. Go to {{url}} yourself",
     rules: {
       currentRequired: "Enter your current password",
       newRequired: "Enter a new password",

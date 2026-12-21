@@ -90,9 +90,14 @@ export type RegisterSettings = Pick<
   emailDomainQuotaEnabled?: boolean;
   /** 邀请码和推荐人的邀请码可以一起用（网页版这时两个都给填） */
   lotteryAffiliateCompatEnabled?: boolean;
-  /** 网页 GitHub / Google 注册开关 */
+  /** 网页 GitHub / Google / QQ 及其他第三方注册开关 */
   githubOAuthEnabled?: boolean;
   googleOAuthEnabled?: boolean;
+  qqOAuthEnabled?: boolean;
+  otherOAuthProviders?: GatewaySettings["otherOAuthProviders"];
+  oidcProviderName?: GatewaySettings["oidcProviderName"];
+  passkeyEnabled?: boolean;
+  externalCaptcha?: boolean;
 };
 
 interface RegisterFormProps {
