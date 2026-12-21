@@ -1,3 +1,4 @@
+use super::run_blocking_app_task;
 use crate::error::AppError;
 use indexmap::IndexMap;
 use std::path::PathBuf;
@@ -20,7 +21,8 @@ pub async fn get_prompts(
     state: State<'_, AppState>,
 ) -> Result<IndexMap<String, Prompt>, AppError> {
     let app_type = AppType::from_str(&app)?;
-    PromptService::get_prompts(&state, app_type)
+    let state = state.inner().clone();
+    run_blocking_app_task(move || PromptService::get_prompts(&state, app_type)).await
 }
 
 #[tauri::command]
@@ -31,7 +33,8 @@ pub async fn upsert_prompt(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let app_type = AppType::from_str(&app)?;
-    PromptService::upsert_prompt(&state, app_type, &id, prompt)
+    let state = state.inner().clone();
+    run_blocking_app_task(move || PromptService::upsert_prompt(&state, app_type, &id, prompt)).await
 }
 
 #[tauri::command]
@@ -41,7 +44,8 @@ pub async fn delete_prompt(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let app_type = AppType::from_str(&app)?;
-    PromptService::delete_prompt(&state, app_type, &id)
+    let state = state.inner().clone();
+    run_blocking_app_task(move || PromptService::delete_prompt(&state, app_type, &id)).await
 }
 
 #[tauri::command]
@@ -51,7 +55,8 @@ pub async fn enable_prompt(
     state: State<'_, AppState>,
 ) -> Result<(), AppError> {
     let app_type = AppType::from_str(&app)?;
-    PromptService::enable_prompt(&state, app_type, &id)
+    let state = state.inner().clone();
+    run_blocking_app_task(move || PromptService::enable_prompt(&state, app_type, &id)).await
 }
 
 #[tauri::command]
@@ -60,13 +65,14 @@ pub async fn import_prompt_from_file(
     state: State<'_, AppState>,
 ) -> Result<String, AppError> {
     let app_type = AppType::from_str(&app)?;
-    PromptService::import_from_file(&state, app_type)
+    let state = state.inner().clone();
+    run_blocking_app_task(move || PromptService::import_from_file(&state, app_type)).await
 }
 
 #[tauri::command]
 pub async fn get_current_prompt_file_content(app: String) -> Result<Option<String>, AppError> {
     let app_type = AppType::from_str(&app)?;
-    PromptService::get_current_file_content(app_type)
+    run_blocking_app_task(move || PromptService::get_current_file_content(app_type)).await
 }
 
 /// 提示词目标文件的位置：`path` 是完整路径（复制用），`displayPath` 把主目录写成 `~`（显示用）。
@@ -111,7 +117,9 @@ fn prepare_prompt_folder(app_type: &AppType) -> Result<PathBuf, String> {
 
 #[tauri::command]
 pub async fn get_pi_prompt_file(kind: PiPromptFileKind) -> Result<PiPromptFileSnapshot, String> {
-    PiPromptFileService::read(kind).map_err(|error| error.to_string())
+    run_blocking_app_task(move || PiPromptFileService::read(kind))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -120,7 +128,8 @@ pub async fn replace_pi_prompt_file(
     #[allow(non_snake_case)] expectedRevision: String,
     content: String,
 ) -> Result<PiPromptFileSnapshot, String> {
-    PiPromptFileService::replace(kind, &expectedRevision, &content)
+    run_blocking_app_task(move || PiPromptFileService::replace(kind, &expectedRevision, &content))
+        .await
         .map_err(|error| error.to_string())
 }
 
@@ -129,12 +138,16 @@ pub async fn delete_pi_prompt_file(
     kind: PiPromptFileKind,
     #[allow(non_snake_case)] expectedRevision: String,
 ) -> Result<bool, String> {
-    PiPromptFileService::delete(kind, &expectedRevision).map_err(|error| error.to_string())
+    run_blocking_app_task(move || PiPromptFileService::delete(kind, &expectedRevision))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
 pub async fn list_pi_prompt_templates() -> Result<Vec<PiPromptTemplate>, String> {
-    PiPromptTemplateService::list().map_err(|error| error.to_string())
+    run_blocking_app_task(PiPromptTemplateService::list)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -144,8 +157,11 @@ pub async fn upsert_pi_prompt_template(
     #[allow(non_snake_case)] expectedRevision: String,
     content: String,
 ) -> Result<PiPromptTemplate, String> {
-    PiPromptTemplateService::upsert(&slug, originalSlug.as_deref(), &expectedRevision, &content)
-        .map_err(|error| error.to_string())
+    run_blocking_app_task(move || {
+        PiPromptTemplateService::upsert(&slug, originalSlug.as_deref(), &expectedRevision, &content)
+    })
+    .await
+    .map_err(|error| error.to_string())
 }
 
 #[tauri::command]
@@ -153,7 +169,9 @@ pub async fn delete_pi_prompt_template(
     slug: String,
     #[allow(non_snake_case)] expectedRevision: String,
 ) -> Result<bool, String> {
-    PiPromptTemplateService::delete(&slug, &expectedRevision).map_err(|error| error.to_string())
+    run_blocking_app_task(move || PiPromptTemplateService::delete(&slug, &expectedRevision))
+        .await
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

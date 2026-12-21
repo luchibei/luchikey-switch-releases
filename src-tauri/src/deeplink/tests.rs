@@ -278,7 +278,15 @@ fn parse_mcp_deeplink_and_apps_stay_in_sync_for_all_mcp_clients() {
     let parsed = parse_mcp_apps(multi.apps.as_deref().unwrap()).unwrap();
     assert!(parsed.claude && parsed.grokbuild && parsed.workbuddy && !parsed.codex);
 
-    // OpenClaw 不支持 MCP：解析放行但单独使用时无有效目标
+    // OpenClaw 不支持 MCP：单独使用时解析阶段与 parse_mcp_apps 均直接拒绝
+    let openclaw_only_err = parse_deeplink_url(&format!(
+        "ccswitch://v1/import?resource=mcp&apps=openclaw&config={config}"
+    ))
+    .expect_err("openclaw-only MCP deeplink must be rejected at parse time");
+    assert!(
+        openclaw_only_err.to_string().contains("OpenClaw"),
+        "{openclaw_only_err}"
+    );
     assert!(parse_mcp_apps("openclaw").is_err());
 
     for bad in ["invalid", "agy,invalid"] {
@@ -333,24 +341,93 @@ fn parse_prompt_deeplink_parses_fields_and_supported_apps() {
     .is_err());
 }
 
-#[test]
-fn skill_deeplink_parses_and_imports_shared_repository() {
-    let request = parse_deeplink_url(
-        "ccswitch://v1/import?resource=skill&repo=example/skills&directory=skills&branch=dev&app=agy",
+#[tokio::test]
+#[serial_test::serial]
+async fn skill_deeplink_parses_adds_repo_and_installs_directory_when_present() {
+    let _home = TempUserHome::new();
+    let remote = tempfile::tempdir().unwrap();
+    let skill_dir = remote.path().join("skills").join("pdf-helper");
+    std::fs::create_dir_all(&skill_dir).unwrap();
+    std::fs::write(
+        skill_dir.join("SKILL.md"),
+        "---\nname: PDF Helper\ndescription: Extracts text from PDFs\n---\n# PDF Helper\n",
     )
     .unwrap();
-    assert_eq!(request.resource, "skill");
-    assert_eq!(request.repo.as_deref(), Some("example/skills"));
-    assert_eq!(request.directory.as_deref(), Some("skills"));
-    assert_eq!(request.branch.as_deref(), Some("dev"));
-    assert!(request.app.is_none());
 
     let state = AppState::new(Arc::new(Database::memory().unwrap()));
-    assert_eq!(
-        super::skill::import_skill_from_deeplink(&state, request).unwrap(),
-        "example/skills"
-    );
+    let service =
+        crate::services::skill::SkillService::with_repo_fixture(remote.path().to_path_buf());
+
+    // 1. Repo-only link (no directory) registers repository without installing skills.
+    let repo_only =
+        parse_deeplink_url("ccswitch://v1/import?resource=skill&repo=example/skills&branch=dev")
+            .unwrap();
+    assert_eq!(repo_only.resource, "skill");
+    assert_eq!(repo_only.repo.as_deref(), Some("example/skills"));
+    assert!(repo_only.directory.is_none());
+    assert_eq!(repo_only.branch.as_deref(), Some("dev"));
+    let res = super::skill::import_skill_from_deeplink(&state, &service, repo_only)
+        .await
+        .unwrap();
+    assert_eq!(res.key, "example/skills");
+    assert_eq!(res.installed_directory, None);
     assert!(state.db.get_all_installed_skills().unwrap().is_empty());
+
+    // 2. Link with directory + app installs the targeted skill into SSOT, DB, and app dir.
+    let with_dir = parse_deeplink_url(
+        "luchikey://v1/import?resource=skill&repo=example/skills&directory=skills/pdf-helper&branch=dev&app=agy",
+    )
+    .unwrap();
+    assert_eq!(with_dir.directory.as_deref(), Some("skills/pdf-helper"));
+    assert_eq!(with_dir.app.as_deref(), Some("agy"));
+    let installed_res = super::skill::import_skill_from_deeplink(&state, &service, with_dir)
+        .await
+        .unwrap();
+    assert_eq!(installed_res.key, "example/skills:skills/pdf-helper");
+    assert_eq!(
+        installed_res.installed_directory.as_deref(),
+        Some("pdf-helper")
+    );
+    let installed = state
+        .db
+        .get_installed_skill("example/skills:skills/pdf-helper")
+        .unwrap()
+        .expect("skill must be installed in DB");
+    assert_eq!(installed.name, "PDF Helper");
+    assert_eq!(
+        installed.description.as_deref(),
+        Some("Extracts text from PDFs")
+    );
+    assert!(installed.apps.agy, "target app must be enabled");
+    assert!(crate::services::skill::SkillService::get_ssot_dir()
+        .unwrap()
+        .join("pdf-helper")
+        .join("SKILL.md")
+        .is_file());
+
+    // 3. Unsafe traversal / absolute / hidden directories must be rejected at parse and import time.
+    for bad_dir in ["../escape", "/etc/passwd", "a/../../b", ".git/hooks"] {
+        let encoded: String = url::form_urlencoded::byte_serialize(bad_dir.as_bytes()).collect();
+        let url =
+            format!("luchikey://v1/import?resource=skill&repo=example/skills&directory={encoded}");
+        assert!(
+            parse_deeplink_url(&url).is_err(),
+            "unsafe directory '{bad_dir}' must be rejected by parser"
+        );
+        let direct = DeepLinkImportRequest {
+            version: "v1".into(),
+            resource: "skill".into(),
+            repo: Some("example/skills".into()),
+            directory: Some(bad_dir.into()),
+            ..Default::default()
+        };
+        assert!(
+            super::skill::import_skill_from_deeplink(&state, &service, direct)
+                .await
+                .is_err(),
+            "unsafe directory '{bad_dir}' must be rejected by importer"
+        );
+    }
 }
 
 /// 读取不清除，按编号确认才清除：前端读到后、显示前被打断（effect 重建、窗口销毁），
@@ -2292,4 +2369,242 @@ fn zcode_link_takes_endpoint_and_key_from_config() {
     );
     assert_eq!(flat["options"]["baseURL"], "https://relay.example.com/v1");
     assert_eq!(flat["options"]["apiKey"], "sk-link");
+}
+
+#[test]
+#[serial_test::serial]
+fn luchikey_deeplink_updates_canonical_relay_provider_without_creating_duplicates() {
+    let _home = TempUserHome::new();
+    let state = AppState::new(Arc::new(Database::memory().unwrap()));
+
+    // 1. First LuchiKey Codex import creates canonical `luchikey-codex` (not `luchikey-<ts>`).
+    let first_url = "luchikey://v1/import?resource=provider&app=codex&name=LuchiKey&endpoint=https%3A%2F%2Fsub2api.luchi.cc%2Fv1&apiKey=sk-old&model=gpt-6.2-sol&enabled=true";
+    let first_id =
+        super::import_provider_from_deeplink(&state, parse_deeplink_url(first_url).unwrap())
+            .unwrap();
+    assert_eq!(first_id, "luchikey-codex");
+
+    // 2. Second LuchiKey Codex import (new key + Astra model) updates canonical `luchikey-codex`
+    //    in place instead of creating a duplicate card that would lose to findRelayProvider.
+    let second_url = "luchikey://v1/import?resource=provider&app=codex&name=LuchiKey&endpoint=https%3A%2F%2Fsub2api.luchikey.cn%2Fv1&apiKey=sk-new&model=gpt-6.3-astra&enabled=true";
+    let second_id =
+        super::import_provider_from_deeplink(&state, parse_deeplink_url(second_url).unwrap())
+            .unwrap();
+    assert_eq!(second_id, "luchikey-codex");
+
+    let codex_providers = state.db.get_all_providers(&AppType::Codex).unwrap();
+    assert_eq!(
+        codex_providers.len(),
+        1,
+        "must update canonical card in place with zero duplicate cards"
+    );
+    let updated = &codex_providers["luchikey-codex"];
+    assert_eq!(updated.settings_config["auth"]["OPENAI_API_KEY"], "sk-new");
+    let doc = row_config(&updated.settings_config);
+    assert_eq!(doc["model"].as_str(), Some("gpt-6.3-astra"));
+    assert_eq!(
+        doc["model_providers"]["custom"]["base_url"].as_str(),
+        Some("https://sub2api.luchikey.cn/v1")
+    );
+
+    // 3. Claude and Gemini LuchiKey imports also use canonical IDs `luchikey-claude` / `luchikey-gemini`.
+    let claude_id = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=claude&name=LuchiKey&endpoint=https%3A%2F%2Fsub2api.luchi.cc&apiKey=sk-claude-1").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(claude_id, "luchikey-claude");
+    let claude_id_2 = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=claude&name=LuchiKey&endpoint=https%3A%2F%2Fapp.luchikey.org&apiKey=sk-claude-2").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(claude_id_2, "luchikey-claude");
+    assert_eq!(
+        state.db.get_all_providers(&AppType::Claude).unwrap().len(),
+        1
+    );
+    assert_eq!(
+        state
+            .db
+            .get_provider_by_id("luchikey-claude", &AppType::Claude)
+            .unwrap()
+            .unwrap()
+            .settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+        "sk-claude-2"
+    );
+
+    let gemini_id = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=gemini&name=LuchiKey&endpoint=https%3A%2F%2Fluchikeyai.com&apiKey=sk-gem-1").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(gemini_id, "luchikey-gemini");
+
+    // 4. If user repurposed `luchikey-gemini` to a non-LuchiKey third-party endpoint, do NOT clobber it.
+    let mut repurposed = state
+        .db
+        .get_provider_by_id("luchikey-gemini", &AppType::Gemini)
+        .unwrap()
+        .unwrap();
+    repurposed.settings_config["env"]["GOOGLE_GEMINI_BASE_URL"] = json!("https://other.example");
+    state
+        .db
+        .save_provider(&AppType::Gemini, &repurposed)
+        .unwrap();
+
+    let new_gem_id = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=gemini&name=LuchiKey&endpoint=https%3A%2F%2Fsub2api.luchi.cc&apiKey=sk-gem-2").unwrap(),
+    )
+    .unwrap();
+    assert_ne!(new_gem_id, "luchikey-gemini");
+    assert_eq!(
+        state
+            .db
+            .get_provider_by_id("luchikey-gemini", &AppType::Gemini)
+            .unwrap()
+            .unwrap()
+            .settings_config["env"]["GOOGLE_GEMINI_BASE_URL"],
+        "https://other.example"
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn mcp_deeplink_respects_enabled_false_and_formats_failure_reasons() {
+    let _home = TempUserHome::new();
+    let db = Arc::new(Database::memory().unwrap());
+    let state = AppState::new(db.clone());
+    let config = BASE64_URL_SAFE_NO_PAD
+        .encode(r#"{"mcpServers":{"disabled-mcp":{"command":"echo","args":["hi"]}}}"#);
+
+    let req = parse_deeplink_url(&format!(
+        "ccswitch://v1/import?resource=mcp&apps=claude,codex&enabled=false&config={config}"
+    ))
+    .unwrap();
+    assert_eq!(req.enabled, Some(false));
+
+    let res = super::mcp::import_mcp_from_deeplink(&state, req).unwrap();
+    assert_eq!(res.imported_count, 1);
+    assert!(res.failed.is_empty());
+
+    let saved = db.get_all_mcp_servers().unwrap();
+    let server = &saved["disabled-mcp"];
+    assert!(
+        server.apps.is_empty(),
+        "enabled=false must persist MCP server without enabling any app: {:?}",
+        server.apps
+    );
+    assert!(
+        !crate::config::get_home_dir().join(".claude.json").exists(),
+        "enabled=false must not write live CLI config"
+    );
+
+    let summary = super::format_mcp_import_failures(&[
+        super::mcp::McpImportError {
+            id: "bad-1".into(),
+            error: "UNC path forbidden".into(),
+        },
+        super::mcp::McpImportError {
+            id: "bad-2".into(),
+            error: "env ref forbidden".into(),
+        },
+    ]);
+    assert!(summary.contains("bad-1: UNC path forbidden"));
+    assert!(summary.contains("bad-2: env ref forbidden"));
+}
+
+#[test]
+fn gemini_deeplink_supports_nested_env_and_flat_config_formats() {
+    // 1. Nested { "env": { ... }, "config": { ... } } (standard LuchiKey/CC-Switch format)
+    let nested = BASE64_STANDARD.encode(
+        json!({
+            "env": {
+                "GEMINI_API_KEY": "sk-nested",
+                "GOOGLE_GEMINI_BASE_URL": "https://sub2api.luchi.cc",
+                "GEMINI_MODEL": "gemini-3.8-flash"
+            },
+            "config": { "security": {} }
+        })
+        .to_string(),
+    );
+    let nested_req = parse_deeplink_url(&format!(
+        "luchikey://v1/import?resource=provider&app=gemini&name=LuchiKey&config={nested}"
+    ))
+    .unwrap();
+    let nested_merged = parse_and_merge_config(&nested_req).unwrap();
+    assert_eq!(nested_merged.api_key.as_deref(), Some("sk-nested"));
+    assert_eq!(
+        nested_merged.endpoint.as_deref(),
+        Some("https://sub2api.luchi.cc")
+    );
+    assert_eq!(nested_merged.model.as_deref(), Some("gemini-3.8-flash"));
+
+    // 2. Flat { "GEMINI_API_KEY": ..., "GOOGLE_GEMINI_BASE_URL": ... } still works
+    let flat = BASE64_STANDARD.encode(
+        json!({
+            "GEMINI_API_KEY": "sk-flat",
+            "GOOGLE_GEMINI_BASE_URL": "https://api.example.com",
+            "GEMINI_MODEL": "gemini-2.5-pro"
+        })
+        .to_string(),
+    );
+    let flat_req = parse_deeplink_url(&format!(
+        "ccswitch://v1/import?resource=provider&app=gemini&name=Flat&config={flat}"
+    ))
+    .unwrap();
+    let flat_merged = parse_and_merge_config(&flat_req).unwrap();
+    assert_eq!(flat_merged.api_key.as_deref(), Some("sk-flat"));
+    assert_eq!(
+        flat_merged.endpoint.as_deref(),
+        Some("https://api.example.com")
+    );
+    assert_eq!(flat_merged.model.as_deref(), Some("gemini-2.5-pro"));
+
+    // 3. Invalid non-object env is rejected
+    let invalid = BASE64_STANDARD.encode(json!({ "env": [] }).to_string());
+    let invalid_req = parse_deeplink_url(&format!(
+        "ccswitch://v1/import?resource=provider&app=gemini&name=Bad&config={invalid}"
+    ))
+    .unwrap();
+    assert!(parse_and_merge_config(&invalid_req).is_err());
+}
+
+#[test]
+fn codex_inline_config_override_updates_review_model_and_luchikey_context_window_and_filters_empty_model(
+) {
+    // Empty URL model must fall back cleanly instead of writing model = ""
+    let inline_empty_model = import_codex_with_config(
+        json!({
+            "config": "[model_providers.sub2api]\nbase_url = \"https://sub2api.luchi.cc/v1\"\nwire_api = \"responses\"\n"
+        }),
+        Some("https://sub2api.luchi.cc/v1"),
+        Some("   "),
+    )
+    .unwrap();
+    let doc_empty = row_config(&inline_empty_model);
+    assert_eq!(doc_empty["model"].as_str(), Some("gpt-6.2-sol"));
+
+    // Overriding gpt-6.2-sol -> gpt-6.3-astra updates matching review_model and drops stale 272K window
+    let overridden = import_codex_with_config(
+        json!({
+            "config": concat!(
+                "model_provider = \"sub2api\"\n",
+                "model = \"gpt-6.2-sol\"\n",
+                "review_model = \"gpt-6.2-sol\"\n",
+                "model_context_window = 272000\n\n",
+                "[model_providers.sub2api]\n",
+                "base_url = \"https://sub2api.luchi.cc/v1\"\n",
+                "wire_api = \"responses\"\n"
+            )
+        }),
+        Some("https://sub2api.luchi.cc/v1"),
+        Some("gpt-6.3-astra"),
+    )
+    .unwrap();
+    let doc = row_config(&overridden);
+    assert_eq!(doc["model"].as_str(), Some("gpt-6.3-astra"));
+    assert_eq!(doc["review_model"].as_str(), Some("gpt-6.3-astra"));
+    assert!(doc.get("model_context_window").is_none());
 }

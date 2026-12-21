@@ -206,12 +206,13 @@ impl PiPromptTemplateService {
         if let Some(original_slug) = original_slug.filter(|value| *value != slug) {
             let original_path = template_path(&dir, original_slug);
             ensure_revision(&original_path, expected_revision, "Pi prompt template")?;
-            ensure_revision(&path, MISSING_REVISION, "Pi prompt template")?;
-            fs::rename(&original_path, &path)
-                .map_err(|error| AppError::io(&original_path, error))?;
+            let same_file_rename = is_same_existing_file(&original_path, &path);
+            if !same_file_rename {
+                ensure_revision(&path, MISSING_REVISION, "Pi prompt template")?;
+            }
+            rename_template_path(&dir, &original_path, &path, same_file_rename)?;
 
-            let rollback =
-                || fs::rename(&path, &original_path).map_err(|error| AppError::io(&path, error));
+            let rollback = || rename_template_path(&dir, &path, &original_path, same_file_rename);
             let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 atomic_write(&path, content.as_bytes())
             }));
@@ -347,6 +348,53 @@ fn template_path(dir: &Path, slug: &str) -> PathBuf {
     dir.join(format!("{slug}.md"))
 }
 
+/// Returns true iff both paths resolve to the exact same existing file on disk
+/// (e.g., `Review.md` and `review.md` on case-insensitive NTFS/APFS).
+/// On case-sensitive filesystems where two distinct files exist, returns false so
+/// `ensure_revision(MISSING_REVISION)` still prevents clobbering the target.
+fn is_same_existing_file(left: &Path, right: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (fs::metadata(left), fs::metadata(right)) {
+            (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+            _ => false,
+        }
+    }
+    #[cfg(windows)]
+    {
+        match (fs::canonicalize(left), fs::canonicalize(right)) {
+            (Ok(a), Ok(b)) => a == b,
+            _ => false,
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = (left, right);
+        false
+    }
+}
+
+/// Rename a template file; for case-only renames on case-insensitive filesystems,
+/// hop through a hidden sibling temp name so the directory entry updates its casing.
+fn rename_template_path(
+    dir: &Path,
+    from: &Path,
+    to: &Path,
+    two_step: bool,
+) -> Result<(), AppError> {
+    if !two_step {
+        return fs::rename(from, to).map_err(|error| AppError::io(from, error));
+    }
+    let tmp = dir.join(format!(".pi-rename-{}.tmp", uuid::Uuid::new_v4().simple()));
+    fs::rename(from, &tmp).map_err(|error| AppError::io(from, error))?;
+    if let Err(error) = fs::rename(&tmp, to) {
+        let _ = fs::rename(&tmp, from);
+        return Err(AppError::io(to, error));
+    }
+    Ok(())
+}
+
 fn validate_template_slug(slug: &str) -> Result<(), AppError> {
     let basename = slug.split('.').next().unwrap_or_default();
     let windows_reserved = matches!(
@@ -460,6 +508,42 @@ mod tests {
             .join("prompts")
             .join("draft.md")
             .exists());
+    }
+
+    #[test]
+    #[serial]
+    fn prompt_template_case_only_rename_updates_casing_and_checks_revision() {
+        let _agent = TestAgentDir::new();
+        let created = PiPromptTemplateService::upsert("Review", None, MISSING_REVISION, "v1")
+            .expect("create Review template");
+
+        // Stale revision must still be rejected on case-only rename.
+        let stale_err =
+            PiPromptTemplateService::upsert("review", Some("Review"), "stale-rev", "v2")
+                .expect_err("stale revision must conflict");
+        assert!(matches!(stale_err, AppError::Conflict(_)));
+
+        // Valid case-only rename Review -> review must succeed and update on-disk casing.
+        let renamed =
+            PiPromptTemplateService::upsert("review", Some("Review"), &created.revision, "v2")
+                .expect("case-only rename Review -> review");
+        assert_eq!(renamed.slug, "review");
+        assert_eq!(renamed.content, "v2");
+        assert_eq!(
+            PiPromptTemplateService::list().expect("list renamed template"),
+            vec![renamed.clone()]
+        );
+
+        // And renaming back review -> Review must also succeed cleanly.
+        let renamed_back =
+            PiPromptTemplateService::upsert("Review", Some("review"), &renamed.revision, "v3")
+                .expect("case-only rename review -> Review");
+        assert_eq!(renamed_back.slug, "Review");
+        assert_eq!(renamed_back.content, "v3");
+        assert_eq!(
+            PiPromptTemplateService::list().expect("list renamed back template"),
+            vec![renamed_back]
+        );
     }
 
     #[test]

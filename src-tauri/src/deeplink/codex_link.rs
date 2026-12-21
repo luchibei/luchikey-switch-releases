@@ -159,11 +159,49 @@ impl CodexLinkConfig {
         model: &str,
         api_key: &str,
     ) -> Result<String, AppError> {
+        let inline_model = self.model();
+        let model_overridden = inline_model
+            .as_deref()
+            .is_some_and(|old| !old.is_empty() && old != model);
+        let is_luchikey = Url::parse(endpoint)
+            .ok()
+            .and_then(|url| {
+                url.host_str()
+                    .map(crate::proxy::request_compression::is_luchikey_gateway_host)
+            })
+            .unwrap_or(false);
+
         let mut doc = DocumentMut::new();
         doc["model_provider"] = toml_edit::value(ROUTE_ID);
         doc["model"] = toml_edit::value(model);
+        let mut saw_context_window = false;
         for (key, value) in self.top.iter().filter(|(key, _)| *key != "model") {
+            if *key == "review_model"
+                && model_overridden
+                && value.as_str() == inline_model.as_deref()
+            {
+                doc[*key] = toml_edit::value(model);
+                continue;
+            }
+            if *key == "model_context_window" && model_overridden && is_luchikey {
+                saw_context_window = true;
+                let old_default = inline_model
+                    .as_deref()
+                    .and_then(super::provider::luchikey_codex_context_window);
+                if old_default.is_some() && value.as_integer() == old_default {
+                    if let Some(new_window) = super::provider::luchikey_codex_context_window(model)
+                    {
+                        doc[*key] = toml_edit::value(new_window);
+                    }
+                    continue;
+                }
+            }
             doc[*key] = Item::Value(value.clone());
+        }
+        if !saw_context_window && model_overridden && is_luchikey {
+            if let Some(new_window) = super::provider::luchikey_codex_context_window(model) {
+                doc["model_context_window"] = toml_edit::value(new_window);
+            }
         }
         for (segments, value) in &self.nested {
             let (last, parents) = segments.split_last().expect("nested path is not empty");
