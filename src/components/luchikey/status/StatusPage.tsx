@@ -563,8 +563,8 @@ function PublicStatusOverview({
                   </StatusPill>
                 </div>
                 <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
-                  {t("luchikey.pricing.modelCount", {
-                    count: group.models.length,
+                  {t("luchikey.pricing.modelsCount", {
+                    n: group.models.length,
                   })}
                 </span>
               </div>

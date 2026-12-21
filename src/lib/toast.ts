@@ -9,10 +9,13 @@ import { toast as sonnerToast, type ExternalToast } from "sonner";
 type Kind = "success" | "error" | "info" | "warning";
 type Message = Parameters<typeof sonnerToast.success>[0];
 
+/** `<SonnerToaster>` 默认时长（`src/components/ui/sonner.tsx`），成功/提示直接沿用，不额外注入冗余 options */
+const TOASTER_DEFAULT_DURATION = 3000;
+
 /** 按语义分层默认时长：成功/提示利落（3s），警告（5s）与错误（6s）留足阅读与排障时间 */
 export const TOAST_DURATIONS: Readonly<Record<Kind, number>> = {
-  success: 3000,
-  info: 3000,
+  success: TOASTER_DEFAULT_DURATION,
+  info: TOASTER_DEFAULT_DURATION,
   warning: 5000,
   error: 6000,
 };
@@ -46,24 +49,28 @@ function show(kind: Kind, message: Message, options?: ExternalToast) {
   }
   const previous = key ? active.get(key) : undefined;
   const duration = options?.duration ?? TOAST_DURATIONS[kind];
-  const mergedOptions: ExternalToast = {
-    ...options,
-    duration,
-    ...(kind === "error" || kind === "warning"
-      ? { closeButton: options?.closeButton ?? true }
-      : {}),
-  };
-  const finalOptions: ExternalToast =
+  const needsSemanticDefaults = kind === "error" || kind === "warning";
+  const mergedOptions: ExternalToast | undefined = needsSemanticDefaults
+    ? {
+        ...options,
+        duration,
+        closeButton: options?.closeButton ?? true,
+      }
+    : options;
+  const finalOptions: ExternalToast | undefined =
     previous &&
     previous.id !== undefined &&
     previous.until > now &&
     options?.id === undefined
       ? { ...mergedOptions, id: previous.id }
       : mergedOptions;
-  const id = sonnerToast[kind](message, finalOptions);
+  const id =
+    finalOptions !== undefined
+      ? sonnerToast[kind](message, finalOptions)
+      : sonnerToast[kind](message);
   if (key) {
     active.set(key, {
-      id: finalOptions.id ?? id,
+      id: finalOptions?.id ?? id,
       until: Number.isFinite(duration) ? now + duration : Infinity,
     });
   }

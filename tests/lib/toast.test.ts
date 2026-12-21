@@ -30,14 +30,11 @@ describe("toast", () => {
     toast.success("所有技能已是最新版本");
 
     expect(sonner.success).toHaveBeenCalledTimes(2);
-    expect(sonner.success.mock.calls[0]).toEqual([
+    expect(sonner.success.mock.calls[0]).toEqual(["所有技能已是最新版本"]);
+    expect(sonner.success.mock.calls[1]).toEqual([
       "所有技能已是最新版本",
-      { duration: 3000 },
+      { id: first },
     ]);
-    expect(sonner.success.mock.calls[1][1]).toEqual({
-      duration: 3000,
-      id: first,
-    });
   });
 
   it("applies semantic durations and closeButton for error and warning (UX-01)", () => {
@@ -93,7 +90,7 @@ describe("toast", () => {
     vi.advanceTimersByTime(3100);
     toast.info("已复制");
 
-    expect(sonner.info.mock.calls[1]).toEqual(["已复制", { duration: 3000 }]);
+    expect(sonner.info.mock.calls[1]).toEqual(["已复制"]);
   });
 
   it("keeps different messages and kinds separate", () => {
@@ -105,10 +102,7 @@ describe("toast", () => {
       "另一个错误",
       { duration: 6000, closeButton: true },
     ]);
-    expect(sonner.success.mock.calls[0]).toEqual([
-      "保存失败",
-      { duration: 3000 },
-    ]);
+    expect(sonner.success.mock.calls[0]).toEqual(["保存失败"]);
   });
 
   it("enables closeButton and 3000ms baseline duration on Sonner Toaster (UX-01)", () => {

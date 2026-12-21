@@ -391,10 +391,10 @@ describe("AppsPage uninstall flows", () => {
       await waitFor(() =>
         expect(mocks.error).toHaveBeenCalledWith(
           "settings.toolUninstallFailed",
-          {
+          expect.objectContaining({
             description: "permission denied",
             closeButton: true,
-          },
+          }),
         ),
       );
       expect(
@@ -434,10 +434,10 @@ describe("AppsPage uninstall flows", () => {
         await waitFor(() =>
           expect(mocks.warning).toHaveBeenCalledWith(
             "settings.toolUninstallWarningTitle",
-            {
+            expect.objectContaining({
               description: "settings.toolUninstallCheckFailed",
               closeButton: true,
-            },
+            }),
           ),
         );
         expect(mocks.error).not.toHaveBeenCalled();
@@ -477,10 +477,10 @@ describe("AppsPage uninstall flows", () => {
         await waitFor(() =>
           expect(mocks.warning).toHaveBeenCalledWith(
             "settings.toolUninstallWarningTitle",
-            {
+            expect.objectContaining({
               description: "settings.toolUninstallCheckFailed",
               closeButton: true,
-            },
+            }),
           ),
         );
         expect(mocks.error).not.toHaveBeenCalled();
@@ -539,10 +539,10 @@ describe("AppsPage uninstall flows", () => {
         if (warn) {
           expect(mocks.warning).toHaveBeenCalledWith(
             "settings.toolUninstallWarningTitle",
-            {
+            expect.objectContaining({
               description: "settings.toolUninstallHermesWindowsHint",
               closeButton: true,
-            },
+            }),
           );
           expect(mocks.success).not.toHaveBeenCalled();
         } else {
@@ -762,10 +762,10 @@ describe("AppsPage uninstall flows", () => {
       await waitFor(() =>
         expect(mocks.error).toHaveBeenCalledWith(
           "settings.toolUninstallFailed",
-          {
+          expect.objectContaining({
             description: "settings.toolUninstallError.stillInstalledAt",
             closeButton: true,
-          },
+          }),
         ),
       );
     } finally {

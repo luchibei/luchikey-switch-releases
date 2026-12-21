@@ -414,6 +414,11 @@ export const settingsApi = {
     });
   },
 
+  /** 取消当前正在执行的工具安装/升级/卸载子进程；若有活跃任务返回 `true` */
+  async cancelActiveToolLifecycle(): Promise<boolean> {
+    return await invoke("cancel_active_tool_lifecycle");
+  },
+
   /** List every installation with its read-only uninstall preview; execution checks the chosen one is still current. */
   async prepareToolUninstall(
     tool: string,

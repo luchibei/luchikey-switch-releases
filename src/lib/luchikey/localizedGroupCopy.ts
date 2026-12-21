@@ -422,20 +422,6 @@ export function formatLocalizedGroupDescription(
   return displayed.description ?? "";
 }
 
-/** Localize exact raw copy first, then apply display-only normalization while preserving rawName for bilingual search. */
-export function preparePlazaGroup<
-  T extends GroupCopy & {
-    imageRateIndependent?: boolean;
-    image_rate_independent?: boolean;
-    rawName?: string;
-  },
->(group: T, locale?: string): T {
-  const rawName = group.rawName ?? group.name;
-  const displayed = displayGroup(group, locale);
-  if (displayed === group && group.rawName) return group;
-  return { ...displayed, rawName };
-}
-
 /** Match search needle against both raw group copy and localized/formatted display copy. */
 export function groupSearchHaystack(
   group: GroupDisplayInput & { rawName?: string },

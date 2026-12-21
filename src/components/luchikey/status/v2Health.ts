@@ -31,22 +31,6 @@ export function effectiveAvailability(errorRate: number): number {
   return Math.max(0, Math.min(1, 1 - safe));
 }
 
-/** 0–10 十一档健康分等级（用于高分辨率时间轴提示与配色扩展） */
-export function scoreGradientLevel(
-  score: number | null | undefined,
-  hasSamples: boolean,
-): number | null {
-  if (
-    !hasSamples ||
-    score === null ||
-    score === undefined ||
-    !Number.isFinite(score)
-  ) {
-    return null;
-  }
-  return Math.max(0, Math.min(10, Math.round(score / 10)));
-}
-
 /** 所选模式的分数（旧网关没有分数时 null） */
 export function modeScore(health: V2Health, mode: V2HealthMode): number | null {
   switch (mode) {

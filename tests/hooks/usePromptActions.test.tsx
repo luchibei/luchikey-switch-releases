@@ -249,7 +249,10 @@ describe("usePromptActions reload concurrency", () => {
     expect(result.current.loading).toBe(false);
     expect(result.current.prompts).toEqual({});
     expect(result.current.currentFileContent).toBeNull();
-    expect(mocks.toastError).toHaveBeenCalledWith("prompts.loadFailed");
+    expect(mocks.toastError).toHaveBeenCalledWith(
+      "prompts.loadFailed",
+      expect.objectContaining({ closeButton: true }),
+    );
   });
 
   it("does not roll back the current app when an older app toggle fails", async () => {

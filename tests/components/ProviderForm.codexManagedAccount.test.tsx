@@ -397,6 +397,7 @@ describe("ProviderForm Codex Official managed account", () => {
     await waitFor(() =>
       expect(toastMocks.error).toHaveBeenCalledWith(
         "已绑定账号不存在或需要重新登录",
+        expect.objectContaining({ closeButton: true }),
       ),
     );
     expect(onSubmit).not.toHaveBeenCalled();

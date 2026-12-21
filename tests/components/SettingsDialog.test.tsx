@@ -299,7 +299,10 @@ describe("SettingsPage", () => {
         minimizeToTrayOnClose: true,
       }),
     );
-    expect(toastErrorMock).toHaveBeenCalledWith("settings.saveFailedGeneric");
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      "settings.saveFailedGeneric",
+      expect.objectContaining({ closeButton: true }),
+    );
   });
 
   it("wires import, export and sync into the data section", () => {

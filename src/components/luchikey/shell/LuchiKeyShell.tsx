@@ -23,7 +23,10 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
-import { formatSessionExpiredMessage } from "../account/RelayAccountProvider";
+import {
+  formatSessionExpiredMessage,
+  useOptionalRelayAccount,
+} from "../account/RelayAccountProvider";
 import type { SettingsSection } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { useCommandPalette } from "../hub/useCommandPalette";
@@ -31,6 +34,11 @@ import { useContactSupport } from "../support/contact/ContactCenter";
 
 const CommandPalette = lazy(() =>
   import("../hub/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
+const AnnouncementTicker = lazy(() =>
+  import("../notices/AnnouncementTicker").then((m) => ({
+    default: m.AnnouncementTicker,
+  })),
 );
 import {
   MirrorOriginMenuItems,
@@ -101,6 +109,8 @@ export function LuchiKeyShell({
   // 窗口窄时一定收起；宽窗口里听用户的
   const rail = narrow || collapsed;
   const inSettings = pane.view === "settings";
+  const relayAccount = useOptionalRelayAccount();
+  const signedIn = Boolean(relayAccount?.signedIn);
   const palette = useCommandPalette();
   const [paletteEverOpened, setPaletteEverOpened] = useState(false);
   if (palette.open && !paletteEverOpened) {
@@ -162,7 +172,13 @@ export function LuchiKeyShell({
               tabIndex={-1}
               className="lk-sheet relative isolate flex min-w-0 flex-1 flex-col overflow-hidden focus:outline-none"
             >
-              {/* [w2-integrator slot]: mount <AnnouncementTicker /> here when !inSettings */}
+              {!inSettings && signedIn && (
+                <div className="mx-5 mt-3 shrink-0 empty:hidden">
+                  <Suspense fallback={null}>
+                    <AnnouncementTicker />
+                  </Suspense>
+                </div>
+              )}
               {!inSettings && gatewayBanner && (
                 <div
                   role="status"

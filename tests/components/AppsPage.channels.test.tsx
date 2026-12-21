@@ -553,10 +553,10 @@ describe("AppsPage installation channels", () => {
       );
       expect(mocks.warning).toHaveBeenCalledWith(
         "settings.toolDiagnoseFailed",
-        {
+        expect.objectContaining({
           description: "Gemini CLI",
           closeButton: true,
-        },
+        }),
       );
     }
     expect(mocks.runToolLifecycleAction).not.toHaveBeenCalled();

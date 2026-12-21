@@ -35,7 +35,8 @@ function heatBarClass(rate: number | null): string {
   }
   const pct = normalizeSuccessPercent(rate);
   if (pct >= 99) return "bg-[var(--lk-status-ok-fg)]";
-  if (pct >= 95) return "bg-[var(--lk-status-ok-fg)]/65";
+  if (pct >= 95)
+    return "bg-[color-mix(in_srgb,var(--lk-status-ok-fg)_65%,transparent)]";
   if (pct >= 80) return "bg-[var(--lk-status-warn-fg)]";
   return "bg-[var(--lk-status-danger-fg)]";
 }

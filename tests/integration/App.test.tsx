@@ -795,6 +795,7 @@ describe("App integration with MSW", () => {
         await waitFor(() =>
           expect(toastErrorMock).toHaveBeenCalledWith(
             "opencode.duplicateRequiresDefinition",
+            expect.objectContaining({ closeButton: true }),
           ),
         );
         expect(add).not.toHaveBeenCalled();
@@ -874,6 +875,7 @@ describe("App integration with MSW", () => {
         await waitFor(() =>
           expect(toastErrorMock).toHaveBeenCalledWith(
             "opencode.duplicateRequiresNativeDefinition",
+            expect.objectContaining({ closeButton: true }),
           ),
         );
         expect(add).not.toHaveBeenCalled();
@@ -1157,6 +1159,7 @@ describe("App integration with MSW", () => {
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith(
         expect.stringContaining("读取配置中的供应商标识失败"),
+        expect.objectContaining({ closeButton: true }),
       );
     });
 

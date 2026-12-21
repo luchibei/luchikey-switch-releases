@@ -5,17 +5,6 @@ import type {
 } from "@/lib/api/relayAccount";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 
-export type ExtendedKeyTestErrorKind =
-  | RelayKeyTestErrorKind
-  | "paymentRequired"
-  | "clientCancelled";
-
-export type ExtendedKeyTestResult = Omit<RelayKeyTestResult, "errorKind"> & {
-  errorKind?: ExtendedKeyTestErrorKind;
-  /** Wave 1 Rust `relay_key_test` 返回的可用模型 ID 列表（最多 200 项） */
-  models?: string[];
-};
-
 /** 网关的原因码里认得的几个：说得比错误类别更具体 */
 const KNOWN_REASONS = [
   "INVALID_API_KEY",
@@ -36,7 +25,7 @@ const KNOWN_REASONS = [
   "API_KEY_AUTH_OVERLOADED",
 ] as const;
 
-const KNOWN_KINDS: readonly ExtendedKeyTestErrorKind[] = [
+const KNOWN_KINDS: readonly RelayKeyTestErrorKind[] = [
   "network",
   "timeout",
   "unauthorized",
@@ -61,7 +50,7 @@ export type KeyTestRepairAction =
 export type KeyTestState =
   | { phase: "idle" }
   | { phase: "running" }
-  | { phase: "done"; result: ExtendedKeyTestResult }
+  | { phase: "done"; result: RelayKeyTestResult }
   | { phase: "error"; error: unknown };
 
 export const KEY_TEST_IDLE: KeyTestState = { phase: "idle" };
@@ -76,7 +65,7 @@ const roundMs = (value: number) =>
  */
 export function keyTestOkText(
   t: TFunction,
-  result: ExtendedKeyTestResult,
+  result: RelayKeyTestResult,
 ): string {
   const latency = roundMs(result.latencyMs);
   const count =
@@ -96,11 +85,11 @@ export function keyTestOkText(
 /** 没通的原因：先看网关的原因码，认不出再按错误类别（含 402/499 兜底）；带上 HTTP 状态码 */
 export function keyTestFailureReason(
   t: TFunction,
-  result: ExtendedKeyTestResult,
+  result: RelayKeyTestResult,
 ): string {
   const reason = result.reason?.trim();
   const known = KNOWN_REASONS.find((item) => item === reason);
-  let kind: ExtendedKeyTestErrorKind = "unexpectedResponse";
+  let kind: RelayKeyTestErrorKind = "unexpectedResponse";
   if (result.errorKind && KNOWN_KINDS.includes(result.errorKind)) {
     kind = result.errorKind;
   } else if (result.status === 402) {
@@ -118,7 +107,7 @@ export function keyTestFailureReason(
 
 /** 根据测试结果给出最直接的 1-click 修复动作 */
 export function keyTestRepairAction(
-  result: ExtendedKeyTestResult,
+  result: RelayKeyTestResult,
 ): KeyTestRepairAction | null {
   if (result.ok) {
     const count =

@@ -11,5 +11,4 @@ const usageViewIntent = createPayloadIntent<UsageViewIntentPayload>();
 
 export const requestUsageView = usageViewIntent.request;
 export const takeUsageViewPayload = usageViewIntent.take;
-export const clearUsageViewIntent = usageViewIntent.clear;
 export const subscribeUsageViewRequest = usageViewIntent.subscribe;

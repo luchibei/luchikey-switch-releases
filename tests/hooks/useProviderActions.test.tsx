@@ -472,6 +472,7 @@ describe("useProviderActions", () => {
 
     expect(toastWarningMock).toHaveBeenCalledWith(
       expect.stringContaining("Anthropic Messages"),
+      expect.objectContaining({ closeButton: true }),
     );
     expect(switchProviderMutateAsync).toHaveBeenCalledWith(provider.id);
   });
@@ -532,6 +533,7 @@ describe("useProviderActions", () => {
 
     expect(toastWarningMock).toHaveBeenCalledWith(
       expect.stringContaining("托管 OAuth"),
+      expect.objectContaining({ closeButton: true }),
     );
     expect(switchProviderMutateAsync).toHaveBeenCalledWith(provider.id);
   });

@@ -18,10 +18,12 @@ export type RelayErrorKind =
   | "notSignedIn"
   | "sessionExpired"
   | "accountDisabled"
+  | "paymentRequired"
   | "forbidden"
   | "invalidRequest"
   | "notFound"
   | "conflict"
+  | "clientCancelled"
   | "server"
   | "unexpectedResponse"
   | "local";
@@ -396,10 +398,14 @@ export type RelayKeyTestErrorKind =
   | "timeout"
   /** 401：Key 不对、已停用，或账号有问题 */
   | "unauthorized"
+  /** 402：余额不足或需要付费 */
+  | "paymentRequired"
   /** 403：Key 过期、分组不让用、IP 不在白名单……（看 `reason`） */
   | "forbidden"
   /** 429：被限流 */
   | "rateLimited"
+  /** 499：客户端取消请求（`CLIENT_CLOSED_REQUEST`） */
+  | "clientCancelled"
   | "server"
   | "unexpectedResponse";
 
@@ -412,6 +418,8 @@ export interface RelayKeyTestResult {
   latencyMs: number;
   /** 这把 Key 能用的模型数（`ok` 时才有） */
   modelCount?: number;
+  /** 这把 Key 实际发现的模型 ID 列表（已去重并限制上限，仅 `ok` 时返回） */
+  models?: string[];
   /** 没通的话是哪一类（`ok` 时没有） */
   errorKind?: RelayKeyTestErrorKind;
   /** 网关的原因码，如 `INVALID_API_KEY`、`API_KEY_DISABLED`、`API_KEY_EXPIRED` */

@@ -560,8 +560,7 @@ export function relayErrorMessage(t: TFunction, error: unknown): string {
       ? t(byReason, { ...params, defaultValue: fallback })
       : t(byReason, params);
   }
-  const kind = error.kind as string;
-  switch (kind) {
+  switch (error.kind) {
     case "clientCancelled":
       return t("luchikey.relayErrors.clientCancelled", {
         defaultValue: "请求已取消，请需要时重试",

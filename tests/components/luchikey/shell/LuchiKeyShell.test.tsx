@@ -3,7 +3,9 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { http, HttpResponse } from "msw";
 import i18n from "i18next";
+import { server } from "../../../msw/server";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import {
   AppPageHeader,
@@ -18,7 +20,9 @@ const account = vi.hoisted(() => ({
   signedIn: false,
   loading: false,
   loginOpen: false,
-  status: undefined as { user: { email: string } | null } | undefined,
+  status: undefined as
+    | { user: { id?: number; email: string } | null }
+    | undefined,
   openLogin: vi.fn(),
   signOut: vi.fn(),
   watchRecharge: vi.fn(),
@@ -430,6 +434,86 @@ describe("LuchiKeyShell", () => {
     );
     expect(
       screen.queryByTestId("lk-gateway-offline-banner"),
+    ).not.toBeInTheDocument();
+  });
+
+  it("mounts AnnouncementTicker at the top of main when signed in outside settings and hides it in settings", async () => {
+    account.signedIn = true;
+    account.status = { user: { id: 42, email: "demo@example.com" } };
+    server.use(
+      http.post("http://tauri.local/relay_call", async ({ request }) => {
+        const body = (await request.json().catch(() => ({}))) as {
+          endpoint?: string;
+        };
+        if (body.endpoint === "announcements.list") {
+          return HttpResponse.json([
+            {
+              id: 99,
+              title: "全站线路升级",
+              content: "预计 3 分钟恢复",
+              notify_mode: "banner",
+              show_in_header: true,
+              read_at: null,
+              created_at: "2026-12-21T00:00:00Z",
+              updated_at: null,
+              starts_at: null,
+              ends_at: null,
+            },
+          ]);
+        }
+        return HttpResponse.json([]);
+      }),
+    );
+    const mainRef = createRef<HTMLElement>();
+    const client = createTestQueryClient();
+    client.setQueryDefaults(["settings"], { staleTime: Infinity });
+    client.setQueryData(["settings"], {});
+
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <WindowChromeProvider controls={null} placement="strip">
+          <LuchiKeyShell
+            view="lkHome"
+            activeApp="claude"
+            visibleApps={RELAY_TOOLS}
+            settingsSection="general"
+            mainRef={mainRef}
+            onSelectApp={vi.fn()}
+            onSelectPage={vi.fn()}
+            onSelectSettingsSection={vi.fn()}
+            onExitSettings={vi.fn()}
+          >
+            <p>page-body</p>
+          </LuchiKeyShell>
+        </WindowChromeProvider>
+      </QueryClientProvider>,
+    );
+
+    const ticker = await screen.findByTestId("lk-announcement-ticker");
+    expect(document.getElementById("content-area")).toContainElement(ticker);
+    expect(ticker).toHaveTextContent("全站线路升级");
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <WindowChromeProvider controls={null} placement="strip">
+          <LuchiKeyShell
+            view="settings"
+            activeApp="claude"
+            visibleApps={RELAY_TOOLS}
+            settingsSection="general"
+            mainRef={mainRef}
+            onSelectApp={vi.fn()}
+            onSelectPage={vi.fn()}
+            onSelectSettingsSection={vi.fn()}
+            onExitSettings={vi.fn()}
+          >
+            <p>settings-body</p>
+          </LuchiKeyShell>
+        </WindowChromeProvider>
+      </QueryClientProvider>,
+    );
+    expect(
+      screen.queryByTestId("lk-announcement-ticker"),
     ).not.toBeInTheDocument();
   });
 });

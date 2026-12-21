@@ -212,6 +212,12 @@ function parseOptionalStrField(value: unknown): string | null {
   throw unexpectedSubscriptionsPayload("invalid optional string field");
 }
 
+function parseBoolField(value: unknown, fallback = false): boolean {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === "boolean") return value;
+  throw unexpectedSubscriptionsPayload("invalid boolean field");
+}
+
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
@@ -241,6 +247,7 @@ export function normalizeTrayRelaySubscriptions(
         id: parseNumField(rawGroup.id),
         name: parseStrField(rawGroup.name),
         platform: parseStrField(rawGroup.platform),
+        description: parseOptionalStrField(rawGroup.description),
         dailyLimitUsd: parseOptionalNumField(
           rawGroup.daily_limit_usd !== undefined
             ? rawGroup.daily_limit_usd
@@ -261,6 +268,26 @@ export function normalizeTrayRelaySubscriptions(
             ? rawGroup.rate_multiplier
             : rawGroup.rateMultiplier,
           1,
+        ),
+        peakRateEnabled: parseBoolField(
+          rawGroup.peak_rate_enabled !== undefined
+            ? rawGroup.peak_rate_enabled
+            : rawGroup.peakRateEnabled,
+        ),
+        peakStart: parseOptionalStrField(
+          rawGroup.peak_start !== undefined
+            ? rawGroup.peak_start
+            : rawGroup.peakStart,
+        ),
+        peakEnd: parseOptionalStrField(
+          rawGroup.peak_end !== undefined
+            ? rawGroup.peak_end
+            : rawGroup.peakEnd,
+        ),
+        peakRateMultiplier: parseOptionalNumField(
+          rawGroup.peak_rate_multiplier !== undefined
+            ? rawGroup.peak_rate_multiplier
+            : rawGroup.peakRateMultiplier,
         ),
       };
     }

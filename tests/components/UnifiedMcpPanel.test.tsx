@@ -498,7 +498,7 @@ describe("UnifiedMcpPanel", () => {
           outcome === "success"
             ? "appMatrix.toast.undone"
             : "common.bulkToggleFailed",
-          { closeButton: true },
+          expect.objectContaining({ closeButton: true }),
         ),
       );
       for (const other of [

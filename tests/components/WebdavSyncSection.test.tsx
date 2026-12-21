@@ -378,6 +378,7 @@ describe("WebdavSyncSection", () => {
 
     expect(toastErrorMock).toHaveBeenCalledWith(
       "settings.webdavSync.missingUrl",
+      expect.objectContaining({ closeButton: true }),
     );
     expect(settingsApiMock.webdavSyncSaveSettings).not.toHaveBeenCalled();
   });
@@ -568,6 +569,7 @@ describe("WebdavSyncSection", () => {
 
     expect(toastErrorMock).toHaveBeenCalledWith(
       "settings.webdavSync.unsavedChanges",
+      expect.objectContaining({ closeButton: true }),
     );
     expect(settingsApiMock.webdavSyncFetchRemoteInfo).not.toHaveBeenCalled();
   });
@@ -638,6 +640,7 @@ describe("WebdavSyncSection", () => {
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith(
         "settings.webdavSync.unsavedChanges",
+        expect.objectContaining({ closeButton: true }),
       );
     });
     expect(settingsApiMock.webdavSyncUpload).not.toHaveBeenCalled();
@@ -694,6 +697,7 @@ describe("WebdavSyncSection", () => {
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith(
         "settings.webdavSync.unsavedChanges",
+        expect.objectContaining({ closeButton: true }),
       );
     });
     expect(settingsApiMock.webdavSyncDownload).not.toHaveBeenCalled();
@@ -735,6 +739,7 @@ describe("WebdavSyncSection", () => {
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith(
         "settings.webdavSync.incompatibleVersion",
+        expect.objectContaining({ closeButton: true }),
       );
     });
     expect(settingsApiMock.webdavSyncDownload).not.toHaveBeenCalled();
@@ -767,6 +772,7 @@ describe("WebdavSyncSection", () => {
     await waitFor(() => {
       expect(toastErrorMock).toHaveBeenCalledWith(
         "settings.webdavSync.downloadFailed",
+        expect.objectContaining({ closeButton: true }),
       );
     });
   });
@@ -1047,6 +1053,7 @@ describe("WebdavSyncSection", () => {
       await waitFor(() => {
         expect(toastErrorMock).toHaveBeenCalledWith(
           "settings.webdavSync.incompatibleVersion",
+          expect.objectContaining({ closeButton: true }),
         );
       });
       expect(tMock).toHaveBeenCalledWith(
@@ -1146,6 +1153,7 @@ describe("WebdavSyncSection", () => {
       await waitFor(() => {
         expect(toastErrorMock).toHaveBeenCalledWith(
           "settings.webdavSync.encryptionKeyMismatch",
+          expect.objectContaining({ closeButton: true }),
         );
       });
       expect(
@@ -1222,6 +1230,7 @@ describe("WebdavSyncSection", () => {
       await waitFor(() => {
         expect(toastErrorMock).toHaveBeenCalledWith(
           "settings.webdavSync.encryptionKeyMismatch",
+          expect.objectContaining({ closeButton: true }),
         );
       });
       expect(settingsApiMock.s3SyncUpload).not.toHaveBeenCalled();
@@ -1251,6 +1260,7 @@ describe("WebdavSyncSection", () => {
       await waitFor(() => {
         expect(toastErrorMock).toHaveBeenCalledWith(
           "settings.webdavSync.encryptionMissingKey",
+          expect.objectContaining({ closeButton: true }),
         );
       });
       expect(settingsApiMock.webdavSyncDownload).not.toHaveBeenCalled();

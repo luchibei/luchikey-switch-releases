@@ -431,6 +431,7 @@ describe("usage calls", () => {
       balanceLowNotifyThreshold: 0,
       contactInfo: "",
       docUrl: "",
+      customEndpoints: [],
       channelMonitorEnabled: false,
       channelMonitorMode: "v1",
       // 吞吐缺省隐藏（与网关一致），用户排行缺省显示
