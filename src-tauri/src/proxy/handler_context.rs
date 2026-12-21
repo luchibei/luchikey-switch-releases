@@ -630,8 +630,10 @@ mod tests {
         );
 
         // Write path 1: set_rectifier_config immediately invalidates via SQLite update hook.
-        let mut rect = RectifierConfig::default();
-        rect.enabled = false;
+        let rect = RectifierConfig {
+            enabled: false,
+            ..Default::default()
+        };
         db.set_rectifier_config(&rect).unwrap();
         assert!(
             try_load_cached_settings_bundle(&db).is_none(),
@@ -641,8 +643,10 @@ mod tests {
         assert!(!after_rect.rectifier_config.enabled);
 
         // Write path 2: set_optimizer_config immediately invalidates.
-        let mut opt = OptimizerConfig::default();
-        opt.enabled = true;
+        let opt = OptimizerConfig {
+            enabled: true,
+            ..Default::default()
+        };
         db.set_optimizer_config(&opt).unwrap();
         assert!(try_load_cached_settings_bundle(&db).is_none());
         let after_opt = load_settings_bundle_blocking(&db);

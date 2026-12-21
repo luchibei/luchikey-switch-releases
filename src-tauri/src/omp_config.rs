@@ -931,7 +931,8 @@ fn get_omp_config_root() -> Result<PathBuf, AppError> {
 /// one leaves the variable unset for this file. Quotes are stripped and an unquoted value ends at
 /// `#`. Multi-line values are not read.
 fn dotenv_value(path: &Path, name: &str) -> Option<String> {
-    let text = String::from_utf8(read_bytes(path).ok()??).ok()?;
+    let raw_text = String::from_utf8(read_bytes(path).ok()??).ok()?;
+    let text = raw_text.trim_start_matches('\u{feff}');
     let raw = text.lines().rev().find_map(|line| {
         let line = line.trim();
         let (key, raw) = line
@@ -1447,6 +1448,13 @@ mod tests {
         assert_eq!(dotenv_value(&path, "CLEARED"), None);
         assert_eq!(dotenv_value(&path, "MISSING"), None);
         assert_eq!(dotenv_value(&dir.path().join("none"), "DS_KEY"), None);
+
+        let bom_path = dir.path().join(".env.bom");
+        fs::write(&bom_path, "\u{feff}DS_KEY=sk-bom-first\nOTHER=1\n").unwrap();
+        assert_eq!(
+            dotenv_value(&bom_path, "DS_KEY").as_deref(),
+            Some("sk-bom-first")
+        );
     }
 
     #[test]

@@ -341,7 +341,7 @@ impl Database {
             }
         }
 
-        // 常规冷启动快路径：user_version == SCHEMA_VERSION 且核心表齐全时跳过无条件 DDL 与迁移扫描。
+        // 常规冷启动快路径：user_version == SCHEMA_VERSION 且全量核心表与必需索引齐全时跳过无条件 DDL 与迁移扫描。
         if !schema_up_to_date {
             db.create_tables()?;
             db.apply_schema_migrations()?;
@@ -592,6 +592,44 @@ mod init_checked_tests {
         assert!(!second
             .ensure_model_pricing_seeded_if_changed()
             .expect("digest fast-path should skip"));
+    }
+
+    #[test]
+    #[serial]
+    fn init_checked_repairs_missing_index_and_secondary_table_at_current_schema_version() {
+        let _home = TempUserHome::new();
+        let db = match Database::init_checked().expect("initial init") {
+            DatabaseInitOutcome::Ready(db) => db,
+            DatabaseInitOutcome::VersionTooNew { .. } => panic!("unexpected VersionTooNew"),
+        };
+        drop(db);
+
+        let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
+        {
+            let conn = Connection::open(&db_path).expect("open db");
+            assert_eq!(Database::get_user_version(&conn).unwrap(), SCHEMA_VERSION);
+            conn.execute("DROP INDEX idx_request_logs_zero_cost", [])
+                .expect("drop zero_cost index");
+            conn.execute("DROP INDEX idx_stream_check_logs_tested_at", [])
+                .expect("drop tested_at index");
+            conn.execute("DROP TABLE profiles", [])
+                .expect("drop profiles table");
+            assert!(
+                !Database::has_core_schema_tables(&conn).unwrap(),
+                "tampered DB at SCHEMA_VERSION must fail schema completeness check"
+            );
+        }
+
+        // Reopening must fall back to DDL and recreate all missing tables and indexes.
+        let repaired = match Database::init_checked().expect("reopen init") {
+            DatabaseInitOutcome::Ready(db) => db,
+            DatabaseInitOutcome::VersionTooNew { .. } => panic!("unexpected VersionTooNew"),
+        };
+        let conn = repaired.conn.lock().expect("lock db conn");
+        assert!(
+            Database::has_core_schema_tables(&conn).unwrap(),
+            "init_checked must repair missing indexes and secondary tables even at SCHEMA_VERSION"
+        );
     }
 }
 

@@ -2923,8 +2923,8 @@ mod tests {
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let captured: Arc<Mutex<Vec<(http::Version, Option<String>, bool, Option<String>)>>> =
-            Arc::new(Mutex::new(Vec::new()));
+        type CapturedH2Request = (http::Version, Option<String>, bool, Option<String>);
+        let captured: Arc<Mutex<Vec<CapturedH2Request>>> = Arc::new(Mutex::new(Vec::new()));
         let captured_srv = captured.clone();
 
         let server = tokio::spawn(async move {

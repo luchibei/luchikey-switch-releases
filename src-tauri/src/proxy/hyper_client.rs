@@ -80,9 +80,7 @@ fn global_hyper_client() -> &'static HyperClient {
 
         // 和 raw TLS 路径用同一套共享根证书（webpki + 系统 CA）：只信 webpki 时，
         // 企业代理 / 杀软注入的、只装在系统里的 CA 会让这条路径握手失败（#6581）。
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(super::http_client::shared_native_root_certs())
-            .with_no_client_auth();
+        let config = super::http_client::rustls_client_config_with_shared_roots();
         let connector = HttpsConnectorBuilder::new()
             .with_tls_config(config)
             .https_or_http()
@@ -1057,9 +1055,7 @@ async fn connect_via_proxy(
 fn global_tls_connector() -> &'static tokio_rustls::TlsConnector {
     static CONNECTOR: OnceLock<tokio_rustls::TlsConnector> = OnceLock::new();
     CONNECTOR.get_or_init(|| {
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(super::http_client::shared_native_root_certs())
-            .with_no_client_auth();
+        let config = super::http_client::rustls_client_config_with_shared_roots();
         tokio_rustls::TlsConnector::from(std::sync::Arc::new(config))
     })
 }

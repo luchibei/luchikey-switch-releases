@@ -347,6 +347,9 @@ static PROXY_STATE: RwLock<ProxyHttpState> = RwLock::new(ProxyHttpState {
     https_only: None,
 });
 
+/// 串行化 `apply_proxy` / `init` 的客户端构建与状态替换，避免并发调用时慢构建反向覆盖新配置。
+static APPLY_PROXY_LOCK: Mutex<()> = Mutex::new(());
+
 pub(crate) fn invalidate_system_proxy_cache() {
     if let Ok(mut cache) = SYSTEM_SNAPSHOT_CACHE.write() {
         *cache = None;
@@ -460,6 +463,18 @@ pub fn validate_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// 检查全局 HTTP 客户端是否已针对目标代理配置完成初始化。
+///
+/// 供启动初始化在持有 `PROXY_UPDATE` 后判定并发 `set_global_proxy_url` 是否已抢先应用相同配置，
+/// 避免重复构建客户端或覆盖新配置。
+pub(crate) fn is_initialized_for(proxy_url: Option<&str>) -> bool {
+    let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
+    PROXY_STATE
+        .read()
+        .map(|state| state.client.is_some() && state.proxy_url.as_deref() == effective_url)
+        .unwrap_or(false)
+}
+
 /// 应用代理配置（假设已验证）
 ///
 /// 直接应用代理配置到全局客户端，不做额外验证。
@@ -468,6 +483,9 @@ pub fn validate_proxy(proxy_url: Option<&str>) -> Result<(), String> {
 /// # Arguments
 /// * `proxy_url` - 代理 URL，None 或空字符串表示直连
 pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
+    let _apply_guard = APPLY_PROXY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     invalidate_system_proxy_cache();
     let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
     let snapshot = if effective_url.is_none() {
@@ -1602,15 +1620,19 @@ pub(crate) fn shared_native_root_certs() -> Arc<rustls::RootCertStore> {
     }))
 }
 
-fn build_rustls_client_config(http1_only: bool) -> rustls::ClientConfig {
+pub(crate) fn rustls_client_config_with_shared_roots() -> rustls::ClientConfig {
     let provider = rustls::crypto::CryptoProvider::get_default()
         .cloned()
         .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
-    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+    rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .expect("default rustls protocol versions must be valid")
         .with_root_certificates(shared_native_root_certs())
-        .with_no_client_auth();
+        .with_no_client_auth()
+}
+
+fn build_rustls_client_config(http1_only: bool) -> rustls::ClientConfig {
+    let mut tls = rustls_client_config_with_shared_roots();
     tls.enable_sni = true;
     tls.alpn_protocols = if http1_only {
         vec![b"http/1.1".to_vec()]
@@ -2652,7 +2674,9 @@ mod tests {
 
     #[test]
     fn base_builder_builds_with_h2_keepalive_and_pool_tuning() {
-        assert!(POOL_MAX_IDLE_PER_HOST >= 16);
+        const {
+            assert!(POOL_MAX_IDLE_PER_HOST >= 16);
+        }
         assert!(POOL_IDLE_TIMEOUT >= Duration::from_secs(90));
         assert_eq!(TCP_KEEPALIVE, Duration::from_secs(15));
         assert_eq!(HTTP2_INITIAL_STREAM_WINDOW_SIZE, 2 * 1024 * 1024);

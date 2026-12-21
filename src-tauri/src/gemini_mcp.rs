@@ -16,7 +16,8 @@ fn read_json_value(path: &Path) -> Result<Value, AppError> {
         return Ok(serde_json::json!({}));
     }
     let content = fs::read_to_string(path).map_err(|e| AppError::io(path, e))?;
-    let value: Value = serde_json::from_str(&content).map_err(|e| AppError::json(path, e))?;
+    let value: Value = serde_json::from_str(content.trim_start_matches('\u{feff}'))
+        .map_err(|e| AppError::json(path, e))?;
     Ok(value)
 }
 
@@ -228,5 +229,18 @@ mod tests {
             overflow_obj.get("timeout").and_then(|v| v.as_u64()),
             Some(u64::MAX)
         );
+    }
+
+    #[test]
+    fn read_json_value_accepts_leading_utf8_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        fs::write(
+            &path,
+            "\u{feff}{\"mcpServers\":{\"demo\":{\"command\":\"npx\"}}}",
+        )
+        .unwrap();
+        let value = read_json_value(&path).expect("read BOM-prefixed Gemini settings.json");
+        assert_eq!(value["mcpServers"]["demo"]["command"], "npx");
     }
 }

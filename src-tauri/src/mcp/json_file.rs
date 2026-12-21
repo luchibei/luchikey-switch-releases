@@ -47,7 +47,7 @@ impl JsonMcpFile {
             }
             Err(e) => return Err(AppError::io(path, e)),
         };
-        let value: Value = serde_json::from_str(&text)
+        let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
             .map_err(|_| AppError::Config(format!("Invalid {} MCP JSON", self.label)))?;
         if !value.is_object() || value.get("mcpServers").is_some_and(|v| !v.is_object()) {
             return Err(AppError::Config(format!(
@@ -212,5 +212,32 @@ impl JsonMcpFile {
             native["transport"] = json!("sse");
         }
         native
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_mcp_file_read_accepts_leading_utf8_bom() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("mcp.json");
+        fs::write(
+            &path,
+            "\u{feff}{\"mcpServers\":{\"demo\":{\"command\":\"npx\",\"args\":[\"-y\",\"demo\"]}}}",
+        )
+        .unwrap();
+
+        let file = JsonMcpFile {
+            label: "Test",
+            import_label: "Test",
+            app: AppType::Kimi,
+            path: || PathBuf::new(),
+            transport_key: false,
+            lock: Mutex::new(()),
+        };
+        let value = file.read(&path).expect("read BOM-prefixed MCP JSON");
+        assert_eq!(value["mcpServers"]["demo"]["command"], "npx");
     }
 }
