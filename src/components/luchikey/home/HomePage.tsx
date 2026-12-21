@@ -34,6 +34,8 @@ import { HomeStudioSection } from "../studio/HomeStudioSection";
 import { useSupportCenter } from "../support/SupportCenter";
 import { requestCreateKey } from "../keys/createKeyIntent";
 import { refreshPaymentSwitches } from "../wallet/payment/paymentSwitches";
+import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
+import { useTopUpState } from "../wallet/payment/useTopUpState";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { CodexWsReminder } from "./CodexWsReminder";
@@ -134,6 +136,8 @@ export function HomePage({
   );
   const proxyRunning = useSharedProxyRunning();
   const support = useSupportCenter();
+  const payment = usePaymentCenter();
+  const canTopUp = useTopUpState() === "available";
   const openConsole = useOpenRelayConsole();
   const greeting = useHomeGreeting(signedIn ? status?.user : null);
   const [setupApp, setSetupApp] = useState<RelayAppId | null>(null);
@@ -186,6 +190,19 @@ export function HomePage({
     [onNavigate],
   );
   const handleFixKey = useCallback(() => onNavigate("lkKeys"), [onNavigate]);
+  const handleTopUp = useCallback(() => {
+    if (canTopUp) {
+      payment.openTopUp();
+    } else {
+      requestRedeemFocus();
+      onNavigate("lkWallet");
+    }
+  }, [canTopUp, onNavigate, payment]);
+  const hasActiveSubscription = useMemo(
+    () =>
+      Boolean(subscriptionsQuery.data?.some((sub) => sub.status === "active")),
+    [subscriptionsQuery.data],
+  );
   const handleSetUpTool = useCallback(
     (
       app: RelayAppId,
@@ -294,6 +311,11 @@ export function HomePage({
                   accountKeys={signedIn ? keysQuery.data : undefined}
                   accountGroups={signedIn ? groupsQuery.data : undefined}
                   statusOverview={signedIn ? statusQuery.data : undefined}
+                  accountBalance={
+                    signedIn ? dashboardQuery.data?.availableBalance : undefined
+                  }
+                  hasActiveSubscription={signedIn && hasActiveSubscription}
+                  onTopUp={signedIn ? handleTopUp : undefined}
                   cliInstalled={cliInstalledByApp.get(appId)}
                   proxyRunning={proxyRunning ?? null}
                   onInstallCli={handleInstallCli}

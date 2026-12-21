@@ -247,3 +247,32 @@ describe("hitRateAxisFloor", () => {
     expect(hitRateAxisFloor([])).toBe(0);
   });
 });
+
+describe("buildUsageTrendChartData archivedDailyFallback (M4-17)", () => {
+  it("formats archived single-day rollup points as calendar dates instead of 00:00 hourly ticks", () => {
+    const startDate = Math.floor(
+      new Date("2026-08-15T00:00:00Z").getTime() / 1000,
+    );
+    const endDate = Math.floor(
+      new Date("2026-08-15T23:59:59Z").getTime() / 1000,
+    );
+    const rows = buildUsageTrendChartData(
+      [
+        {
+          date: "2026-08-15T00:00:00Z",
+          requestCount: 42,
+          totalInputTokens: 1000,
+          totalOutputTokens: 500,
+          totalCacheCreationTokens: 0,
+          totalCacheReadTokens: 0,
+          totalCost: "1.25",
+          archivedDailyFallback: true,
+        },
+      ],
+      { isHourly: true, dateLocale: "en-US", startDate, endDate },
+    );
+    expect(rows).toHaveLength(1);
+    expect(rows[0].label).not.toContain(":");
+    expect(rows[0].tooltipLabel).not.toContain(":");
+  });
+});

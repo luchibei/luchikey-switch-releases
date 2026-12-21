@@ -7,6 +7,7 @@ export interface EndpointLatencyResult {
   latency: number | null;
   status?: number;
   error?: string;
+  bypassedDeadProxy?: boolean;
 }
 
 export const vscodeApi = {

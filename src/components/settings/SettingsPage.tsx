@@ -609,6 +609,7 @@ export function SettingsPage({
                 <GlobalProxySettings />
               </div>
             </SettingsBlock>
+            <NetworkSelfCheckPanel variant="card" />
             <IpDiagnostics />
           </>
         );
@@ -747,11 +748,8 @@ export function SettingsPage({
                 </div>
               }
             >
-              <div className="space-y-4">
-                <NetworkSelfCheckPanel variant="card" />
-                <div className="rounded-panel border border-border bg-surface p-5">
-                  <LogConfigPanel />
-                </div>
+              <div className="rounded-panel border border-border bg-surface p-5">
+                <LogConfigPanel />
               </div>
             </SettingsBlock>
           </>

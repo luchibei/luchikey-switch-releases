@@ -20,6 +20,7 @@ import {
   applyRelayKey,
   checkRelayKey,
   formatAppList,
+  formatRelayKeyCheckError,
   resolveEffectiveRelayBaseUrl,
   setCodexRelayImageEnabled,
   switchRelayMode,
@@ -112,6 +113,13 @@ export function useRefreshTools() {
             ? [
                 queryClient.invalidateQueries({
                   queryKey: ["managed-auth-status", "claude_official"],
+                }),
+              ]
+            : []),
+          ...(uniqueApps.includes("codex")
+            ? [
+                queryClient.invalidateQueries({
+                  queryKey: proxyKeys.codexWebSocket,
                 }),
               ]
             : []),
@@ -409,16 +417,7 @@ export function useApplyRelayKey() {
         return apps.map((appId) => ({ appId, ok: false, error: "invalid" }));
       }
       if (check.status === "rejected") {
-        toast.error(
-          check.httpStatus === 429
-            ? t("luchikey.relayFlows.rateLimitedKey", {
-                defaultValue: "请求过于频繁（HTTP 429），请稍后再试。",
-              })
-            : t("luchikey.relayFlows.rejectedKey", {
-                error: check.message,
-                defaultValue: "这把 Key 当前不可用（{{error}}），无法保存。",
-              }),
-        );
+        toast.error(formatRelayKeyCheckError(t, check));
         return apps.map((appId) => ({
           appId,
           ok: false,

@@ -11,6 +11,7 @@ import type {
   OpenClawModelCatalogEntry,
 } from "../types";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
+import { EDITION, RELAY_DEFAULT_MODELS } from "./editionCore";
 import type { PresetFamilyFields } from "./presetFamilies";
 
 /** Suggested default model configuration for a preset */
@@ -7095,6 +7096,72 @@ export const openclawProviderPresets: OpenClawProviderPreset[] = [
         "opendesign/deepseek-v4.1-flash": { alias: "DeepSeek V4.1 Flash" },
         "opendesign/glm-5.3-flash": { alias: "GLM-5.3 Flash" },
         "opendesign/minimax-m4": { alias: "MiniMax M4" },
+      },
+    },
+  },
+  // ===== LuchiKey 版：中转站自己的预设。放在末尾：预设 id 带数组下标，往前面插会让后面的全部错位 =====
+  {
+    name: EDITION.relayName,
+    websiteUrl: EDITION.consoleUrl,
+    apiKeyUrl: EDITION.apiKeysUrl,
+    settingsConfig: {
+      baseUrl: EDITION.relayBaseUrl,
+      apiKey: "",
+      api: "anthropic-messages",
+      models: [
+        {
+          id: "claude-sonnet-5-5",
+          name: "Claude Sonnet 5.5",
+          reasoning: true,
+          input: ["text", "image"],
+          contextWindow: 1000000,
+          maxTokens: 64000,
+        },
+        {
+          id: "claude-opus-5-5",
+          name: "Claude Opus 5.5",
+          reasoning: true,
+          input: ["text", "image"],
+          contextWindow: 1000000,
+          maxTokens: 64000,
+        },
+        {
+          id: RELAY_DEFAULT_MODELS.codex,
+          name: "GPT-6.2 Sol",
+          reasoning: true,
+          input: ["text", "image"],
+          contextWindow: 272000,
+          maxTokens: 128000,
+        },
+        {
+          id: RELAY_DEFAULT_MODELS.gemini,
+          name: "Gemini 4 Hydrogen",
+          reasoning: true,
+          input: ["text", "image"],
+          contextWindow: 1048576,
+          maxTokens: 65536,
+        },
+      ],
+    },
+    category: "third_party",
+    isPartner: true,
+    partnerPromotionKey: "luchikey",
+    icon: "luchikey",
+    templateValues: {
+      apiKey: {
+        label: "API Key",
+        placeholder: "",
+        editorValue: "",
+      },
+    },
+    suggestedDefaults: {
+      model: {
+        primary: "luchikey/claude-sonnet-5-5",
+        fallbacks: ["luchikey/claude-opus-5-5"],
+      },
+      modelCatalog: {
+        "luchikey/claude-sonnet-5-5": { alias: "Claude Sonnet 5.5" },
+        "luchikey/claude-opus-5-5": { alias: "Claude Opus 5.5" },
       },
     },
   },

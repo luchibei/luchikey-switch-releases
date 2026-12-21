@@ -416,4 +416,48 @@ describe("UpdateProvider auto update", () => {
     expect(ctx.updateInfo?.availableVersion).toBe("4.2.0");
     expect(ctx.error).toBe("network offline");
   });
+
+  it("preserves manual download progress across refreshAutoUpdate polls while isInstalling is true (M4-10)", async () => {
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    const listenMock = vi.mocked(listen);
+    listenMock.mockImplementation(async (eventName, cb) => {
+      handlers.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+
+    render(
+      <UpdateProvider enabled>
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    await waitFor(() =>
+      expect(handlers.has("update-download-progress")).toBe(true),
+    );
+
+    // Manual install flow sets isInstalling=true and receives download progress
+    act(() => {
+      ctx.setIsInstalling(true);
+      handlers.get("update-download-progress")?.({
+        payload: { downloaded: 45, total: 100 },
+      });
+    });
+    expect(latestProgress).toEqual({ downloaded: 45, total: 100 });
+
+    // Even if a poll returns downloading=false during transition, progress MUST NOT reset to null
+    mocks.status.downloading = false;
+    await act(async () => {
+      await ctx.refreshAutoUpdate();
+    });
+    expect(latestProgress).toEqual({ downloaded: 45, total: 100 });
+
+    // Once install ends, subsequent idle refresh clears progress normally
+    act(() => {
+      ctx.setIsInstalling(false);
+    });
+    await act(async () => {
+      await ctx.refreshAutoUpdate();
+    });
+    expect(latestProgress).toBeNull();
+  });
 });

@@ -49,6 +49,7 @@ import {
   resolveEffectiveRelayBaseUrl,
   setCodexRelayImageEnabled,
   switchRelayMode,
+  withCodexModel,
   withRelayKey,
 } from "@/lib/luchikey/relay";
 
@@ -165,7 +166,7 @@ describe("classifyRelayModels", () => {
     });
   });
 
-  it("recognizes DeepSeek, Kimi, MiniMax, and GLM as Claude-compatible models", () => {
+  it("recognizes DeepSeek, Kimi, MiniMax, GLM, Grok, Mistral, and Qwen as Claude-compatible models", () => {
     expect(
       classifyRelayModels([
         "deepseek-chat",
@@ -173,23 +174,24 @@ describe("classifyRelayModels", () => {
         "kimi-k2.5",
         "MiniMax-M2.5",
         "glm-4.7",
+        "grok-4.7",
+        "mistral-large",
+        "qwen-3.5-plus",
       ]),
     ).toEqual({
       apps: ["claude"],
       models: {},
       catalog: { codex: [], gemini: [] },
-      chatModelCount: 5,
+      chatModelCount: 8,
     });
   });
 
   it("does not mistake unrelated models for a supported tool", () => {
-    expect(
-      classifyRelayModels(["grok-4.5", "llama-4-scout", "mistral-large"]),
-    ).toEqual({
+    expect(classifyRelayModels(["llama-4-scout", "command-r-plus"])).toEqual({
       apps: [],
       models: {},
       catalog: { codex: [], gemini: [] },
-      chatModelCount: 3,
+      chatModelCount: 2,
     });
   });
 });
@@ -1170,5 +1172,71 @@ describe("applyRelayKey and switchRelayMode fixed-ID collision & live sync", () 
     expect(migratedCodex.config).toContain(
       'base_url = "https://sub2api.luchikey.cn/v1"',
     );
+  });
+
+  it("clears stale review_model and ?model= query on model switch and restricted key swap (M1-03)", () => {
+    const legacyToml = [
+      'model_provider = "custom"',
+      'model = "gpt-6.2-sol"',
+      'review_model = "gpt-6.2-sol"',
+      "model_context_window = 272000",
+      "",
+      "[model_providers.custom]",
+      'name = "LuchiKey"',
+      'base_url = "https://sub2api.luchi.cc/v1"',
+      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.2-sol"',
+      'wire_api = "responses"',
+    ].join("\n");
+
+    const toAstra = withCodexModel(legacyToml, "gpt-6.3-astra");
+    expect(toAstra).toContain('model = "gpt-6.3-astra"');
+    expect(toAstra).toContain('review_model = "gpt-6.3-astra"');
+    expect(toAstra).not.toContain("model_context_window");
+    expect(toAstra).toContain(
+      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.3-astra"',
+    );
+
+    const backToSol = withCodexModel(toAstra, "gpt-6.2-sol");
+    expect(backToSol).toContain('model = "gpt-6.2-sol"');
+    expect(backToSol).toContain('review_model = "gpt-6.2-sol"');
+    expect(backToSol).toContain("model_context_window = 272000");
+    expect(backToSol).toContain(
+      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex"',
+    );
+    expect(backToSol).not.toContain("&model=");
+
+    // Swapping to a restricted key whose catalog excludes custom review_model updates it safely
+    const customReviewToml = legacyToml.replace(
+      'review_model = "gpt-6.2-sol"',
+      'review_model = "gpt-5.6-sol"',
+    );
+    const swapped = withRelayKey(
+      "codex",
+      { auth: { OPENAI_API_KEY: "sk-old" }, config: customReviewToml },
+      "sk-new",
+      {
+        model: "gpt-6.3-astra",
+        allowedCodexModels: ["gpt-6.3-astra"],
+      },
+    );
+    expect(swapped.config).toContain('review_model = "gpt-6.3-astra"');
+    expect(swapped.config).toContain(
+      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.3-astra"',
+    );
+  });
+
+  it("returns rejected httpStatus 402 immediately without rotating across all 5 mirrors (M1-07)", async () => {
+    resetPreferredRelayOriginForTests();
+    fetchModelsForConfig.mockRejectedValue(
+      new Error("HTTP 402 Payment Required: insufficient_balance"),
+    );
+
+    const result = await checkRelayKey("sk-zero-balance-12345");
+    expect(result).toEqual({
+      status: "rejected",
+      httpStatus: 402,
+      message: "HTTP 402 Payment Required: insufficient_balance",
+    });
+    expect(fetchModelsForConfig).toHaveBeenCalledTimes(1);
   });
 });

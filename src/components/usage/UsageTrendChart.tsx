@@ -46,6 +46,7 @@ export interface UsageTrendStatLike {
   totalCacheCreationTokens: number;
   totalCacheReadTokens: number;
   totalCost: string | number;
+  archivedDailyFallback?: boolean;
 }
 
 export interface UsageTrendChartPoint {
@@ -119,11 +120,12 @@ export function buildUsageTrendChartData(
     trends?.map((stat) => {
       const pointDate = new Date(stat.date);
       const cost = parseFiniteNumber(stat.totalCost);
+      const effectiveIsHourly = isHourly && stat.archivedDailyFallback !== true;
       // Prefer a stable unique key from the source timestamp / date string.
       // Falling back to ISO keeps categories unique even if the backend
       // returns sparse points that share the same local MM/DD across years.
       const xKey = stat.date;
-      const tooltipLabel = isHourly
+      const tooltipLabel = effectiveIsHourly
         ? pointDate.toLocaleString(dateLocale, {
             year: "numeric",
             month: "2-digit",
@@ -136,7 +138,7 @@ export function buildUsageTrendChartData(
             month: "2-digit",
             day: "2-digit",
           });
-      const label = isHourly
+      const label = effectiveIsHourly
         ? spansMultipleDays && pointDate.getHours() === 0
           ? pointDate.toLocaleDateString(dateLocale, {
               month: "2-digit",
@@ -306,6 +308,9 @@ export function UsageTrendChart({
 
   const durationSeconds = Math.max(endDate - startDate, 0);
   const isHourly = durationSeconds <= 24 * 60 * 60;
+  const isArchivedDailyFallback =
+    isHourly &&
+    Boolean(trends?.some((stat) => stat.archivedDailyFallback === true));
   const language = i18n.resolvedLanguage || i18n.language || "en";
   const dateLocale = getLocaleFromLanguage(language);
   const tokenTickFormatter = useMemo(
@@ -390,17 +395,30 @@ export function UsageTrendChart({
       aria-labelledby={titleId}
       className={embedded ? "pt-2" : "px-4 pb-2.5 pt-5"}
     >
-      <h2
-        id={titleId}
-        className="m-0 min-h-7 whitespace-nowrap text-caption font-semibold leading-7 text-fg-2"
-      >
-        {t("usage.trend.titleMetric", {
-          metric: metricLabel,
-          granularity: isHourly
-            ? t("usage.trend.hourly")
-            : t("usage.trend.daily"),
-        })}
-      </h2>
+      <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
+        <h2
+          id={titleId}
+          className="m-0 min-h-7 whitespace-nowrap text-caption font-semibold leading-7 text-fg-2"
+        >
+          {t("usage.trend.titleMetric", {
+            metric: metricLabel,
+            granularity:
+              isHourly && !isArchivedDailyFallback
+                ? t("usage.trend.hourly")
+                : t("usage.trend.daily"),
+          })}
+        </h2>
+        {isArchivedDailyFallback && (
+          <p
+            data-testid="usage-trend-archived-fallback"
+            className="m-0 text-[11.5px] leading-5 text-fg-3"
+          >
+            {t("luchikey.dashboard.archivedDailyFallbackHint", {
+              defaultValue: "仅保留近 30 天小时明细，以下为按日归档总额",
+            })}
+          </p>
+        )}
+      </div>
 
       <div ref={chartBoxRef} className="mt-1 h-[132px] w-full">
         {isLoading ? (

@@ -8,6 +8,13 @@ import { formatDateTime } from "@/lib/luchikey/format";
 
 const runNetworkSelfCheckMock = vi.hoisted(() => vi.fn());
 const relayCallMock = vi.hoisted(() => vi.fn());
+const setPreferredOriginMock = vi.hoisted(() => vi.fn());
+const proxyApiMock = vi.hoisted(() => ({
+  startProxyServer: vi.fn(),
+  getGlobalProxyConfig: vi.fn(),
+  updateGlobalProxyConfig: vi.fn(),
+}));
+const copyTextMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api/networkSelfCheck", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/networkSelfCheck")>()),
@@ -16,6 +23,30 @@ vi.mock("@/lib/api/networkSelfCheck", async (importOriginal) => ({
 vi.mock("@/lib/api/relayGateway", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayGateway")>()),
   relayCall: relayCallMock,
+}));
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/api/relayAccount")>();
+  return {
+    ...actual,
+    relayAccountApi: {
+      ...actual.relayAccountApi,
+      setPreferredOrigin: setPreferredOriginMock,
+    },
+  };
+});
+vi.mock("@/lib/api/proxy", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/proxy")>();
+  return {
+    ...actual,
+    proxyApi: {
+      ...actual.proxyApi,
+      ...proxyApiMock,
+    },
+  };
+});
+vi.mock("@/lib/clipboard", () => ({
+  copyText: copyTextMock,
 }));
 
 import { NetworkSelfCheckPanel } from "@/components/luchikey/NetworkSelfCheckPanel";
@@ -50,6 +81,18 @@ beforeAll(() => {
 beforeEach(() => {
   runNetworkSelfCheckMock.mockReset().mockResolvedValue(REPORT);
   relayCallMock.mockReset().mockRejectedValue(new Error("skip regional hint"));
+  setPreferredOriginMock.mockReset().mockResolvedValue({ signedIn: true });
+  proxyApiMock.startProxyServer
+    .mockReset()
+    .mockResolvedValue({ address: "127.0.0.1", port: 15721, started_at: "" });
+  proxyApiMock.getGlobalProxyConfig.mockReset().mockResolvedValue({
+    proxyEnabled: false,
+    listenAddress: "127.0.0.1",
+    listenPort: 15721,
+    enableLogging: false,
+  });
+  proxyApiMock.updateGlobalProxyConfig.mockReset().mockResolvedValue(undefined);
+  copyTextMock.mockReset().mockResolvedValue(undefined);
 });
 
 describe("NetworkSelfCheckPanel", () => {
@@ -81,5 +124,69 @@ describe("NetworkSelfCheckPanel", () => {
     const pacWarning = result.querySelector(".sm\\:col-span-2");
     expect(pacWarning).not.toBeNull();
     await waitFor(() => expect(runBtn).toBeEnabled());
+  });
+
+  it("offers 1-click pin mirror, start proxy, free-port switch on conflict, and sanitized summary copy (M3-05/M3-06)", async () => {
+    const user = userEvent.setup();
+    runNetworkSelfCheckMock.mockResolvedValue({
+      ...REPORT,
+      proxyRunning: false,
+      loopbackReachable: false,
+      loopbackConflict: "port 15721 occupied by another app",
+      systemProxyDetected: "http://user:secretpass@127.0.0.1:7890",
+    });
+
+    render(<NetworkSelfCheckPanel />);
+    await user.click(screen.getByTestId("network-self-check-run"));
+    await screen.findByTestId("network-self-check-result");
+
+    // 1. Pin recommended mirror
+    await user.click(screen.getByTestId("network-self-check-pin-mirror"));
+    await waitFor(() =>
+      expect(setPreferredOriginMock).toHaveBeenCalledWith(
+        "https://sub2api.luchi.cc",
+      ),
+    );
+
+    // 2. Copy sanitized diagnostic summary (credentials stripped)
+    await user.click(screen.getByTestId("network-self-check-copy-summary"));
+    await waitFor(() => expect(copyTextMock).toHaveBeenCalledTimes(1));
+    const copied = copyTextMock.mock.calls[0][0] as string;
+    expect(copied).toContain("http://***@127.0.0.1:7890");
+    expect(copied).not.toContain("secretpass");
+
+    // 3. Auto-pick free port on loopback conflict (skips bound 15722 and succeeds on 15723)
+    proxyApiMock.startProxyServer
+      .mockRejectedValueOnce(new Error("BindFailed: address already in use"))
+      .mockResolvedValueOnce({
+        address: "127.0.0.1",
+        port: 15723,
+        started_at: "",
+      });
+    await user.click(screen.getByTestId("network-self-check-switch-port"));
+    await waitFor(() =>
+      expect(proxyApiMock.updateGlobalProxyConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ listenPort: 15723 }),
+      ),
+    );
+  });
+
+  it("offers 1-click start proxy when proxy is stopped without loopback conflict", async () => {
+    const user = userEvent.setup();
+    runNetworkSelfCheckMock.mockResolvedValue({
+      ...REPORT,
+      proxyRunning: false,
+      loopbackReachable: false,
+      loopbackConflict: null,
+    });
+
+    render(<NetworkSelfCheckPanel />);
+    await user.click(screen.getByTestId("network-self-check-run"));
+    await screen.findByTestId("network-self-check-result");
+
+    await user.click(screen.getByTestId("network-self-check-start-proxy"));
+    await waitFor(() =>
+      expect(proxyApiMock.startProxyServer).toHaveBeenCalledTimes(1),
+    );
   });
 });

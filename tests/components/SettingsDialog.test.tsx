@@ -232,16 +232,26 @@ describe("SettingsPage", () => {
     expect(screen.getByText("global-proxy-settings")).toBeInTheDocument();
   });
 
-  it("places IP diagnostics under Network, after the global proxy", () => {
-    renderSettingsPage({ section: "network" });
+  it("places Network self-check and IP diagnostics under Network (and not Data)", () => {
+    const { rerenderWith } = renderSettingsPage({ section: "network" });
     const proxy = screen.getByText("global-proxy-settings");
+    const selfCheck = screen.getByText("luchikey.networkSelfCheck.title");
     const diagnostics = screen.getByRole("heading", {
       name: "settings.ipDiagnostics.title",
     });
     expect(
-      proxy.compareDocumentPosition(diagnostics) &
+      proxy.compareDocumentPosition(selfCheck) &
         Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
+    expect(
+      selfCheck.compareDocumentPosition(diagnostics) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    rerenderWith({ section: "data" });
+    expect(
+      screen.queryByText("luchikey.networkSelfCheck.title"),
+    ).not.toBeInTheDocument();
   });
 
   it("saves general switches immediately and links to the Apps page", async () => {

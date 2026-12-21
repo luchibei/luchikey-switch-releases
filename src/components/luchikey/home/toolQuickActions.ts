@@ -2,24 +2,16 @@ import { useCallback, useContext } from "react";
 import { QueryClientContext, useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
-import {
-  RELAY_DEFAULT_MODELS,
-  codexContextWindow,
-  type RelayAppId,
-} from "@/config/edition";
+import { RELAY_DEFAULT_MODELS, type RelayAppId } from "@/config/edition";
 import { providersApi } from "@/lib/api";
 import {
   checkRelayKey,
   currentRelayModel,
   findRelayProvider,
   relayModeOf,
+  withCodexModel,
 } from "@/lib/luchikey/relay";
 import { toast } from "@/lib/toast";
-import {
-  removeCodexTopLevelField,
-  setCodexModelName,
-  setCodexTopLevelInt,
-} from "@/utils/codexConfigUtils";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
 
@@ -163,11 +155,7 @@ export async function setRelayProviderModel(
     if (appId === "codex") {
       const currentConfig =
         typeof settings.config === "string" ? settings.config : "";
-      let nextConfig = setCodexModelName(currentConfig, normalized);
-      const win = codexContextWindow(normalized);
-      nextConfig = win
-        ? setCodexTopLevelInt(nextConfig, "model_context_window", win)
-        : removeCodexTopLevelField(nextConfig, "model_context_window");
+      const nextConfig = withCodexModel(currentConfig, normalized);
       nextSettings = { ...settings, config: nextConfig };
     } else {
       nextSettings = {
