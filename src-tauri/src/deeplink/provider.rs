@@ -121,38 +121,84 @@ pub fn import_provider_from_deeplink(
     // Build provider configuration based on app type
     let mut provider = build_provider_from_request(&app_type, &merged_request)?;
 
-    provider.id = if matches!(app_type, AppType::Copilot) {
-        copilot_link_provider_id(state, &name)?
-    } else if matches!(
-        app_type,
-        AppType::OpenCode
-            | AppType::Mcode
-            | AppType::Kimi
-            | AppType::Dsh
-            | AppType::Omp
-            | AppType::ZCode
-            | AppType::Qoder
-    ) {
-        // Display names may be Unicode, but these apps' native keys must pass their slug rules
-        // (DeepSeek Harness only takes lowercase hyphenated ids, MCode ASCII letters and digits,
-        // ZCode `[A-Za-z0-9:_-]`).
-        let slug = name
-            .split(|c: char| !c.is_ascii_alphanumeric())
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join("-")
-            .to_ascii_lowercase();
-        let slug = if slug.is_empty() { "provider" } else { &slug };
-        format!("{slug}-{}", uuid::Uuid::new_v4().simple())
-    } else {
-        let timestamp = chrono::Utc::now().timestamp_millis();
-        let sanitized_name = name
-            .chars()
-            .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
-            .collect::<String>()
-            .to_lowercase();
-        format!("{sanitized_name}-{timestamp}")
-    };
+    let mut updating_canonical_relay = false;
+    if is_luchikey_gateway_url(primary_endpoint) {
+        if let Some(canonical_id) = canonical_luchikey_relay_id(&app_type) {
+            match state.db.get_provider_by_id(canonical_id, &app_type)? {
+                Some(existing) if provider_points_to_luchikey_or_blank(&app_type, &existing) => {
+                    provider.id = canonical_id.to_string();
+                    provider.created_at = existing.created_at.or(provider.created_at);
+                    provider.sort_index = existing.sort_index;
+                    provider.in_failover_queue = existing.in_failover_queue;
+                    if provider.icon.is_none() {
+                        provider.icon = existing.icon.or_else(|| Some("luchikey".to_string()));
+                    }
+                    if provider.icon_color.is_none() {
+                        provider.icon_color = existing.icon_color;
+                    }
+                    if provider.category.is_none() {
+                        provider.category = existing
+                            .category
+                            .or_else(|| Some("third_party".to_string()));
+                    }
+                    if provider.notes.is_none() {
+                        provider.notes = existing.notes;
+                    }
+                    provider.meta = merge_updated_relay_meta(existing.meta, provider.meta);
+                    updating_canonical_relay = true;
+                }
+                None => {
+                    provider.id = canonical_id.to_string();
+                    if provider.icon.is_none() {
+                        provider.icon = Some("luchikey".to_string());
+                    }
+                    if provider.category.is_none() {
+                        provider.category = Some("third_party".to_string());
+                    }
+                    if provider.sort_index.is_none() {
+                        provider.sort_index = Some(0);
+                    }
+                }
+                // User manually repurposed the fixed ID to a third-party gateway; keep it untouched.
+                Some(_) => {}
+            }
+        }
+    }
+
+    if provider.id.is_empty() {
+        provider.id = if matches!(app_type, AppType::Copilot) {
+            copilot_link_provider_id(state, &name)?
+        } else if matches!(
+            app_type,
+            AppType::OpenCode
+                | AppType::Mcode
+                | AppType::Kimi
+                | AppType::Dsh
+                | AppType::Omp
+                | AppType::ZCode
+                | AppType::Qoder
+        ) {
+            // Display names may be Unicode, but these apps' native keys must pass their slug rules
+            // (DeepSeek Harness only takes lowercase hyphenated ids, MCode ASCII letters and digits,
+            // ZCode `[A-Za-z0-9:_-]`).
+            let slug = name
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .filter(|part| !part.is_empty())
+                .collect::<Vec<_>>()
+                .join("-")
+                .to_ascii_lowercase();
+            let slug = if slug.is_empty() { "provider" } else { &slug };
+            format!("{slug}-{}", uuid::Uuid::new_v4().simple())
+        } else {
+            let timestamp = chrono::Utc::now().timestamp_millis();
+            let sanitized_name = name
+                .chars()
+                .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+                .collect::<String>()
+                .to_lowercase();
+            format!("{sanitized_name}-{timestamp}")
+        };
+    }
 
     if matches!(app_type, AppType::Kimi) {
         namespace_kimi_models(&mut provider.settings_config, &provider.id);
@@ -171,7 +217,9 @@ pub fn import_provider_from_deeplink(
         merged_request.enabled.unwrap_or(false)
     };
 
-    if activate || additive {
+    if updating_canonical_relay {
+        ProviderService::update(state, app_type.clone(), Some(&provider_id), provider)?;
+    } else if activate || additive {
         ProviderService::add(state, app_type.clone(), provider, activate)?;
     } else {
         ProviderService::add_without_switching(state, app_type.clone(), provider)?;
@@ -919,15 +967,99 @@ fn extract_claude_config_env(
 }
 
 const LUCHIKEY_DEFAULT_CODEX_MODEL: &str = "gpt-6.2-sol";
+const LUCHIKEY_ASTRA_CODEX_MODEL: &str = "gpt-6.3-astra";
+const CODEX_IMAGE_EXTENSION_HEADERS_LINE: &str =
+    r#"http_headers = { "x-openai-actor-authorization" = "local-image-extension" }"#;
 
-fn is_luchikey_codex_endpoint(endpoint: &str) -> bool {
-    url::Url::parse(endpoint)
+fn canonical_luchikey_relay_id(app_type: &AppType) -> Option<&'static str> {
+    match app_type {
+        AppType::Claude => Some("luchikey-claude"),
+        AppType::Codex => Some("luchikey-codex"),
+        AppType::Gemini => Some("luchikey-gemini"),
+        _ => None,
+    }
+}
+
+fn is_luchikey_gateway_url(endpoint: &str) -> bool {
+    url::Url::parse(endpoint.trim())
         .ok()
         .and_then(|url| {
             url.host_str()
                 .map(crate::proxy::request_compression::is_luchikey_gateway_host)
         })
         .unwrap_or(false)
+}
+
+fn provider_points_to_luchikey_or_blank(app_type: &AppType, provider: &Provider) -> bool {
+    let base_url = match app_type {
+        AppType::Claude => provider
+            .settings_config
+            .pointer("/env/ANTHROPIC_BASE_URL")
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        AppType::Codex => provider
+            .settings_config
+            .get("config")
+            .and_then(serde_json::Value::as_str)
+            .and_then(crate::codex_config::extract_codex_base_url),
+        AppType::Gemini => provider
+            .settings_config
+            .pointer("/env/GOOGLE_GEMINI_BASE_URL")
+            .or_else(|| provider.settings_config.pointer("/env/GEMINI_BASE_URL"))
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string),
+        _ => return false,
+    };
+    match base_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
+        Some(url) => is_luchikey_gateway_url(url),
+        None => true,
+    }
+}
+
+fn merge_updated_relay_meta(
+    existing: Option<ProviderMeta>,
+    incoming: Option<ProviderMeta>,
+) -> Option<ProviderMeta> {
+    if existing.is_none() {
+        return incoming;
+    }
+    let mut merged = existing.unwrap_or_default();
+    if let Some(inc) = incoming {
+        if inc.usage_script.is_some() {
+            merged.usage_script = inc.usage_script;
+        }
+        merged.api_format = inc.api_format;
+        if inc.is_partner.is_some() {
+            merged.is_partner = inc.is_partner;
+        }
+        if inc.partner_promotion_key.is_some() {
+            merged.partner_promotion_key = inc.partner_promotion_key;
+        }
+        if inc.claude_desktop_mode.is_some() {
+            merged.claude_desktop_mode = inc.claude_desktop_mode;
+        }
+        if !inc.claude_desktop_model_routes.is_empty() {
+            merged.claude_desktop_model_routes = inc.claude_desktop_model_routes;
+        }
+        for (url, ep) in inc.custom_endpoints {
+            merged.custom_endpoints.insert(url, ep);
+        }
+    } else {
+        merged.api_format = None;
+    }
+    Some(merged)
+}
+
+/// Configured context window for LuchiKey Codex models (aligned with `CODEX_CONTEXT_WINDOWS` in editionCore.ts).
+pub(super) fn luchikey_codex_context_window(model: &str) -> Option<i64> {
+    match model.trim() {
+        "gpt-6.2-sol" => Some(272_000),
+        _ => None,
+    }
+}
+
+fn is_luchikey_codex_endpoint(endpoint: &str) -> bool {
+    is_luchikey_gateway_url(endpoint)
 }
 
 fn build_luchikey_codex_catalog_url(endpoint: &str, model: &str) -> Option<String> {
@@ -949,11 +1081,15 @@ fn build_luchikey_codex_catalog_url(endpoint: &str, model: &str) -> Option<Strin
     catalog.set_query(None);
     catalog.set_fragment(None);
     let trimmed_model = model.trim();
-    if !trimmed_model.is_empty() {
+    // Default to bare `?format=codex` so multi-group keys keep multi-group model aggregation;
+    // only pin `&model=` for Astra-dedicated configs (aligned with Sub2API ccswitchImport.ts).
+    if trimmed_model == LUCHIKEY_ASTRA_CODEX_MODEL {
         catalog
             .query_pairs_mut()
             .append_pair("format", "codex")
             .append_pair("model", trimmed_model);
+    } else {
+        catalog.query_pairs_mut().append_pair("format", "codex");
     }
     Some(catalog.to_string())
 }
@@ -993,6 +1129,7 @@ fn build_codex_settings(request: &DeepLinkImportRequest) -> Result<serde_json::V
     // Endpoint: normalize trailing slashes (use primary endpoint only), and ensure bare-origin Codex links have /v1.
     let endpoint = normalize_codex_endpoint(&get_primary_endpoint(request));
 
+    let is_luchikey = is_luchikey_codex_endpoint(&endpoint);
     let link_config = match decode_link_config(request)? {
         Some(config) => codex_link::config_text(&config)?,
         None => None,
@@ -1001,7 +1138,13 @@ fn build_codex_settings(request: &DeepLinkImportRequest) -> Result<serde_json::V
         let model_name = request
             .model
             .as_deref()
-            .unwrap_or("gpt-5-codex")
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or(if is_luchikey {
+                LUCHIKEY_DEFAULT_CODEX_MODEL
+            } else {
+                "gpt-5-codex"
+            })
             .to_string();
         let config = CodexLinkConfig::parse(&text)?.render(
             &provider_display_name,
@@ -1017,7 +1160,6 @@ fn build_codex_settings(request: &DeepLinkImportRequest) -> Result<serde_json::V
         }));
     }
 
-    let is_luchikey = is_luchikey_codex_endpoint(&endpoint);
     let raw_model_name = if is_luchikey {
         request
             .model
@@ -1026,7 +1168,12 @@ fn build_codex_settings(request: &DeepLinkImportRequest) -> Result<serde_json::V
             .filter(|m| !m.is_empty())
             .unwrap_or(LUCHIKEY_DEFAULT_CODEX_MODEL)
     } else {
-        request.model.as_deref().unwrap_or("gpt-5-codex")
+        request
+            .model
+            .as_deref()
+            .map(str::trim)
+            .filter(|m| !m.is_empty())
+            .unwrap_or("gpt-5-codex")
     };
 
     let provider_display_name = toml_edit::Value::from(provider_display_name.as_str()).to_string();
@@ -1034,8 +1181,12 @@ fn build_codex_settings(request: &DeepLinkImportRequest) -> Result<serde_json::V
     let endpoint_toml = toml_edit::Value::from(endpoint.as_str()).to_string();
 
     // Build config.toml content: keep non-LuchiKey template byte-identical for golden tests;
-    // for LuchiKey bare Codex links, align default model and inject WS + model_catalog_url.
+    // for LuchiKey bare Codex links, align default model, 272K context window, image extension
+    // header, WS, and multi-group-safe model_catalog_url.
     let config_toml = if is_luchikey {
+        let context_window_line = luchikey_codex_context_window(raw_model_name)
+            .map(|window| format!("model_context_window = {window}\n"))
+            .unwrap_or_default();
         let catalog_line = build_luchikey_codex_catalog_url(&endpoint, raw_model_name)
             .map(|url| {
                 format!(
@@ -1048,13 +1199,14 @@ fn build_codex_settings(request: &DeepLinkImportRequest) -> Result<serde_json::V
             r#"model_provider = "custom"
 model = {model_name}
 model_reasoning_effort = "high"
-
+{context_window_line}
 [model_providers.custom]
 name = {provider_display_name}
 base_url = {endpoint_toml}
 {catalog_line}wire_api = "responses"
 supports_websockets = true
 requires_openai_auth = true
+{CODEX_IMAGE_EXTENSION_HEADERS_LINE}
 "#
         )
     } else {
@@ -2005,33 +2157,58 @@ fn merge_copilot_config(
     Ok(())
 }
 
-/// Merge Gemini configuration from config file
+/// Merge Gemini configuration from config file.
+/// Supports both nested `{ "env": { ... }, "config": { ... } }` and flat `{ "GEMINI_API_KEY": ... }`.
 fn merge_gemini_config(
     request: &mut DeepLinkImportRequest,
     config: &serde_json::Value,
 ) -> Result<(), AppError> {
-    // Gemini uses flat env structure
+    let env = match config.get("env") {
+        Some(value) => {
+            if !value.is_object() {
+                return Err(AppError::InvalidInput(
+                    "Gemini config/env must be an object".to_string(),
+                ));
+            }
+            value
+        }
+        None => config,
+    };
+    if !env.is_object() {
+        return Err(AppError::InvalidInput(
+            "Gemini config must be an object".to_string(),
+        ));
+    }
+
     if request.api_key.as_ref().is_none_or(|s| s.is_empty()) {
-        if let Some(api_key) = config.get("GEMINI_API_KEY").and_then(|v| v.as_str()) {
+        if let Some(api_key) = env
+            .get("GEMINI_API_KEY")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             request.api_key = Some(api_key.to_string());
         }
     }
 
     if request.endpoint.as_ref().is_none_or(|s| s.is_empty()) {
-        if let Some(base_url) = config
+        if let Some(base_url) = env
             .get("GOOGLE_GEMINI_BASE_URL")
-            .or_else(|| config.get("GEMINI_BASE_URL"))
+            .or_else(|| env.get("GEMINI_BASE_URL"))
             .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
         {
             request.endpoint = Some(base_url.to_string());
         }
     }
 
-    if request.model.is_none() {
-        request.model = config
+    if request.model.as_deref().is_none_or(|s| s.trim().is_empty()) {
+        request.model = env
             .get("GEMINI_MODEL")
+            .or_else(|| config.pointer("/config/model/name"))
             .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
     }
 
     // Auto-fill homepage from endpoint
@@ -2513,7 +2690,8 @@ mod tests {
 
     #[test]
     fn bare_luchikey_codex_deeplink_aligns_model_ws_and_catalog_url() {
-        // 1. LuchiKey bare Codex link without model -> defaults to gpt-6.2-sol + WS + catalog URL
+        // 1. LuchiKey bare Codex link without model -> defaults to gpt-6.2-sol + 272K context +
+        //    image extension header + WS + multi-group-safe bare ?format=codex catalog URL
         let lk_default = DeepLinkImportRequest {
             resource: "provider".to_string(),
             app: Some("codex".to_string()),
@@ -2526,6 +2704,7 @@ mod tests {
         let parsed: toml::Value =
             toml::from_str(settings["config"].as_str().unwrap()).expect("valid toml");
         assert_eq!(parsed["model"].as_str(), Some("gpt-6.2-sol"));
+        assert_eq!(parsed["model_context_window"].as_integer(), Some(272_000));
         let custom = &parsed["model_providers"]["custom"];
         assert_eq!(
             custom["base_url"].as_str(),
@@ -2534,10 +2713,15 @@ mod tests {
         assert_eq!(custom["supports_websockets"].as_bool(), Some(true));
         assert_eq!(
             custom["model_catalog_url"].as_str(),
-            Some("https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.2-sol")
+            Some("https://sub2api.luchi.cc/v1/models?format=codex")
+        );
+        assert_eq!(
+            custom["http_headers"]["x-openai-actor-authorization"].as_str(),
+            Some("local-image-extension")
         );
 
-        // 2. LuchiKey bare Codex link with explicit model -> preserves model and injects WS + catalog URL
+        // 2. LuchiKey bare Codex link with explicit Astra model -> omits 272K window,
+        //    keeps image extension header, WS, and pins &model=gpt-6.3-astra in catalog URL
         let lk_explicit = DeepLinkImportRequest {
             resource: "provider".to_string(),
             app: Some("codex".to_string()),
@@ -2551,11 +2735,16 @@ mod tests {
         let parsed: toml::Value =
             toml::from_str(settings["config"].as_str().unwrap()).expect("valid toml");
         assert_eq!(parsed["model"].as_str(), Some("gpt-6.3-astra"));
+        assert!(parsed.get("model_context_window").is_none());
         let custom = &parsed["model_providers"]["custom"];
         assert_eq!(custom["supports_websockets"].as_bool(), Some(true));
         assert_eq!(
             custom["model_catalog_url"].as_str(),
             Some("https://sub2api.luchikey.cn/v1/models?format=codex&model=gpt-6.3-astra")
+        );
+        assert_eq!(
+            custom["http_headers"]["x-openai-actor-authorization"].as_str(),
+            Some("local-image-extension")
         );
 
         // 3. Third-party bare Codex link -> keeps exact legacy template (golden untouched)
@@ -2571,9 +2760,11 @@ mod tests {
         let parsed: toml::Value =
             toml::from_str(settings["config"].as_str().unwrap()).expect("valid toml");
         assert_eq!(parsed["model"].as_str(), Some("gpt-5-codex"));
+        assert!(parsed.get("model_context_window").is_none());
         let custom = &parsed["model_providers"]["custom"];
         assert!(custom.get("supports_websockets").is_none());
         assert!(custom.get("model_catalog_url").is_none());
+        assert!(custom.get("http_headers").is_none());
     }
 
     #[test]

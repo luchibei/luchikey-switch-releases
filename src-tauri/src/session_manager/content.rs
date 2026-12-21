@@ -712,6 +712,7 @@ fn project_dir_for(source: &ValidatedSource) -> Option<PathBuf> {
         "agy" => super::providers::agy::scan_sessions(),
         "copilot" => super::providers::copilot::scan_sessions(),
         "qoder" => super::providers::qoder::scan_sessions(),
+        "zcode" => super::providers::zcode::scan_sessions(),
         _ => return None,
     };
     let project = sessions
@@ -1515,5 +1516,59 @@ mod tests {
                 real_jpg.canonicalize().unwrap()
             );
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn project_dir_for_resolves_zcode_session_project_directory() {
+        let home = crate::test_support::TestHome::new();
+        let zcode_home = home.path().join(".zcode");
+        let db_path = zcode_home.join("cli").join("db").join("db.sqlite");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        let project = home.path().join("zcode-project");
+        std::fs::create_dir_all(&project).unwrap();
+        let image_path = project.join("screenshot.png");
+        std::fs::write(&image_path, b"\x89PNG\r\n\x1a\n").unwrap();
+
+        let _env = crate::test_support::EnvVars::new().set("ZCODE_HOME", &zcode_home);
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE session (
+                id TEXT PRIMARY KEY,
+                title TEXT,
+                directory TEXT,
+                time_created INTEGER,
+                time_updated INTEGER,
+                time_deleted INTEGER,
+                parent_id TEXT,
+                task_type TEXT
+            );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO session (id, title, directory, time_created, time_updated, time_deleted, parent_id, task_type)
+             VALUES (?1, 'ZCode Demo', ?2, 1000, 2000, NULL, NULL, 'interactive')",
+            rusqlite::params!["zcode-sess-img", project.to_string_lossy().as_ref()],
+        )
+        .unwrap();
+
+        let source = ValidatedSource {
+            provider_id: "zcode".to_string(),
+            raw: "zcode:zcode-sess-img".to_string(),
+            location: SourceLocation::Sqlite {
+                db: db_path,
+                session_id: "zcode-sess-img".to_string(),
+            },
+        };
+
+        let resolved = project_dir_for(&source).expect("zcode project dir must resolve");
+        assert_eq!(resolved, project.canonicalize().unwrap());
+
+        let canonical = canonical_local_image(&image_path.to_string_lossy()).unwrap();
+        assert_eq!(
+            read_local_image(&canonical, &[resolved], 1024)
+                .expect("zcode local image inside project dir must preview"),
+            b"\x89PNG\r\n\x1a\n"
+        );
     }
 }

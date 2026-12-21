@@ -386,39 +386,9 @@ fn parse_mcp_deeplink(
         .ok_or_else(|| AppError::InvalidInput("Missing 'apps' parameter for MCP".to_string()))?
         .clone();
 
-    // Validate apps format. Keep this list in step with `parse_mcp_apps`
-    // (`deeplink/mcp.rs`), which is what actually maps the names onto `McpApps`:
-    // rejecting a name here makes the importer's arm for it unreachable.
-    for app in apps.split(',') {
-        let trimmed = app.trim();
-        if !matches!(
-            trimmed,
-            "claude"
-                | "codex"
-                | "gemini"
-                | "agy"
-                | "grokbuild"
-                | "grok"
-                | "opencode"
-                | "openclaw"
-                | "hermes"
-                | "mcode"
-                | "pi"
-                | "kimi"
-                | "dsh"
-                | "omp"
-                | "copilot"
-                | "workbuddy"
-                | "work-buddy"
-                | "codebuddy"
-                | "zcode"
-                | "qoder"
-        ) {
-            return Err(AppError::InvalidInput(format!(
-                "Invalid app in 'apps': must be 'claude', 'codex', 'gemini', 'agy', 'grokbuild', 'opencode', 'openclaw', 'hermes', 'pi', 'kimi', 'dsh', 'mcode', 'omp', 'copilot', 'workbuddy', 'codebuddy', 'zcode', or 'qoder', got '{trimmed}'"
-            )));
-        }
-    }
+    // Validate apps using the single source of truth (`parse_mcp_apps`) so
+    // unknown names and unsupported-only targets (e.g. `apps=openclaw`) fail immediately at parse time.
+    super::mcp::parse_mcp_apps(&apps)?;
 
     let config = params
         .get("config")
@@ -495,8 +465,49 @@ fn parse_skill_deeplink(
         )));
     }
 
-    let directory = params.get("directory").cloned();
-    let branch = params.get("branch").cloned();
+    let directory = params
+        .get("directory")
+        .map(|d| d.trim())
+        .filter(|d| !d.is_empty())
+        .map(|d| {
+            crate::services::skill::SkillService::validate_skill_source_directory(d)
+                .map(|(normalized, _)| normalized)
+                .ok_or_else(|| {
+                    AppError::InvalidInput(format!("Invalid skill directory path: '{d}'"))
+                })
+        })
+        .transpose()?;
+    let branch = params
+        .get("branch")
+        .map(|b| b.trim().to_string())
+        .filter(|b| !b.is_empty());
+    let app = params
+        .get("app")
+        .map(|a| a.trim())
+        .filter(|a| !a.is_empty())
+        .map(|a| {
+            let parsed = a
+                .parse::<crate::AppType>()
+                .map_err(|_| AppError::InvalidInput(format!("Invalid skill app type: '{a}'")))?;
+            if matches!(
+                parsed,
+                crate::AppType::ClaudeDesktop | crate::AppType::OpenClaw
+            ) {
+                return Err(AppError::InvalidInput(format!(
+                    "App '{a}' does not support Skills"
+                )));
+            }
+            Ok(parsed.as_str().to_string())
+        })
+        .transpose()?;
+    let enabled = params
+        .get("enabled")
+        .map(|v| {
+            v.parse::<bool>().map_err(|_| {
+                AppError::InvalidInput(format!("Invalid boolean for 'enabled': '{v}'"))
+            })
+        })
+        .transpose()?;
 
     Ok(DeepLinkImportRequest {
         version,
@@ -505,9 +516,9 @@ fn parse_skill_deeplink(
         directory,
         branch,
         icon: None,
-        app: None, // Skill links add a shared repository; app installation is a separate action.
+        app,
         name: None,
-        enabled: None,
+        enabled,
         homepage: None,
         endpoint: None,
         api_key: None,

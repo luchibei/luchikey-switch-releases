@@ -278,10 +278,20 @@ pub struct McpImportError {
     pub error: String,
 }
 
+/// Format per-item MCP import failures into a readable summary preserving each server ID and reason.
+pub fn format_mcp_import_failures(failed: &[McpImportError]) -> String {
+    failed
+        .iter()
+        .map(|item| format!("{}: {}", item.id, item.error))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
 /// Import MCP servers from deep link request
 ///
 /// This function handles batch import of MCP servers from standard MCP JSON format.
 /// If a server already exists, only the apps flags are merged (existing config preserved).
+/// When `request.enabled == Some(false)`, servers are persisted without enabling them in live configs.
 pub fn import_mcp_from_deeplink(
     state: &AppState,
     request: DeepLinkImportRequest,
@@ -300,8 +310,13 @@ pub fn import_mcp_from_deeplink(
         .as_ref()
         .ok_or_else(|| AppError::InvalidInput("Missing 'apps' parameter for MCP".to_string()))?;
 
-    // Parse apps into McpApps struct
-    let target_apps = parse_mcp_apps(apps_str)?;
+    // Always validate apps parameter, even when `enabled == Some(false)`.
+    let parsed_apps = parse_mcp_apps(apps_str)?;
+    let target_apps = if request.enabled == Some(false) {
+        McpApps::default()
+    } else {
+        parsed_apps
+    };
 
     // Extract config
     let config_b64 = request
@@ -427,6 +442,7 @@ pub(crate) fn parse_mcp_apps(apps_str: &str) -> Result<McpApps, AppError> {
         qoder: false,
     };
 
+    let mut saw_openclaw = false;
     for app in apps_str.split(',') {
         match app.trim() {
             "claude" => apps.claude = true,
@@ -436,7 +452,8 @@ pub(crate) fn parse_mcp_apps(apps_str: &str) -> Result<McpApps, AppError> {
             "grokbuild" | "grok" => apps.grokbuild = true,
             "opencode" => apps.opencode = true,
             "openclaw" => {
-                // OpenClaw doesn't support MCP, ignore silently
+                // OpenClaw doesn't support MCP; ignore only if another valid app is also specified.
+                saw_openclaw = true;
                 log::debug!("OpenClaw doesn't support MCP, ignoring in apps parameter");
             }
             "hermes" => apps.hermes = true,
@@ -459,6 +476,12 @@ pub(crate) fn parse_mcp_apps(apps_str: &str) -> Result<McpApps, AppError> {
     }
 
     if apps.is_empty() {
+        if saw_openclaw {
+            return Err(AppError::InvalidInput(
+                "OpenClaw does not support MCP; specify at least one MCP-supported app in 'apps'"
+                    .to_string(),
+            ));
+        }
         return Err(AppError::InvalidInput(
             "At least one app must be specified in 'apps'".to_string(),
         ));

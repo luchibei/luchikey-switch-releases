@@ -1,7 +1,9 @@
 """Fixed read-only Hermes operations; invoked through WSL, never a shell."""
+import hashlib
 import json
 import pathlib
 import sqlite3
+import struct
 import sys
 
 sys.stdout.reconfigure(encoding="utf-8")
@@ -75,6 +77,64 @@ elif operation == "cell":
     if not isinstance(value, str):
         raise ValueError("Hermes content is not text")
     response = value
+elif operation == "revisions":
+    schema_row = connection.execute(
+        "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'"
+    ).fetchone()
+    if schema_row is None or schema_row[0] is None:
+        raise ValueError("Hermes messages table not found")
+    schema = schema_row[0]
+    base = hashlib.sha256()
+    base.update(b"session-search-revision-v1")
+    base.update(b"hermes")
+    base.update(b"messages")
+    base.update(b"\x01")
+    base.update(schema.encode("utf-8"))
+
+    cursor = connection.cursor()
+    cursor.row_factory = None
+    cursor.execute("SELECT * FROM messages ORDER BY rowid")
+    col_names = [col[0] for col in (cursor.description or ())]
+    try:
+        sid_idx = col_names.index("session_id")
+    except ValueError as exc:
+        raise ValueError("Hermes messages table missing session_id column") from exc
+
+    digests = {}
+    for row in cursor:
+        sid = row[sid_idx]
+        if not isinstance(sid, str):
+            continue
+        digest = digests.get(sid)
+        if digest is None:
+            digest = base.copy()
+            digests[sid] = digest
+        digest.update(b"\x02")
+        for value in row:
+            if value is None:
+                digest.update(b"\x00")
+            elif isinstance(value, int):
+                digest.update(b"\x01")
+                digest.update(struct.pack("<q", value))
+            elif isinstance(value, float):
+                digest.update(b"\x02")
+                digest.update(struct.pack("<d", value))
+            elif isinstance(value, str):
+                raw = value.encode("utf-8")
+                digest.update(b"\x03")
+                digest.update(struct.pack("<Q", len(raw)))
+                digest.update(raw)
+            elif isinstance(value, bytes):
+                digest.update(b"\x04")
+                digest.update(struct.pack("<Q", len(value)))
+                digest.update(value)
+
+    response = {
+        "empty": base.digest()[:16].hex(),
+        "sessions": {
+            sid: digest.digest()[:16].hex() for sid, digest in digests.items()
+        },
+    }
 else:
     raise ValueError("Unsupported Hermes read operation")
 connection.rollback()

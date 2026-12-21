@@ -3,6 +3,35 @@
 use super::*;
 
 impl SkillService {
+    /// 校验深链接或外部传入的技能目录路径（允许 POSIX 多级相对路径如 `skills/foo`），
+    /// 拒绝路径穿越、绝对路径、反斜杠、控制字符及隐藏段；返回 `(规范相对路径, 安装目录名)`。
+    pub(crate) fn validate_skill_source_directory(raw: &str) -> Option<(String, String)> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.contains('\\')
+            || trimmed.starts_with('/')
+            || trimmed.ends_with('/')
+            || trimmed.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let rel = Self::sanitize_skill_source_path(trimmed)?;
+        let mut segments = Vec::new();
+        for component in rel.components() {
+            let Component::Normal(name) = component else {
+                return None;
+            };
+            let segment = name.to_string_lossy();
+            if segment.is_empty() || segment.starts_with('.') {
+                return None;
+            }
+            segments.push(segment.into_owned());
+        }
+        let last = segments.last()?;
+        let install_name = Self::sanitize_install_name(last)?;
+        Some((segments.join("/"), install_name))
+    }
+
     /// 校验并规范化技能源路径（允许多级目录），拒绝路径穿越和绝对路径
     pub(super) fn sanitize_skill_source_path(raw: &str) -> Option<PathBuf> {
         let trimmed = raw.trim();

@@ -1,6 +1,7 @@
 use crate::deeplink::{
-    import_mcp_from_deeplink, import_prompt_from_deeplink, import_provider_from_deeplink,
-    import_skill_from_deeplink, DeepLinkImportRequest, PendingDeepLinkEntry,
+    format_mcp_import_failures, import_mcp_from_deeplink, import_prompt_from_deeplink,
+    import_provider_from_deeplink, import_skill_from_deeplink, DeepLinkImportRequest,
+    PendingDeepLinkEntry,
 };
 use crate::error::AppError;
 use crate::store::AppState;
@@ -40,6 +41,7 @@ pub async fn fetch_deeplink_icon(url: String) -> Option<String> {
 pub async fn import_from_deeplink_unified(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
+    skill_service: State<'_, crate::commands::skill::SkillServiceState>,
     request: DeepLinkImportRequest,
 ) -> Result<serde_json::Value, String> {
     log::info!("Importing {} resource from deep link", request.resource);
@@ -87,27 +89,89 @@ pub async fn import_from_deeplink_unified(
             .await
             .map_err(|e| format!("导入 MCP 任务执行失败: {e}"))?
             .map_err(|e| e.to_string())?;
-            // Add type field to the result
-            Ok(serde_json::json!({
-                "type": "mcp",
-                "importedCount": result.imported_count,
-                "importedIds": result.imported_ids,
-                "failed": result.failed
-            }))
+            finalize_mcp_import_response(result)
         }
         "skill" => {
-            let state_cloned = state.inner().clone();
-            let skill_key = tauri::async_runtime::spawn_blocking(move || {
-                import_skill_from_deeplink(&state_cloned, request)
-            })
-            .await
-            .map_err(|e| format!("导入技能任务执行失败: {e}"))?
-            .map_err(|e| e.to_string())?;
+            let result = import_skill_from_deeplink(&state, &skill_service.0, request)
+                .await
+                .map_err(|e| e.to_string())?;
             Ok(serde_json::json!({
                 "type": "skill",
-                "key": skill_key
+                "key": result.key,
+                "repo": result.repo,
+                "installedDirectory": result.installed_directory,
+                "installedSkillId": result.installed_skill_id
             }))
         }
         _ => Err(format!("Unsupported resource type: {}", request.resource)),
+    }
+}
+
+fn finalize_mcp_import_response(
+    result: crate::deeplink::McpImportResult,
+) -> Result<serde_json::Value, String> {
+    if result.imported_count == 0 && !result.failed.is_empty() {
+        return Err(format!(
+            "MCP 导入失败（0/{} 成功）：{}",
+            result.failed.len(),
+            format_mcp_import_failures(&result.failed)
+        ));
+    }
+    let failure_summary = if result.failed.is_empty() {
+        None
+    } else {
+        Some(format_mcp_import_failures(&result.failed))
+    };
+    Ok(serde_json::json!({
+        "type": "mcp",
+        "importedCount": result.imported_count,
+        "importedIds": result.imported_ids,
+        "failed": result.failed,
+        "failureSummary": failure_summary
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::finalize_mcp_import_response;
+    use crate::deeplink::{McpImportError, McpImportResult};
+
+    #[test]
+    fn mcp_import_response_rejects_zero_of_n_with_per_item_reasons() {
+        let err = finalize_mcp_import_response(McpImportResult {
+            imported_count: 0,
+            imported_ids: vec![],
+            failed: vec![
+                McpImportError {
+                    id: "srv-a".into(),
+                    error: "UNC path forbidden".into(),
+                },
+                McpImportError {
+                    id: "srv-b".into(),
+                    error: "env var reference forbidden".into(),
+                },
+            ],
+        })
+        .expect_err("0/2 MCP import must return Err instead of partial success");
+        assert!(err.contains("0/2"), "{err}");
+        assert!(err.contains("srv-a: UNC path forbidden"), "{err}");
+        assert!(err.contains("srv-b: env var reference forbidden"), "{err}");
+    }
+
+    #[test]
+    fn mcp_import_response_preserves_failure_details_on_true_partial_success() {
+        let value = finalize_mcp_import_response(McpImportResult {
+            imported_count: 1,
+            imported_ids: vec!["ok-srv".into()],
+            failed: vec![McpImportError {
+                id: "bad-srv".into(),
+                error: "invalid url".into(),
+            }],
+        })
+        .expect("1/2 partial success returns Ok with failure details");
+        assert_eq!(value["importedCount"], 1);
+        assert_eq!(value["failed"][0]["id"], "bad-srv");
+        assert_eq!(value["failed"][0]["error"], "invalid url");
+        assert_eq!(value["failureSummary"], "bad-srv: invalid url");
     }
 }

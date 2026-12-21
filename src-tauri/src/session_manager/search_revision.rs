@@ -16,6 +16,10 @@ use super::search::StoredFingerprint;
 struct CachedDatabase {
     fingerprint: Fingerprint,
     revisions: HashMap<(String, String), StoredFingerprint>,
+    #[cfg(any(windows, test))]
+    wsl_revisions_loaded: bool,
+    #[cfg(any(windows, test))]
+    empty_hermes_revision: Option<StoredFingerprint>,
 }
 
 // The file fingerprint is only a fast path for a wholly unchanged DB. After a
@@ -38,25 +42,65 @@ impl SqliteRevisions {
 
 impl SqliteRevisions {
     pub fn fingerprint(&mut self, source: &ValidatedSource) -> Result<StoredFingerprint, String> {
+        self.fingerprint_with(
+            source,
+            |location| cache::fingerprint(location).map_err(|e| e.to_string()),
+            #[cfg(windows)]
+            |db| super::hermes_wsl::read(db, serde_json::json!({ "operation": "revisions" })),
+        )
+    }
+
+    fn fingerprint_with(
+        &mut self,
+        source: &ValidatedSource,
+        read_db_fingerprint: impl FnOnce(&SourceLocation) -> Result<Fingerprint, String>,
+        #[cfg(windows)] load_wsl_revisions: impl FnOnce(
+            &std::path::Path,
+        ) -> Result<serde_json::Value, String>,
+    ) -> Result<StoredFingerprint, String> {
         let SourceLocation::Sqlite { db, session_id } = &source.location else {
             return Err("Expected a SQLite session source".into());
         };
         let result = (|| -> Result<StoredFingerprint, String> {
             if !self.databases.contains_key(db) {
-                let fingerprint =
-                    cache::fingerprint(&source.location).map_err(|e| e.to_string())?;
+                let fingerprint = read_db_fingerprint(&source.location)?;
                 let previous = CACHE.lock_recover().remove(db);
                 let cached = previous
                     .filter(|cached| cached.fingerprint == fingerprint)
                     .unwrap_or_else(|| CachedDatabase {
                         fingerprint,
                         revisions: HashMap::new(),
+                        #[cfg(any(windows, test))]
+                        wsl_revisions_loaded: false,
+                        #[cfg(any(windows, test))]
+                        empty_hermes_revision: None,
                     });
                 self.databases.insert(db.clone(), cached);
             }
             let key = (source.provider_id.clone(), session_id.clone());
             if let Some(fingerprint) = self.databases[db].revisions.get(&key) {
                 return Ok(*fingerprint);
+            }
+            #[cfg(windows)]
+            if source.provider_id == "hermes" && super::hermes_wsl::is_wsl(db) {
+                if !self.databases[db].wsl_revisions_loaded {
+                    let payload = load_wsl_revisions(db)?;
+                    let (empty_fp, session_fps) = parse_wsl_revisions_response(&payload)?;
+                    let cached = self.databases.get_mut(db).unwrap();
+                    for (sid, fp) in session_fps {
+                        cached.revisions.insert(("hermes".to_string(), sid), fp);
+                    }
+                    cached.empty_hermes_revision = Some(empty_fp);
+                    cached.wsl_revisions_loaded = true;
+                }
+                let cached = &self.databases[db];
+                if let Some(fingerprint) = cached.revisions.get(&key) {
+                    return Ok(*fingerprint);
+                }
+                if let Some(empty_fp) = cached.empty_hermes_revision {
+                    return Ok(empty_fp);
+                }
+                return Err("Hermes WSL revisions response missing empty revision".into());
             }
             if !self.connections.contains_key(db) {
                 let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -173,11 +217,66 @@ fn revision(
         return Err(rusqlite::Error::InvalidQuery);
     }
     let hash = digest.finalize();
-    // Negative mtime marks revisions, avoiding overlap with legacy file timestamps.
-    Ok(StoredFingerprint {
-        modified_ns: Some(i64::from_le_bytes(hash[..8].try_into().unwrap()) | i64::MIN),
-        len: i64::from_le_bytes(hash[8..16].try_into().unwrap()),
-    })
+    Ok(fingerprint_from_hash_prefix(hash[..16].try_into().unwrap()))
+}
+
+/// Negative mtime marks revisions, avoiding overlap with legacy file timestamps.
+fn fingerprint_from_hash_prefix(prefix: [u8; 16]) -> StoredFingerprint {
+    StoredFingerprint {
+        modified_ns: Some(i64::from_le_bytes(prefix[..8].try_into().unwrap()) | i64::MIN),
+        len: i64::from_le_bytes(prefix[8..16].try_into().unwrap()),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn decode_hex_16(hex: &str) -> Result<[u8; 16], String> {
+    let bytes = hex.as_bytes();
+    if bytes.len() != 32 {
+        return Err(format!(
+            "Invalid revision digest length: expected 32 hex chars, got {}",
+            bytes.len()
+        ));
+    }
+    let hex_val = |b: u8| -> Result<u8, String> {
+        match b {
+            b'0'..=b'9' => Ok(b - b'0'),
+            b'a'..=b'f' => Ok(b - b'a' + 10),
+            b'A'..=b'F' => Ok(b - b'A' + 10),
+            _ => Err(format!("Invalid hex character in revision digest: {b}")),
+        }
+    };
+    let mut out = [0u8; 16];
+    for (idx, chunk) in bytes.chunks_exact(2).enumerate() {
+        out[idx] = (hex_val(chunk[0])? << 4) | hex_val(chunk[1])?;
+    }
+    Ok(out)
+}
+
+#[cfg(any(windows, test))]
+fn parse_wsl_revisions_response(
+    payload: &serde_json::Value,
+) -> Result<(StoredFingerprint, HashMap<String, StoredFingerprint>), String> {
+    let empty_hex = payload
+        .get("empty")
+        .and_then(serde_json::Value::as_str)
+        .ok_or("Hermes WSL revisions payload missing 'empty' digest")?;
+    let empty_fp = fingerprint_from_hash_prefix(decode_hex_16(empty_hex)?);
+
+    let sessions_obj = payload
+        .get("sessions")
+        .and_then(serde_json::Value::as_object)
+        .ok_or("Hermes WSL revisions payload missing 'sessions' map")?;
+    let mut sessions = HashMap::with_capacity(sessions_obj.len());
+    for (sid, value) in sessions_obj {
+        let hex = value
+            .as_str()
+            .ok_or_else(|| format!("Hermes WSL revision digest for '{sid}' is not a string"))?;
+        sessions.insert(
+            sid.clone(),
+            fingerprint_from_hash_prefix(decode_hex_16(hex)?),
+        );
+    }
+    Ok((empty_fp, sessions))
 }
 
 #[cfg(test)]
@@ -263,5 +362,143 @@ mod tests {
         // rather than treating the earlier failed read as a cached revision.
         let recovered = SqliteRevisions::default().fingerprint(&source).unwrap();
         assert_eq!(recovered, revision(&conn, "hermes", "a").unwrap());
+    }
+
+    #[test]
+    fn parse_wsl_revisions_response_matches_native_revision_encoding() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE messages(session_id TEXT, body TEXT, seq INTEGER);
+             INSERT INTO messages VALUES ('s1', 'hello', 1);",
+        )
+        .unwrap();
+        let native_s1 = revision(&conn, "hermes", "s1").unwrap();
+        let native_empty = revision(&conn, "hermes", "empty-session").unwrap();
+
+        // Reconstruct the exact same SHA-256 prefix that hermes_wsl_reader.py produces.
+        let schema: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'messages'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let mut base = Sha256::new();
+        base.update(b"session-search-revision-v1");
+        base.update(b"hermes");
+        base.update(b"messages");
+        base.update([1]);
+        base.update(schema.as_bytes());
+        let empty_hex: String = base.clone().finalize()[..16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        let mut s1 = base;
+        s1.update([2]);
+        for text in ["s1", "hello"] {
+            s1.update([3]);
+            s1.update((text.len() as u64).to_le_bytes());
+            s1.update(text.as_bytes());
+        }
+        s1.update([1]);
+        s1.update(1_i64.to_le_bytes());
+        let s1_hex: String = s1.finalize()[..16]
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+
+        let payload = serde_json::json!({
+            "empty": empty_hex,
+            "sessions": { "s1": s1_hex }
+        });
+        let (parsed_empty, parsed_sessions) = parse_wsl_revisions_response(&payload).unwrap();
+        assert_eq!(parsed_empty, native_empty);
+        assert_eq!(parsed_sessions.get("s1").copied(), Some(native_s1));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn wsl_hermes_revisions_route_through_batched_wsl_loader_and_retry_on_error() {
+        let wsl_db = PathBuf::from(r"\\wsl.localhost\Ubuntu-22.04\home\user\.hermes\state.db");
+        let make_source = |sid: &str| ValidatedSource {
+            provider_id: "hermes".into(),
+            raw: format!("{}#{sid}", wsl_db.display()),
+            location: SourceLocation::Sqlite {
+                db: wsl_db.clone(),
+                session_id: sid.into(),
+            },
+        };
+        let fake_fp = Fingerprint {
+            modified: None,
+            len: 4096,
+        };
+        let mut revisions = SqliteRevisions::default();
+
+        // First attempt fails -> must not cache failure and must not open native rusqlite.
+        let err = revisions
+            .fingerprint_with(
+                &make_source("s1"),
+                |_| Ok(fake_fp),
+                |_| Err("wsl temporary error".into()),
+            )
+            .unwrap_err();
+        assert!(err.contains("wsl temporary error"), "{err}");
+        assert_eq!(revisions.opened_databases(), 0);
+
+        // Second attempt succeeds in a single batched WSL read covering s1, s2, and empty s3.
+        let calls = std::cell::Cell::new(0usize);
+        let payload = serde_json::json!({
+            "empty": "000102030405060708090a0b0c0d0e0f",
+            "sessions": {
+                "s1": "101112131415161718191a1b1c1d1e1f",
+                "s2": "202122232425262728292a2b2c2d2e2f"
+            }
+        });
+        let fp1 = revisions
+            .fingerprint_with(
+                &make_source("s1"),
+                |_| Ok(fake_fp),
+                |_| {
+                    calls.set(calls.get() + 1);
+                    Ok(payload.clone())
+                },
+            )
+            .unwrap();
+        let fp2 = revisions
+            .fingerprint_with(
+                &make_source("s2"),
+                |_| Ok(fake_fp),
+                |_| {
+                    calls.set(calls.get() + 1);
+                    Ok(payload.clone())
+                },
+            )
+            .unwrap();
+        let fp_empty = revisions
+            .fingerprint_with(
+                &make_source("s3-no-messages"),
+                |_| Ok(fake_fp),
+                |_| {
+                    calls.set(calls.get() + 1);
+                    Ok(payload.clone())
+                },
+            )
+            .unwrap();
+
+        assert_eq!(calls.get(), 1, "WSL revisions must be batched per DB");
+        assert_eq!(
+            revisions.opened_databases(),
+            0,
+            "WSL Hermes DB must never open native rusqlite"
+        );
+        assert_ne!(fp1, fp2);
+        assert_ne!(fp1, fp_empty);
+        assert_eq!(
+            fp_empty,
+            fingerprint_from_hash_prefix(
+                decode_hex_16("000102030405060708090a0b0c0d0e0f").unwrap()
+            )
+        );
     }
 }
