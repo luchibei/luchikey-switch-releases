@@ -1716,46 +1716,65 @@ fn launch_macos_open_app(
     Ok(())
 }
 
-#[cfg(target_os = "macos")]
-fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), String> {
+#[cfg(any(target_os = "macos", all(unix, test)))]
+fn create_macos_warp_wrapper_script(script_file: &std::path::Path) -> Result<PathBuf, String> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
-    use std::process::Command;
 
-    let mut cmd = Command::new("open");
-    cmd.arg("-a").arg("Warp");
+    let mut second_script_file = tempfile::Builder::new()
+        .disable_cleanup(true)
+        .permissions(std::fs::Permissions::from_mode(0o700))
+        .tempfile()
+        .map_err(|e| format!("Failed to create temporary script file: {e}"))?;
+    let second_script_path = second_script_file.path().to_path_buf();
+
+    if let Err(e) = writeln!(
+        &mut second_script_file,
+        "#!/usr/bin/env sh\n\nrm -- \"$0\"\n\nexec sh {quoted_script}\n",
+        quoted_script = shell_single_quote(&script_file.to_string_lossy()),
+    ) {
+        drop(second_script_file);
+        let _ = std::fs::remove_file(&second_script_path);
+        return Err(format!(
+            "Failed to write to temporary script file for Warp: {e}"
+        ));
+    }
+
+    // 显式关闭句柄再交给 `open -a Warp`，避免 ETXTBSY 或未刷盘内容。
+    drop(second_script_file);
+    Ok(second_script_path)
+}
+
+#[cfg(target_os = "macos")]
+fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), String> {
+    use std::process::Command;
 
     // Warp URI scheme cannot work well with script_file, because:
     //
     // 1. script_file's name ends up with .sh, so Warp would open the file rather than execute it
     // 2. script_file has no execution permission, so we need to add one more indirection
-    let mut second_script_file = tempfile::Builder::new()
-        .disable_cleanup(true)
-        .permissions(std::fs::Permissions::from_mode(0o755))
-        .tempfile()
-        .map_err(|e| format!("Failed to create temporary script file: {e}"))?;
-
-    writeln!(
-        &mut second_script_file,
-        r#"#!/usr/bin/env sh
-
-        rm -- "$0"
-
-        exec sh {quoted_script}
-        "#,
-        quoted_script = shell_single_quote(&script_file.to_string_lossy()),
-    )
-    .map_err(|e| format!("Failed to write to temporary script file for Warp: {e}"))?;
+    let second_script_path = create_macos_warp_wrapper_script(script_file)?;
 
     let mut warp_url = url::Url::parse("warp://action/new_tab").unwrap();
     warp_url
         .query_pairs_mut()
-        .append_pair("path", &second_script_file.path().to_string_lossy());
+        .append_pair("path", &second_script_path.to_string_lossy());
     let warp_url = warp_url.to_string();
-    cmd.arg(warp_url);
 
-    let output = cmd.output().map_err(|e| format!("启动 Warp 失败: {e}"))?;
+    let output = match Command::new("open")
+        .arg("-a")
+        .arg("Warp")
+        .arg(warp_url)
+        .output()
+    {
+        Ok(output) => output,
+        Err(e) => {
+            let _ = std::fs::remove_file(&second_script_path);
+            return Err(format!("启动 Warp 失败: {e}"));
+        }
+    };
     if !output.status.success() {
+        let _ = std::fs::remove_file(&second_script_path);
         let stderr = decode_command_output(&output.stderr);
         return Err(format!(
             "Warp 启动失败 (exit code: {:?}): {}",
@@ -1765,6 +1784,19 @@ fn launch_macos_warp(script_file: &std::path::Path) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+/// 后台回收已派生的终端子进程，防止在 Unix/Linux 上直接 drop `Child` 泄漏 `<defunct>` 僵尸进程。
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn reap_child_in_background(mut child: std::process::Child) {
+    if let Err(err) = std::thread::Builder::new()
+        .name("terminal-child-reaper".to_string())
+        .spawn(move || {
+            let _ = child.wait();
+        })
+    {
+        log::warn!("[TerminalLaunch] failed to spawn child reaper thread: {err}");
+    }
 }
 
 /// Linux: 根据用户首选终端启动
@@ -1840,7 +1872,10 @@ fn launch_linux_terminal(script_file: &std::path::Path) -> Result<(), String> {
                 .spawn();
 
             match result {
-                Ok(_) => return Ok(()),
+                Ok(child) => {
+                    reap_child_in_background(child);
+                    return Ok(());
+                }
                 Err(e) => {
                     last_error = format!("执行 {} 失败: {}", terminal, e);
                 }
@@ -1870,9 +1905,6 @@ fn command_in_path(cmd: &str, path: &std::ffi::OsStr) -> bool {
 /// Windows: 根据用户首选终端启动
 #[cfg(target_os = "windows")]
 fn launch_windows_terminal(launch: &ProviderLaunch, cwd: Option<&Path>) -> Result<(), String> {
-    let preferred = crate::settings::get_preferred_terminal();
-    let terminal = preferred.as_deref().unwrap_or("cmd");
-
     let bat_file = unique_temp_path("luchikey_launcher", "bat");
     let (cwd_command, cwd_env) = build_windows_cwd_command(cwd)?;
     let mut launch_env: Vec<(String, String)> = cwd_env
@@ -1903,42 +1935,9 @@ fn launch_windows_terminal(launch: &ProviderLaunch, cwd: Option<&Path>) -> Resul
 
     std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
-    let bat_path = bat_file.to_string_lossy();
-    // 单引号字符串里的 `'` 要写成 `''`：用户目录带撇号（如 `C:\Users\O'Neil`）时 %TEMP% 路径也带
-    let ps_cmd = format!("& '{}'", bat_path.replace('\'', "''"));
-
-    // Try the preferred terminal first
-    let result = match terminal {
-        "powershell" => run_windows_start_command_with_env(
-            &[
-                windows_powershell_program(&effective_path_string()),
-                "-NoExit",
-                "-Command",
-                &ps_cmd,
-            ],
-            "PowerShell",
-            &launch_env,
-        ),
-        "wt" => run_windows_start_command_with_env(
-            &["wt", "cmd", "/K", &bat_path],
-            "Windows Terminal",
-            &launch_env,
-        ),
-        // "cmd" or default
-        _ => run_windows_start_command_with_env(&["cmd", "/K", &bat_path], "cmd", &launch_env),
-    };
-
-    // If preferred terminal fails and it's not the default, try cmd as fallback
-    let final_result = if result.is_err() && terminal != "cmd" {
-        log::warn!(
-            "首选终端 {} 启动失败，回退到 cmd: {:?}",
-            terminal,
-            result.as_ref().err()
-        );
-        run_windows_start_command_with_env(&["cmd", "/K", &bat_path], "cmd", &launch_env)
-    } else {
-        result
-    };
+    // 统一走经 `CMD_TERMINAL_PROGRAM_VAR` / 外层转义保护的终端启动路径，
+    // 确保用户名或 `%TEMP%` 含 `&`、`(`、`)`、空格、单引号、非 ASCII 字符时也能可靠执行 `.bat`。
+    let final_result = launch_windows_terminal_command(&bat_file, &[], &launch_env, &[], None);
 
     if final_result.is_err() {
         let _ = std::fs::remove_file(&bat_file);
@@ -2087,12 +2086,6 @@ fn escape_windows_batch_value(value: &str) -> String {
         .replace('(', "^(")
         .replace(')', "^)")
 }
-/// Windows: Run a start command with common error handling
-#[cfg(target_os = "windows")]
-fn run_windows_start_command(args: &[&str], terminal_name: &str) -> Result<(), String> {
-    run_windows_start_command_with_env(args, terminal_name, &[])
-}
-
 /// 组装 `cmd /C start ...`。终端里跑的 `claude` 等命令按这里的 PATH 查找：CC Switch
 /// 被 MSI 自动重启后只剩机器级 PATH（#6061），或是在装 CLI 之前就已启动，进程 PATH
 /// 都会缺用户级条目（#3877、#8446）。和检测、生命周期命令（#8173）一样用补全后的 PATH，
@@ -2113,17 +2106,6 @@ fn windows_start_command(
         .envs(envs.iter().copied())
         .creation_flags(CREATE_NO_WINDOW);
     command
-}
-
-/// 同 `run_windows_start_command`，额外给启动的终端设置环境变量（`start` 会继承）。
-#[cfg(target_os = "windows")]
-fn run_windows_start_command_with_env(
-    args: &[&str],
-    terminal_name: &str,
-    envs: &[(&str, &str)],
-) -> Result<(), String> {
-    let command = windows_start_command(args, envs, &effective_path_string());
-    run_terminal_command(command, terminal_name, &[])
 }
 
 /// 启动给好的终端命令，并从终端环境里删掉一些变量（`start` 会继承删减后的环境）。
@@ -2595,24 +2577,34 @@ fn build_running_windows_bat(
     label: &str,
     exit_file: Option<&Path>,
     proxy_env: &[(&'static str, String)],
-) -> String {
-    // 在 DisableDelayedExpansion 之后设置，密码里的 `!` 不会被吃掉
-    let proxy: String = proxy_env
-        .iter()
-        .map(|(name, value)| format!("set \"{name}={}\"\r\n", value.replace('%', "%%")))
-        .collect();
-    let exit_record = exit_file
-        .map(|path| {
-            let escaped = path.to_string_lossy().replace('%', "%%");
+) -> Result<String, String> {
+    if label.chars().any(|c| matches!(c, '\r' | '\n' | '\0')) {
+        return Err("Windows 终端标签包含不允许的控制字符".to_string());
+    }
+    let safe_label = escape_windows_batch_value(label);
+    // 在 DisableDelayedExpansion 之后设置，密码里的 `!` 不会被吃掉；
+    // 严格通过 `escape_windows_batch_quoted` 拦截原始双引号与换行控制字符，防止批处理逃逸。
+    let mut proxy = String::new();
+    for (name, value) in proxy_env {
+        if name.is_empty() || !name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+            return Err(format!("无效的代理环境变量名: {name}"));
+        }
+        let escaped = escape_windows_batch_quoted(value)?;
+        proxy.push_str(&format!("set \"{name}={escaped}\"\r\n"));
+    }
+    let exit_record = match exit_file {
+        Some(path) => {
+            let escaped = escape_windows_batch_quoted(&path.to_string_lossy())?;
             let tmp = format!("{escaped}.tmp");
             format!(
                 "set \"_CC_SWITCH_RC=%ERRORLEVEL%\"\r\n(echo %_CC_SWITCH_RC%)>\"{tmp}\"\r\nmove /y \"{tmp}\" \"{escaped}\" >nul 2>&1 || del \"{tmp}\" >nul 2>&1\r\n"
             )
-        })
-        .unwrap_or_default();
-    format!(
-        "@echo off\r\nsetlocal DisableDelayedExpansion\r\ncd /d \"%USERPROFILE%\" 2>nul\r\necho [luchikey] Starting: {label}\r\necho.\r\n{proxy}{command_line}\r\n{exit_record}echo.\r\necho [luchikey] Command exited. Press any key to close.\r\npause >nul\r\ndel \"%~f0\" >nul 2>&1\r\n"
-    )
+        }
+        None => String::new(),
+    };
+    Ok(format!(
+        "@echo off\r\nsetlocal DisableDelayedExpansion\r\ncd /d \"%USERPROFILE%\" 2>nul\r\necho [luchikey] Starting: {safe_label}\r\necho.\r\n{proxy}{command_line}\r\n{exit_record}echo.\r\necho [luchikey] Command exited. Press any key to close.\r\npause >nul\r\ndel \"%~f0\" >nul 2>&1\r\n"
+    ))
 }
 
 /// 打开用户首选终端并在其中执行一段可信命令脚本。脚本尾部 `read -r` / `pause`
@@ -2714,7 +2706,10 @@ fn launch_terminal_with_script(
                     .arg(script_file.to_string_lossy().as_ref())
                     .spawn();
                 match spawn_result {
-                    Ok(_) => return Ok(()),
+                    Ok(child) => {
+                        reap_child_in_background(child);
+                        return Ok(());
+                    }
                     Err(e) => {
                         last_error = format!("执行 {} 失败: {}", terminal, e);
                     }
@@ -2728,41 +2723,11 @@ fn launch_terminal_with_script(
 
     #[cfg(target_os = "windows")]
     {
-        let preferred = crate::settings::get_preferred_terminal();
-        let terminal = preferred.as_deref().unwrap_or("cmd");
-
         let bat_file = unique_temp_path(&format!("cc_switch_{label}"), "bat");
-        let content = build_running_windows_bat(command_line, label, exit_file, proxy_env);
+        let content = build_running_windows_bat(command_line, label, exit_file, proxy_env)?;
         std::fs::write(&bat_file, &content).map_err(|e| format!("写入批处理文件失败: {e}"))?;
 
-        let bat_path = bat_file.to_string_lossy();
-        // 单引号字符串里的 `'` 要写成 `''`：用户目录带撇号（如 `C:\Users\O'Neil`）时 %TEMP% 路径也带
-        let ps_cmd = format!("& '{}'", bat_path.replace('\'', "''"));
-
-        let result = match terminal {
-            "powershell" => run_windows_start_command(
-                &[
-                    windows_powershell_program(&effective_path_string()),
-                    "-NoExit",
-                    "-Command",
-                    &ps_cmd,
-                ],
-                "PowerShell",
-            ),
-            "wt" => run_windows_start_command(&["wt", "cmd", "/K", &bat_path], "Windows Terminal"),
-            _ => run_windows_start_command(&["cmd", "/K", &bat_path], "cmd"),
-        };
-
-        let final_result = if result.is_err() && terminal != "cmd" {
-            log::warn!(
-                "首选终端 {} 启动失败，回退到 cmd: {:?}",
-                terminal,
-                result.as_ref().err()
-            );
-            run_windows_start_command(&["cmd", "/K", &bat_path], "cmd")
-        } else {
-            result
-        };
+        let final_result = launch_windows_terminal_command(&bat_file, &[], &[], &[], None);
 
         // The .bat self-deletes (`del "%~f0"`) after it runs, but that only
         // fires if *some* terminal actually launched it. If every attempt
@@ -4228,12 +4193,93 @@ mod tests {
             "agy_login",
             Some(Path::new(r"C:\Temp\exit%1.status")),
             &[],
-        );
+        )
+        .unwrap();
         assert!(bat.contains("cd /d \"%USERPROFILE%\" 2>nul\r\n"));
         let err_pos = bat.find("set \"_CC_SWITCH_RC=%ERRORLEVEL%\"").unwrap();
         let bat_prompt_pos = bat.find("Press any key to close.").unwrap();
         assert!(err_pos < bat_prompt_pos);
         assert!(bat.contains(r#"move /y "C:\Temp\exit%%1.status.tmp" "C:\Temp\exit%%1.status""#));
+    }
+
+    #[test]
+    fn running_windows_bat_rejects_proxy_breakout_and_escapes_label() {
+        // 拒绝代理值中的原始双引号、换行与 NUL，防止逃逸出 `set "..."`
+        for hostile in [
+            "http://u:p\"&calc&rem \"@127.0.0.1:7890",
+            "http://127.0.0.1:7890\r\ncalc",
+            "http://127.0.0.1:7890\ncalc",
+            "http://127.0.0.1:7890\0x",
+        ] {
+            assert!(
+                build_running_windows_bat(
+                    "echo ok",
+                    "test",
+                    None,
+                    &[("HTTPS_PROXY", hostile.to_string())],
+                )
+                .is_err(),
+                "hostile proxy value must fail batch generation: {hostile:?}"
+            );
+        }
+        // 拒绝含换行/NUL 的 label 或非法代理变量名
+        assert!(build_running_windows_bat("echo ok", "bad\ncalc", None, &[]).is_err());
+        assert!(build_running_windows_bat(
+            "echo ok",
+            "ok",
+            None,
+            &[("BAD=NAME", "http://127.0.0.1:7890".to_string())],
+        )
+        .is_err());
+        // 合法代理的 `%` 双写、label 中的 `&`/`(`/`)` 按批处理规则转义
+        let bat = build_running_windows_bat(
+            "echo ok",
+            "A & B (Test) %1",
+            None,
+            &[("HTTPS_PROXY", "http://u:p%22@127.0.0.1:7890".to_string())],
+        )
+        .unwrap();
+        assert!(bat.contains("echo [luchikey] Starting: A ^& B ^(Test^) %%1\r\n"));
+        assert!(bat.contains("set \"HTTPS_PROXY=http://u:p%%22@127.0.0.1:7890\"\r\n"));
+    }
+
+    #[test]
+    fn reap_child_in_background_reaps_exited_child() {
+        #[cfg(windows)]
+        let child = std::process::Command::new("cmd")
+            .args(["/D", "/C", "exit 0"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn cmd");
+        #[cfg(not(windows))]
+        let child = std::process::Command::new("sh")
+            .args(["-c", "exit 0"])
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn sh");
+        reap_child_in_background(child);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn macos_warp_wrapper_script_uses_0700_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let inner = dir.path().join("inner it's.sh");
+        std::fs::write(&inner, "#!/usr/bin/env sh\necho ok\n").unwrap();
+        let wrapper = create_macos_warp_wrapper_script(&inner).unwrap();
+        let mode = std::fs::metadata(&wrapper).unwrap().permissions().mode() & 0o777;
+        let body = std::fs::read_to_string(&wrapper).unwrap();
+        let _ = std::fs::remove_file(&wrapper);
+
+        assert_eq!(mode, 0o700, "Warp wrapper script must be 0o700 private");
+        assert!(body.contains("rm -- \"$0\""));
+        assert!(body.contains(&shell_single_quote(&inner.to_string_lossy())));
     }
 
     #[cfg(unix)]

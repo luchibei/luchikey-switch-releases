@@ -114,15 +114,13 @@ unsafe extern "system" fn subclass_proc(
                 }
                 return Some(0);
             }
-            WM_SETTINGCHANGE => {
-                if should_handle_setting_change() {
-                    if let Some(app) = APP.get() {
-                        crate::tray::refresh_tray_theme_if_changed(app);
-                    }
-                    tauri::async_runtime::spawn_blocking(|| {
-                        crate::proxy::http_client::refresh_if_system_proxy_changed();
-                    });
+            WM_SETTINGCHANGE if should_handle_setting_change() => {
+                if let Some(app) = APP.get() {
+                    crate::tray::refresh_tray_theme_if_changed(app);
                 }
+                tauri::async_runtime::spawn_blocking(|| {
+                    crate::proxy::http_client::refresh_if_system_proxy_changed();
+                });
             }
             WM_POWERBROADCAST if wparam == PBT_APMRESUMEAUTOMATIC => {
                 tauri::async_runtime::spawn_blocking(|| {

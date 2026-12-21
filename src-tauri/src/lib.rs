@@ -1874,23 +1874,28 @@ pub fn run() {
                             "[GlobalProxy] [GP-005] Failed to initialize with saved config: {e}"
                         );
 
-                        // 清除无效的代理配置
-                        if proxy_url.is_some() {
-                            log::warn!(
-                                "[GlobalProxy] [GP-006] Clearing invalid proxy config from database"
-                            );
-                            if let Err(clear_err) = db.set_global_proxy_url(None) {
+                        // 仅当数据库中的配置仍与启动读取时的无效值一致时才清除并回退直连，
+                        // 避免覆盖启动期间并发保存的新全局代理配置。
+                        let still_matches_saved =
+                            db.get_global_proxy_url().ok().flatten() == proxy_url;
+                        if still_matches_saved {
+                            if proxy_url.is_some() {
+                                log::warn!(
+                                    "[GlobalProxy] [GP-006] Clearing invalid proxy config from database"
+                                );
+                                if let Err(clear_err) = db.set_global_proxy_url(None) {
+                                    log::error!(
+                                        "[GlobalProxy] [GP-007] Failed to clear invalid config: {clear_err}"
+                                    );
+                                }
+                            }
+
+                            // 使用直连模式重新初始化
+                            if let Err(fallback_err) = crate::proxy::http_client::init(None) {
                                 log::error!(
-                                    "[GlobalProxy] [GP-007] Failed to clear invalid config: {clear_err}"
+                                    "[GlobalProxy] [GP-008] Failed to initialize direct connection: {fallback_err}"
                                 );
                             }
-                        }
-
-                        // 使用直连模式重新初始化
-                        if let Err(fallback_err) = crate::proxy::http_client::init(None) {
-                            log::error!(
-                                "[GlobalProxy] [GP-008] Failed to initialize direct connection: {fallback_err}"
-                            );
                         }
                     }
                     if let Some(origin) = relay_origin.as_deref() {
@@ -1930,6 +1935,10 @@ pub fn run() {
                     log::warn!("初始化通用配置片段任务失败: {e}");
                 }
 
+                // 等待后台 HTTP 客户端初始化就绪后再启动本地代理与控制器，
+                // 确保持久化 global_proxy_url 在任何早期代理请求到达前已生效。
+                crate::relay_account::wait_http_client_startup_ready().await;
+
                 // 定下各应用的直连 / 代理模式（处理旧版遗留的接管状态），再把代理模式的
                 // 应用接上。要排在通用配置片段的自动提取之后：它读的是直连的 live。
                 crate::mode::controller::startup(&state).await;
@@ -1948,8 +1957,6 @@ pub fn run() {
                 }
                 // 启动流程走完：托盘这时才开始报「路由服务没在运行」，并记下退回直连的应用。
                 crate::tray::mark_startup_settled(&app_handle);
-                // 等待后台 HTTP 客户端初始化就绪后再发起外部网络后台任务，确保全局代理配置生效
-                crate::relay_account::wait_http_client_startup_ready().await;
                 // AGY 读不了链接进 skills 目录的技能（Windows 扫描时跳过，agy 1.5.29 起读文件被拦），
                 // 后台把旧版本建的链接修复为真实目录。
                 {
@@ -2362,6 +2369,7 @@ pub fn run() {
             commands::relay_browser_auth_start,
             commands::relay_browser_auth_cancel,
             commands::relay_dashboard,
+            commands::relay_tray_subscriptions_summary,
             commands::relay_usage_trend,
             commands::relay_call,
             commands::relay_qr,
@@ -3807,6 +3815,21 @@ MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch-other;
         assert_eq!(
             std::fs::read_to_string(&archive_path).expect("read updated archive"),
             r#"{"version":2}"#
+        );
+    }
+
+    #[test]
+    fn startup_awaits_http_client_ready_before_mode_controller() {
+        let lib_rs = include_str!("lib.rs");
+        let wait_pos = lib_rs
+            .find("crate::relay_account::wait_http_client_startup_ready().await;")
+            .expect("lib.rs must await wait_http_client_startup_ready");
+        let startup_pos = lib_rs
+            .find("crate::mode::controller::startup(&state).await;")
+            .expect("lib.rs must run mode::controller::startup");
+        assert!(
+            wait_pos < startup_pos,
+            "wait_http_client_startup_ready() must complete before mode::controller::startup() so early proxy requests never bypass global_proxy_url"
         );
     }
 }

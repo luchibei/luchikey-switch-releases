@@ -620,7 +620,22 @@ fn decode_inline_image(encoded: &str, max: u64) -> Result<Vec<u8>, String> {
     Ok(bytes)
 }
 
-/// 规范化本地图片路径：接受绝对路径或 `file://` URL，只允许位图扩展名
+fn validate_local_image_extension(path: &Path) -> Result<(), String> {
+    let ext = path
+        .extension()
+        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    if ext == "svg" {
+        return Err("SVG 图片不直接显示".to_string());
+    }
+    if !IMAGE_EXTENSIONS.contains(&ext.as_str()) {
+        return Err("不支持的图片格式".to_string());
+    }
+    Ok(())
+}
+
+/// 规范化本地图片路径：接受绝对路径或 `file://` URL，只允许位图扩展名；
+/// 在 `canonicalize()` 之后再次校验目标真实扩展名，防止 `preview.png -> evil.svg` / `.env` 符号链接绕过。
 fn canonical_local_image(path: &str) -> Result<PathBuf, String> {
     let path = if path.starts_with("file://") {
         url::Url::parse(path)
@@ -633,18 +648,12 @@ fn canonical_local_image(path: &str) -> Result<PathBuf, String> {
     if !path.is_absolute() {
         return Err("图片路径无效".to_string());
     }
-    let ext = path
-        .extension()
-        .map(|ext| ext.to_string_lossy().to_ascii_lowercase())
-        .unwrap_or_default();
-    if ext == "svg" {
-        return Err("SVG 图片不直接显示".to_string());
-    }
-    if !IMAGE_EXTENSIONS.contains(&ext.as_str()) {
-        return Err("不支持的图片格式".to_string());
-    }
-    path.canonicalize()
-        .map_err(|_| "图片文件不存在".to_string())
+    validate_local_image_extension(&path)?;
+    let canonical = path
+        .canonicalize()
+        .map_err(|_| "图片文件不存在".to_string())?;
+    validate_local_image_extension(&canonical)?;
+    Ok(canonical)
 }
 
 /// 本地图片允许的目录（均已规范化）：会话根、会话附属目录、provider 自有目录
@@ -1451,5 +1460,60 @@ mod tests {
         assert!(canonical_local_image("relative.png").is_err());
         assert!(canonical_local_image("/tmp/x.svg").is_err());
         assert!(canonical_local_image("/etc/passwd").is_err());
+    }
+
+    #[test]
+    fn local_image_rejects_symlink_to_svg_or_non_image_after_canonicalize() {
+        let dir = tempdir().unwrap();
+        let evil_svg = dir.path().join("evil.svg");
+        let secret_env = dir.path().join(".env");
+        let real_jpg = dir.path().join("real.jpg");
+        std::fs::write(&evil_svg, b"<svg onload='alert(1)'/>").unwrap();
+        std::fs::write(&secret_env, b"API_KEY=secret").unwrap();
+        std::fs::write(&real_jpg, b"\xff\xd8\xff\xe0").unwrap();
+
+        assert_eq!(
+            validate_local_image_extension(&evil_svg).unwrap_err(),
+            "SVG 图片不直接显示"
+        );
+        assert_eq!(
+            validate_local_image_extension(&secret_env).unwrap_err(),
+            "不支持的图片格式"
+        );
+        assert!(validate_local_image_extension(&real_jpg).is_ok());
+
+        let svg_link = dir.path().join("preview_svg.png");
+        let env_link = dir.path().join("preview_env.png");
+        let jpg_link = dir.path().join("preview_ok.png");
+
+        #[cfg(unix)]
+        let created = {
+            std::os::unix::fs::symlink(&evil_svg, &svg_link).is_ok()
+                && std::os::unix::fs::symlink(&secret_env, &env_link).is_ok()
+                && std::os::unix::fs::symlink(&real_jpg, &jpg_link).is_ok()
+        };
+        #[cfg(windows)]
+        let created = {
+            std::os::windows::fs::symlink_file(&evil_svg, &svg_link).is_ok()
+                && std::os::windows::fs::symlink_file(&secret_env, &env_link).is_ok()
+                && std::os::windows::fs::symlink_file(&real_jpg, &jpg_link).is_ok()
+        };
+        #[cfg(not(any(unix, windows)))]
+        let created = false;
+
+        if created {
+            assert_eq!(
+                canonical_local_image(&svg_link.to_string_lossy()).unwrap_err(),
+                "SVG 图片不直接显示"
+            );
+            assert_eq!(
+                canonical_local_image(&env_link.to_string_lossy()).unwrap_err(),
+                "不支持的图片格式"
+            );
+            assert_eq!(
+                canonical_local_image(&jpg_link.to_string_lossy()).unwrap(),
+                real_jpg.canonicalize().unwrap()
+            );
+        }
     }
 }
