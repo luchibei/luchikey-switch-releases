@@ -1146,9 +1146,7 @@ impl AsyncWrite for WsStream {
 fn ws_tls_connector() -> &'static tokio_rustls::TlsConnector {
     static CONNECTOR: OnceLock<tokio_rustls::TlsConnector> = OnceLock::new();
     CONNECTOR.get_or_init(|| {
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(super::http_client::shared_native_root_certs())
-            .with_no_client_auth();
+        let config = super::http_client::rustls_client_config_with_shared_roots();
         tokio_rustls::TlsConnector::from(Arc::new(config))
     })
 }
@@ -4465,7 +4463,6 @@ mod tests {
                 listen_address: "127.0.0.1".to_string(),
                 listen_port: 0,
                 enable_logging: true,
-                ..ProxyConfig::default()
             },
             db.clone(),
             None,

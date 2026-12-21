@@ -423,8 +423,9 @@ impl Database {
         // 修复跑过未发布开发版 v24 的库：parser_state 随 v24 定稿，不单独 bump 版本
         Self::add_column_if_missing(conn, "session_log_sync", "parser_state", "TEXT")?;
 
-        // 思考强度的两列不 bump 版本：每次打开库时幂等补列，已发布的库也走这里。
-        // 新增列都可空或有默认值，旧版应用打开补过列的库不受影响。
+        // 历史兼容补列（保留给旧版未完整建表的库；注意：init_checked() 在
+        // user_version == SCHEMA_VERSION 且全量核心表与索引齐全时会走启动快路径跳过 DDL，
+        // 今后任何新增表/列/索引都必须递增 SCHEMA_VERSION 并在迁移中落地）。
         Self::add_column_if_missing(conn, "proxy_request_logs", "reasoning_effort", "TEXT")?;
         // Codex 的 Fast / 长上下文加价标签，同样只补可空列
         Self::add_column_if_missing(conn, "proxy_request_logs", "pricing_tier", "TEXT")?;
@@ -4419,26 +4420,67 @@ impl Database {
         })
     }
 
-    /// 检查当前数据库是否已经包含核心业务表（用于 `user_version == SCHEMA_VERSION` 启动快路径的轻量兜底校验）。
+    /// 检查当前数据库是否已经包含全部 17 张核心业务表及全部必需索引
+    /// （用于 `user_version == SCHEMA_VERSION` 启动快路径的完整兜底校验；缺任一表或索引即回退执行 DDL/迁移）。
     pub(crate) fn has_core_schema_tables(conn: &Connection) -> Result<bool, AppError> {
         const CORE_TABLES: &[&str] = &[
             "providers",
+            "provider_endpoints",
+            "mcp_servers",
+            "prompts",
+            "skills",
+            "skill_repos",
             "settings",
             "proxy_config",
-            "model_pricing",
+            "provider_health",
             "proxy_request_logs",
+            "model_pricing",
             "stream_check_logs",
+            "proxy_live_backup",
+            "usage_daily_rollups",
+            "session_log_sync",
+            "session_usage_dedup",
+            "profiles",
+        ];
+        const REQUIRED_INDEXES: &[&str] = &[
+            "idx_request_logs_provider",
+            "idx_request_logs_created_at",
+            "idx_request_logs_usage_filter_cover",
+            "idx_request_logs_model",
+            "idx_request_logs_session",
+            "idx_request_logs_status",
+            "idx_request_logs_app_created_at",
+            "idx_request_logs_dedup_lookup_expr",
+            "idx_request_logs_zero_cost",
+            "idx_stream_check_logs_provider",
+            "idx_stream_check_logs_tested_at",
+            "idx_session_usage_dedup_semantic",
+            "idx_providers_failover",
         ];
         let count: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sqlite_master
-                 WHERE type = 'table'
-                   AND name IN ('providers', 'settings', 'proxy_config', 'model_pricing', 'proxy_request_logs', 'stream_check_logs')",
+                 WHERE (type = 'table' AND name IN (
+                     'providers', 'provider_endpoints', 'mcp_servers', 'prompts',
+                     'skills', 'skill_repos', 'settings', 'proxy_config',
+                     'provider_health', 'proxy_request_logs', 'model_pricing',
+                     'stream_check_logs', 'proxy_live_backup', 'usage_daily_rollups',
+                     'session_log_sync', 'session_usage_dedup', 'profiles'
+                 ))
+                 OR (type = 'index' AND name IN (
+                     'idx_request_logs_provider', 'idx_request_logs_created_at',
+                     'idx_request_logs_usage_filter_cover', 'idx_request_logs_model',
+                     'idx_request_logs_session', 'idx_request_logs_status',
+                     'idx_request_logs_app_created_at', 'idx_request_logs_dedup_lookup_expr',
+                     'idx_request_logs_zero_cost', 'idx_stream_check_logs_provider',
+                     'idx_stream_check_logs_tested_at', 'idx_session_usage_dedup_semantic',
+                     'idx_providers_failover'
+                 ))",
                 [],
                 |row| row.get(0),
             )
-            .map_err(|e| AppError::Database(format!("校验核心表结构失败: {e}")))?;
-        Ok(count as usize == CORE_TABLES.len())
+            .map_err(|e| AppError::Database(format!("校验核心表与索引结构失败: {e}")))?;
+        Ok(count as usize == CORE_TABLES.len() + REQUIRED_INDEXES.len())
     }
 
     /// 确保模型定价表具备默认数据
@@ -6069,6 +6111,53 @@ mod tests {
         // Empty model_pricing table triggers re-seed even if digest matches.
         conn.execute("DELETE FROM model_pricing", [])?;
         assert!(Database::ensure_model_pricing_seeded_if_changed_on_conn(&conn)?);
+        Ok(())
+    }
+
+    #[test]
+    fn has_core_schema_tables_requires_all_17_tables_and_required_indexes() -> Result<(), AppError> {
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        assert!(
+            Database::has_core_schema_tables(&conn)?,
+            "fresh schema at SCHEMA_VERSION must satisfy fast-path check"
+        );
+
+        // Dropping a v32 index at SCHEMA_VERSION must invalidate the fast-path.
+        conn.execute("DROP INDEX idx_request_logs_zero_cost", [])?;
+        assert!(
+            !Database::has_core_schema_tables(&conn)?,
+            "missing idx_request_logs_zero_cost must disable fast-path"
+        );
+        Database::create_tables_on_conn(&conn)?;
+        assert!(Database::has_core_schema_tables(&conn)?);
+
+        conn.execute("DROP INDEX idx_stream_check_logs_tested_at", [])?;
+        assert!(
+            !Database::has_core_schema_tables(&conn)?,
+            "missing idx_stream_check_logs_tested_at must disable fast-path"
+        );
+        Database::create_tables_on_conn(&conn)?;
+        assert!(Database::has_core_schema_tables(&conn)?);
+
+        // Dropping a secondary table (outside the old 6-table subset) must also invalidate fast-path.
+        conn.execute("DROP TABLE profiles", [])?;
+        assert!(
+            !Database::has_core_schema_tables(&conn)?,
+            "missing secondary table profiles must disable fast-path"
+        );
+        Database::create_tables_on_conn(&conn)?;
+        assert!(Database::has_core_schema_tables(&conn)?);
+
+        conn.execute("DROP TABLE session_usage_dedup", [])?;
+        assert!(
+            !Database::has_core_schema_tables(&conn)?,
+            "missing secondary table session_usage_dedup must disable fast-path"
+        );
+        Database::create_tables_on_conn(&conn)?;
+        assert!(Database::has_core_schema_tables(&conn)?);
         Ok(())
     }
 }

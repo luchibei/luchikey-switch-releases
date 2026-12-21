@@ -23,6 +23,7 @@ pub fn get_gemini_env_path() -> PathBuf {
 ///
 /// 此函数宽松地解析 .env 文件，跳过无效行。
 pub fn parse_env_file(content: &str) -> HashMap<String, String> {
+    let content = content.trim_start_matches('\u{feff}');
     let mut map = HashMap::new();
 
     for line in content.lines() {
@@ -107,10 +108,12 @@ pub fn remove_env_entries_preserving_layout(
     content: &str,
     doomed: &HashMap<String, String>,
 ) -> Option<String> {
+    let body = content.trim_start_matches('\u{feff}');
+    let bom = &content[..content.len() - body.len()];
     let mut removed = false;
     let mut kept: Vec<&str> = Vec::new();
 
-    for line in content.split('\n') {
+    for line in body.split('\n') {
         let trimmed = line.trim();
         // 与 parse_env_file 同一口径：dotenv 把 `export KEY=VALUE` 读作 `KEY=VALUE`，
         // 漏掉前缀会让带 export 的泄漏行永远匹配不上、清不掉
@@ -130,7 +133,14 @@ pub fn remove_env_entries_preserving_layout(
         }
     }
 
-    removed.then(|| kept.join("\n"))
+    removed.then(|| {
+        let joined = kept.join("\n");
+        if joined.is_empty() {
+            joined
+        } else {
+            format!("{bom}{joined}")
+        }
+    })
 }
 
 /// 从 `~/.gemini/.env` 中定向删除「键=值」完全匹配的行，返回是否真的改了文件
@@ -581,5 +591,25 @@ KEY_WITH-DASH=value";
             }
         });
         assert!(json_to_env(&bad_key).is_err());
+    }
+
+    #[test]
+    fn test_utf8_bom_first_line_parsed_and_removed_preserving_bom() {
+        let content = "\u{feff}GEMINI_API_KEY=leaked-key\nGEMINI_MODEL=gemini-2.5-pro\n";
+        let parsed = parse_env_file(content);
+        assert_eq!(
+            parsed.get("GEMINI_API_KEY").map(String::as_str),
+            Some("leaked-key")
+        );
+        assert_eq!(
+            parsed.get("GEMINI_MODEL").map(String::as_str),
+            Some("gemini-2.5-pro")
+        );
+
+        let mut doomed = HashMap::new();
+        doomed.insert("GEMINI_API_KEY".to_string(), "leaked-key".to_string());
+        let cleaned = remove_env_entries_preserving_layout(content, &doomed)
+            .expect("BOM-prefixed first line must match and be removed");
+        assert_eq!(cleaned, "\u{feff}GEMINI_MODEL=gemini-2.5-pro\n");
     }
 }

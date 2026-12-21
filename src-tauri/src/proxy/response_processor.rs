@@ -125,41 +125,98 @@ const MAX_PENDING_ERROR_SANITIZE_BYTES: usize = 256 * 1024;
 const ASYNC_RESPONSE_JSON_PARSE_THRESHOLD_BYTES: usize = 512 * 1024;
 
 #[inline]
+fn find_subslice(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    if needle.is_empty() || haystack.len() < needle.len() {
+        return None;
+    }
+    haystack.windows(needle.len()).position(|w| w == needle)
+}
+
+#[inline]
 fn contains_subslice(haystack: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty()
-        && haystack.len() >= needle.len()
-        && haystack.windows(needle.len()).any(|w| w == needle)
+    find_subslice(haystack, needle).is_some()
+}
+
+/// 跳过 JSON 空白字节以及跨多行 SSE `data:` 续行前缀（`\r\n`/`\n`/`\r` 后紧跟 `data:`）。
+fn skip_json_ws_and_sse_data(bytes: &[u8], mut idx: usize) -> usize {
+    loop {
+        while idx < bytes.len() && matches!(bytes[idx], b' ' | b'\t' | b'\r' | b'\n') {
+            idx += 1;
+        }
+        if bytes[idx..].starts_with(b"data:") {
+            let at_line_start = idx == 0 || matches!(bytes[idx - 1], b'\n' | b'\r');
+            if at_line_start {
+                idx += b"data:".len();
+                continue;
+            }
+        }
+        return idx;
+    }
+}
+
+/// 检查字节片段中是否存在 `event:` + 任意水平空白（空格/Tab）+ `error` 或 `response.failed`。
+fn has_sse_error_event_field(bytes: &[u8]) -> bool {
+    let mut offset = 0;
+    while let Some(rel) = find_subslice(&bytes[offset..], b"event:") {
+        let start = offset + rel;
+        let mut i = start + b"event:".len();
+        while i < bytes.len() && matches!(bytes[i], b' ' | b'\t') {
+            i += 1;
+        }
+        if bytes[i..].starts_with(b"error") || bytes[i..].starts_with(b"response.failed") {
+            return true;
+        }
+        offset = start + b"event:".len();
+    }
+    false
+}
+
+/// 检查字节片段中是否存在 JSON 键值 `"key" : <value_prefix>`（容忍任意 JSON 空白及跨行 SSE `data:` 续行，
+/// 且忽略 JSON 字符串内被 `\` 转义的 `\"key\"`）。
+fn has_json_field_prefix(bytes: &[u8], key: &[u8], value_prefix: &[u8]) -> bool {
+    let mut offset = 0;
+    while let Some(rel) = find_subslice(&bytes[offset..], key) {
+        let start = offset + rel;
+        let escaped = start > 0 && bytes[start - 1] == b'\\';
+        if !escaped {
+            let after_key = skip_json_ws_and_sse_data(bytes, start + key.len());
+            if bytes.get(after_key) == Some(&b':') {
+                let after_colon = skip_json_ws_and_sse_data(bytes, after_key + 1);
+                if bytes[after_colon..].starts_with(value_prefix) {
+                    return true;
+                }
+            }
+        }
+        offset = start + key.len();
+    }
+    false
+}
+
+fn json_looks_like_error_payload(bytes: &[u8]) -> bool {
+    contains_subslice(bytes, b"response.failed")
+        || has_json_field_prefix(bytes, b"\"type\"", b"\"error\"")
+        || has_json_field_prefix(bytes, b"\"error\"", b"{")
 }
 
 /// 快速检查原始 SSE chunk 是否可能包含低频 `event: error` / `response.failed` / 顶层 `{"error":{...}}` 事件。
 /// 常规流式数据块不分配内存、保持零拷贝透传热路径。
 fn may_contain_sse_error_event(chunk: &[u8]) -> bool {
-    const NEEDLES: &[&[u8]] = &[
-        b"event: error",
-        b"event:error",
-        b"response.failed",
-        b"\"type\":\"error\"",
-        b"\"type\": \"error\"",
-        b"\"error\":{",
-        b"\"error\": {",
-    ];
-    NEEDLES.iter().any(|needle| contains_subslice(chunk, needle))
+    has_sse_error_event_field(chunk) || json_looks_like_error_payload(chunk)
 }
 
-/// WHATWG SSE 逐行迭代器：支持 `\r\n`、`\n` 与裸 `\r`，保留原始行尾字节。
-struct SseLinesWithEndings<'a> {
-    rest: &'a str,
+/// WHATWG SSE 逐行字节迭代器：支持 `\r\n`、`\n` 与裸 `\r`，保留原始行尾及任意非 UTF-8 字节。
+struct SseByteLinesWithEndings<'a> {
+    rest: &'a [u8],
 }
 
-impl<'a> Iterator for SseLinesWithEndings<'a> {
-    type Item = (&'a str, &'a str);
+impl<'a> Iterator for SseByteLinesWithEndings<'a> {
+    type Item = (&'a [u8], &'a [u8]);
 
     fn next(&mut self) -> Option<Self::Item> {
         if self.rest.is_empty() {
             return None;
         }
-        let bytes = self.rest.as_bytes();
-        for (idx, &b) in bytes.iter().enumerate() {
+        for (idx, &b) in self.rest.iter().enumerate() {
             if b == b'\n' {
                 let line = &self.rest[..idx];
                 let ending = &self.rest[idx..idx + 1];
@@ -168,7 +225,7 @@ impl<'a> Iterator for SseLinesWithEndings<'a> {
             }
             if b == b'\r' {
                 let line = &self.rest[..idx];
-                let end_len = if bytes.get(idx + 1) == Some(&b'\n') {
+                let end_len = if self.rest.get(idx + 1) == Some(&b'\n') {
                     2
                 } else {
                     1
@@ -179,8 +236,8 @@ impl<'a> Iterator for SseLinesWithEndings<'a> {
             }
         }
         let line = self.rest;
-        self.rest = "";
-        Some((line, ""))
+        self.rest = b"";
+        Some((line, b""))
     }
 }
 
@@ -241,10 +298,10 @@ fn last_sse_event_delimiter_end(bytes: &[u8]) -> Option<usize> {
 
 /// 判断未结束的 SSE 事件尾部是否必须保留在 `pending` 中直到闭合分隔符或 EOF。
 ///
-/// 仅当尾部是已按 `\n` 完整结束、UTF-8 合法且全部由非 `event:` / 非 `data:` 控制行
-/// （如 `: keepalive\n`、`id:`、`retry:`）组成时才立即放行；其余任何半包 `event:` /
-/// `data:` / 字段名前缀 / 裸 `\r` / 截断 UTF-8 尾部均继续缓冲（受 `max_pending_bytes` 上限约束），
-/// 从而杜绝在 `data: `、JSON 开头或任意字节边界拆包绕过错误脱敏。
+/// 仅当尾部已按 `\n` 完整结束、末尾无截断 UTF-8 且全部由非 `event:` / 非 `data:` 控制行
+/// （如 `: keepalive\n`、`id:`、`retry:`）组成时才立即放行；即便前置注释行包含非 UTF-8 字节，
+/// 仍会继续逐行扫描后续 `event:` / `data:` 行并缓冲，杜绝在 `data:`、JSON 开头或非 UTF-8 注释后
+/// 拆包绕过错误脱敏。
 fn tail_may_be_incomplete_error_event(tail: &[u8]) -> bool {
     if tail.is_empty() {
         return false;
@@ -252,15 +309,12 @@ fn tail_may_be_incomplete_error_event(tail: &[u8]) -> bool {
     if ends_with_incomplete_utf8(tail) || !tail.ends_with(b"\n") {
         return true;
     }
-    let Ok(text) = std::str::from_utf8(tail) else {
-        return false;
-    };
-    for (line, _ending) in (SseLinesWithEndings { rest: text }) {
+    for (line, _ending) in (SseByteLinesWithEndings { rest: tail }) {
         if line.is_empty() {
             continue;
         }
         let is_safe_control =
-            line.starts_with(':') || line.starts_with("id:") || line.starts_with("retry:");
+            line.starts_with(b":") || line.starts_with(b"id:") || line.starts_with(b"retry:");
         if !is_safe_control {
             return true;
         }
@@ -371,25 +425,25 @@ impl SseErrorSanitizer {
 }
 
 /// 仅对命中低频错误事件的 SSE chunk 做按需脱敏，支持 WHATWG `\r\n` / `\n` / 裸 `\r`
-/// 行尾及单行/多行 `data:` 负载，并保留原有换行与事件结构。
+/// 行尾、单行/多行 `data:` 负载以及包含非 UTF-8 注释行的事件块，并保留原有换行与事件结构。
 fn sanitize_sse_error_chunk(bytes: Bytes) -> Bytes {
-    let Ok(text) = std::str::from_utf8(&bytes) else {
-        return bytes;
-    };
-    let mut out = String::with_capacity(text.len());
+    let mut out = Vec::with_capacity(bytes.len());
     let mut changed = false;
-    let mut block_lines: Vec<(&str, &str)> = Vec::new();
+    let mut block_lines: Vec<(&[u8], &[u8])> = Vec::new();
 
-    let flush_block = |block_lines: &mut Vec<(&str, &str)>, out: &mut String, changed: &mut bool| {
+    let flush_block = |block_lines: &mut Vec<(&[u8], &[u8])>, out: &mut Vec<u8>, changed: &mut bool| {
         if block_lines.is_empty() {
             return;
         }
         let mut in_error_event = false;
         let mut first_data_idx: Option<usize> = None;
-        let mut last_data_ending = "";
+        let mut last_data_ending: &[u8] = b"";
         let mut data_slices: Vec<&str> = Vec::new();
 
-        for (idx, (line, ending)) in block_lines.iter().enumerate() {
+        for (idx, (line_bytes, ending)) in block_lines.iter().enumerate() {
+            let Ok(line) = std::str::from_utf8(line_bytes) else {
+                continue;
+            };
             if let Some(event_name) = strip_sse_field(line, "event") {
                 let trimmed = event_name.trim();
                 in_error_event = trimmed == "error" || trimmed == "response.failed";
@@ -411,12 +465,7 @@ fn sanitize_sse_error_chunk(bytes: Bytes) -> Bytes {
             };
             let trimmed = joined.trim();
             let looks_like_error_json = trimmed.starts_with('{')
-                && (in_error_event
-                    || trimmed.contains("\"response.failed\"")
-                    || trimmed.contains("\"type\":\"error\"")
-                    || trimmed.contains("\"type\": \"error\"")
-                    || trimmed.contains("\"error\":{")
-                    || trimmed.contains("\"error\": {"));
+                && (in_error_event || json_looks_like_error_payload(trimmed.as_bytes()));
             if looks_like_error_json {
                 if let Ok(val @ Value::Object(_)) = serde_json::from_str::<Value>(trimmed) {
                     let event_type = val.get("type").and_then(Value::as_str);
@@ -437,31 +486,35 @@ fn sanitize_sse_error_chunk(bytes: Bytes) -> Bytes {
 
         if let (Some(serialized), Some(first_idx)) = (replacement, first_data_idx) {
             *changed = true;
-            for (idx, (line, ending)) in block_lines.iter().enumerate() {
-                if strip_sse_field(line, "data").is_some() {
+            for (idx, (line_bytes, ending)) in block_lines.iter().enumerate() {
+                let is_data_line = std::str::from_utf8(line_bytes)
+                    .ok()
+                    .and_then(|line| strip_sse_field(line, "data"))
+                    .is_some();
+                if is_data_line {
                     if idx == first_idx {
-                        out.push_str("data: ");
-                        out.push_str(&serialized);
-                        out.push_str(last_data_ending);
+                        out.extend_from_slice(b"data: ");
+                        out.extend_from_slice(serialized.as_bytes());
+                        out.extend_from_slice(last_data_ending);
                     }
                 } else {
-                    out.push_str(line);
-                    out.push_str(ending);
+                    out.extend_from_slice(line_bytes);
+                    out.extend_from_slice(ending);
                 }
             }
         } else {
-            for (line, ending) in block_lines.iter() {
-                out.push_str(line);
-                out.push_str(ending);
+            for (line_bytes, ending) in block_lines.iter() {
+                out.extend_from_slice(line_bytes);
+                out.extend_from_slice(ending);
             }
         }
         block_lines.clear();
     };
 
-    for (line, ending) in (SseLinesWithEndings { rest: text }) {
+    for (line, ending) in (SseByteLinesWithEndings { rest: &bytes }) {
         if line.is_empty() {
             flush_block(&mut block_lines, &mut out, &mut changed);
-            out.push_str(ending);
+            out.extend_from_slice(ending);
         } else {
             block_lines.push((line, ending));
         }
@@ -4425,5 +4478,82 @@ mod tests {
                 "must not fast-skip: {must_inspect}"
             );
         }
+    }
+
+    #[test]
+    fn sse_error_sanitizer_handles_multi_space_event_split_json_and_non_utf8_comment() {
+        let mut sanitizer = SseErrorSanitizer::new(MAX_PENDING_ERROR_SANITIZE_BYTES);
+
+        // 1. Multi-space `event:  error` (and tab-separated `event:\terror`) must be sanitized.
+        for header in ["event:  error\n", "event:\terror\n"] {
+            let raw = Bytes::from(format!(
+                "{header}data: {{\"message\":\"upstream one-api proxy failed\"}}\n\n"
+            ));
+            let [first, second] = sanitizer.push(raw);
+            assert!(second.is_none());
+            let out = String::from_utf8(first.expect("sanitized chunk").to_vec()).unwrap();
+            assert!(
+                !out.to_ascii_lowercase().contains("one-api"),
+                "multi-space error event must be sanitized: {out}"
+            );
+        }
+
+        // 2. Split-line JSON error without `event: error` must be detected and sanitized.
+        let split_type_error = Bytes::from_static(
+            b"data: {\"type\":\ndata: \"error\",\"error\":{\"message\":\"one-api exploded\"}}\n\n",
+        );
+        let [first, second] = sanitizer.push(split_type_error);
+        assert!(second.is_none());
+        let out = String::from_utf8(first.expect("split type error chunk").to_vec()).unwrap();
+        assert!(
+            !out.to_ascii_lowercase().contains("one-api"),
+            "split-line type:error JSON must be sanitized: {out}"
+        );
+
+        let split_obj_error = Bytes::from_static(
+            b"data: {\"error\":\ndata: {\"message\":\"new-api upstream fail\"}}\n\n",
+        );
+        let [first, second] = sanitizer.push(split_obj_error);
+        assert!(second.is_none());
+        let out = String::from_utf8(first.expect("split error object chunk").to_vec()).unwrap();
+        assert!(
+            !out.to_ascii_lowercase().contains("new-api"),
+            "split-line error:{{...}} JSON must be sanitized: {out}"
+        );
+
+        // 3. Non-UTF-8 preceding comment in the same single-`\n` chunk before `event: error\n`
+        //    must stay buffered until `\n\n`, preserve the raw comment bytes, and sanitize `data:`.
+        let chunk1 = Bytes::from_static(b": \xff\xfe comment\nevent: error\n");
+        let [c1_first, c1_second] = sanitizer.push(chunk1);
+        assert!(
+            c1_first.is_none() && c1_second.is_none(),
+            "incomplete event: error after non-UTF-8 comment must stay buffered"
+        );
+        let chunk2 = Bytes::from_static(b"data: {\"message\":\"one-api leak\"}\n\n");
+        let [c2_first, c2_second] = sanitizer.push(chunk2);
+        assert!(c2_second.is_none());
+        let combined = c2_first.expect("flushed combined error block");
+        assert!(
+            combined.starts_with(b": \xff\xfe comment\nevent: error\n"),
+            "non-UTF-8 comment bytes must be preserved verbatim"
+        );
+        let combined_lossy = String::from_utf8_lossy(&combined);
+        assert!(
+            !combined_lossy.to_ascii_lowercase().contains("one-api"),
+            "error payload after non-UTF-8 comment must be sanitized: {combined_lossy}"
+        );
+
+        // 4. Normal streaming delta containing escaped `\"error\":{}` must stay zero-copy.
+        let normal = Bytes::from_static(
+            b"event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"example \\\"error\\\":{}\"}}\n\n",
+        );
+        let ptr_before = normal.as_ptr();
+        let [n_first, n_second] = sanitizer.push(normal);
+        assert!(n_second.is_none());
+        assert_eq!(
+            n_first.expect("normal chunk").as_ptr(),
+            ptr_before,
+            "normal streaming delta must stay zero-copy"
+        );
     }
 }

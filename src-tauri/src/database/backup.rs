@@ -275,12 +275,22 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "session_usage_dedup",
 ];
 
-/// Device-local `settings` keys skipped when exporting/importing cloud sync snapshots.
-const SYNC_SKIP_SETTINGS_KEYS: &[&str] = &[
+const LOCAL_MODEL_PRICING_FILE_DIGEST_KEY: &str = "local_model_pricing_file_digest";
+
+/// Device-local `settings` keys omitted when exporting cloud sync snapshots.
+const SYNC_EXPORT_SKIP_SETTINGS_KEYS: &[&str] = &[
     "global_proxy_url",
-    "model_pricing_seed_digest",
-    "local_model_pricing_file_digest",
+    super::schema::MODEL_PRICING_SEED_DIGEST_KEY,
+    LOCAL_MODEL_PRICING_FILE_DIGEST_KEY,
 ];
+
+/// Device-local `settings` keys preserved from the current live DB across cloud sync import.
+///
+/// Pricing digest keys (`model_pricing_seed_digest`, `local_model_pricing_file_digest`) are
+/// intentionally NOT preserved here: `model_pricing` is replaced by the imported snapshot, so
+/// preserving stale pre-sync digests would cause post-import / next-startup self-heal to skip
+/// re-seeding and re-applying local `model-pricing.json` overrides.
+const SYNC_PRESERVE_SETTINGS_KEYS: &[&str] = &["global_proxy_url"];
 
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
@@ -299,6 +309,16 @@ impl Database {
         // 并补齐默认模型定价种子，避免不同恢复路径状态漂移。
         crate::services::provider::icon::strip_invalid_custom_icons(conn)?;
         Self::ensure_model_pricing_seeded_on_conn(conn)?;
+        // 清理导入/恢复快照中的本地定价摘要缓存，确保 post-import 或下次启动自愈必会
+        // 重新校验内置定价种子与本地 model-pricing.json 覆盖/墓碑。
+        conn.execute(
+            "DELETE FROM settings WHERE key IN (?1, ?2)",
+            rusqlite::params![
+                super::schema::MODEL_PRICING_SEED_DIGEST_KEY,
+                LOCAL_MODEL_PRICING_FILE_DIGEST_KEY,
+            ],
+        )
+        .map_err(|e| AppError::Database(format!("清理导入库模型定价摘要失败: {e}")))?;
         Ok(())
     }
 
@@ -357,7 +377,11 @@ impl Database {
     /// Export SQL for sync (WebDAV), skipping local-only tables' data
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
-        Self::dump_sql_with_settings_filter(&snapshot, SYNC_SKIP_TABLES, SYNC_SKIP_SETTINGS_KEYS)
+        Self::dump_sql_with_settings_filter(
+            &snapshot,
+            SYNC_SKIP_TABLES,
+            SYNC_EXPORT_SKIP_SETTINGS_KEYS,
+        )
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
@@ -396,7 +420,7 @@ impl Database {
         self.import_sql_string_inner_with_options(
             sql_raw,
             SYNC_PRESERVE_TABLES,
-            SYNC_SKIP_SETTINGS_KEYS,
+            SYNC_PRESERVE_SETTINGS_KEYS,
             SQL_IMPORT_EXECUTION_TIMEOUT,
             || Ok(()),
         )

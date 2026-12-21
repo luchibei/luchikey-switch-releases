@@ -71,14 +71,7 @@ pub async fn set_global_proxy_url(
 
     let stored = url_opt.map(str::to_owned);
     run_db_task(&state, move |state| {
-        let _update = PROXY_UPDATE
-            .lock()
-            .map_err(|_| "Failed to lock global proxy update".to_string())?;
-        state
-            .db
-            .set_global_proxy_url(stored.as_deref())
-            .map_err(|e| e.to_string())?;
-        http_client::apply_proxy(stored.as_deref())
+        persist_and_apply_global_proxy(&state.db, stored.as_deref())
     })
     .await?;
 
@@ -90,6 +83,50 @@ pub async fn set_global_proxy_url(
     );
 
     Ok(())
+}
+
+fn persist_and_apply_global_proxy(db: &Database, stored: Option<&str>) -> Result<(), String> {
+    let _update = PROXY_UPDATE
+        .lock()
+        .map_err(|_| "Failed to lock global proxy update".to_string())?;
+    db.set_global_proxy_url(stored).map_err(|e| e.to_string())?;
+    http_client::apply_proxy(stored)
+}
+
+/// 启动阶段在 `PROXY_UPDATE` 锁保护下从数据库初始化全局 HTTP 客户端。
+///
+/// 将「读取 DB 代理配置 → `http_client::init` → 无效配置清库 → 直连回退」整个过程
+/// 纳入 `PROXY_UPDATE` 临界区，确保后台启动任务永远不会与并发 `set_global_proxy_url`
+/// 竞态、用启动前快照覆盖新代理，或在失败回退时误清用户刚保存的有效代理。
+pub fn init_global_proxy_from_db(db: &Database) {
+    init_global_proxy_from_db_with_hook(db, || {});
+}
+
+fn init_global_proxy_from_db_with_hook(db: &Database, before_init: impl FnOnce()) {
+    let _update = PROXY_UPDATE.lock().unwrap_or_else(|e| e.into_inner());
+    before_init();
+    let proxy_url = db.get_global_proxy_url().ok().flatten();
+    if http_client::is_initialized_for(proxy_url.as_deref()) {
+        return;
+    }
+    if let Err(e) = http_client::init(proxy_url.as_deref()) {
+        log::error!("[GlobalProxy] [GP-005] Failed to initialize with saved config: {e}");
+
+        // 清除无效的代理配置（仍持有 PROXY_UPDATE，避免误清并发写入的有效代理）
+        if proxy_url.is_some() {
+            log::warn!("[GlobalProxy] [GP-006] Clearing invalid proxy config from database");
+            if let Err(clear_err) = db.set_global_proxy_url(None) {
+                log::error!("[GlobalProxy] [GP-007] Failed to clear invalid config: {clear_err}");
+            }
+        }
+
+        // 使用直连模式重新初始化
+        if let Err(fallback_err) = http_client::init(None) {
+            log::error!(
+                "[GlobalProxy] [GP-008] Failed to initialize direct connection: {fallback_err}"
+            );
+        }
+    }
 }
 
 /// 按数据库里的全局代理重建运行态
@@ -514,6 +551,74 @@ mod tests {
             .expect("store invalid proxy");
         assert!(reload_global_proxy_from_db(&db).is_err());
         assert_eq!(get_current_proxy_url(), None);
+
+        apply_proxy(previous.as_deref()).expect("restore proxy");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn startup_init_holds_proxy_update_lock_and_never_wipes_concurrent_set_global_proxy() {
+        let _lock = lock_proxy_env();
+        let previous = get_current_proxy_url();
+        let db = Arc::new(Database::memory().expect("memory db"));
+
+        // Scenario 1: Startup holds PROXY_UPDATE while processing an invalid saved proxy URL;
+        // a concurrent set_global_proxy_url must wait until invalid-URL DB-clear + direct fallback
+        // finishes, then persist and apply the new valid URL without being wiped.
+        db.set_global_proxy_url(Some("://invalid-proxy"))
+            .expect("seed invalid proxy");
+        apply_proxy(None).expect("start direct");
+
+        let entered_lock = Arc::new(std::sync::Barrier::new(2));
+        let entered_for_startup = Arc::clone(&entered_lock);
+        let db_for_startup = Arc::clone(&db);
+        let startup_handle = std::thread::spawn(move || {
+            init_global_proxy_from_db_with_hook(&db_for_startup, || {
+                entered_for_startup.wait();
+                // Hold PROXY_UPDATE briefly so the concurrent writer definitely contends on it.
+                std::thread::sleep(Duration::from_millis(50));
+            });
+        });
+
+        entered_lock.wait();
+        let db_for_writer = Arc::clone(&db);
+        let writer_handle = std::thread::spawn(move || {
+            persist_and_apply_global_proxy(&db_for_writer, Some("http://127.0.0.1:17890"))
+        });
+
+        startup_handle.join().expect("startup thread");
+        writer_handle
+            .join()
+            .expect("writer thread")
+            .expect("concurrent set_global_proxy must succeed");
+
+        assert_eq!(
+            db.get_global_proxy_url().expect("read db").as_deref(),
+            Some("http://127.0.0.1:17890"),
+            "startup invalid-URL clear must never wipe concurrent set_global_proxy_url"
+        );
+        assert_eq!(
+            get_current_proxy_url().as_deref(),
+            Some("http://127.0.0.1:17890"),
+            "runtime proxy must match persisted DB proxy after startup + concurrent update"
+        );
+
+        // Scenario 2: Writer wins PROXY_UPDATE before startup begins; startup re-reads DB under
+        // lock and observes the new valid proxy rather than clobbering or clearing it.
+        let db2 = Arc::new(Database::memory().expect("memory db 2"));
+        db2.set_global_proxy_url(Some("://stale-invalid"))
+            .expect("seed stale invalid");
+        persist_and_apply_global_proxy(&db2, Some("http://127.0.0.1:17891"))
+            .expect("writer updates before startup");
+        init_global_proxy_from_db(&db2);
+        assert_eq!(
+            db2.get_global_proxy_url().expect("read db2").as_deref(),
+            Some("http://127.0.0.1:17891")
+        );
+        assert_eq!(
+            get_current_proxy_url().as_deref(),
+            Some("http://127.0.0.1:17891")
+        );
 
         apply_proxy(previous.as_deref()).expect("restore proxy");
     }
