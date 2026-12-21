@@ -348,7 +348,7 @@ function DetailBody({
         </p>
         <p
           data-testid="lk-error-billing-note"
-          className="mt-1 text-[11.5px] leading-4 text-[var(--lk-status-warn-fg)] opacity-85"
+          className="mt-1 text-[11.5px] leading-4 text-[var(--lk-status-warn-fg)]"
         >
           {t("luchikey.usageErrors.errorBillingNote")}
         </p>

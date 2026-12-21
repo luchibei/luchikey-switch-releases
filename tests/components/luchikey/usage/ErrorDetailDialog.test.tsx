@@ -122,6 +122,12 @@ describe("ErrorDetailDialog", () => {
     expect(
       await screen.findByText(/当前账号可用余额或分组额度不足/),
     ).toBeInTheDocument();
+
+    // Regression: billing note uses full-opacity warning foreground so Light mode stays >= 4.5:1 WCAG AA
+    const billingNote = screen.getByTestId("lk-error-billing-note");
+    expect(billingNote).toHaveClass("text-[var(--lk-status-warn-fg)]");
+    expect(billingNote).not.toHaveClass("opacity-85");
+    expect(billingNote.className).not.toMatch(/\bopacity-\d+/);
   });
 
   it("scrubs third-party supplier URLs, balance leaks, internal platforms, and upstream 401/502 codes", async () => {
