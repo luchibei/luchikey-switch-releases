@@ -49,6 +49,7 @@ struct Mock {
     logout_fails: bool,
     logout_tokens: Vec<String>,
     user_agents: Vec<String>,
+    checkin_device_ids: Vec<Option<String>>,
     idempotency_keys: Vec<String>,
     created: Vec<Value>,
     deleted: Vec<i64>,
@@ -339,6 +340,12 @@ fn checkin_data() -> Value {
 }
 
 async fn checkin_status(State(mock): State<Shared>, headers: HeaderMap) -> Response {
+    mock.lock().unwrap().checkin_device_ids.push(
+        headers
+            .get("x-checkin-device-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
+    );
     console_call(
         &mock,
         &headers,
@@ -351,6 +358,12 @@ async fn checkin_status(State(mock): State<Shared>, headers: HeaderMap) -> Respo
 
 /// 签到是不带请求体的 POST（网关只在 POST 上转轮盘）
 async fn checkin_do(State(mock): State<Shared>, headers: HeaderMap) -> Response {
+    mock.lock().unwrap().checkin_device_ids.push(
+        headers
+            .get("x-checkin-device-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string),
+    );
     console_call(
         &mock,
         &headers,
@@ -2468,4 +2481,49 @@ async fn mcp_consent_delivers_loopback_and_revokes_orphan_on_gone() {
         .unwrap();
     assert_eq!(second_ok.delivery, McpDeliveryKind::Direct);
     assert_eq!(seen_retry.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn checkin_requests_attach_stable_device_id_across_logout_and_restart() {
+    let h = Harness::new().await;
+    h.sign_in().await;
+
+    h.account
+        .call("checkin.status", CallArgs::default())
+        .await
+        .unwrap();
+    h.account
+        .call("checkin.do", CallArgs::default())
+        .await
+        .unwrap();
+
+    // 登出后重启实例再登录，X-Checkin-Device-ID 必须保持一致（按安装实例持久化，独立于账号）
+    let _ = h.account.logout().await;
+    let restarted = h.restarted();
+    restarted.login(good_login()).await.unwrap();
+    restarted
+        .call("checkin.status", CallArgs::default())
+        .await
+        .unwrap();
+    restarted
+        .call("checkin.do", CallArgs::default())
+        .await
+        .unwrap();
+
+    let seen = h.gateway.with(|m| m.checkin_device_ids.clone());
+    assert_eq!(seen.len(), 4);
+    let first = seen[0]
+        .as_deref()
+        .expect("checkin.status must attach X-Checkin-Device-ID");
+    assert!(
+        super::session::is_valid_checkin_device_id(first),
+        "X-Checkin-Device-ID must match ^[A-Za-z0-9._:-]{{16,128}}$, got {first:?}"
+    );
+    for (idx, header) in seen.iter().enumerate() {
+        assert_eq!(
+            header.as_deref(),
+            Some(first),
+            "checkin call #{idx} device id drifted across calls/logout/restart"
+        );
+    }
 }

@@ -3,25 +3,21 @@ import { isRelayError } from "@/lib/api/relayAccount";
 import type { CouponTemplate, UserCoupon } from "@/lib/api/relayCoupons";
 import { formatDate } from "@/lib/luchikey/format";
 import {
-  currencyDigits,
-  formatPayAmount,
+  formatShortPayAmount,
   normalizeCurrency,
 } from "@/lib/luchikey/payment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 
 /**
- * 整数金额不写 .00：「满 ¥100 可用」。只去掉恰好那几位小数的零（看币种的小数位数）：
- * 日元、韩元这类没有小数的币种不动，免得把千分位「¥1,000」误当成小数削成「¥1」。
+ * 整数金额不写 .00：「满 ¥100 可用」。使用 Intl.NumberFormat 精确控制小数位，
+ * 避免点号千分位地区把「¥1.000」削成「¥1」。
  */
 export function shortMoney(
   amount: number,
   currency: string,
   locale: string,
 ): string {
-  const text = formatPayAmount(amount, currency, locale);
-  const digits = currencyDigits(currency);
-  if (digits === 0) return text;
-  return text.replace(new RegExp(`[.,]0{${digits}}$`), "");
+  return formatShortPayAmount(amount, currency, locale);
 }
 
 /** 百分比最多两位小数（7.5 → 7.5，7.000000001 → 7） */
@@ -83,6 +79,12 @@ export function couponRuleText(
 /** 发放来源：认识的写中文，其余原样 */
 const KNOWN_SOURCES = new Set([
   "admin",
+  "campaign",
+  "lottery",
+  "invite",
+  "affiliate",
+  "checkin",
+  "system",
   "qq_checkin",
   "qq_invite",
   "qq_lottery",

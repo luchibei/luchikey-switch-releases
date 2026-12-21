@@ -59,6 +59,7 @@ import {
   clearPelicanIntent,
   openPelicanPage,
 } from "@/components/luchikey/pelican/pelicanIntent";
+import * as pelicanHtml from "@/lib/luchikey/pelicanHtml";
 
 const onNavigate = vi.fn();
 
@@ -266,6 +267,12 @@ describe("PelicanPage gallery", () => {
       name: "重新加载这张作品",
     });
     expect(screen.getByText("加载失败")).toBeInTheDocument();
+    // 卡片覆盖按钮的 title 透出真实错误原因（不再被模型名遮挡）
+    const failedCardButton = screen.getByRole("button", { name: /claude-x/ });
+    expect(failedCardButton).toHaveAttribute(
+      "title",
+      "LuchiKey 返回了无法识别的内容，请更新到最新版本",
+    );
     const calls = () =>
       pelicanApi.item.mock.calls.filter(([id]) => id === 31).length;
     expect(calls()).toBe(1);
@@ -277,6 +284,61 @@ describe("PelicanPage gallery", () => {
     expect(pelicanApi.item.mock.calls.filter(([id]) => id === 32)).toHaveLength(
       1,
     );
+  });
+
+  it("header Refresh retries errored item queries while keeping succeeded works cached", async () => {
+    pelicanApi.list.mockResolvedValue(
+      showcase({
+        groups: [group(3, "Claude 组", [item(31, 3), item(32, 3)])],
+      }),
+    );
+    pelicanApi.item.mockImplementation(async (id: number) => {
+      if (id === 31) throw BROKEN;
+      return detail(id);
+    });
+    renderPage();
+    expect(await screen.findByText("加载失败")).toBeInTheDocument();
+    expect(pelicanApi.item.mock.calls.filter(([id]) => id === 31)).toHaveLength(
+      1,
+    );
+    expect(pelicanApi.item.mock.calls.filter(([id]) => id === 32)).toHaveLength(
+      1,
+    );
+
+    // 后端恢复后点击页头「刷新」：只重试失败的 31，不重拉已成功的 32
+    pelicanApi.item.mockImplementation(async (id: number) => detail(id));
+    await userEvent.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => expect(screen.queryByText("加载失败")).toBeNull());
+    expect(pelicanApi.item.mock.calls.filter(([id]) => id === 31)).toHaveLength(
+      2,
+    );
+    expect(pelicanApi.item.mock.calls.filter(([id]) => id === 32)).toHaveLength(
+      1,
+    );
+  });
+
+  it("skips DOMParser artwork preparation if query is cancelled before IPC resolves", async () => {
+    const prepareSpy = vi.spyOn(pelicanHtml, "preparePelicanArtworkAsync");
+    let resolveItem: (value: ReturnType<typeof detail>) => void = () => {};
+    pelicanApi.list.mockResolvedValue(
+      showcase({ groups: [group(3, "Claude 组", [item(31, 3)])] }),
+    );
+    pelicanApi.item.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveItem = resolve;
+        }),
+    );
+    const client = renderPage();
+    await waitFor(() => expect(pelicanApi.item).toHaveBeenCalledWith(31));
+
+    await client.cancelQueries({
+      queryKey: ["luchikey-relay", "pelican-item", 31],
+    });
+    resolveItem(detail(31));
+    await new Promise((done) => setTimeout(done, 20));
+    expect(prepareSpy).not.toHaveBeenCalled();
+    prepareSpy.mockRestore();
   });
 });
 

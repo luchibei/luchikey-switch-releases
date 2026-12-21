@@ -78,10 +78,12 @@ vi.mock("@/contexts/UpdateContext", async (importOriginal) => {
   return {
     ...actual,
     useOptionalUpdate: () => updateState.value,
-    useUpdateDownloadProgress: () =>
-      downloadProgressOverride.value !== undefined
+    useUpdateDownloadProgress: () => {
+      const liveProgress = actual.useUpdateDownloadProgress();
+      return downloadProgressOverride.value !== undefined
         ? downloadProgressOverride.value
-        : actual.useUpdateDownloadProgress(),
+        : liveProgress;
+    },
   };
 });
 vi.mock("@/lib/toast", () => ({ toast }));
@@ -613,5 +615,70 @@ describe("EditionAboutSection", () => {
         /luchikey\.relayFlows\.manualUpdateHintMacReadonly|无写入权限/,
       ),
     ).toBeInTheDocument();
+  });
+
+  it("clears stale installError on recheck and labels/retries recheck errors as check errors rather than install errors", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const checkUpdate = vi.fn().mockResolvedValue(true);
+    settingsApi.installUpdateAndRestart.mockRejectedValueOnce(
+      new Error("install broken"),
+    );
+    updateState.value = {
+      hasUpdate: true,
+      updateInfo: {
+        currentVersion: "1.0.0",
+        availableVersion: "1.0.2",
+      },
+      isChecking: false,
+      error: null,
+      isDismissed: false,
+      dismissUpdate: vi.fn(),
+      checkUpdate,
+      resetDismiss: vi.fn(),
+      clearUpdate: vi.fn(),
+      readyUpdate: { version: "1.0.2" },
+      autoUpdateSupported: true,
+      routingInUse: false,
+      autoUpdateDownloading: false,
+      downloadProgress: null,
+      refreshAutoUpdate: vi.fn().mockResolvedValue(undefined),
+      startAutoDownload: vi.fn().mockResolvedValue(undefined),
+    };
+    const user = userEvent.setup();
+    try {
+      const { rerender } = render(<EditionAboutSection isPortable={false} />);
+
+      await user.click(
+        screen.getByRole("button", { name: "settings.updateTo" }),
+      );
+      expect(
+        screen.getByText("autoUpdate.installFailed: install broken"),
+      ).toBeInTheDocument();
+
+      // 重新检查更新应先清掉旧 installError，且当 checkUpdate 报错时按检查失败展示并重试检查而非重试安装
+      await user.click(
+        screen.getByRole("button", { name: "settings.checkForUpdates" }),
+      );
+      expect(
+        screen.queryByText("autoUpdate.installFailed: install broken"),
+      ).toBeNull();
+
+      updateState.value = {
+        ...updateState.value,
+        error: "manifest fetch failed",
+      };
+      rerender(<EditionAboutSection isPortable={false} />);
+      expect(
+        screen.getByText("settings.checkUpdateFailed: manifest fetch failed"),
+      ).toBeInTheDocument();
+
+      settingsApi.installUpdateAndRestart.mockClear();
+      checkUpdate.mockClear();
+      await user.click(screen.getByRole("button", { name: "common.retry" }));
+      expect(checkUpdate).toHaveBeenCalledTimes(1);
+      expect(settingsApi.installUpdateAndRestart).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

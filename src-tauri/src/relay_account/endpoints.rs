@@ -144,6 +144,7 @@ const fn large_endpoint(
 }
 
 const NO_QUERY: &[&str] = &[];
+const MONITOR_V1_DEGRADATION_CHECKS_QUERY: &[&str] = &["summary", "limit", "ids"];
 const MONITOR_V3_STATUS_QUERY: &[&str] = &["end"];
 const MONITOR_V3_INCIDENTS_QUERY: &[&str] = &["page", "page_size"];
 const MONITOR_V2_MATRIX_QUERY: &[&str] = &[
@@ -481,13 +482,14 @@ static ENDPOINTS: &[Endpoint] = &[
         Body::None,
         Access::User,
     ),
-    endpoint(
+    keyed_endpoint(
         "tickets.reply",
         Method::POST,
         "/support-tickets/{id}/messages",
         NO_QUERY,
         Body::Json,
         Access::User,
+        Idempotency::Optional,
     ),
     endpoint(
         "tickets.close",
@@ -943,7 +945,7 @@ static ENDPOINTS: &[Endpoint] = &[
         "monitor.v1DegradationChecks",
         Method::GET,
         "/channel-monitors/{id}/degradation-checks",
-        NO_QUERY,
+        MONITOR_V1_DEGRADATION_CHECKS_QUERY,
         Body::None,
         Access::User,
     ),
@@ -1187,6 +1189,35 @@ fn check_query(
                 }
                 return Ok((key.clone(), value.clone()));
             }
+            if endpoint.name == "monitor.v1DegradationChecks" {
+                match key.as_str() {
+                    "summary" => {
+                        let normalized = value.trim();
+                        if !matches!(normalized, "0" | "1" | "true" | "false") {
+                            return Err(invalid());
+                        }
+                        return Ok((key.clone(), normalized.to_string()));
+                    }
+                    "limit" => {
+                        let ok = value
+                            .trim()
+                            .parse::<u32>()
+                            .is_ok_and(|n| (1..=50).contains(&n));
+                        if !ok {
+                            return Err(invalid());
+                        }
+                        return Ok((key.clone(), value.trim().to_string()));
+                    }
+                    "ids" => {
+                        let count = value.split(',').count();
+                        if count > 50 || !is_valid_concurrency_ids(value) {
+                            return Err(invalid());
+                        }
+                        return Ok((key.clone(), value.clone()));
+                    }
+                    _ => {}
+                }
+            }
             if value.chars().count() <= query_value_limit(endpoint.name, key) {
                 Ok((key.clone(), value.clone()))
             } else {
@@ -1278,7 +1309,10 @@ impl RelayAccount {
     /// 按名字调用白名单里的一个用户接口，回网关信封里的 `data`。
     pub async fn call(&self, name: &str, args: CallArgs) -> Result<Value, RelayError> {
         let endpoint = find(name)?;
-        let request = build_request(endpoint, args)?;
+        let mut request = build_request(endpoint, args)?;
+        if matches!(endpoint.name, "checkin.status" | "checkin.do") {
+            request = request.with_checkin_device_id(self.checkin_device_id().await);
+        }
         match endpoint.access {
             Access::Public => self.client.send(&request, None).await,
             Access::User => self.authed(request).await,
@@ -1746,20 +1780,14 @@ mod tests {
             args(&[], &[("user_id", "7")], None),
         ));
 
-        let auto_credit = build(
-            "user.autoCredit",
-            args(&[], &[("before_id", "99")], None),
-        )
-        .unwrap();
+        let auto_credit =
+            build("user.autoCredit", args(&[], &[("before_id", "99")], None)).unwrap();
         assert_eq!(
             (auto_credit.method, auto_credit.path.as_str()),
             (Method::GET, "/user/auto-credit")
         );
         assert_eq!(find("user.autoCredit").unwrap().access, Access::User);
-        refused(build(
-            "user.autoCredit",
-            args(&[], &[("page", "1")], None),
-        ));
+        refused(build("user.autoCredit", args(&[], &[("page", "1")], None)));
 
         let perf = build(
             "pricing.performance",
@@ -1817,5 +1845,57 @@ mod tests {
             validate_usage_export_query(&bad_export).unwrap_err().kind,
             RelayErrorKind::InvalidRequest
         );
+    }
+
+    #[test]
+    fn v1_degradation_checks_allows_summary_limit_and_ids_safely() {
+        let req = build(
+            "monitor.v1DegradationChecks",
+            args(&[("id", "12")], &[("summary", "1"), ("limit", "20")], None),
+        )
+        .unwrap();
+        assert_eq!(
+            (req.method, req.path.as_str()),
+            (Method::GET, "/channel-monitors/12/degradation-checks")
+        );
+        assert_eq!(
+            req.query,
+            vec![
+                ("limit".to_string(), "20".to_string()),
+                ("summary".to_string(), "1".to_string()),
+            ]
+        );
+
+        let by_ids = build(
+            "monitor.v1DegradationChecks",
+            args(&[("id", "12")], &[("ids", "101,102,103")], None),
+        )
+        .unwrap();
+        assert_eq!(
+            by_ids.query,
+            vec![("ids".to_string(), "101,102,103".to_string())]
+        );
+
+        // Reject invalid summary values, out-of-range limits, non-numeric ids, and unknown params
+        refused(build(
+            "monitor.v1DegradationChecks",
+            args(&[("id", "12")], &[("summary", "yes;drop")], None),
+        ));
+        refused(build(
+            "monitor.v1DegradationChecks",
+            args(&[("id", "12")], &[("limit", "0")], None),
+        ));
+        refused(build(
+            "monitor.v1DegradationChecks",
+            args(&[("id", "12")], &[("limit", "51")], None),
+        ));
+        refused(build(
+            "monitor.v1DegradationChecks",
+            args(&[("id", "12")], &[("ids", "1,abc")], None),
+        ));
+        refused(build(
+            "monitor.v1DegradationChecks",
+            args(&[("id", "12")], &[("user_id", "7")], None),
+        ));
     }
 }

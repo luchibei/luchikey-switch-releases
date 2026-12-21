@@ -130,7 +130,7 @@ function LotteryBody({
   // 揭晓动画按这个奖池的奖品排卡片
   const resultPoolId = drawing.result?.draws[0]?.poolId;
   const resultPrizes =
-    resultPoolId === undefined
+    resultPoolId === undefined || drawing.result?.animate === false
       ? undefined
       : (list.find((pool) => pool.id === resultPoolId)?.prizes ?? NO_PRIZES);
 

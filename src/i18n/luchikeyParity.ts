@@ -30,6 +30,24 @@ const zh: Messages = {
     statusCancelled: "已取消",
     goToShop: "前往官方商店",
     openRedemption: "前往激活",
+    statusAwaitingDelivery: "待发货",
+    statusProcessing: "处理中",
+    statusDelivering: "发货中",
+    statusRefunding: "退款中",
+    statusFailed: "失败",
+    filterLabel: "筛选商店订单",
+    filterAll: "全部",
+    filterInvoicable: "仅看可开票",
+    emptyInvoicable: "暂无可开票的商店订单",
+    unavailableGuide:
+      "你仍可直接前往官方商店网站查看历史订单、提取卡密或查询游客订单。",
+    revealCode: "显示卡密",
+    hideCode: "隐藏卡密",
+    walletPaid: "钱包支付 {{amount}}",
+    refundedAmount: "已退 {{amount}}",
+    hasRefundRecord: "有退款记录",
+    openRedemptionFailed: "无法打开激活链接，请在浏览器中打开 {{url}}",
+    viewInvoiceAria: "查看发票：{{status}}",
   },
   billingLedger: {
     title: "账单明细",
@@ -74,6 +92,26 @@ const zh: Messages = {
     reachedUnclaimed: "已达标未领取",
     capLimited: "受上限限制",
     drawnNote: "本次转盘抽中 {{drawn}}，受额度上限实际发放 {{credited}}",
+    blockedDevice:
+      "当前设备已绑定其他账号领取签到奖励，本次签到已记录天数但未发放临时余额",
+    blockedPayment:
+      "当前支付账户已绑定其他账号领取签到奖励，本次签到已记录天数但未发放临时余额",
+    blockedGeneric: "本次签到已记录天数，但受设备或账号限制未发放临时余额",
+    hybridUsageHint:
+      "按量计费请求将按 {{percent}}% 混合比例同时扣减合格本金与签到临时余额，过期自动清零，不可用于购买订阅。",
+    qualifyingPrincipal: "合格充值本金 {{amount}}",
+    spendableCheckin: "当前可用签到额度 {{amount}}",
+    principalUnlockNotice:
+      "当前有 {{amount}} 签到临时余额，因合格充值本金为 $0.00 暂不可抵扣；充值后即可按混合比例解锁使用。",
+    zeroCapNotice:
+      "当前累计签到发放上限为 $0.00，完成充值（门槛 {{min}}）后即可提升签到额度上限。",
+    zeroCapNoticeNoMin:
+      "当前累计签到发放上限为 $0.00，充值后即可提升签到额度上限。",
+    capExhaustedNotice: "累计签到奖励上限已用完，继续充值可提升签到额度上限。",
+    goRecharge: "去充值",
+    milestoneFallback: "未达充值门槛，降档（标准 {{standard}}）",
+    milestoneNeedPaid: "达充值门槛解锁 {{standard}}",
+    milestoneCapNote: "受上限限制（标准 {{standard}}）",
   },
   emailCodeLogin: {
     tabsLabel: "登录方式",
@@ -113,22 +151,40 @@ const zhTW: Messages = {
     unavailable: "官方代儲商店服務暫時不可用，請稍後重試。",
     loadFailed: "商店訂單載入失敗：{{error}}",
     more: "載入更多商店訂單",
-    cardCodeLabel: "發卡卡密",
+    cardCodeLabel: "兌換序號",
     redeemNow: "一鍵兌換",
-    copyCode: "複製卡密",
-    copiedCode: "已複製卡密",
+    copyCode: "複製序號",
+    copiedCode: "已複製序號",
     applyInvoice: "申請開票",
     viewInvoice: "檢視發票",
     invoicePill: "發票 · {{status}}",
     moreProducts: "+{{count}} 件商品",
     statusPaid: "已完成",
-    statusDelivered: "已發貨",
+    statusDelivered: "已發放",
     statusPending: "待支付",
     statusPartiallyRefunded: "部分退款",
     statusRefunded: "已退款",
     statusCancelled: "已取消",
     goToShop: "前往官方商店",
     openRedemption: "前往啟用",
+    statusAwaitingDelivery: "待出貨",
+    statusProcessing: "處理中",
+    statusDelivering: "出貨中",
+    statusRefunding: "退款中",
+    statusFailed: "失敗",
+    filterLabel: "篩選商店訂單",
+    filterAll: "全部",
+    filterInvoicable: "僅看可開票",
+    emptyInvoicable: "暫無可開票的商店訂單",
+    unavailableGuide:
+      "你仍可直接前往官方商店網站檢視歷史訂單、提取兌換序號或查詢訪客訂單。",
+    revealCode: "顯示序號",
+    hideCode: "隱藏序號",
+    walletPaid: "錢包支付 {{amount}}",
+    refundedAmount: "已退 {{amount}}",
+    hasRefundRecord: "有退款紀錄",
+    openRedemptionFailed: "無法開啟啟用連結，請在瀏覽器中開啟 {{url}}",
+    viewInvoiceAria: "檢視發票：{{status}}",
   },
   billingLedger: {
     title: "帳單明細",
@@ -158,8 +214,8 @@ const zhTW: Messages = {
       auto_credit: "信用額抵扣",
       invoice_fee: "開票手續費",
       subscription: "方案訂閱",
-      concurrency: "並發額度",
-      admin_concurrency: "管理員並發",
+      concurrency: "並行額度",
+      admin_concurrency: "管理員並行",
     },
   },
   checkinPolicy: {
@@ -173,6 +229,26 @@ const zhTW: Messages = {
     reachedUnclaimed: "已達標未領取",
     capLimited: "受上限限制",
     drawnNote: "本次轉盤抽中 {{drawn}}，受額度上限實際發放 {{credited}}",
+    blockedDevice:
+      "目前裝置已綁定其他帳號領取簽到獎勵，本次簽到已紀錄天數但未發放臨時餘額",
+    blockedPayment:
+      "目前付款帳戶已綁定其他帳號領取簽到獎勵，本次簽到已紀錄天數但未發放臨時餘額",
+    blockedGeneric: "本次簽到已紀錄天數，但受裝置或帳號限制未發放臨時餘額",
+    hybridUsageHint:
+      "按量計費請求將依 {{percent}}% 混合比例同時扣減合格本金與簽到臨時餘額，過期自動歸零，不可用於購買訂閱。",
+    qualifyingPrincipal: "合格儲值本金 {{amount}}",
+    spendableCheckin: "目前可用簽到額度 {{amount}}",
+    principalUnlockNotice:
+      "目前有 {{amount}} 簽到臨時餘額，因合格儲值本金為 $0.00 暫不可抵扣；儲值後即可依混合比例解鎖使用。",
+    zeroCapNotice:
+      "目前累計簽到發放上限為 $0.00，完成儲值（門檻 {{min}}）後即可提升簽到額度上限。",
+    zeroCapNoticeNoMin:
+      "目前累計簽到發放上限為 $0.00，儲值後即可提升簽到額度上限。",
+    capExhaustedNotice: "累計簽到獎勵上限已用完，繼續儲值可提升簽到額度上限。",
+    goRecharge: "去儲值",
+    milestoneFallback: "未達儲值門檻，降檔（標準 {{standard}}）",
+    milestoneNeedPaid: "達儲值門檻解鎖 {{standard}}",
+    milestoneCapNote: "受上限限制（標準 {{standard}}）",
   },
   emailCodeLogin: {
     tabsLabel: "登入方式",
@@ -206,10 +282,11 @@ const zhTW: Messages = {
 const en: Messages = {
   shopOrders: {
     tabsLabel: "Order source",
-    tabGateway: "Gateway orders",
+    tabGateway: "Relay orders",
     tabShop: "Shop orders",
     empty: "No shop orders yet",
-    unavailable: "Official shop service is temporarily unavailable. Please retry later.",
+    unavailable:
+      "Official shop service is temporarily unavailable. Please retry later.",
     loadFailed: "Failed to load shop orders: {{error}}",
     more: "Load more shop orders",
     cardCodeLabel: "Redeem code",
@@ -228,6 +305,25 @@ const en: Messages = {
     statusCancelled: "Cancelled",
     goToShop: "Open official shop",
     openRedemption: "Open activation link",
+    statusAwaitingDelivery: "Awaiting delivery",
+    statusProcessing: "Processing",
+    statusDelivering: "Delivering",
+    statusRefunding: "Refunding",
+    statusFailed: "Failed",
+    filterLabel: "Filter shop orders",
+    filterAll: "All",
+    filterInvoicable: "Invoiceable only",
+    emptyInvoicable: "No invoiceable shop orders",
+    unavailableGuide:
+      "You can still open the official shop site directly to view past orders, retrieve codes, or look up guest orders.",
+    revealCode: "Reveal code",
+    hideCode: "Hide code",
+    walletPaid: "Wallet paid {{amount}}",
+    refundedAmount: "Refunded {{amount}}",
+    hasRefundRecord: "Refund recorded",
+    openRedemptionFailed:
+      "Could not open activation link. Open {{url}} in your browser",
+    viewInvoiceAria: "View invoice: {{status}}",
   },
   billingLedger: {
     title: "Billing ledger",
@@ -238,7 +334,7 @@ const en: Messages = {
     tabBalance: "Balance events",
     tabAutoCredit: "Auto-credit",
     filterLabel: "Event type",
-    totalRecharged: "Total recharged {{amount}}",
+    totalRecharged: "Total topped up {{amount}}",
     emptyBalance: "No balance events yet",
     emptyAutoCredit: "No auto-credit records yet",
     loadFailed: "Failed to load billing records: {{error}}",
@@ -271,7 +367,30 @@ const en: Messages = {
     recentUsageNeed: "Last {{days}}d API usage {{used}} / {{min}}",
     reachedUnclaimed: "Reached · Unclaimed",
     capLimited: "Cap limited",
-    drawnNote: "Wheel landed on {{drawn}}; credited {{credited}} under cap policy",
+    drawnNote:
+      "Wheel landed on {{drawn}}; credited {{credited}} under cap policy",
+    blockedDevice:
+      "This device is already bound to another account for check-in rewards. Your streak is recorded without temp balance.",
+    blockedPayment:
+      "This payment account is already bound to another account for check-in rewards. Your streak is recorded without temp balance.",
+    blockedGeneric:
+      "Your check-in day is recorded, but temp balance was skipped due to device or account binding limits.",
+    hybridUsageHint:
+      "Pay-as-you-go requests match {{percent}}% check-in temp balance with qualifying principal. Unused temp balance expires automatically and cannot buy subscriptions.",
+    qualifyingPrincipal: "Qualifying principal {{amount}}",
+    spendableCheckin: "Spendable check-in credit {{amount}}",
+    principalUnlockNotice:
+      "You have {{amount}} in check-in temp balance, currently locked while qualifying principal is $0.00. Top up to unlock hybrid spending.",
+    zeroCapNotice:
+      "Your lifetime check-in credit cap is $0.00. Reach the {{min}} top-up threshold to raise your cap.",
+    zeroCapNoticeNoMin:
+      "Your lifetime check-in credit cap is $0.00. Top up to raise your cap.",
+    capExhaustedNotice:
+      "Lifetime check-in cap reached. Top up to increase your cap.",
+    goRecharge: "Top up",
+    milestoneFallback: "Reduced below top-up threshold (standard {{standard}})",
+    milestoneNeedPaid: "Top up to unlock {{standard}}",
+    milestoneCapNote: "Cap limited (standard {{standard}})",
   },
   emailCodeLogin: {
     tabsLabel: "Sign-in method",

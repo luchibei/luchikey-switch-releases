@@ -76,7 +76,7 @@ export function SheetHeader({
       {...dragAttr}
       style={DRAG_REGION_STYLE as CSSProperties}
       className={cn(
-        "lk-sheet-header flex min-h-12 shrink-0 flex-wrap items-center gap-x-4 gap-y-3",
+        "lk-sheet-header flex min-h-12 shrink-0 flex-wrap items-center gap-x-4 gap-y-3 border-b border-[var(--lk-line)] pb-3.5",
         className,
       )}
     >
@@ -85,12 +85,15 @@ export function SheetHeader({
         className="flex min-w-0 flex-[1_1_220px] items-center gap-3.5"
       >
         {badge}
-        <div {...dragAttr} className="min-w-0">
-          <div {...dragAttr} className="flex min-w-0 items-center gap-2.5">
+        <div {...dragAttr} className="min-w-0 flex-1">
+          <div
+            {...dragAttr}
+            className="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1.5"
+          >
             <h1
               {...dragAttr}
               title={typeof title === "string" ? title : undefined}
-              className="m-0 min-w-0 truncate text-[length:calc(var(--fs-page)_+_4px)] font-extrabold leading-7 tracking-[-0.01em] text-[var(--lk-ink-1)]"
+              className="m-0 max-w-full shrink-0 truncate text-[length:calc(var(--fs-page)_+_4px)] font-extrabold leading-7 tracking-[-0.01em] text-[var(--lk-ink-1)]"
             >
               {title}
             </h1>

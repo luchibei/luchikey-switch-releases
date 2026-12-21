@@ -78,7 +78,13 @@ fn sync_auto_probe_winner(
     let expected_epoch = health
         .plan_order_at(&winner_family, configured_idx, now)
         .start_epoch;
-    health.commit_healthy_at(&winner_family, configured_idx, expected_epoch, winner_idx, now);
+    health.commit_healthy_at(
+        &winner_family,
+        configured_idx,
+        expected_epoch,
+        winner_idx,
+        now,
+    );
 }
 
 /// 手动切换或重置中转站网关域名端点（`origin = None` 恢复自动选优）
@@ -145,37 +151,75 @@ pub async fn relay_auth_captcha(
     state.account()?.captcha().await
 }
 
+async fn clear_console_if_needed(app: &tauri::AppHandle, account: &RelayAccount) {
+    let app = app.clone();
+    if let Err(err) = account
+        .run_pending_console_clear(|| async move {
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::relay_console::clear_data(&app, None)
+            })
+            .await
+            .map_err(|e| format!("join error: {e}"))?
+        })
+        .await
+    {
+        log::warn!("[relay_console] failed to clear console data on account change: {err}");
+    }
+}
+
 #[tauri::command]
 pub async fn relay_auth_login(
+    app: tauri::AppHandle,
     state: State<'_, RelayAccountState>,
     input: LoginInput,
 ) -> Result<LoginOutcome, RelayError> {
-    state.account()?.login(input).await
+    let account = state.account()?;
+    let res = account.login(input).await;
+    if res.is_ok() {
+        clear_console_if_needed(&app, account).await;
+    }
+    res
 }
 
 /// 邮箱验证码登录（支持已有账号登录、2FA 接续与新邮箱创建确认）
 #[tauri::command]
 pub async fn relay_login_with_code(
+    app: tauri::AppHandle,
     state: State<'_, RelayAccountState>,
     input: LoginWithCodeInput,
 ) -> Result<LoginWithCodeOutcome, RelayError> {
-    state.account()?.login_with_code(input).await
+    let account = state.account()?;
+    let res = account.login_with_code(input).await;
+    if res.is_ok() {
+        clear_console_if_needed(&app, account).await;
+    }
+    res
 }
 
 #[tauri::command]
 pub async fn relay_auth_login_2fa(
+    app: tauri::AppHandle,
     state: State<'_, RelayAccountState>,
     code: String,
 ) -> Result<LoginOutcome, RelayError> {
-    state.account()?.login_two_factor(&code).await
+    let account = state.account()?;
+    let res = account.login_two_factor(&code).await;
+    if res.is_ok() {
+        clear_console_if_needed(&app, account).await;
+    }
+    res
 }
 
 /// 退出登录；已配置给工具的 Key 不受影响
 #[tauri::command]
 pub async fn relay_auth_logout(
+    app: tauri::AppHandle,
     state: State<'_, RelayAccountState>,
 ) -> Result<LogoutOutcome, RelayError> {
-    Ok(state.account()?.logout().await)
+    let account = state.account()?;
+    let outcome = account.logout().await;
+    clear_console_if_needed(&app, account).await;
+    Ok(outcome)
 }
 
 /// 通过系统浏览器完成 OAuth / Passkey / 外部人机验证登录，回调换取令牌并写入凭据库
@@ -186,11 +230,12 @@ pub async fn relay_browser_auth_start(
     mode: BrowserAuthMode,
     provider: Option<String>,
 ) -> Result<AccountStatus, RelayError> {
-    let result = state
-        .account()?
+    let account = state.account()?;
+    let result = account
         .login_via_browser(&app, mode, provider.as_deref())
         .await;
     if result.is_ok() {
+        clear_console_if_needed(&app, account).await;
         use tauri::Manager;
         if let Some(window) = app.get_webview_window("main") {
             crate::tray::reveal_main_window(&window, "browser_auth");
@@ -211,6 +256,18 @@ pub async fn relay_dashboard(
     state: State<'_, RelayAccountState>,
 ) -> Result<DashboardStats, RelayError> {
     state.account()?.dashboard().await
+}
+
+/// 托盘面板专用的只读活跃订阅查询：固定调用白名单里的只读 `subscriptions.list`，
+/// 返回与 `subscriptionsApi.list()` 一致的解包 JSON 载荷，避免将通用 `relay_call` 暴露给 `tray-panel`。
+#[tauri::command]
+pub async fn relay_tray_subscriptions_summary(
+    state: State<'_, RelayAccountState>,
+) -> Result<serde_json::Value, RelayError> {
+    state
+        .account()?
+        .call("subscriptions.list", CallArgs::default())
+        .await
 }
 
 /// 网页控制台里的其他用户操作（签到、充值、订单、改 Key……）：按名字调用白名单里的接口，
@@ -294,25 +351,43 @@ pub async fn relay_key_test(
 
 #[tauri::command]
 pub async fn relay_change_password(
+    app: tauri::AppHandle,
     state: State<'_, RelayAccountState>,
     input: ChangePasswordInput,
 ) -> Result<SignedOutOutcome, RelayError> {
-    state.account()?.change_password(input).await
+    let account = state.account()?;
+    let res = account.change_password(input).await;
+    if res.as_ref().is_ok_and(|o| o.signed_out) {
+        clear_console_if_needed(&app, account).await;
+    }
+    res
 }
 
 #[tauri::command]
 pub async fn relay_revoke_all_sessions(
+    app: tauri::AppHandle,
     state: State<'_, RelayAccountState>,
 ) -> Result<SignedOutOutcome, RelayError> {
-    state.account()?.revoke_all_sessions().await
+    let account = state.account()?;
+    let res = account.revoke_all_sessions().await;
+    if res.as_ref().is_ok_and(|o| o.signed_out) {
+        clear_console_if_needed(&app, account).await;
+    }
+    res
 }
 
 #[tauri::command]
 pub async fn relay_bind_email(
+    app: tauri::AppHandle,
     state: State<'_, RelayAccountState>,
     input: BindEmailInput,
 ) -> Result<SignedOutOutcome, RelayError> {
-    state.account()?.bind_email(input).await
+    let account = state.account()?;
+    let res = account.bind_email(input).await;
+    if res.as_ref().is_ok_and(|o| o.signed_out) {
+        clear_console_if_needed(&app, account).await;
+    }
+    res
 }
 
 #[tauri::command]
@@ -327,19 +402,31 @@ pub async fn relay_delete_passkey(
 /// 注册：成功后直接登录（和登录一样记住刷新令牌）
 #[tauri::command]
 pub async fn relay_register(
+    app: tauri::AppHandle,
     state: State<'_, RelayAccountState>,
     input: RegisterInput,
 ) -> Result<LoginOutcome, RelayError> {
-    state.account()?.register(input).await
+    let account = state.account()?;
+    let res = account.register(input).await;
+    if res.is_ok() {
+        clear_console_if_needed(&app, account).await;
+    }
+    res
 }
 
 /// 用邮件里的链接重设密码
 #[tauri::command]
 pub async fn relay_reset_password(
+    app: tauri::AppHandle,
     state: State<'_, RelayAccountState>,
     input: ResetPasswordInput,
 ) -> Result<SignedOutOutcome, RelayError> {
-    state.account()?.reset_password(input).await
+    let account = state.account()?;
+    let res = account.reset_password(input).await;
+    if res.as_ref().is_ok_and(|o| o.signed_out) {
+        clear_console_if_needed(&app, account).await;
+    }
+    res
 }
 
 #[tauri::command]
@@ -428,7 +515,390 @@ enum InvoiceFileFormat {
     Xml,
 }
 
-fn verify_invoice_magic(kind: &str, bytes: &[u8]) -> Result<InvoiceFileFormat, RelayError> {
+fn mime_essence(content_type: Option<&str>) -> Option<&str> {
+    content_type?
+        .split(';')
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn is_forbidden_xml_content_type(content_type: Option<&str>) -> bool {
+    mime_essence(content_type).is_some_and(|mime| {
+        mime.eq_ignore_ascii_case("text/html")
+            || mime.eq_ignore_ascii_case("application/xhtml+xml")
+            || mime.eq_ignore_ascii_case("image/svg+xml")
+    })
+}
+
+/// 允许作为电子发票 XML 根标签的元素名（剥离可选命名空间前缀后大小写不敏感匹配）
+const ALLOWED_INVOICE_XML_ROOTS: &[&str] = &[
+    "einvoice",
+    "einvoicedata",
+    "invoice",
+    "invoicedata",
+    "invoiceinfo",
+    "vatinvoice",
+    "digitalinvoice",
+    "taxinvoice",
+    "taxsupervisioninfo",
+    "fapiao",
+    "fp",
+    "fpxx",
+    "kp",
+    "ofd",
+    "business",
+    "root",
+    "request_common_fpkj",
+    "response_common_fpkj",
+];
+
+fn is_xml_name_start(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_'
+}
+
+fn is_xml_name_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.')
+}
+
+fn is_xml_tag_or_attr_name_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b':') || !b.is_ascii()
+}
+
+fn is_forbidden_invoice_xml_tag(local_name_lower: &str) -> bool {
+    matches!(
+        local_name_lower,
+        "html"
+            | "script"
+            | "svg"
+            | "iframe"
+            | "object"
+            | "embed"
+            | "foreignobject"
+            | "applet"
+            | "base"
+            | "meta"
+            | "link"
+    )
+}
+
+fn is_inline_event_handler_attr(attr_name_lower: &str) -> bool {
+    let local = attr_name_lower
+        .rsplit(':')
+        .next()
+        .unwrap_or(attr_name_lower);
+    local.starts_with("on")
+        && local.len() >= 3
+        && local[2..].bytes().all(|b| b.is_ascii_alphabetic())
+}
+
+/// 解码 XML 属性值中的标准预定义命名实体（`&amp;`/`&lt;`/`&gt;`/`&quot;`/`&apos;`）；
+/// 拒绝任意数值字符实体（`&#...;` / `&#x...;`）及非标准实体，防止字符实体混淆绕过命名空间或协议检查。
+fn decode_safe_xml_attr_value(raw: &str) -> Option<String> {
+    if !raw.contains('&') {
+        return Some(raw.to_string());
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(amp_idx) = rest.find('&') {
+        out.push_str(&rest[..amp_idx]);
+        let after_amp = &rest[amp_idx + 1..];
+        let semi_idx = after_amp.find(';')?;
+        let entity = &after_amp[..semi_idx];
+        if entity.starts_with('#') {
+            return None;
+        }
+        match entity {
+            "amp" => out.push('&'),
+            "lt" => out.push('<'),
+            "gt" => out.push('>'),
+            "quot" => out.push('"'),
+            "apos" => out.push('\''),
+            _ => return None,
+        }
+        rest = &after_amp[semi_idx + 1..];
+    }
+    out.push_str(rest);
+    Some(out)
+}
+
+fn contains_forbidden_uri_or_namespace(value: &str) -> bool {
+    let compact: String = value
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace() && !c.is_control())
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    if compact.starts_with("data:") {
+        return true;
+    }
+    [
+        "w3.org/2000/svg",
+        "w3.org/1999/xhtml",
+        "w3.org/1999/xlink",
+        "w3.org/2001/xinclude",
+        "w3.org/1999/xsl/transform",
+        "javascript:",
+        "vbscript:",
+    ]
+    .iter()
+    .any(|needle| compact.contains(needle))
+}
+
+/// 剥离可选的前导 `<?xml ...?>` 声明、空白与 `<!-- ... -->` 注释，返回文档根元素起始切片。
+/// 显式拒绝 `<?xml-stylesheet`、重复/任意处理指令、`<!DOCTYPE`、`<!ENTITY` 及未闭合注释或声明。
+fn strip_invoice_xml_prolog(trimmed: &str) -> Option<&str> {
+    let mut rest = trimmed.trim_start();
+    if rest.starts_with("<?") {
+        let is_xml_decl = rest
+            .as_bytes()
+            .get(..5)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"<?xml"))
+            && rest.as_bytes().get(5).is_some_and(u8::is_ascii_whitespace);
+        if !is_xml_decl {
+            return None;
+        }
+        let decl_end = rest.find("?>")?;
+        if rest[2..decl_end].contains('<') {
+            return None;
+        }
+        rest = &rest[decl_end + 2..];
+    }
+
+    loop {
+        rest = rest.trim_start();
+        if let Some(after_comment_open) = rest.strip_prefix("<!--") {
+            let comment_end = after_comment_open.find("-->")?;
+            rest = &after_comment_open[comment_end + 3..];
+        } else {
+            break;
+        }
+    }
+
+    // 根元素前不允许出现 `<?xml-stylesheet`、其他 PI、`<!DOCTYPE`、`<!ENTITY` 等指令。
+    if rest.is_empty() || rest.starts_with("<?") || rest.starts_with("<!") {
+        return None;
+    }
+    Some(rest)
+}
+
+/// 扫描文档正文，拒绝 `<!DOCTYPE`、`<!ENTITY`、`<?xml-stylesheet`、其他处理指令、
+/// SVG/XHTML/XLink 命名空间 URI、命名空间/属性里的数值字符实体混淆（如 `&#x78;html`）、
+/// 内联事件处理属性（`on[a-z]+=`）以及任意带或不带命名空间前缀的危险活动标签。
+fn contains_forbidden_invoice_xml_construct(after_prolog: &str, full_lower: &str) -> bool {
+    for forbidden in [
+        "<!doctype",
+        "<!entity",
+        "<?xml-stylesheet",
+        "w3.org/2000/svg",
+        "w3.org/1999/xhtml",
+        "w3.org/1999/xlink",
+        "javascript:",
+        "vbscript:",
+    ] {
+        if full_lower.contains(forbidden) {
+            return true;
+        }
+    }
+
+    if after_prolog.contains("<?") {
+        return true;
+    }
+
+    let bytes = after_prolog.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if bytes.get(i + 1) == Some(&b'!') {
+            if after_prolog[i..].starts_with("<!--") {
+                let Some(end_rel) = after_prolog[i + 4..].find("-->") else {
+                    return true;
+                };
+                i = i + 4 + end_rel + 3;
+                continue;
+            }
+            if after_prolog[i..].starts_with("<![CDATA[") {
+                let Some(end_rel) = after_prolog[i + 9..].find("]]>") else {
+                    return true;
+                };
+                i = i + 9 + end_rel + 3;
+                continue;
+            }
+            return true;
+        }
+        if bytes.get(i + 1) == Some(&b'?') {
+            return true;
+        }
+
+        let is_closing = bytes.get(i + 1) == Some(&b'/');
+        let mut j = i + if is_closing { 2 } else { 1 };
+        let name_start = j;
+        while j < bytes.len() && is_xml_tag_or_attr_name_byte(bytes[j]) {
+            j += 1;
+        }
+        if j == name_start {
+            return true;
+        }
+        let raw_name = &after_prolog[name_start..j];
+        let local_name = raw_name.rsplit(':').next().unwrap_or(raw_name);
+        if is_forbidden_invoice_xml_tag(&local_name.to_ascii_lowercase()) {
+            return true;
+        }
+
+        if is_closing {
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if bytes.get(j) != Some(&b'>') {
+                return true;
+            }
+            i = j + 1;
+            continue;
+        }
+
+        // 严格解析标签内所有属性（含引号保护，避免属性值里的 `>` 截断扫描）
+        loop {
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j >= bytes.len() {
+                return true;
+            }
+            if bytes[j] == b'>' {
+                i = j + 1;
+                break;
+            }
+            if bytes[j] == b'/' {
+                if bytes.get(j + 1) != Some(&b'>') {
+                    return true;
+                }
+                i = j + 2;
+                break;
+            }
+
+            let attr_start = j;
+            while j < bytes.len() && is_xml_tag_or_attr_name_byte(bytes[j]) {
+                j += 1;
+            }
+            if j == attr_start {
+                return true;
+            }
+            let attr_name_lower = after_prolog[attr_start..j].to_ascii_lowercase();
+            if is_inline_event_handler_attr(&attr_name_lower) {
+                return true;
+            }
+
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if bytes.get(j) != Some(&b'=') {
+                return true;
+            }
+            j += 1;
+            while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            let quote = match bytes.get(j).copied() {
+                Some(q @ (b'"' | b'\'')) => q,
+                _ => return true,
+            };
+            j += 1;
+            let val_start = j;
+            while j < bytes.len() && bytes[j] != quote {
+                if bytes[j] == b'<' {
+                    return true;
+                }
+                j += 1;
+            }
+            if j >= bytes.len() {
+                return true;
+            }
+            let raw_val = &after_prolog[val_start..j];
+            j += 1;
+
+            let is_xmlns = attr_name_lower == "xmlns" || attr_name_lower.starts_with("xmlns:");
+            if is_xmlns && raw_val.contains('&') {
+                return true;
+            }
+            let Some(decoded_val) = decode_safe_xml_attr_value(raw_val) else {
+                return true;
+            };
+            if contains_forbidden_uri_or_namespace(&decoded_val) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn starts_with_allowed_invoice_xml_root(after_prolog: &str) -> bool {
+    let Some(rest) = after_prolog.strip_prefix('<') else {
+        return false;
+    };
+    let name_len = rest
+        .bytes()
+        .take_while(|b| is_xml_name_char(*b) || *b == b':')
+        .count();
+    if name_len == 0 {
+        return false;
+    }
+    let after = rest.as_bytes().get(name_len).copied();
+    if !matches!(after, Some(b'>' | b'/' | b' ' | b'\t' | b'\r' | b'\n')) {
+        return false;
+    }
+    let raw_name = &rest[..name_len];
+    let local_name = match raw_name.split_once(':') {
+        None => {
+            if !raw_name
+                .as_bytes()
+                .first()
+                .copied()
+                .is_some_and(is_xml_name_start)
+            {
+                return false;
+            }
+            raw_name
+        }
+        Some((prefix, local)) => {
+            if prefix.is_empty()
+                || local.is_empty()
+                || local.contains(':')
+                || !prefix
+                    .as_bytes()
+                    .first()
+                    .copied()
+                    .is_some_and(is_xml_name_start)
+                || !local
+                    .as_bytes()
+                    .first()
+                    .copied()
+                    .is_some_and(is_xml_name_start)
+            {
+                return false;
+            }
+            local
+        }
+    };
+    ALLOWED_INVOICE_XML_ROOTS
+        .iter()
+        .any(|allowed| local_name.eq_ignore_ascii_case(allowed))
+        && rest[name_len..].contains('>')
+}
+
+fn verify_invoice_magic(
+    kind: &str,
+    bytes: &[u8],
+    content_type: Option<&str>,
+) -> Result<InvoiceFileFormat, RelayError> {
+    let invalid = || {
+        RelayError::with_reason(
+            RelayErrorKind::UnexpectedResponse,
+            "INVOICE_FILE_INVALID_MAGIC",
+            "downloaded invoice file has unexpected format",
+        )
+    };
     if bytes.starts_with(b"%PDF-") {
         return Ok(InvoiceFileFormat::Pdf);
     }
@@ -436,27 +906,210 @@ fn verify_invoice_magic(kind: &str, bytes: &[u8]) -> Result<InvoiceFileFormat, R
         if bytes.starts_with(b"PK\x03\x04") {
             return Ok(InvoiceFileFormat::OfdOrZip);
         }
-        let trimmed = bytes
-            .strip_prefix(&[0xEF, 0xBB, 0xBF])
-            .unwrap_or(bytes)
-            .trim_ascii_start();
-        if trimmed.starts_with(b"<") {
+        if is_forbidden_xml_content_type(content_type) {
+            return Err(invalid());
+        }
+        let without_bom = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+        if without_bom.contains(&0) {
+            return Err(invalid());
+        }
+        let Ok(text) = std::str::from_utf8(without_bom) else {
+            return Err(invalid());
+        };
+        let trimmed = text.trim_start();
+        if trimmed.is_empty() {
+            return Err(invalid());
+        }
+        let Some(after_prolog) = strip_invoice_xml_prolog(trimmed) else {
+            return Err(invalid());
+        };
+        let full_lower = trimmed.to_ascii_lowercase();
+        if contains_forbidden_invoice_xml_construct(after_prolog, &full_lower) {
+            return Err(invalid());
+        }
+        if starts_with_allowed_invoice_xml_root(after_prolog) {
             return Ok(InvoiceFileFormat::Xml);
         }
     }
-    Err(RelayError::with_reason(
-        RelayErrorKind::UnexpectedResponse,
-        "INVOICE_FILE_INVALID_MAGIC",
-        "downloaded invoice file has unexpected format",
-    ))
+    Err(invalid())
+}
+
+/// 校验并清理服务端导出的用量 CSV：
+/// 1. 拒绝 `application/json` / `*+json` / HTML / SVG 响应头；
+/// 2. 拒绝空正文、非法 UTF-8 或 `{...}` JSON 错误信封；
+/// 3. 按 RFC 4180 逐格中和公式注入前缀（`=`、`+`、`-`、`@`、`\t`、`\r`，含前导空白），在单元格前补 `'`。
+fn validate_and_sanitize_usage_csv(
+    bytes: &[u8],
+    content_type: Option<&str>,
+) -> Result<Vec<u8>, RelayError> {
+    let bad = |msg: &str| RelayError::new(RelayErrorKind::UnexpectedResponse, msg);
+    if let Some(mime) = mime_essence(content_type) {
+        let lower = mime.to_ascii_lowercase();
+        if lower == "application/json"
+            || lower == "text/json"
+            || lower.ends_with("+json")
+            || lower == "text/html"
+            || lower == "application/xhtml+xml"
+            || lower == "image/svg+xml"
+        {
+            return Err(bad("usage export returned non-CSV content type"));
+        }
+    }
+    let has_bom = bytes.starts_with(&[0xEF, 0xBB, 0xBF]);
+    let body_bytes = if has_bom { &bytes[3..] } else { bytes };
+    let text = std::str::from_utf8(body_bytes)
+        .map_err(|_| bad("usage export response is not valid UTF-8"))?;
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Err(bad("usage export response is empty"));
+    }
+    if trimmed.starts_with('{') {
+        return Err(bad("usage export returned a JSON object instead of CSV"));
+    }
+
+    let sanitized = sanitize_csv_formula_injection(text);
+    let mut out = Vec::with_capacity(sanitized.len() + usize::from(has_bom) * 3);
+    if has_bom {
+        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+    }
+    out.extend_from_slice(sanitized.as_bytes());
+    Ok(out)
+}
+
+fn is_csv_formula_trigger(cell: &str) -> bool {
+    for ch in cell.chars() {
+        match ch {
+            '\t' | '\r' => return true,
+            ' ' | '\n' => continue,
+            '=' | '+' | '-' | '@' => return true,
+            _ => return false,
+        }
+    }
+    false
+}
+
+fn push_csv_field(out: &mut String, field: &str, was_quoted: bool) {
+    let triggered = is_csv_formula_trigger(field);
+    let needs_quotes = was_quoted || field.contains([',', '"', '\r', '\n']);
+    if needs_quotes {
+        out.push('"');
+        if triggered {
+            out.push('\'');
+        }
+        for ch in field.chars() {
+            if ch == '"' {
+                out.push('"');
+            }
+            out.push(ch);
+        }
+        out.push('"');
+    } else {
+        if triggered {
+            out.push('\'');
+        }
+        out.push_str(field);
+    }
+}
+
+fn sanitize_csv_formula_injection(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 64);
+    let bytes = input.as_bytes();
+    let len = bytes.len();
+    let mut i = 0usize;
+
+    while i < len {
+        // Parse one field
+        let (field, was_quoted) = if bytes[i] == b'"' {
+            i += 1;
+            let mut val = String::new();
+            while i < len {
+                if bytes[i] == b'"' {
+                    if i + 1 < len && bytes[i + 1] == b'"' {
+                        val.push('"');
+                        i += 2;
+                    } else {
+                        i += 1;
+                        break;
+                    }
+                } else {
+                    let ch = input[i..].chars().next().unwrap();
+                    val.push(ch);
+                    i += ch.len_utf8();
+                }
+            }
+            (val, true)
+        } else {
+            let start = i;
+            while i < len && !matches!(bytes[i], b',' | b'\r' | b'\n') {
+                i += 1;
+            }
+            (input[start..i].to_string(), false)
+        };
+
+        push_csv_field(&mut out, &field, was_quoted);
+
+        if i < len {
+            match bytes[i] {
+                b',' => {
+                    out.push(',');
+                    i += 1;
+                    // Trailing comma right before EOF/EOL represents an empty final cell
+                    if i == len || matches!(bytes[i], b'\r' | b'\n') {
+                        // empty field emits nothing; newline will be consumed on next iteration if any
+                    }
+                }
+                b'\r' => {
+                    if i + 1 < len && bytes[i + 1] == b'\n' {
+                        out.push_str("\r\n");
+                        i += 2;
+                    } else {
+                        out.push('\r');
+                        i += 1;
+                    }
+                }
+                b'\n' => {
+                    out.push('\n');
+                    i += 1;
+                }
+                _ => {
+                    // Malformed trailing chars after closing quote: advance to delimiter safely
+                    let start = i;
+                    while i < len && !matches!(bytes[i], b',' | b'\r' | b'\n') {
+                        i += 1;
+                    }
+                    out.push_str(&input[start..i]);
+                }
+            }
+        }
+    }
+    out
 }
 
 /// 近期通过 `relay_download_invoice_file` 原子落盘的发票文件路径白名单上限
 const MAX_SAVED_INVOICE_PATHS: usize = 64;
 
-fn saved_invoice_paths() -> &'static Mutex<VecDeque<PathBuf>> {
-    static PATHS: OnceLock<Mutex<VecDeque<PathBuf>>> = OnceLock::new();
+fn saved_invoice_paths() -> &'static Mutex<VecDeque<(u64, PathBuf)>> {
+    static PATHS: OnceLock<Mutex<VecDeque<(u64, PathBuf)>>> = OnceLock::new();
     PATHS.get_or_init(|| Mutex::new(VecDeque::new()))
+}
+
+/// 登出或切号时清空本进程记录的发票落盘白名单，防止跨账号打开上一账号的发票文件。
+pub(crate) fn clear_saved_invoice_paths() {
+    let mut guard = saved_invoice_paths()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.clear();
+}
+
+fn is_allowed_invoice_open_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "pdf" | "ofd" | "xml" | "zip"
+            )
+        })
 }
 
 fn normalize_saved_invoice_path(path: &Path) -> PathBuf {
@@ -465,23 +1118,32 @@ fn normalize_saved_invoice_path(path: &Path) -> PathBuf {
         .unwrap_or_else(|_| dunce::simplified(path).to_path_buf())
 }
 
-fn record_saved_invoice_path_in(store: &Mutex<VecDeque<PathBuf>>, path: &Path) {
+fn record_saved_invoice_path_in(
+    store: &Mutex<VecDeque<(u64, PathBuf)>>,
+    session_id: u64,
+    path: &Path,
+) {
     let normalized = normalize_saved_invoice_path(path);
     let mut guard = store
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(pos) = guard.iter().position(|existing| existing == &normalized) {
+    if let Some(pos) = guard
+        .iter()
+        .position(|(sid, existing)| *sid == session_id && existing == &normalized)
+    {
         guard.remove(pos);
     }
     if guard.len() >= MAX_SAVED_INVOICE_PATHS {
         guard.pop_front();
     }
-    guard.push_back(normalized);
+    guard.push_back((session_id, normalized));
 }
 
 fn resolve_saved_invoice_path_in(
-    store: &Mutex<VecDeque<PathBuf>>,
+    store: &Mutex<VecDeque<(u64, PathBuf)>>,
+    session_id: u64,
     requested: &str,
+    reveal: bool,
 ) -> Result<PathBuf, RelayError> {
     let trimmed = requested.trim();
     if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
@@ -493,11 +1155,17 @@ fn resolve_saved_invoice_path_in(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let allowed = guard
         .iter()
-        .find(|recorded| **recorded == candidate)
-        .cloned()
+        .find(|(sid, recorded)| *sid == session_id && *recorded == candidate)
+        .map(|(_, path)| path.clone())
         .ok_or_else(|| {
             RelayError::invalid_input("requested path is not a recently saved invoice file")
         })?;
+    drop(guard);
+    if !reveal && !is_allowed_invoice_open_extension(&allowed) {
+        return Err(RelayError::invalid_input(
+            "saved invoice file extension is not allowed to open directly",
+        ));
+    }
     if !allowed.is_file() {
         return Err(RelayError::with_reason(
             RelayErrorKind::Local,
@@ -548,8 +1216,7 @@ fn sanitize_download_filename(raw: Option<&str>, extension: &str, fallback_stem:
     let cleaned: String = base
         .chars()
         .filter(|&c| {
-            !c.is_control()
-                && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
         })
         .collect();
     let trimmed = cleaned.trim().trim_matches('.');
@@ -666,8 +1333,8 @@ pub async fn relay_download_invoice_file<R: tauri::Runtime>(
     }
 
     let path = format!("/invoices/{invoice_id}/files/{kind}");
-    let resp = state
-        .account()?
+    let account = state.account()?;
+    let (resp, session_id) = account
         .authed_binary(
             reqwest::Method::GET,
             &path,
@@ -677,7 +1344,7 @@ pub async fn relay_download_invoice_file<R: tauri::Runtime>(
         )
         .await?;
 
-    let format = verify_invoice_magic(kind, &resp.bytes)?;
+    let format = verify_invoice_magic(kind, &resp.bytes, resp.content_type.as_deref())?;
     let (ext, filter_label, filter_exts): (&str, &'static str, &'static [&'static str]) =
         match format {
             InvoiceFileFormat::Pdf => ("pdf", "PDF", &["pdf"]),
@@ -701,24 +1368,44 @@ pub async fn relay_download_invoice_file<R: tauri::Runtime>(
     };
     let filename = sanitize_download_filename(resp.filename.as_deref(), ext, &fallback_stem);
 
-    let result = save_bytes_with_dialog(app, filename, filter_label, filter_exts, resp.bytes).await?;
+    let result =
+        save_bytes_with_dialog(app, filename, filter_label, filter_exts, resp.bytes).await?;
     if result.saved {
         if let Some(ref saved_path) = result.path {
-            record_saved_invoice_path_in(saved_invoice_paths(), Path::new(saved_path));
+            if account.current_session_id().await.ok() == Some(session_id) {
+                let path_buf = PathBuf::from(saved_path);
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    record_saved_invoice_path_in(saved_invoice_paths(), session_id, &path_buf);
+                })
+                .await;
+            }
         }
     }
     Ok(result)
 }
 
 /// 打开或在文件管理器中显示近期由 `relay_download_invoice_file` 保存的发票文件。
-/// 仅放行本次会话已登记的落盘路径，并通过 `crate::host_open` 兼容 Linux AppImage 环境。
+/// 仅放行当前已登录会话登记的落盘路径，直接打开时额外限制 `{pdf,ofd,xml,zip}` 后缀，
+/// 并把路径规范化与启动统一放在阻塞线程池，经 `crate::host_open` 兼容 Linux AppImage 环境。
 #[tauri::command]
 pub async fn relay_open_saved_invoice_file(
     app: tauri::AppHandle,
+    state: State<'_, RelayAccountState>,
     path: String,
     reveal: bool,
 ) -> Result<(), RelayError> {
-    let target = resolve_saved_invoice_path_in(saved_invoice_paths(), &path)?;
+    let session_id = state.account()?.current_session_id().await?;
+    let target = tauri::async_runtime::spawn_blocking(move || {
+        resolve_saved_invoice_path_in(saved_invoice_paths(), session_id, &path, reveal)
+    })
+    .await
+    .map_err(|e| {
+        RelayError::with_reason(
+            RelayErrorKind::Local,
+            "FILE_OPEN_FAILED",
+            format!("resolve invoice file path task failed: {e}"),
+        )
+    })??;
     tauri::async_runtime::spawn_blocking(move || {
         if reveal {
             crate::host_open::reveal_path(&app, &target)
@@ -743,7 +1430,7 @@ pub async fn relay_open_saved_invoice_file(
     })
 }
 
-/// 服务端单请求导出用量 CSV（`GET /api/v1/usage/export`），校验查询白名单后弹出原生保存对话框原子写入。
+/// 服务端单请求导出用量 CSV（`GET /api/v1/usage/export`），校验查询白名单、响应格式并中和公式注入后弹出原生保存对话框原子写入。
 #[tauri::command]
 pub async fn relay_export_usage_csv<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
@@ -751,7 +1438,7 @@ pub async fn relay_export_usage_csv<R: tauri::Runtime>(
     query: Option<BTreeMap<String, String>>,
 ) -> Result<SavedFileResult, RelayError> {
     let validated_query = validate_usage_export_query(&query.unwrap_or_default())?;
-    let resp = state
+    let (resp, _session_id) = state
         .account()?
         .authed_binary(
             reqwest::Method::GET,
@@ -761,11 +1448,24 @@ pub async fn relay_export_usage_csv<R: tauri::Runtime>(
             BINARY_DOWNLOAD_TIMEOUT,
         )
         .await?;
+    let raw_bytes = resp.bytes;
+    let content_type = resp.content_type;
+    let safe_bytes = tauri::async_runtime::spawn_blocking(move || {
+        validate_and_sanitize_usage_csv(&raw_bytes, content_type.as_deref())
+    })
+    .await
+    .map_err(|e| {
+        RelayError::with_reason(
+            RelayErrorKind::Local,
+            "FILE_SAVE_FAILED",
+            format!("usage csv validation task failed: {e}"),
+        )
+    })??;
     let filename = sanitize_download_filename(resp.filename.as_deref(), "csv", "usage");
-    save_bytes_with_dialog(app, filename, "CSV", &["csv"], resp.bytes).await
+    save_bytes_with_dialog(app, filename, "CSV", &["csv"], safe_bytes).await
 }
 
-/// 保存对话框里的默认文件名：只留字母、数字、`-`、`_`、`.`，不以 `.` 开头，结尾是 `.{extension}`
+/// 保存对话框里的默认文件名：只留字母、数字、`-`、`_`、`.`，不以 `.` 开头，排除 Windows 保留名，结尾是 `.{extension}`
 fn plain_file_name(name: &str, extension: &str, fallback: &str) -> String {
     let kept: String = name
         .chars()
@@ -783,7 +1483,8 @@ fn plain_file_name(name: &str, extension: &str, fallback: &str) -> String {
         .chars()
         .take(MAX_CSV_NAME_CHARS - suffix.len())
         .collect();
-    if stem.is_empty() {
+    let stem = stem.trim_end_matches('.');
+    if stem.is_empty() || is_windows_reserved_stem(stem) {
         format!("{fallback}{suffix}")
     } else {
         format!("{stem}{suffix}")
@@ -897,6 +1598,9 @@ mod tests {
         assert_eq!(csv_file_name(r"C:\Windows\x.CSV"), "CWindowsx.csv");
         assert_eq!(csv_file_name("..."), "usage.csv");
         assert_eq!(csv_file_name("用量"), "usage.csv");
+        assert_eq!(csv_file_name("CON.csv"), "usage.csv");
+        assert_eq!(csv_file_name("nul.backup.csv"), "usage.csv");
+        assert_eq!(csv_file_name("COM1"), "usage.csv");
         assert_eq!(csv_file_name(&"a".repeat(200)).len(), MAX_CSV_NAME_CHARS);
     }
 
@@ -909,40 +1613,262 @@ mod tests {
         assert_eq!(txt_file_name("codes.TXT"), "codes.txt");
         assert_eq!(txt_file_name("../x"), "x.txt");
         assert_eq!(txt_file_name("恢复码"), "luchikey.txt");
+        assert_eq!(txt_file_name("PRN.txt"), "luchikey.txt");
     }
 
     #[test]
     fn verifies_invoice_magic_bytes_strictly() {
         assert_eq!(
-            verify_invoice_magic("pdf", b"%PDF-1.7\n...").unwrap(),
+            verify_invoice_magic("pdf", b"%PDF-1.7\n...", Some("application/pdf")).unwrap(),
             InvoiceFileFormat::Pdf
         );
-        assert!(verify_invoice_magic("pdf", b"PK\x03\x04...").is_err());
-        assert!(verify_invoice_magic("pdf", b"<?xml version=\"1.0\"?>").is_err());
-        assert!(verify_invoice_magic("pdf", b"").is_err());
+        assert!(verify_invoice_magic("pdf", b"PK\x03\x04...", None).is_err());
+        assert!(verify_invoice_magic("pdf", b"<?xml version=\"1.0\"?>", None).is_err());
+        assert!(verify_invoice_magic("pdf", b"", None).is_err());
 
         assert_eq!(
-            verify_invoice_magic("original", b"%PDF-1.4").unwrap(),
+            verify_invoice_magic("original", b"%PDF-1.4", Some("application/pdf")).unwrap(),
             InvoiceFileFormat::Pdf
         );
         assert_eq!(
-            verify_invoice_magic("original", b"PK\x03\x04ofd").unwrap(),
+            verify_invoice_magic(
+                "original",
+                b"PK\x03\x04ofd",
+                Some("application/octet-stream")
+            )
+            .unwrap(),
             InvoiceFileFormat::OfdOrZip
         );
         assert_eq!(
-            verify_invoice_magic("original", b"\xEF\xBB\xBF  <?xml version=\"1.0\"?>").unwrap(),
+            verify_invoice_magic(
+                "original",
+                b"\xEF\xBB\xBF  <?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!-- invoice -->\n<EInvoice/>",
+                Some("application/xml"),
+            )
+            .unwrap(),
             InvoiceFileFormat::Xml
         );
         assert_eq!(
-            verify_invoice_magic("original", b"<EInvoice></EInvoice>").unwrap(),
+            verify_invoice_magic("original", b"<EInvoice></EInvoice>", Some("text/xml")).unwrap(),
             InvoiceFileFormat::Xml
         );
         assert_eq!(
-            verify_invoice_magic("original", b"not-an-invoice")
+            verify_invoice_magic("original", b"<inv:Invoice id=\"1\"/>", None).unwrap(),
+            InvoiceFileFormat::Xml
+        );
+        assert_eq!(
+            verify_invoice_magic(
+                "original",
+                b"<!-- header comment -->\r\n<!-- second --><fp><item/></fp>",
+                Some("application/xml"),
+            )
+            .unwrap(),
+            InvoiceFileFormat::Xml
+        );
+        // Legitimate Chinese VAT e-invoice root tags, Chinese child tags, CDATA, and standard `&amp;`
+        for valid_xml in [
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><EInvoiceData xmlns:xsi=\"http://www.w3.org/2001/XMLSchema-instance\"><SellerInformation><销方名称>北京 A &amp; B 科技有限公司</销方名称></SellerInformation></EInvoiceData>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><VatInvoice><Item name=\"A &amp; B\" note=\"MetaData:2026\"/></VatInvoice>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><InvoiceData><Header><![CDATA[备注: 满100>50 & 无脚本]]></Header></InvoiceData>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><InvoiceInfo><Code>0123456789</Code></InvoiceInfo>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><Kp><Fpxx><Zsl>1</Zsl></Fpxx></Kp>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><OFD Version=\"1.1\"/>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><TaxSupervisionInfo><InvoiceNumber>26112000000012345678</InvoiceNumber></TaxSupervisionInfo>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><REQUEST_COMMON_FPKJ class=\"REQUEST_COMMON_FPKJ\"/>",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?><RESPONSE_COMMON_FPKJ class=\"RESPONSE_COMMON_FPKJ\"/>",
+        ] {
+            assert_eq!(
+                verify_invoice_magic("original", valid_xml.as_bytes(), Some("application/xml"))
+                    .unwrap_or_else(|e| panic!("valid Chinese VAT XML rejected: {valid_xml} => {e}")),
+                InvoiceFileFormat::Xml
+            );
+        }
+        // Reject HTML, SVG, script, XXE DOCTYPE/ENTITY, xml-stylesheet PI, namespaced active roots,
+        // character-entity-encoded xmlns/URI XSS bypasses, inline event handlers,
+        // bare <?xml?> without root, unknown roots after <?xml?>, non-UTF-8, and HTML/SVG Content-Type
+        for (payload, ct) in [
+            (
+                b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><EInvoice xmlns:x=\"http://www.w3.org/1999/&#x78;html\"><x:img src=\"x\" onerror=\"alert(1)\"/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><EInvoice xmlns:x=\"http://www.w3.org/1999/&#120;html\"><x:body onload=\"alert(1)\"/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\" encoding=\"UTF-8\"?><EInvoice xmlns:x=\"http://www.w3.org/2000/&#x73;vg\"><x:animate/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice xmlns:x=\"http://www.w3.org/1999/&amp;xhtml\"/>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice title=\">\" xmlns:x=\"http://www.w3.org/1999/&#x78;html\"><x:img/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice><x:img src=\"x\" onerror=\"alert(1)\"/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice><item href=\"java&#x73;cript:alert(1)\"/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice xmlns:xlink=\"http://www.w3.org/1999/xlink\"><a xlink:href=\"https://evil.example\"/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice><item href=\"data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;\"/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (b"not-an-invoice".as_slice(), None),
+            (b"<?xml version=\"1.0\"?>".as_slice(), Some("application/xml")),
+            (
+                b"\xEF\xBB\xBF  <?xml version=\"1.0\"?>   ".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><arbitrary/>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><s:svg xmlns:s=\"http://www.w3.org/2000/svg\" onload=\"alert(1)\"/>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><x:html xmlns:x=\"http://www.w3.org/1999/xhtml\"><x:script>alert(1)</x:script></x:html>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><?xml-stylesheet type=\"text/xsl\" href=\"https://evil.example/p.xsl\"?><EInvoice/>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml-stylesheet type=\"text/xsl\" href=\"evil.xsl\"?><EInvoice/>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice xmlns:x=\"http://www.w3.org/2000/svg\"><x:rect/></EInvoice>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice><ns:script>1</ns:script></EInvoice>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><!-- unclosed comment <EInvoice/>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><:Invoice/>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><a:b:Invoice/>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice>\0</EInvoice>".as_slice(),
+                Some("application/xml"),
+            ),
+            (b"<!DOCTYPE html><html><body>x</body></html>".as_slice(), None),
+            (b"<html><script>alert(1)</script></html>".as_slice(), None),
+            (b"<SVG onload=alert(1)/>".as_slice(), None),
+            (
+                b"<?xml version=\"1.0\"?><svg xmlns=\"http://www.w3.org/2000/svg\"/>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><!DOCTYPE x [<!ENTITY a SYSTEM \"file:///etc/passwd\">]><EInvoice/>"
+                    .as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice><script>1</script></EInvoice>".as_slice(),
+                Some("application/xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice/>".as_slice(),
+                Some("text/html; charset=utf-8"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice/>".as_slice(),
+                Some("image/svg+xml"),
+            ),
+            (
+                b"<?xml version=\"1.0\"?><EInvoice/>".as_slice(),
+                Some("application/xhtml+xml"),
+            ),
+            (b"<unknownRoot/>".as_slice(), Some("application/xml")),
+            (b"<?xml version=\"1.0\"?>\xff\xfe".as_slice(), Some("application/xml")),
+        ] {
+            assert_eq!(
+                verify_invoice_magic("original", payload, ct)
+                    .unwrap_err()
+                    .reason
+                    .as_deref(),
+                Some("INVOICE_FILE_INVALID_MAGIC"),
+                "must reject payload={payload:?} ct={ct:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn validates_and_neutralizes_usage_csv_exports() {
+        // Reject JSON content type, empty, invalid UTF-8, JSON object envelope
+        assert_eq!(
+            validate_and_sanitize_usage_csv(b"a,b\n1,2\n", Some("application/json; charset=utf-8"))
                 .unwrap_err()
-                .reason
-                .as_deref(),
-            Some("INVOICE_FILE_INVALID_MAGIC")
+                .kind,
+            RelayErrorKind::UnexpectedResponse
+        );
+        assert_eq!(
+            validate_and_sanitize_usage_csv(
+                b"{\"code\":500,\"message\":\"err\"}",
+                Some("text/plain")
+            )
+            .unwrap_err()
+            .kind,
+            RelayErrorKind::UnexpectedResponse
+        );
+        assert_eq!(
+            validate_and_sanitize_usage_csv(b"   \r\n", Some("text/csv"))
+                .unwrap_err()
+                .kind,
+            RelayErrorKind::UnexpectedResponse
+        );
+        assert_eq!(
+            validate_and_sanitize_usage_csv(b"\xff\xfe", Some("text/csv"))
+                .unwrap_err()
+                .kind,
+            RelayErrorKind::UnexpectedResponse
+        );
+
+        // Preserve UTF-8 BOM and neutralize RFC 4180 formula-injection cells
+        let input = "\u{FEFF}Time,API Key Name,Model,Notes\r\n2026-12-20,=CMD|' /C calc'!A0,gpt-5,\"+1+1, \"\"quoted\"\"\"\r\n2026-12-20,-2+3,@SUM(A1),\"\tsecret\"\r\n2026-12-20,\"\rlead\",normal,\"  =1+1\"\r\n";
+        let out =
+            validate_and_sanitize_usage_csv(input.as_bytes(), Some("text/csv; charset=utf-8"))
+                .unwrap();
+        assert!(out.starts_with(&[0xEF, 0xBB, 0xBF]));
+        let text = std::str::from_utf8(&out[3..]).unwrap();
+        assert_eq!(
+            text,
+            "Time,API Key Name,Model,Notes\r\n2026-12-20,'=CMD|' /C calc'!A0,gpt-5,\"'+1+1, \"\"quoted\"\"\"\r\n2026-12-20,'-2+3,'@SUM(A1),\"'\tsecret\"\r\n2026-12-20,\"'\rlead\",normal,\"'  =1+1\"\r\n"
         );
     }
 
@@ -1002,17 +1928,17 @@ mod tests {
         let health = crate::proxy::forwarder::LuchiKeyDomainHealth::new();
         let t0 = Instant::now();
 
-        // Start with a manual pin to .com (idx 2).
+        // Start with a manual pin to .com (idx 4 in unified 5-domain ring).
         health.apply_preferred_origin(Some("https://sub2api.luchikey.com"));
-        assert_eq!(health.active_index_for("sub2api"), Some(2));
+        assert_eq!(health.active_index_for("sub2api"), Some(4));
         health.reset();
         assert_eq!(
             health.active_index_for("sub2api"),
-            Some(2),
+            Some(4),
             "manual pin must survive reset()"
         );
 
-        // Switch to Auto mode: clear pin, then sync a non-primary probe winner (luchikeyai.com, idx 4).
+        // Switch to Auto mode: clear pin, then sync a non-primary probe winner (luchikeyai.com, idx 1).
         health.clear_preferred_origin();
         sync_auto_probe_winner(
             &health,
@@ -1020,11 +1946,11 @@ mod tests {
             "https://luchikeyai.com",
             t0,
         );
-        assert_eq!(health.active_index_for("sub2api"), Some(4));
+        assert_eq!(health.active_index_for("sub2api"), Some(1));
 
         // Immediate requests should route to winner first.
         let immediate = health.plan_order_at("sub2api", 0, t0);
-        assert_eq!(immediate.order[0], 4);
+        assert_eq!(immediate.order[0], 1);
         assert!(!immediate.probe_primary);
         drop(immediate);
 
@@ -1049,7 +1975,7 @@ mod tests {
         let t0 = Instant::now();
 
         health.apply_preferred_origin(Some("https://app.luchikey.org"));
-        assert_eq!(health.active_index_for("sub2api"), Some(3));
+        assert_eq!(health.active_index_for("sub2api"), Some(2));
 
         health.clear_preferred_origin();
         sync_auto_probe_winner(
@@ -1064,32 +1990,80 @@ mod tests {
     }
 
     #[test]
-    fn saved_invoice_path_allowlist_accepts_recorded_and_rejects_arbitrary_paths() {
+    fn saved_invoice_path_allowlist_scopes_by_session_and_extension() {
         let dir = tempfile::tempdir().unwrap();
         let allowed_file = dir.path().join("invoice-88.pdf");
+        let exe_file = dir.path().join("invoice-88.exe");
         let other_file = dir.path().join("other.pdf");
         std::fs::write(&allowed_file, b"%PDF-1.7\n").unwrap();
+        std::fs::write(&exe_file, b"MZ").unwrap();
         std::fs::write(&other_file, b"%PDF-1.7\n").unwrap();
 
         let store = Mutex::new(VecDeque::new());
-        record_saved_invoice_path_in(&store, &allowed_file);
+        record_saved_invoice_path_in(&store, 10, &allowed_file);
+        record_saved_invoice_path_in(&store, 10, &exe_file);
 
-        let resolved =
-            resolve_saved_invoice_path_in(&store, allowed_file.to_string_lossy().as_ref())
-                .expect("recorded file must be allowed");
+        // Matching session + safe extension succeeds for open (!reveal) and reveal
+        let resolved = resolve_saved_invoice_path_in(
+            &store,
+            10,
+            allowed_file.to_string_lossy().as_ref(),
+            false,
+        )
+        .expect("recorded file must be allowed for owning session");
         assert_eq!(resolved, normalize_saved_invoice_path(&allowed_file));
 
+        // Different session MUST be rejected (prevents cross-account leak)
         assert!(
-            resolve_saved_invoice_path_in(&store, other_file.to_string_lossy().as_ref()).is_err(),
+            resolve_saved_invoice_path_in(
+                &store,
+                11,
+                allowed_file.to_string_lossy().as_ref(),
+                false
+            )
+            .is_err(),
+            "different session must not open another session's invoice"
+        );
+        assert!(
+            resolve_saved_invoice_path_in(
+                &store,
+                11,
+                allowed_file.to_string_lossy().as_ref(),
+                true
+            )
+            .is_err(),
+            "different session must not reveal another session's invoice"
+        );
+
+        // Unsafe extension MUST be rejected when !reveal, allowed when reveal == true
+        assert!(
+            resolve_saved_invoice_path_in(&store, 10, exe_file.to_string_lossy().as_ref(), false)
+                .is_err(),
+            "non-invoice extension must not be executed directly"
+        );
+        assert!(
+            resolve_saved_invoice_path_in(&store, 10, exe_file.to_string_lossy().as_ref(), true)
+                .is_ok(),
+            "revealing in file manager is allowed for recorded path"
+        );
+
+        assert!(
+            resolve_saved_invoice_path_in(&store, 10, other_file.to_string_lossy().as_ref(), false)
+                .is_err(),
             "unrecorded file must be rejected"
         );
-        assert!(resolve_saved_invoice_path_in(&store, "").is_err());
-        assert!(resolve_saved_invoice_path_in(&store, "foo\nbar").is_err());
+        assert!(resolve_saved_invoice_path_in(&store, 10, "", false).is_err());
+        assert!(resolve_saved_invoice_path_in(&store, 10, "foo\nbar", false).is_err());
 
         // Deleting the recorded file must return FILE_NOT_FOUND
         std::fs::remove_file(&allowed_file).unwrap();
-        let err = resolve_saved_invoice_path_in(&store, allowed_file.to_string_lossy().as_ref())
-            .unwrap_err();
+        let err = resolve_saved_invoice_path_in(
+            &store,
+            10,
+            allowed_file.to_string_lossy().as_ref(),
+            false,
+        )
+        .unwrap_err();
         assert_eq!(err.reason.as_deref(), Some("FILE_NOT_FOUND"));
     }
 }

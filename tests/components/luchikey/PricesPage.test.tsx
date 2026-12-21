@@ -71,7 +71,7 @@ describe("PricesPage", () => {
             usd_to_cny_rate: 7.2,
             usd_to_cny_rate_defaulted: false,
             currency: {
-              wallet_currency: "USD",
+              wallet_currency: "CNY",
               wallet_unit_value: 1,
               customer_currency: "CNY",
               official_currency: "USD",
@@ -138,9 +138,20 @@ describe("PricesPage", () => {
     expect(
       screen.getByText(/充值 ¥1 = \$1 平台美元，以下为实际人民币价格/),
     ).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "¥ CNY" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "$ USD" })).toBeNull();
+    expect(screen.getByRole("button", { name: "¥ CNY" })).toHaveAttribute(
+      "aria-pressed",
+      "true",
+    );
+    expect(screen.getByRole("button", { name: "$ USD" })).toHaveAttribute(
+      "aria-pressed",
+      "false",
+    );
     expect(screen.queryByText(/展示汇率：1 USD = 7\.2 CNY/)).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: "$ USD" }));
+    expect(screen.getByText(/\$0\.3333/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "¥ CNY" }));
+    expect(screen.getByText(/¥2\.40/)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /按模型|By model/ }));
     expect(screen.getByText(/Claude 特价/)).toBeInTheDocument();
@@ -256,10 +267,10 @@ describe("PricesPage", () => {
       );
 
       await waitFor(() => {
-        expect(screen.getByText(/In ¥1\.50 \/ 1M/)).toBeInTheDocument();
+        expect(screen.getByText(/In ¥10\.80 \/ 1M/)).toBeInTheDocument();
       });
       expect(screen.getByText(/Official In ¥21\.60 \/ 1M/)).toBeInTheDocument();
-      expect(screen.getByText(/~5\/10 of official/)).toBeInTheDocument();
+      expect(screen.getByText(/~50% of official/)).toBeInTheDocument();
     } finally {
       await i18n.changeLanguage("zh");
     }
@@ -369,7 +380,7 @@ describe("PricesPage", () => {
             description: "",
             usd_to_cny_rate: 7.2,
             usd_to_cny_rate_defaulted: false,
-            currency: { wallet_currency: "USD", wallet_unit_value: 1 },
+            currency: { wallet_currency: "CNY", wallet_unit_value: 1 },
             groups: [
               {
                 id: 9,
@@ -473,7 +484,7 @@ describe("PricesPage", () => {
             description: "",
             usd_to_cny_rate: 7.2,
             usd_to_cny_rate_defaulted: false,
-            currency: { wallet_currency: "USD", wallet_unit_value: 1 },
+            currency: { wallet_currency: "CNY", wallet_unit_value: 1 },
             groups: [
               {
                 id: 21,
@@ -1041,7 +1052,13 @@ describe("PricesPage", () => {
 
     it("hides Available Channels tab when available_channels_enabled is absent and loads V2 performance on expanded group", async () => {
       mockInvoke.mockImplementation(
-        async (cmd: string, args?: { endpoint?: string; args?: { query?: Record<string, string> } }) => {
+        async (
+          cmd: string,
+          args?: {
+            endpoint?: string;
+            args?: { query?: Record<string, string> };
+          },
+        ) => {
           if (cmd === "relay_account_status") {
             return {
               signedIn: true,
@@ -1085,7 +1102,10 @@ describe("PricesPage", () => {
               ],
             };
           }
-          if (cmd === "relay_call" && args?.endpoint === "pricing.performance") {
+          if (
+            cmd === "relay_call" &&
+            args?.endpoint === "pricing.performance"
+          ) {
             return {
               start: "2026-12-20T00:00:00Z",
               bucket_seconds: 3600,
@@ -1186,7 +1206,10 @@ describe("PricesPage", () => {
               ],
             };
           }
-          if (cmd === "relay_call" && args?.endpoint === "pricing.performance") {
+          if (
+            cmd === "relay_call" &&
+            args?.endpoint === "pricing.performance"
+          ) {
             return {
               start: "2026-12-20T00:00:00Z",
               bucket_seconds: 3600,

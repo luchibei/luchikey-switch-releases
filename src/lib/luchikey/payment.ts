@@ -4,6 +4,8 @@
  * （`quoteRechargeBonus`）的规则移植；网关下单时会再算一遍，这里只是预览。
  */
 
+import { getCachedNumberFormat } from "./intlCache";
+
 export const DEFAULT_PAY_CURRENCY = "CNY";
 
 const ZERO_FRACTION = new Set([
@@ -82,15 +84,46 @@ export function formatPayAmount(
   const digits = currencyDigits(code);
   const value = Number.isFinite(amount) ? amount : 0;
   try {
-    return new Intl.NumberFormat(locale, {
-      style: "currency",
-      currency: code,
-      currencyDisplay: "narrowSymbol",
-      minimumFractionDigits: digits,
-      maximumFractionDigits: digits,
-    }).format(value);
+    return getCachedNumberFormat(
+      locale,
+      {
+        style: "currency",
+        currency: code,
+        currencyDisplay: "narrowSymbol",
+        minimumFractionDigits: digits,
+        maximumFractionDigits: digits,
+      },
+      `${locale ?? ""}::${code}::${digits}`,
+    ).format(value);
   } catch {
     return `${code} ${value.toFixed(digits)}`;
+  }
+}
+
+/** 支付币种的精简金额：整数不带小数位，小数保留币种位数（不用正则去 .00，免得点号千分位地区把 ¥1.000 削成 ¥1） */
+export function formatShortPayAmount(
+  amount: number,
+  currency: string | null | undefined,
+  locale?: string,
+): string {
+  const code = normalizeCurrency(currency);
+  const digits = currencyDigits(code);
+  const value = Number.isFinite(amount) ? roundAmount(amount, digits) : 0;
+  const fractionDigits = Number.isInteger(value) ? 0 : digits;
+  try {
+    return getCachedNumberFormat(
+      locale,
+      {
+        style: "currency",
+        currency: code,
+        currencyDisplay: "narrowSymbol",
+        minimumFractionDigits: fractionDigits,
+        maximumFractionDigits: fractionDigits,
+      },
+      `${locale ?? ""}::${code}::${fractionDigits}`,
+    ).format(value);
+  } catch {
+    return `${code} ${value.toFixed(fractionDigits)}`;
   }
 }
 
@@ -303,11 +336,15 @@ export function effectiveMethodLimits(
   globalLimits?: GlobalAmountLimits,
 ): { min: number; max: number } {
   const gMin =
-    globalLimits?.globalMin && Number.isFinite(globalLimits.globalMin) && globalLimits.globalMin > 0
+    globalLimits?.globalMin &&
+    Number.isFinite(globalLimits.globalMin) &&
+    globalLimits.globalMin > 0
       ? globalLimits.globalMin
       : 0;
   const gMax =
-    globalLimits?.globalMax && Number.isFinite(globalLimits.globalMax) && globalLimits.globalMax > 0
+    globalLimits?.globalMax &&
+    Number.isFinite(globalLimits.globalMax) &&
+    globalLimits.globalMax > 0
       ? globalLimits.globalMax
       : 0;
   const mMin =
@@ -324,7 +361,7 @@ export function effectiveMethodLimits(
   return { min, max };
 }
 
-/** 金额对这种付款方式行不行：小数位、单笔上下限与全局上下限交集（比含手续费的实付） */
+/** 金额对这种付款方式行不行：小数位、全局上下限（比不含手续费的输入金额）、单笔上下限（比含手续费的实付） */
 export function amountProblem(
   amount: number,
   method: PayMethodLimits,
@@ -335,22 +372,58 @@ export function amountProblem(
   if (!hasAmountPrecision(amount, quote.currency)) {
     return { kind: "precision", digits: currencyDigits(quote.currency) };
   }
-  const { min, max } = effectiveMethodLimits(method, globalLimits);
+  const gMin =
+    globalLimits?.globalMin &&
+    Number.isFinite(globalLimits.globalMin) &&
+    globalLimits.globalMin > 0
+      ? globalLimits.globalMin
+      : 0;
+  const gMax =
+    globalLimits?.globalMax &&
+    Number.isFinite(globalLimits.globalMax) &&
+    globalLimits.globalMax > 0
+      ? globalLimits.globalMax
+      : 0;
+  const mMin =
+    Number.isFinite(method.singleMin) && method.singleMin > 0
+      ? method.singleMin
+      : 0;
+  const mMax =
+    Number.isFinite(method.singleMax) && method.singleMax > 0
+      ? method.singleMax
+      : 0;
+  const { max: effectiveMax } = effectiveMethodLimits(method, globalLimits);
   if (!Number.isFinite(quote.total.min) || !Number.isFinite(quote.total.max)) {
     return {
       kind: "tooHigh",
       max:
-        max > 0
-          ? max
+        effectiveMax > 0
+          ? effectiveMax
           : Math.floor(
               Number.MAX_SAFE_INTEGER / 10 ** currencyDigits(quote.currency),
             ),
     };
   }
-  if (min > 0 && quote.total.max < min) {
+  const tooLowGlobal = gMin > 0 && amount + AMOUNT_EPSILON < gMin;
+  const tooLowMethod = mMin > 0 && quote.total.max + AMOUNT_EPSILON < mMin;
+  if (tooLowGlobal || tooLowMethod) {
+    const min =
+      tooLowGlobal && tooLowMethod
+        ? Math.max(gMin, mMin)
+        : tooLowMethod
+          ? mMin
+          : gMin;
     return { kind: "tooLow", min };
   }
-  if (max > 0 && quote.total.min > max) {
+  const tooHighGlobal = gMax > 0 && amount - AMOUNT_EPSILON > gMax;
+  const tooHighMethod = mMax > 0 && quote.total.min - AMOUNT_EPSILON > mMax;
+  if (tooHighGlobal || tooHighMethod) {
+    const max =
+      tooHighGlobal && tooHighMethod
+        ? Math.min(gMax, mMax)
+        : tooHighMethod
+          ? mMax
+          : gMax;
     return { kind: "tooHigh", max };
   }
   return null;
@@ -377,6 +450,8 @@ const METHOD_ORDER = [
   "wxpay",
   "stripe",
   "airwallex",
+  "binance_pay",
+  "okx_pay",
   "usdt_trc20",
   "usdt_bep20",
   "usdt_erc20",
@@ -406,12 +481,14 @@ export function orderMethods(types: readonly string[]): string[] {
   return unique.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
-/** 银行卡（Stripe、Airwallex）与人工 UID 转账（Binance UID / OKX UID）需在浏览器完成，应用里不直接走二维码 */
+/** 银行卡（Stripe、Airwallex）与交易所转账（Binance Pay / OKX Pay 及旧 UID 别名）需在浏览器完成，应用里不直接走二维码 */
 export function isCardMethod(type: string): boolean {
   const name = visibleMethod(type).toLowerCase();
   return (
     name === "stripe" ||
     name === "airwallex" ||
+    name === "binance_pay" ||
+    name === "okx_pay" ||
     name === "binance_uid" ||
     name === "okx_uid"
   );
@@ -421,10 +498,9 @@ export function isCryptoMethod(type: string): boolean {
   return /^usdt[_.]|^usdc[.]|^tron\.|^ethereum\.|^bsc\.|^ton\./.test(type);
 }
 
-/** 支付宝、微信可以主动去渠道查单（网关的 verify） */
+/** 网关的 `POST /payment/orders/verify` 支持对所有付款渠道主动核验 */
 export function canVerifyWithProvider(type: string): boolean {
-  const name = visibleMethod(type);
-  return name === "alipay" || name === "wxpay";
+  return visibleMethod(type).length > 0;
 }
 
 /** 订单状态归成几类 */

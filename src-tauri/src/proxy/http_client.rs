@@ -7,7 +7,8 @@ use reqwest::Client;
 use std::collections::HashMap;
 use std::env;
 use std::net::IpAddr;
-use std::sync::{Mutex, OnceLock, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant};
 
 const SYSTEM_PROXY_SNAPSHOT_TTL: Duration = Duration::from_secs(5);
@@ -110,7 +111,7 @@ fn prewarm_health_url(health_url: &str, force: bool) -> bool {
 }
 
 async fn prewarm_pool(target: &str, pool: UploadPool) {
-    let Ok(client) = forwarder_no_redirect_for_url(target, pool) else {
+    let Ok((_, Some(client))) = forwarder_route_for_url_async(target, pool, |_| true).await else {
         return;
     };
     match client.head(target).timeout(PREWARM_TIMEOUT).send().await {
@@ -132,21 +133,36 @@ async fn prewarm_pool(target: &str, pool: UploadPool) {
     }
 }
 
+fn resolved_reprewarm_luchikey_origins(
+    remembered: impl IntoIterator<Item = String>,
+) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    remembered
+        .into_iter()
+        .filter_map(|url| luchikey_prewarm_health_url(&url))
+        .filter(|preferred| seen.insert(preferred.clone()))
+        .collect()
+}
+
 fn reprewarm_remembered_luchikey_origins() {
-    let origins: Vec<String> = {
+    let remembered: Vec<String> = {
         let Ok(mut guard) = prewarm_state().lock() else {
             return;
         };
         for ts in guard.origins.values_mut() {
             *ts = None;
         }
+        guard.origins.keys().cloned().collect()
+    };
+    let origins = resolved_reprewarm_luchikey_origins(remembered);
+    if let Ok(mut guard) = prewarm_state().lock() {
         guard
             .origins
-            .keys()
-            .filter(|url| luchikey_prewarm_health_url(url).is_some())
-            .cloned()
-            .collect()
-    };
+            .retain(|url, _| luchikey_prewarm_health_url(url).is_none());
+        for url in &origins {
+            guard.origins.entry(url.clone()).or_insert(None);
+        }
+    }
     for health_url in origins {
         prewarm_health_url(&health_url, true);
     }
@@ -188,8 +204,79 @@ struct SystemProxySnapshot {
 }
 
 static SYSTEM_SNAPSHOT_CACHE: RwLock<Option<(Instant, SystemProxySnapshot)>> = RwLock::new(None);
+static SYSTEM_PROXY_REFRESH_INFLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct SystemProxyRefreshGuard;
+
+impl Drop for SystemProxyRefreshGuard {
+    fn drop(&mut self) {
+        SYSTEM_PROXY_REFRESH_INFLIGHT.store(false, Ordering::Release);
+    }
+}
+
+fn trigger_background_system_proxy_refresh(handle: &tokio::runtime::Handle) {
+    if SYSTEM_PROXY_REFRESH_INFLIGHT
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    handle.spawn_blocking(|| {
+        let _guard = SystemProxyRefreshGuard;
+        let _ = refresh_if_system_proxy_changed();
+    });
+}
+
+/// Non-blocking hot-path wrapper around [`refresh_if_system_proxy_changed`]:
+/// when warm and running inside Tokio, stale TTL refreshes are offloaded to a single
+/// deduplicated `spawn_blocking` task so Tokio workers never block on OS proxy queries
+/// or rustls client rebuilds. Cold start / post-invalidation / non-Tokio callers run sync.
+fn refresh_or_schedule_system_proxy_check() {
+    let has_client = {
+        let Ok(state) = PROXY_STATE.read() else {
+            return;
+        };
+        if state.proxy_url.is_some() {
+            return;
+        }
+        state.client.is_some()
+    };
+
+    if let Ok(cache) = SYSTEM_SNAPSHOT_CACHE.read() {
+        if let Some((captured_at, _)) = *cache {
+            if captured_at.elapsed() < SYSTEM_PROXY_SNAPSHOT_TTL {
+                if has_client {
+                    return;
+                }
+            } else if has_client {
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    trigger_background_system_proxy_refresh(&handle);
+                    return;
+                }
+            }
+        }
+    }
+
+    let _ = refresh_if_system_proxy_changed();
+}
 
 impl SystemProxySnapshot {
+    #[cfg(any(target_os = "windows", target_os = "macos"))]
+    fn capture_cached_nonblocking() -> Self {
+        if let Ok(cache) = SYSTEM_SNAPSHOT_CACHE.read() {
+            if let Some((captured_at, ref snap)) = *cache {
+                if captured_at.elapsed() < SYSTEM_PROXY_SNAPSHOT_TTL {
+                    return snap.clone();
+                }
+                if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                    trigger_background_system_proxy_refresh(&handle);
+                    return snap.clone();
+                }
+            }
+        }
+        Self::capture_cached()
+    }
+
     fn capture_cached() -> Self {
         if let Ok(cache) = SYSTEM_SNAPSHOT_CACHE.read() {
             if let Some((captured_at, ref snap)) = *cache {
@@ -259,6 +346,9 @@ static PROXY_STATE: RwLock<ProxyHttpState> = RwLock::new(ProxyHttpState {
     no_redirect_by_proxy: None,
     https_only: None,
 });
+
+/// 串行化 `apply_proxy` / `init` 的客户端构建与状态替换，避免并发调用时慢构建反向覆盖新配置。
+static APPLY_PROXY_LOCK: Mutex<()> = Mutex::new(());
 
 pub(crate) fn invalidate_system_proxy_cache() {
     if let Ok(mut cache) = SYSTEM_SNAPSHOT_CACHE.write() {
@@ -373,6 +463,18 @@ pub fn validate_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
+/// 检查全局 HTTP 客户端是否已针对目标代理配置完成初始化。
+///
+/// 供启动初始化在持有 `PROXY_UPDATE` 后判定并发 `set_global_proxy_url` 是否已抢先应用相同配置，
+/// 避免重复构建客户端或覆盖新配置。
+pub(crate) fn is_initialized_for(proxy_url: Option<&str>) -> bool {
+    let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
+    PROXY_STATE
+        .read()
+        .map(|state| state.client.is_some() && state.proxy_url.as_deref() == effective_url)
+        .unwrap_or(false)
+}
+
 /// 应用代理配置（假设已验证）
 ///
 /// 直接应用代理配置到全局客户端，不做额外验证。
@@ -381,6 +483,9 @@ pub fn validate_proxy(proxy_url: Option<&str>) -> Result<(), String> {
 /// # Arguments
 /// * `proxy_url` - 代理 URL，None 或空字符串表示直连
 pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
+    let _apply_guard = APPLY_PROXY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     invalidate_system_proxy_cache();
     let effective_url = proxy_url.filter(|s| !s.trim().is_empty());
     let snapshot = if effective_url.is_none() {
@@ -504,7 +609,7 @@ pub(crate) fn forwarder_no_redirect_for_url(url: &str, pool: UploadPool) -> Resu
     if is_loopback_url(url) {
         return direct_no_redirect_client();
     }
-    refresh_if_system_proxy_changed();
+    refresh_or_schedule_system_proxy_check();
     loop {
         let (generation, proxy_url) = {
             let state = PROXY_STATE
@@ -533,6 +638,120 @@ pub(crate) fn forwarder_no_redirect_for_url(url: &str, pool: UploadPool) -> Resu
         };
         return Ok(slot.get_or_insert(client).clone());
     }
+}
+
+/// Single-lookup async route resolution for the proxy forwarder:
+/// resolves the effective upstream proxy URL and, when `wants_pooled_client` returns `true`,
+/// returns the cached no-redirect `reqwest::Client` in one `PROXY_STATE` read lock without
+/// running OS proxy probes or rustls client construction on Tokio worker threads.
+pub(crate) async fn forwarder_route_for_url_async(
+    url: &str,
+    pool: UploadPool,
+    wants_pooled_client: impl FnOnce(Option<&str>) -> bool + Send + 'static,
+) -> Result<(Option<String>, Option<Client>), String> {
+    if is_loopback_url(url) {
+        if !wants_pooled_client(None) {
+            return Ok((None, None));
+        }
+        if let Some(client) = DIRECT_NO_REDIRECT_CLIENT.get() {
+            return Ok((None, Some(client.clone())));
+        }
+        let client = tokio::task::spawn_blocking(direct_no_redirect_client)
+            .await
+            .map_err(|e| format!("Failed to build direct HTTP client: {e}"))??;
+        return Ok((None, Some(client)));
+    }
+
+    // Warm fast path: 1 PROXY_STATE read lock (+ 1 SYSTEM_SNAPSHOT_CACHE read if following system proxy).
+    let warm = {
+        let state = PROXY_STATE
+            .read()
+            .map_err(|_| "Failed to read HTTP client state: lock poisoned".to_string())?;
+        let cached_client = match pool {
+            UploadPool::Regular => state.forwarder_no_redirect.clone(),
+            UploadPool::Large => state.forwarder_large_upload.clone(),
+        };
+        if let Some(ref explicit) = state.proxy_url {
+            let effective = (!proxy_points_to_loopback(explicit)).then(|| explicit.clone());
+            Some((effective, cached_client))
+        } else if state.client.is_some() {
+            let snap_opt = SYSTEM_SNAPSHOT_CACHE.read().ok().and_then(|cache| {
+                cache.as_ref().map(|(captured_at, snap)| {
+                    (
+                        captured_at.elapsed() >= SYSTEM_PROXY_SNAPSHOT_TTL,
+                        snap.clone(),
+                    )
+                })
+            });
+            snap_opt.map(|(stale, snap)| {
+                if stale {
+                    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                        trigger_background_system_proxy_refresh(&handle);
+                    }
+                }
+                let effective = system_proxy_url_from_snapshot(url, &snap)
+                    .filter(|proxy| !proxy_points_to_loopback(proxy));
+                (effective, cached_client)
+            })
+        } else {
+            None
+        }
+    };
+
+    if let Some((effective_proxy, cached_client)) = warm {
+        if !wants_pooled_client(effective_proxy.as_deref()) {
+            return Ok((effective_proxy, None));
+        }
+        if let Some(client) = cached_client {
+            return Ok((effective_proxy, Some(client)));
+        }
+        // Proxy state is warm, only the requested pool slot (e.g. UploadPool::Large) needs building.
+        let url_owned = url.to_string();
+        let client =
+            tokio::task::spawn_blocking(move || forwarder_no_redirect_for_url(&url_owned, pool))
+                .await
+                .map_err(|e| format!("Failed to build forwarder HTTP client: {e}"))??;
+        return Ok((effective_proxy, Some(client)));
+    }
+
+    // Cold start or post-invalidation: offload OS proxy snapshot + rustls client construction.
+    let url_owned = url.to_string();
+    tokio::task::spawn_blocking(move || {
+        let _ = refresh_if_system_proxy_changed();
+        let effective_proxy = effective_proxy_url_for(&url_owned);
+        if !wants_pooled_client(effective_proxy.as_deref()) {
+            return Ok((effective_proxy, None));
+        }
+        let client = forwarder_no_redirect_for_url(&url_owned, pool)?;
+        Ok((effective_proxy, Some(client)))
+    })
+    .await
+    .map_err(|e| format!("Failed to resolve forwarder HTTP route: {e}"))?
+}
+
+/// Async off-worker wrapper for [`system_proxy_no_redirect_candidate`].
+pub(crate) async fn system_proxy_no_redirect_candidate_async(
+    pool: UploadPool,
+) -> Option<(Client, u64)> {
+    tokio::task::spawn_blocking(move || {
+        invalidate_system_proxy_cache();
+        system_proxy_no_redirect_candidate(pool)
+    })
+    .await
+    .ok()
+    .flatten()
+}
+
+/// Async off-worker wrapper for [`adopt_system_proxy_no_redirect_candidate`].
+pub(crate) async fn adopt_system_proxy_no_redirect_candidate_async(
+    candidate: Client,
+    generation: u64,
+    pool: UploadPool,
+) {
+    let _ = tokio::task::spawn_blocking(move || {
+        adopt_system_proxy_no_redirect_candidate(candidate, generation, pool);
+    })
+    .await;
 }
 
 /// 按当前系统代理状态新建的候选客户端，不改动全局客户端
@@ -649,7 +868,7 @@ fn fallback_client() -> Client {
 
 /// 获取配置了代理的客户端。未设置代理时，客户端跟随系统代理。
 pub fn get() -> Client {
-    refresh_if_system_proxy_changed();
+    refresh_or_schedule_system_proxy_check();
     PROXY_STATE
         .read()
         .ok()
@@ -678,7 +897,7 @@ pub fn effective_proxy_url_for(url: &str) -> Option<String> {
     if let Some(explicit) = upstream_proxy_for(url, get_current_proxy_url()) {
         return (!proxy_points_to_loopback(&explicit)).then_some(explicit);
     }
-    refresh_if_system_proxy_changed();
+    refresh_or_schedule_system_proxy_check();
     system_proxy_url_for(url).filter(|proxy| !proxy_points_to_loopback(proxy))
 }
 
@@ -702,11 +921,12 @@ fn upstream_proxy_for(url: &str, current: Option<String>) -> Option<String> {
 }
 
 /// 从同一份配置读取转发所需的代理 URL 和客户端。本机地址使用直连客户端。
+#[cfg(test)]
 pub(crate) fn upstream_for_url(url: &str) -> (Option<String>, Client) {
     if is_loopback_url(url) {
         return (None, direct_client());
     }
-    refresh_if_system_proxy_changed();
+    refresh_or_schedule_system_proxy_check();
     PROXY_STATE
         .read()
         .ok()
@@ -888,8 +1108,10 @@ fn parse_windows_proxy_server(proxy_server: &str, target_scheme: &str) -> Option
 }
 
 #[cfg(windows)]
-fn resolve_windows_registry_proxy(target_url: &str) -> Option<String> {
-    let snapshot = SystemProxySnapshot::capture_cached();
+fn resolve_windows_registry_proxy_from_snapshot(
+    target_url: &str,
+    snapshot: &SystemProxySnapshot,
+) -> Option<String> {
     if snapshot.win_proxy_enable != Some(1) {
         return None;
     }
@@ -904,6 +1126,12 @@ fn resolve_windows_registry_proxy(target_url: &str) -> Option<String> {
         .map(|u| u.scheme().to_ascii_lowercase())
         .unwrap_or_else(|| "https".to_string());
     parse_windows_proxy_server(server, &scheme)
+}
+
+#[cfg(windows)]
+fn resolve_windows_registry_proxy(target_url: &str) -> Option<String> {
+    let snapshot = SystemProxySnapshot::capture_cached_nonblocking();
+    resolve_windows_registry_proxy_from_snapshot(target_url, &snapshot)
 }
 
 /// 解析 IPv4 CIDR（支持完整 `192.168.0.0/16` 及 macOS 常见的简写 `169.254/16`、`10/8`）。
@@ -1225,9 +1453,34 @@ mod macos_proxy {
 
 #[cfg(target_os = "macos")]
 fn resolve_macos_system_proxy(target_url: &str) -> Option<String> {
-    let snapshot = SystemProxySnapshot::capture_cached();
+    let snapshot = SystemProxySnapshot::capture_cached_nonblocking();
     let macos = snapshot.macos_proxy.as_ref()?;
     resolve_macos_proxy_from_snapshot(target_url, macos)
+}
+
+fn system_proxy_url_from_snapshot(
+    target_url: &str,
+    snapshot: &SystemProxySnapshot,
+) -> Option<String> {
+    if let Some(env_proxy) = resolve_env_proxy_with(target_url, |k| env::var(k).ok()) {
+        return Some(env_proxy);
+    }
+    #[cfg(windows)]
+    {
+        resolve_windows_registry_proxy_from_snapshot(target_url, snapshot)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        snapshot
+            .macos_proxy
+            .as_ref()
+            .and_then(|macos| resolve_macos_proxy_from_snapshot(target_url, macos))
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        let _ = snapshot;
+        None
+    }
 }
 
 fn system_proxy_url_for(target_url: &str) -> Option<String> {
@@ -1346,12 +1599,54 @@ impl UploadPool {
     }
 }
 
+/// 进程级共享根证书库（Mozilla/webpki 根证书 + 操作系统原生根证书，含用户安装的代理 CA）。
+/// 通过 `OnceLock<Arc<rustls::RootCertStore>>` 全局只加载与解析一次，避免每个
+/// `reqwest::Client` / `hyper` / `WebSocket` TLS 构建重复枚举系统证书库。
+pub(crate) fn shared_native_root_certs() -> Arc<rustls::RootCertStore> {
+    static ROOTS: OnceLock<Arc<rustls::RootCertStore>> = OnceLock::new();
+    Arc::clone(ROOTS.get_or_init(|| {
+        let mut root_store = rustls::RootCertStore::empty();
+        // Baseline: Mozilla/webpki roots
+        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        // Native OS system roots (includes user-installed proxy/enterprise CAs)
+        let native = rustls_native_certs::load_native_certs();
+        let (added, unparsable) = root_store.add_parsable_certificates(native.certs);
+        log::debug!(
+            "[GlobalProxy] Shared TLS root store initialized: webpki + {added} native certs ({unparsable} unparsable, {} load errors)",
+            native.errors.len()
+        );
+        Arc::new(root_store)
+    }))
+}
+
+pub(crate) fn rustls_client_config_with_shared_roots() -> rustls::ClientConfig {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+    rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("default rustls protocol versions must be valid")
+        .with_root_certificates(shared_native_root_certs())
+        .with_no_client_auth()
+}
+
+fn build_rustls_client_config(http1_only: bool) -> rustls::ClientConfig {
+    let mut tls = rustls_client_config_with_shared_roots();
+    tls.enable_sni = true;
+    tls.alpn_protocols = if http1_only {
+        vec![b"http/1.1".to_vec()]
+    } else {
+        vec![b"h2".to_vec(), b"http/1.1".to_vec()]
+    };
+    tls
+}
+
 /// 两种客户端共用的参数
-fn base_builder() -> reqwest::ClientBuilder {
+fn base_builder_with_tls(http1_only: bool) -> reqwest::ClientBuilder {
     Client::builder()
-        // 强制使用 rustls-tls：避免任意依赖重新激活 default-tls（Windows Schannel 无 native-tls-alpn）
-        // 导致 ClientHello 不发 ALPN 扩展、全量静默退化为 HTTP/1.1 且丢失 TLS Session 复用。
-        .use_rustls_tls()
+        // 强制使用预配置的纯 rustls-tls（共享 RootCertStore，避免重复枚举解析 OS 证书库，
+        // 同时防止任意依赖重新激活 default-tls / Windows Schannel 导致丢失 ALPN 与 Session 复用）。
+        .use_preconfigured_tls(build_rustls_client_config(http1_only))
         .timeout(Duration::from_secs(600))
         .connect_timeout(Duration::from_secs(30))
         .tcp_nodelay(true)
@@ -1372,6 +1667,14 @@ fn base_builder() -> reqwest::ClientBuilder {
         .no_brotli()
         .no_deflate()
         .no_zstd()
+}
+
+fn base_builder() -> reqwest::ClientBuilder {
+    base_builder_with_tls(false)
+}
+
+fn base_http1_builder() -> reqwest::ClientBuilder {
+    base_builder_with_tls(true).http1_only()
 }
 
 #[derive(Clone, Copy)]
@@ -1403,7 +1706,7 @@ fn build_https_only_client(proxy_url: Option<&str>) -> Result<Client, String> {
 }
 
 fn get_or_init_secondary(slot: SecondarySlot) -> Result<Client, String> {
-    refresh_if_system_proxy_changed();
+    refresh_or_schedule_system_proxy_check();
     loop {
         let (generation, proxy_url) = {
             let state = PROXY_STATE
@@ -1463,9 +1766,8 @@ fn effective_system_proxy_for_cache(url: &str) -> Option<String> {
 
 /// 每次新建、不复用连接池且强制 HTTP/1.1 的不跟随重定向直连客户端（用量探测抗 H2/TLS 抖动与死代理回退）。
 pub(crate) fn fresh_usage_http1_direct(connect_timeout: Duration) -> Result<Client, String> {
-    base_builder()
+    base_http1_builder()
         .connect_timeout(connect_timeout)
-        .http1_only()
         .no_proxy()
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none())
@@ -1481,9 +1783,8 @@ pub(crate) fn fresh_usage_http1_for_url(
     if is_loopback_url(url) {
         return fresh_usage_http1_direct(connect_timeout);
     }
-    let builder = base_builder()
+    let builder = base_http1_builder()
         .connect_timeout(connect_timeout)
-        .http1_only()
         .pool_max_idle_per_host(0)
         .redirect(reqwest::redirect::Policy::none());
     if let Some(explicit) = get_current_proxy_url() {
@@ -1552,7 +1853,7 @@ pub fn no_redirect_for_url(url: &str) -> Result<Client, String> {
     if is_loopback_url(url) {
         return direct_no_redirect_client();
     }
-    refresh_if_system_proxy_changed();
+    refresh_or_schedule_system_proxy_check();
     loop {
         // 锁外解析系统代理，避免持 PROXY_STATE 读锁期间读环境变量/注册表
         let live_sys = effective_system_proxy_for_cache(url);
@@ -2372,7 +2673,9 @@ mod tests {
 
     #[test]
     fn base_builder_builds_with_h2_keepalive_and_pool_tuning() {
-        assert!(POOL_MAX_IDLE_PER_HOST >= 16);
+        const {
+            assert!(POOL_MAX_IDLE_PER_HOST >= 16);
+        }
         assert!(POOL_IDLE_TIMEOUT >= Duration::from_secs(90));
         assert_eq!(TCP_KEEPALIVE, Duration::from_secs(15));
         assert_eq!(HTTP2_INITIAL_STREAM_WINDOW_SIZE, 2 * 1024 * 1024);
@@ -2978,6 +3281,69 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn test_shared_native_root_certs_cached_and_http1_client_advertises_only_http1_alpn() {
+        use tokio::io::AsyncReadExt;
+
+        let roots_a = shared_native_root_certs();
+        let roots_b = shared_native_root_certs();
+        assert!(
+            Arc::ptr_eq(&roots_a, &roots_b),
+            "shared_native_root_certs() must cache a single Arc<RootCertStore>"
+        );
+        assert!(
+            !roots_a.is_empty(),
+            "shared_native_root_certs() must include webpki + native roots"
+        );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind local tcp listener");
+        let addr = listener.local_addr().expect("local addr");
+
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.expect("accept client");
+            let mut buf = Vec::with_capacity(2048);
+            let mut chunk = [0u8; 2048];
+            loop {
+                let n = stream.read(&mut chunk).await.expect("read client hello");
+                if n == 0 {
+                    break;
+                }
+                buf.extend_from_slice(&chunk[..n]);
+                if buf.len() >= 5 {
+                    let rec_len = u16::from_be_bytes([buf[3], buf[4]]) as usize;
+                    if buf.len() >= 5 + rec_len {
+                        break;
+                    }
+                }
+            }
+            buf
+        });
+
+        let client = fresh_usage_http1_direct(Duration::from_secs(3))
+            .expect("build http1-only rustls client");
+        let req_task = tokio::spawn(async move {
+            let _ = client
+                .get(format!("https://{addr}/alpn-http1-probe"))
+                .send()
+                .await;
+        });
+
+        let client_hello = tokio::time::timeout(Duration::from_secs(5), server)
+            .await
+            .expect("timed out waiting for TLS ClientHello")
+            .expect("server task panicked");
+        req_task.abort();
+
+        let alpns = parse_tls_client_hello_alpn(&client_hello);
+        assert_eq!(
+            alpns,
+            vec!["http/1.1".to_string()],
+            "fresh_usage_http1_direct() must advertise ONLY http/1.1 ALPN so preconfigured TLS stays compatible with http1_only()"
+        );
+    }
+
     #[test]
     fn macos_system_proxy_snapshot_resolves_schemes_and_exceptions() {
         let snap = MacOsSystemProxySnapshot {
@@ -3067,5 +3433,25 @@ mod tests {
             Some("http://127.0.0.1:17890")
         );
         let _ = apply_proxy(prev.as_deref());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn reprewarm_resolves_preferred_luchikey_origin_and_deduplicates_stale_failover_hosts() {
+        let health = super::super::forwarder::global_luchikey_domain_health();
+        health.clear_preferred_origin();
+        health.apply_preferred_origin(Some("https://app.luchikey.org"));
+
+        let resolved = resolved_reprewarm_luchikey_origins([
+            "https://sub2api.luchikey.cn/health".to_string(),
+            "https://sub2api.luchi.cc/health".to_string(),
+            "https://api.openai.com/health".to_string(),
+        ]);
+        assert_eq!(
+            resolved,
+            vec!["https://app.luchikey.org/health".to_string()]
+        );
+
+        health.clear_preferred_origin();
     }
 }

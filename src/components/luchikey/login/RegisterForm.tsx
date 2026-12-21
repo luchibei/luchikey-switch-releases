@@ -185,11 +185,11 @@ export function RegisterForm({
   }, [formBusy, onBusyChange]);
 
   useEffect(() => {
-    if (submitting || !pendingFocusRef.current) return;
+    if (formBusy || !pendingFocusRef.current) return;
     const target = pendingFocusRef.current;
     pendingFocusRef.current = null;
     target.focus();
-  }, [submitting]);
+  }, [formBusy]);
 
   const focusField = (input: HTMLInputElement | null) => {
     if (!input) return;
@@ -356,7 +356,7 @@ export function RegisterForm({
           type="email"
           autoComplete="username"
           autoFocus
-          disabled={submitting}
+          disabled={formBusy}
           className={FIELD_CLASS}
           placeholder={t("luchikey.login.emailPlaceholder")}
           value={draft.email}
@@ -379,7 +379,7 @@ export function RegisterForm({
           <PillButton
             variant="soft"
             icon={LogIn}
-            disabled={submitting}
+            disabled={formBusy}
             className="self-start"
             onClick={() => onSignIn(draft.email.trim())}
           >
@@ -405,7 +405,7 @@ export function RegisterForm({
               ref={refs.code}
               id={ids.code}
               compact
-              disabled={submitting}
+              disabled={formBusy}
               className="min-w-0 flex-1 placeholder:font-sans placeholder:tracking-normal"
               placeholder={t("luchikey.auth.register.codePlaceholder")}
               value={draft.code}
@@ -416,7 +416,7 @@ export function RegisterForm({
             <SendCodeButton
               resetKey={draft.email.trim().toLowerCase()}
               className="h-10"
-              disabled={submitting || !emailReady}
+              disabled={formBusy || !emailReady}
               onSend={sendCode}
               onError={(error) => showError(error, true)}
             />
@@ -443,7 +443,7 @@ export function RegisterForm({
         confirmError={errors.confirm}
         passwordRef={refs.password}
         confirmRef={refs.confirm}
-        disabled={submitting}
+        disabled={formBusy}
       />
 
       {settings.invitationCodeEnabled && (
@@ -459,7 +459,7 @@ export function RegisterForm({
           onBlur={() => void invitation.start(draft.invitation)}
           error={errors.invitation}
           note={invitationNote(t, invitation.check, draft.invitation)}
-          disabled={submitting}
+          disabled={formBusy}
         />
       )}
 
@@ -476,7 +476,7 @@ export function RegisterForm({
           onBlur={() => void promo.start(draft.promo)}
           error={errors.promo}
           note={promoNote(t, promo.check, draft.promo, i18n.language)}
-          disabled={submitting}
+          disabled={formBusy}
         />
       )}
 
@@ -505,13 +505,13 @@ export function RegisterForm({
           }}
           promoNotice={promoFromLinkNotice}
           error={errors.aff}
-          disabled={submitting}
+          disabled={formBusy}
         />
       )}
 
       <AgreementGateField
         gate={gate}
-        disabled={submitting}
+        disabled={formBusy}
         attention={agreementAttention}
         onAgreed={() =>
           setFormError((current) => (current?.agreement ? null : current))
@@ -575,7 +575,7 @@ export function RegisterForm({
         affCode={draft.aff}
         promoCode={draft.promo}
         promoEnabled={settings.promoCodeEnabled}
-        disabled={submitting}
+        disabled={formBusy}
       />
     </form>
   );

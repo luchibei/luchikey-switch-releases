@@ -5546,3 +5546,148 @@ fn preset_gateway_model_ids_resolve_to_seeded_pricing() -> Result<(), AppError> 
     );
     Ok(())
 }
+
+#[test]
+fn backfill_missing_usage_costs_uses_partial_zero_cost_index_and_handles_model_aliases(
+) -> Result<(), AppError> {
+    let db = Database::memory()?;
+    {
+        let conn = lock_conn!(db.conn);
+        // Verify covering partial index plan for both full and model-scoped backfill scans.
+        let scoped_plan: Vec<String> = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT rowid, model, request_model, pricing_model
+                 FROM proxy_request_logs
+                 WHERE CAST(total_cost_usd AS REAL) <= 0
+                   AND (input_tokens > 0 OR output_tokens > 0
+                        OR cache_read_tokens > 0 OR cache_creation_tokens > 0)",
+            )?
+            .query_map([], |row| row.get::<_, String>(3))?
+            .collect::<Result<_, _>>()?;
+        assert!(
+            scoped_plan.iter().any(|line| {
+                line.contains("idx_request_logs_zero_cost")
+                    && (line.contains("USING INDEX") || line.contains("USING COVERING INDEX"))
+            }),
+            "expected partial index scan via idx_request_logs_zero_cost: {scoped_plan:?}"
+        );
+
+        let full_plan: Vec<String> = conn
+            .prepare(
+                "EXPLAIN QUERY PLAN
+                 SELECT request_id
+                 FROM proxy_request_logs
+                 WHERE CAST(total_cost_usd AS REAL) <= 0
+                   AND (input_tokens > 0 OR output_tokens > 0
+                        OR cache_read_tokens > 0 OR cache_creation_tokens > 0)",
+            )?
+            .query_map([], |row| row.get::<_, String>(3))?
+            .collect::<Result<_, _>>()?;
+        assert!(
+            full_plan.iter().any(|line| {
+                line.contains("idx_request_logs_zero_cost")
+                    && (line.contains("USING INDEX") || line.contains("USING COVERING INDEX"))
+            }),
+            "expected idx_request_logs_zero_cost in full backfill plan: {full_plan:?}"
+        );
+
+        // Insert: (1) already-priced row, (2) 0-token error row, (3) zero-cost aliased model row,
+        // (4) zero-cost unrelated model row.
+        insert_usage_log(
+            &conn,
+            "already-priced",
+            "claude",
+            "p1",
+            "my-backfill-model",
+            "proxy",
+            1_000,
+            1_000_000,
+            0,
+            0,
+            0,
+            200,
+            "1.50",
+        )?;
+        insert_usage_log(
+            &conn,
+            "zero-token-err",
+            "claude",
+            "p1",
+            "my-backfill-model",
+            "proxy",
+            1_001,
+            0,
+            0,
+            0,
+            0,
+            500,
+            "0",
+        )?;
+        insert_usage_log(
+            &conn,
+            "aliased-zero-cost",
+            "claude",
+            "p1",
+            "openrouter/anthropic/my-backfill-model:free",
+            "proxy",
+            1_002,
+            1_000_000,
+            0,
+            0,
+            0,
+            200,
+            "0",
+        )?;
+        insert_usage_log(
+            &conn,
+            "other-zero-cost",
+            "claude",
+            "p1",
+            "other-backfill-model",
+            "proxy",
+            1_003,
+            1_000_000,
+            0,
+            0,
+            0,
+            200,
+            "0",
+        )?;
+
+        conn.execute(
+            "INSERT INTO model_pricing (
+                model_id, display_name, input_cost_per_million, output_cost_per_million,
+                cache_read_cost_per_million, cache_creation_cost_per_million
+            ) VALUES ('my-backfill-model', 'My Model', '3.0', '15.0', '0', '0'),
+                     ('other-backfill-model', 'Other Model', '2.0', '10.0', '0', '0')",
+            [],
+        )?;
+    }
+
+    // Scoped backfill updates ONLY aliased-zero-cost, leaving other-zero-cost untouched.
+    let scoped_updated = db.backfill_missing_usage_costs_for_model("my-backfill-model")?;
+    assert_eq!(scoped_updated, 1);
+    {
+        let conn = lock_conn!(db.conn);
+        let aliased_cost: f64 = conn.query_row(
+            "SELECT CAST(total_cost_usd AS REAL) FROM proxy_request_logs WHERE request_id = 'aliased-zero-cost'",
+            [],
+            |row| row.get(0),
+        )?;
+        let other_cost: f64 = conn.query_row(
+            "SELECT CAST(total_cost_usd AS REAL) FROM proxy_request_logs WHERE request_id = 'other-zero-cost'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert!((aliased_cost - 3.0).abs() < 1e-6);
+        assert_eq!(other_cost, 0.0);
+    }
+
+    // Full backfill picks up the remaining other-zero-cost row and skips 0-token/already-priced rows.
+    let full_updated = db.backfill_missing_usage_costs()?;
+    assert_eq!(full_updated, 1);
+    // Subsequent call finds 0 rows in partial index.
+    assert_eq!(db.backfill_missing_usage_costs()?, 0);
+    Ok(())
+}

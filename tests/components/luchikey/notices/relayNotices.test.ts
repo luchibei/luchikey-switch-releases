@@ -70,6 +70,7 @@ describe("noticesApi", () => {
         readAt: null,
         createdAt: "2026-11-24T01:00:00Z",
         updatedAt: "2026-11-24T02:00:00Z",
+        startsAt: "2026-11-24T00:00:00Z",
         endsAt: "2026-12-01T00:00:00Z",
       },
       {
@@ -80,6 +81,7 @@ describe("noticesApi", () => {
         readAt: "2026-11-24T03:00:00Z",
         createdAt: "2026-11-23T01:00:00Z",
         updatedAt: null,
+        startsAt: null,
         endsAt: null,
       },
       {
@@ -90,6 +92,7 @@ describe("noticesApi", () => {
         readAt: null,
         createdAt: "2026-11-22T01:00:00Z",
         updatedAt: null,
+        startsAt: null,
         endsAt: null,
       },
     ]);
@@ -165,5 +168,29 @@ describe("popupQueue", () => {
     expect(popupQueue(items, new Set([4])).map((item) => item.id)).toEqual([
       1, 5,
     ]);
+  });
+
+  it("filters out historical popups older than or equal to user.createdAt unless updated or scheduled later", () => {
+    const userCreatedAt = "2026-11-20T00:00:00Z";
+    const items = [
+      notice(1, { popup: true, createdAt: "2026-11-10T00:00:00Z" }),
+      notice(2, { popup: true, createdAt: "2026-11-20T00:00:00Z" }),
+      notice(3, {
+        popup: true,
+        createdAt: "2026-11-10T00:00:00Z",
+        updatedAt: "2026-11-21T00:00:00Z",
+      }),
+      notice(4, {
+        popup: true,
+        createdAt: "2026-11-10T00:00:00Z",
+        startsAt: "2026-11-25T00:00:00Z",
+      }),
+      notice(5, { popup: true, createdAt: "2026-11-22T00:00:00Z" }),
+    ];
+    expect(
+      popupQueue(items, new Set(), userCreatedAt).map((item) => item.id),
+    ).toEqual([3, 4, 5]);
+    // 无法解析用户注册时间时保守放行
+    expect(popupQueue(items, new Set(), "invalid-date")).toHaveLength(5);
   });
 });

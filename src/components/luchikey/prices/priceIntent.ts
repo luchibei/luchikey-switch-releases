@@ -2,6 +2,7 @@ export interface PriceIntentPayload {
   groupIds?: number[];
   keyName?: string;
   search?: string;
+  section?: "pricing" | "channels";
 }
 
 const INTENT_TTL_MS = 5000;

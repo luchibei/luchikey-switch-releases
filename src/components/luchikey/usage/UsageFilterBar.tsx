@@ -49,6 +49,8 @@ interface UsageFilterBarProps {
   models: readonly string[];
   /** 开启订阅时显示计费来源（余额 / 订阅）筛选 */
   showBillingType?: boolean;
+  /** 是否显示仅「明细」页签生效的扩展筛选（模型、更多筛选中的分组/请求方式/计费等） */
+  showExtendedFilters?: boolean;
 }
 
 /** 时间段（快捷范围 / 自定义日期）、Key、模型；「更多筛选」里是分组、请求方式、计费方式 */
@@ -60,6 +62,7 @@ export function UsageFilterBar({
   groups,
   models,
   showBillingType = false,
+  showExtendedFilters = true,
 }: UsageFilterBarProps) {
   const { t } = useTranslation();
   const [moreOpen, setMoreOpen] = useState(false);
@@ -67,12 +70,16 @@ export function UsageFilterBar({
   const extraFilters = showBillingType
     ? filters
     : { ...filters, billingType: null };
-  const extra = activeFilterCount({
-    ...extraFilters,
-    apiKeyId: null,
-    model: null,
-  });
-  const anyFilter = activeFilterCount(extraFilters) > 0;
+  const extra = showExtendedFilters
+    ? activeFilterCount({
+        ...extraFilters,
+        apiKeyId: null,
+        model: null,
+      })
+    : 0;
+  const anyFilter = showExtendedFilters
+    ? activeFilterCount(extraFilters) > 0
+    : filters.apiKeyId !== null;
   const set = (patch: Partial<UsageFilters>) =>
     onChange({ ...filters, ...patch });
 
@@ -156,49 +163,55 @@ export function UsageFilterBar({
             className="w-[200px]"
           />
         </FilterField>
-        <FilterField label={t("luchikey.usage.filter.model")}>
-          <SearchableSelect
-            value={filters.model}
-            onChange={(value) => set({ model: value })}
-            options={modelOptions.map((model) => ({
-              value: model,
-              label: model,
-            }))}
-            allLabel={t("luchikey.usage.filter.allModels")}
-            searchPlaceholder={t("luchikey.usage.filter.searchModel")}
-            emptyLabel={t("luchikey.usage.filter.noMatch")}
-            ariaLabel={t("luchikey.usage.filter.model")}
-            className="w-[220px]"
-          />
-        </FilterField>
-        <PillButton
-          variant="muted"
-          trailingIcon={moreOpen ? ChevronUp : ChevronDown}
-          aria-expanded={moreOpen}
-          aria-controls={panelId}
-          onClick={() => setMoreOpen((open) => !open)}
-        >
-          {extra > 0
-            ? t("luchikey.usage.filter.moreCount", { count: extra })
-            : t("luchikey.usage.filter.more")}
-        </PillButton>
+        {showExtendedFilters && (
+          <>
+            <FilterField label={t("luchikey.usage.filter.model")}>
+              <SearchableSelect
+                value={filters.model}
+                onChange={(value) => set({ model: value })}
+                options={modelOptions.map((model) => ({
+                  value: model,
+                  label: model,
+                }))}
+                allLabel={t("luchikey.usage.filter.allModels")}
+                searchPlaceholder={t("luchikey.usage.filter.searchModel")}
+                emptyLabel={t("luchikey.usage.filter.noMatch")}
+                ariaLabel={t("luchikey.usage.filter.model")}
+                className="w-[220px]"
+              />
+            </FilterField>
+            <PillButton
+              variant="muted"
+              trailingIcon={moreOpen ? ChevronUp : ChevronDown}
+              aria-expanded={moreOpen}
+              aria-controls={panelId}
+              onClick={() => setMoreOpen((open) => !open)}
+            >
+              {extra > 0
+                ? t("luchikey.usage.filter.moreCount", { count: extra })
+                : t("luchikey.usage.filter.more")}
+            </PillButton>
+          </>
+        )}
         {anyFilter && (
           <PillButton
             variant="link"
             icon={X}
             onClick={() =>
-              onChange({
-                ...DEFAULT_USAGE_FILTERS,
-                range: filters.range,
-                custom: filters.custom,
-              })
+              showExtendedFilters
+                ? onChange({
+                    ...DEFAULT_USAGE_FILTERS,
+                    range: filters.range,
+                    custom: filters.custom,
+                  })
+                : set({ apiKeyId: null })
             }
           >
             {t("luchikey.usage.filter.reset")}
           </PillButton>
         )}
       </div>
-      {moreOpen && (
+      {showExtendedFilters && moreOpen && (
         <div
           id={panelId}
           className="lk-panel flex flex-wrap items-end gap-3 px-4 py-3"

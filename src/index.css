@@ -24,8 +24,9 @@
     --accent: 240 10.3% 94.3%;
     --accent-foreground: 240 5.9% 10%;
 
-    --destructive: 0 84.2% 60.2%;
-    --destructive-foreground: 0 0% 98%;
+    /* 实心破坏性操作按钮（#ffffff on #dc2626 = 4.83:1 >= WCAG AA 4.5:1） */
+    --destructive: 0 72.2% 50.6%;
+    --destructive-foreground: 0 0% 100%;
 
     --border: 240 10.2% 90.4%;
     --input: 240 10.2% 90.4%;
@@ -55,8 +56,9 @@
     --accent: 240 5% 15.7%;
     --accent-foreground: 240 5.9% 90%;
 
-    --destructive: 0 62.8% 30.6%;
-    --destructive-foreground: 0 0% 98%;
+    /* 深色破坏性实心按钮（#ffffff on #d52b20 = 5.10:1 >= WCAG AA 4.5:1） */
+    --destructive: 4 74% 48%;
+    --destructive-foreground: 0 0% 100%;
 
     --border: 240 5.3% 25.7%;
     --input: 240 5.3% 25.7%;
@@ -78,9 +80,10 @@
     --text-1: #18181b;
     --text-2: #52525b;
     --text-3: #65656e;
-    --action-bg: #f97316;
+    /* 白字实心主按钮确保 WCAG AA >= 4.5:1（#ffffff on #c2410c = 5.18:1，悬停 #a8370b = 6.53:1） */
+    --action-bg: #c2410c;
     --action-fg: #ffffff;
-    --action-hover: #ea620a;
+    --action-hover: #a8370b;
     --action-text: #c2410c;
     --action-soft: #fff1e6;
     --inverse-bg: #18181b;
@@ -173,10 +176,10 @@
     --text-1: #e4e4e7;
     --text-2: #ababb3;
     --text-3: #9a9aa2;
-    /* 深色模式：实心块压暗一档（大面积不刺眼）+ 白字；文字、焦点描边用亮一档的 #fb923c */
-    --action-bg: #ea580c;
+    /* 深色模式：白字实心主按钮同样满足 WCAG AA >= 4.5:1（#c2410c = 5.18:1，悬停 #c7460e = 4.87:1）；文字、焦点描边用亮一档的 #fb923c */
+    --action-bg: #c2410c;
     --action-fg: #ffffff;
-    --action-hover: #f06d1f;
+    --action-hover: #c7460e;
     --action-text: #fb923c;
     /* 深色下浅橙底用半透明叠在卡片 / 侧栏底色上：不透明的深橙会发闷、像一块棕色 */
     --action-soft: rgba(249, 115, 21, 0.12);
@@ -478,21 +481,27 @@ html.dark {
   color-scheme: dark;
 }
 
-.status-heartbeat {
-  opacity: 1;
-  transition-property: color, opacity;
-  transition-duration: 150ms, 300ms;
-  transition-timing-function: ease, ease-out;
+@keyframes lk-status-heartbeat {
+  0%,
+  20%,
+  100% {
+    opacity: 1;
+  }
+  10% {
+    opacity: 0.5;
+  }
 }
 
-html[data-window-active="true"][data-status-heartbeat="true"]
-  .status-heartbeat {
-  opacity: 0.5;
+.status-heartbeat {
+  opacity: 1;
+  transition-property: color;
+  transition-duration: 150ms;
+  transition-timing-function: ease;
+  animation: lk-status-heartbeat 3s ease-out infinite;
 }
 
 html[data-window-active="false"] .status-heartbeat {
-  opacity: 1;
-  transition-duration: 0s;
+  animation-play-state: paused;
 }
 
 @keyframes pi-thinking-popover-in {
@@ -536,12 +545,7 @@ html[data-window-active="false"] .status-heartbeat {
 
 @media (prefers-reduced-motion: reduce) {
   .status-heartbeat {
-    opacity: 1;
-    transition-property: color;
-  }
-
-  html[data-window-active="true"][data-status-heartbeat="true"]
-    .status-heartbeat {
+    animation: none;
     opacity: 1;
   }
 

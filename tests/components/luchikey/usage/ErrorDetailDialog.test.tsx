@@ -174,4 +174,43 @@ describe("ErrorDetailDialog", () => {
     expect(JSON.stringify(draft)).not.toContain("relay.secret-vendor.io");
     expect(JSON.stringify(draft)).not.toContain("new-api");
   });
+
+  it("diagnoses supplier balance leaks as upstream failure instead of user low balance", async () => {
+    usageApi.errorDetail.mockResolvedValue({
+      id: 43,
+      createdAt: "2026-12-16T00:00:00Z",
+      model: "gpt-5.4",
+      endpoint: "/v1/responses",
+      statusCode: 402,
+      category: "upstream",
+      platform: "openai",
+      message: "insufficient account balance",
+      keyName: "main",
+      keyDeleted: false,
+      groupName: "OpenAI 标准",
+      clientIp: null,
+      userAgent: null,
+      requestType: 1,
+      stream: false,
+      requestId: "req-43",
+      upstreamStatusCode: 402,
+      errorBody: '{"error":{"message":"insufficient quota"}}',
+      resetReason: null,
+    });
+
+    const qc = createTestQueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <ErrorDetailDialog id={43} onClose={() => {}} />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByText("Upstream service temporarily unavailable"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/当前账号可用余额或分组额度不足/)).toBeNull();
+    expect(
+      screen.getByText(/上游响应流中途断开或上游容量暂时拥堵/),
+    ).toBeInTheDocument();
+  });
 });

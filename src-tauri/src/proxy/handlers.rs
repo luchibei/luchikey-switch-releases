@@ -9,7 +9,7 @@
 
 use super::{
     content_encoding::{
-        decompress_body_with_limit, get_content_encoding, is_supported_content_encoding,
+        decompress_body_with_limit_async, get_content_encoding, is_supported_content_encoding,
         DecompressError,
     },
     error_mapper::{get_error_message, map_proxy_error_to_status},
@@ -43,8 +43,7 @@ use super::{
         create_logged_passthrough_stream_with_model_rewrite,
         create_logged_passthrough_stream_with_terminal_hook, create_usage_collector,
         is_sse_response, prepare_downstream_response_headers, process_response, read_decoded_body,
-        strip_entity_headers_for_rebuilt_body, strip_hop_by_hop_response_headers,
-        terminal_value_response_succeeded,
+        strip_entity_headers_for_rebuilt_body, terminal_value_response_succeeded,
         usage_logging_enabled, SseUsageCollector,
     },
     server::ProxyState,
@@ -109,7 +108,7 @@ pub async fn health_check(headers: axum::http::HeaderMap) -> axum::response::Res
 
 /// 获取服务状态
 pub async fn get_status(State(state): State<ProxyState>) -> Result<Json<ProxyStatus>, ProxyError> {
-    let status = state.status.read().await.clone();
+    let status = state.snapshot_status().await;
     Ok(Json(status))
 }
 
@@ -380,9 +379,8 @@ async fn handle_messages_for_app(
     let mut headers = parts.headers;
     let extensions = parts.extensions;
     let body_bytes = read_request_body_limited(body, MAX_REQUEST_BODY_BYTES).await?;
-    let body_bytes = decode_request_body(tag, &mut headers, body_bytes)?;
-    let mut body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = decode_request_body(tag, &mut headers, body_bytes).await?;
+    let (mut body, body_bytes) = parse_request_json_body(body_bytes).await?;
     let stack = match resolve_stack_target(&state, &app_type, &mut body) {
         Ok(stack) => stack,
         Err(rejected) => return Ok(*rejected),
@@ -412,7 +410,25 @@ async fn handle_messages_for_app(
         .and_then(|s| s.as_bool())
         .unwrap_or(false);
 
-    let response_context = ClaudeResponseContext::from_request(&body);
+    let adapter = get_adapter(&app_type).ok_or_else(|| {
+        ProxyError::ConfigError(format!(
+            "{} does not support proxy routing",
+            app_type.as_str()
+        ))
+    })?;
+    // Only extract tool-schema/web-search transform metadata when at least one candidate
+    // provider can enter `handle_claude_transform`; native Anthropic/LuchiKey passthrough
+    // skips walking `tools[*].input_schema` completely.
+    let may_need_transform = ctx.get_providers().iter().any(|p| {
+        p.is_github_copilot()
+            || adapter.needs_transform(p)
+            || super::providers::claude_api_format_needs_transform(get_claude_api_format(p))
+    });
+    let response_context = if may_need_transform {
+        ClaudeResponseContext::from_request(&body)
+    } else {
+        ClaudeResponseContext::default()
+    };
 
     // 转发请求
     let forwarder = ctx.create_forwarder(&state);
@@ -451,12 +467,6 @@ async fn handle_messages_for_app(
     let response = result.response;
 
     // 检查是否需要格式转换（OpenRouter 等中转服务）
-    let adapter = get_adapter(&app_type).ok_or_else(|| {
-        ProxyError::ConfigError(format!(
-            "{} does not support proxy routing",
-            app_type.as_str()
-        ))
-    })?;
     let needs_transform = claude_response_needs_transform(
         resolved_api_format.then_some(api_format.as_str()),
         adapter.needs_transform(&ctx.provider),
@@ -662,6 +672,7 @@ fn spawn_claude_usage_log(
 /// Keep only the metadata needed to translate the response. In particular, resolve
 /// hosted search selection while `tool_choice` is still available, without cloning
 /// the conversation or complete tool schemas on the passthrough path.
+#[derive(Default)]
 struct ClaudeResponseContext {
     tool_schema_hints: Option<transform_gemini::AnthropicToolSchemaHints>,
     hosted_web_search_name: Option<String>,
@@ -1076,35 +1087,61 @@ fn endpoint_with_query(uri: &axum::http::Uri, endpoint: &str) -> String {
     }
 }
 
-/// Codex / Claude / Gemini 客户端可能对请求体启用 gzip/deflate/br/zstd 压缩，使得后续
-/// `serde_json::from_slice` 直接解析失败。这里在解析前解压，并剥掉已失真的实体头
+const ASYNC_JSON_PARSE_THRESHOLD_BYTES: usize = 128 * 1024;
+
+async fn parse_request_json_body(body_bytes: Bytes) -> Result<(Value, Bytes), ProxyError> {
+    if body_bytes.len() < ASYNC_JSON_PARSE_THRESHOLD_BYTES {
+        let value = serde_json::from_slice(&body_bytes).map_err(|e| {
+            ProxyError::InvalidRequest(format!("Failed to parse request body: {e}"))
+        })?;
+        return Ok((value, body_bytes));
+    }
+    tokio::task::spawn_blocking(move || {
+        let value = serde_json::from_slice(&body_bytes).map_err(|e| {
+            ProxyError::InvalidRequest(format!("Failed to parse request body: {e}"))
+        })?;
+        Ok((value, body_bytes))
+    })
+    .await
+    .map_err(|e| ProxyError::Internal(format!("Failed to parse request body: {e}")))?
+}
+
+async fn parse_optional_request_json_body(body_bytes: Bytes) -> Result<(Value, Bytes), ProxyError> {
+    if body_bytes.is_empty() {
+        return Ok((Value::Null, body_bytes));
+    }
+    parse_request_json_body(body_bytes).await
+}
+
+/// Codex / Claude / Gemini / Antigravity 客户端可能对请求体启用 gzip/deflate/br/zstd 压缩，使得后续
+/// `serde_json::from_slice` 直接解析失败。这里在解析前异步解压，并剥掉已失真的实体头
 /// （content-encoding / content-length / transfer-encoding）——转发层会基于解压后的
 /// 明文 JSON 重新生成正确的头。
-fn decode_codex_request_body(
+async fn decode_codex_request_body(
     headers: &mut axum::http::HeaderMap,
     body_bytes: Bytes,
 ) -> Result<Bytes, ProxyError> {
-    decode_request_body("Codex", headers, body_bytes)
+    decode_request_body("Codex", headers, body_bytes).await
 }
 
-fn decode_request_body(
+async fn decode_request_body(
     tag: &str,
     headers: &mut axum::http::HeaderMap,
     body_bytes: Bytes,
 ) -> Result<Bytes, ProxyError> {
-    decode_request_body_with_limit(tag, headers, body_bytes, MAX_REQUEST_BODY_BYTES)
+    decode_request_body_with_limit(tag, headers, body_bytes, MAX_REQUEST_BODY_BYTES).await
 }
 
 #[cfg(test)]
-fn decode_codex_request_body_with_limit(
+async fn decode_codex_request_body_with_limit(
     headers: &mut axum::http::HeaderMap,
     body_bytes: Bytes,
     max_decompressed_bytes: usize,
 ) -> Result<Bytes, ProxyError> {
-    decode_request_body_with_limit("Codex", headers, body_bytes, max_decompressed_bytes)
+    decode_request_body_with_limit("Codex", headers, body_bytes, max_decompressed_bytes).await
 }
 
-fn decode_request_body_with_limit(
+async fn decode_request_body_with_limit(
     tag: &str,
     headers: &mut axum::http::HeaderMap,
     body_bytes: Bytes,
@@ -1122,7 +1159,8 @@ fn decode_request_body_with_limit(
 
     log::debug!("[{tag}] 解压请求体: content-encoding={encoding}");
     let decompressed =
-        match decompress_body_with_limit(&encoding, &body_bytes, max_decompressed_bytes) {
+        match decompress_body_with_limit_async(&encoding, body_bytes, max_decompressed_bytes).await
+        {
             Ok(Some(decompressed)) => decompressed,
             // is_supported_content_encoding 已确保编码受支持，正常不会返回 None；
             // 防御性兜底：宁可报错，也不能把压缩字节当 JSON 透传下去。
@@ -1165,9 +1203,8 @@ pub async fn handle_chat_completions(
     let mut headers = parts.headers;
     let extensions = parts.extensions;
     let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let mut body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = decode_codex_request_body(&mut headers, body_bytes).await?;
+    let (mut body, body_bytes) = parse_request_json_body(body_bytes).await?;
     let stack = match resolve_stack_target(&state, &AppType::Codex, &mut body) {
         Ok(stack) => stack,
         Err(rejected) => return Ok(*rejected),
@@ -1305,9 +1342,8 @@ async fn handle_responses_for_app(
     let mut headers = parts.headers;
     let extensions = parts.extensions;
     let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let mut body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = decode_codex_request_body(&mut headers, body_bytes).await?;
+    let (mut body, body_bytes) = parse_request_json_body(body_bytes).await?;
     let stack = match resolve_stack_target(&state, &app_type, &mut body) {
         Ok(stack) => stack,
         Err(rejected) => return Ok(*rejected),
@@ -1608,9 +1644,8 @@ async fn handle_codex_standalone_passthrough(
     let mut headers = parts.headers;
     let extensions = parts.extensions;
     let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
-    let body_bytes = decode_codex_request_body(&mut headers, body_bytes)?;
-    let mut body: Value = serde_json::from_slice(&body_bytes)
-        .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?;
+    let body_bytes = decode_codex_request_body(&mut headers, body_bytes).await?;
+    let (mut body, body_bytes) = parse_request_json_body(body_bytes).await?;
 
     let stack = if canonical_endpoint == "/alpha/search" {
         match resolve_stack_target(&state, &AppType::Codex, &mut body) {
@@ -2441,7 +2476,7 @@ async fn handle_codex_gemini_to_responses_transform(
 
     let upstream_is_sse = response.is_sse();
     if is_stream && (upstream_is_sse || !response.is_json()) {
-        let stream = response.bytes_stream();
+        let stream = response.into_gzip_decoded_stream().bytes_stream();
         let sse_stream = create_responses_sse_stream_from_gemini(
             stream,
             codex_tool_context,
@@ -2601,7 +2636,7 @@ async fn handle_codex_gemini_to_responses_transform(
     }
 
     strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    strip_hop_by_hop_response_headers(&mut response_headers);
+    prepare_downstream_response_headers(&mut response_headers, false);
     response_headers.remove(axum::http::header::CONTENT_TYPE);
 
     let mut builder = axum::response::Response::builder().status(status);
@@ -3110,15 +3145,10 @@ pub async fn handle_gemini(
     let mut headers = parts.headers;
     let extensions = parts.extensions;
     let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
-    let body_bytes = decode_request_body("Gemini", &mut headers, body_bytes)?;
+    let body_bytes = decode_request_body("Gemini", &mut headers, body_bytes).await?;
     // GET 类只读端点（/v1beta/models、/v1beta/models/<model> 等）没有请求体，
     // 不能强制 parse 为 JSON —— 否则空 body 会被拒绝。
-    let body: Value = if body_bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&body_bytes)
-            .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?
-    };
+    let (body, body_bytes) = parse_optional_request_json_body(body_bytes).await?;
 
     // Gemini 的模型名称在 URI 中
     let mut ctx = RequestContext::new(
@@ -3199,18 +3229,11 @@ pub async fn handle_agy(
 
     let (parts, req_body) = request.into_parts();
     let method = parts.method.clone();
-    let headers = parts.headers;
+    let mut headers = parts.headers;
     let extensions = parts.extensions;
     let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
-    let body: Value = if body_bytes.is_empty() {
-        Value::Null
-    } else {
-        serde_json::from_slice(&body_bytes)
-            .map_err(|e| ProxyError::InvalidRequest(format!("Failed to parse request body: {e}")))?
-    };
-
-    let mut body = body;
-    let mut body_bytes = body_bytes;
+    let body_bytes = decode_request_body("Antigravity", &mut headers, body_bytes).await?;
+    let (mut body, mut body_bytes) = parse_optional_request_json_body(body_bytes).await?;
     let mut path = uri
         .path()
         .strip_prefix(agy_project::PROXY_PREFIX)
@@ -7391,8 +7414,8 @@ mod stack_tests {
         assert_eq!(err.into_response().status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
-    #[test]
-    fn decode_codex_request_body_rejects_decompression_bomb_with_413() {
+    #[tokio::test]
+    async fn decode_codex_request_body_rejects_decompression_bomb_with_413() {
         use std::io::Write;
 
         let mut enc = zstd::stream::Encoder::new(Vec::new(), 3).unwrap();
@@ -7408,13 +7431,14 @@ mod stack_tests {
 
         let err =
             decode_codex_request_body_with_limit(&mut headers, Bytes::from(compressed), 64 * 1024)
+                .await
                 .expect_err("decompression bomb must be rejected");
         assert!(matches!(err, ProxyError::RequestBodyTooLarge(65536)));
         assert_eq!(err.into_response().status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
 
-    #[test]
-    fn decode_request_body_supports_claude_and_gemini_compressed_payloads() {
+    #[tokio::test]
+    async fn decode_request_body_supports_claude_and_gemini_compressed_payloads() {
         use flate2::write::GzEncoder;
         use flate2::Compression;
         use std::io::Write;
@@ -7425,7 +7449,7 @@ mod stack_tests {
         encoder.write_all(raw_json).unwrap();
         let compressed = encoder.finish().unwrap();
 
-        for tag in ["Claude", "Gemini"] {
+        for tag in ["Claude", "Gemini", "Antigravity"] {
             let mut headers = axum::http::HeaderMap::new();
             headers.insert(
                 axum::http::header::CONTENT_ENCODING,
@@ -7435,8 +7459,9 @@ mod stack_tests {
                 axum::http::header::CONTENT_LENGTH,
                 axum::http::HeaderValue::from_str(&compressed.len().to_string()).unwrap(),
             );
-            let decoded =
-                decode_request_body(tag, &mut headers, Bytes::from(compressed.clone())).unwrap();
+            let decoded = decode_request_body(tag, &mut headers, Bytes::from(compressed.clone()))
+                .await
+                .unwrap();
             assert_eq!(decoded.as_ref(), raw_json);
             assert!(headers.get(axum::http::header::CONTENT_ENCODING).is_none());
             assert!(headers.get(axum::http::header::CONTENT_LENGTH).is_none());
@@ -7973,5 +7998,164 @@ mod stack_tests {
         );
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn handle_codex_gemini_to_responses_transform_decodes_gzip_sse_and_strips_supplier_headers(
+    ) {
+        use crate::database::Database;
+        use crate::mode::stack::StackTarget;
+        use crate::provider::Provider;
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use http_body_util::BodyExt;
+        use std::io::Write;
+        use std::sync::Arc;
+
+        let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
+        state.config.write().await.enable_logging = false;
+        let req_json = json!({ "model": "gpt-5.4", "input": "hello", "stream": true });
+        let ctx = RequestContext::new(
+            &state,
+            &req_json,
+            &axum::http::HeaderMap::new(),
+            AppType::Codex,
+            "Codex",
+            "codex",
+            Some(StackTarget {
+                provider: Provider::with_id("p1".into(), "P1".into(), json!({}), None),
+                upstream_model: "gemini-3-pro".into(),
+                original_model: "gpt-5.4".into(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        // 1. Streaming gzip-encoded Gemini SSE must be decoded before Responses SSE conversion (P0-1).
+        let raw_gemini_sse = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"Hello from Gemini\"}]},\"finishReason\":\"STOP\"}],\"usageMetadata\":{\"promptTokenCount\":12,\"candidatesTokenCount\":5,\"totalTokenCount\":17}}\n\n";
+        let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(raw_gemini_sse.as_bytes()).unwrap();
+        let compressed = enc.finish().unwrap();
+
+        let mut sse_headers = axum::http::HeaderMap::new();
+        sse_headers.insert("content-type", "text/event-stream".parse().unwrap());
+        sse_headers.insert("content-encoding", "gzip".parse().unwrap());
+        let stream = futures::stream::iter(
+            compressed
+                .chunks(7)
+                .map(|c| Ok::<Bytes, std::io::Error>(Bytes::copy_from_slice(c)))
+                .collect::<Vec<_>>(),
+        );
+        let sse_resp = super::super::hyper_client::ProxyResponse::streamed(
+            StatusCode::OK,
+            sse_headers,
+            stream,
+        );
+        let out_sse = handle_codex_gemini_to_responses_transform(
+            sse_resp,
+            &ctx,
+            &state,
+            true,
+            None,
+            transform_codex_chat::CodexToolContext::default(),
+            ResponsesEndpoint::Responses,
+        )
+        .await
+        .expect("gzip Gemini SSE transform must succeed");
+        let sse_bytes = out_sse.into_body().collect().await.unwrap().to_bytes();
+        let sse_text = String::from_utf8(sse_bytes.to_vec()).expect("valid UTF-8 Responses SSE");
+        assert!(
+            sse_text.contains("response.completed") && sse_text.contains("Hello from Gemini"),
+            "decoded Responses SSE must contain converted text and response.completed, got: {sse_text}"
+        );
+
+        // 2. Non-streaming Codex -> Gemini Native must strip upstream supplier fingerprint headers (P0-4).
+        let mut json_headers = axum::http::HeaderMap::new();
+        json_headers.insert("content-type", "application/json".parse().unwrap());
+        json_headers.insert("server", "one-api-edge".parse().unwrap());
+        json_headers.insert("cf-ray", "8abc123-IAD".parse().unwrap());
+        json_headers.insert("x-goog-request-id", "goog-req-42".parse().unwrap());
+        json_headers.insert("x-oneapi-request-id", "req-999".parse().unwrap());
+        json_headers.insert("x-ratelimit-limit-requests", "100".parse().unwrap());
+        let gemini_json = json!({
+            "candidates": [{
+                "content": { "role": "model", "parts": [{ "text": "Plain reply" }] },
+                "finishReason": "STOP"
+            }],
+            "usageMetadata": { "promptTokenCount": 10, "candidatesTokenCount": 4, "totalTokenCount": 14 }
+        });
+        let non_stream_resp = super::super::hyper_client::ProxyResponse::buffered(
+            StatusCode::OK,
+            json_headers,
+            Bytes::from(serde_json::to_vec(&gemini_json).unwrap()),
+        );
+        let out_json = handle_codex_gemini_to_responses_transform(
+            non_stream_resp,
+            &ctx,
+            &state,
+            false,
+            None,
+            transform_codex_chat::CodexToolContext::default(),
+            ResponsesEndpoint::Responses,
+        )
+        .await
+        .expect("non-streaming Gemini transform must succeed");
+        for forbidden in [
+            "server",
+            "cf-ray",
+            "x-goog-request-id",
+            "x-oneapi-request-id",
+            "x-ratelimit-limit-requests",
+        ] {
+            assert!(
+                out_json.headers().get(forbidden).is_none(),
+                "supplier fingerprint header `{forbidden}` must be stripped"
+            );
+        }
+        assert_eq!(
+            out_json.headers()[axum::http::header::CONTENT_TYPE],
+            "application/json"
+        );
+    }
+
+    #[tokio::test]
+    async fn parse_request_json_body_offloads_large_payload_and_handle_agy_decompresses_gzip() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+        use std::io::Write;
+
+        // Large payload (>= 512 KiB) parses cleanly via spawn_blocking.
+        let large_text = "x".repeat(ASYNC_JSON_PARSE_THRESHOLD_BYTES + 4096);
+        let large_raw = Bytes::from(
+            serde_json::to_vec(&json!({ "model": "claude-sonnet-4", "prompt": large_text }))
+                .unwrap(),
+        );
+        let (parsed, returned_bytes) = parse_request_json_body(large_raw.clone()).await.unwrap();
+        assert_eq!(parsed["model"], "claude-sonnet-4");
+        assert_eq!(returned_bytes.len(), large_raw.len());
+
+        // handle_agy decompresses gzip-encoded JSON before parsing (fails at provider lookup,
+        // NOT with InvalidRequest JSON parse error on raw gzip bytes).
+        let state = ProxyState::for_test(Arc::new(crate::database::Database::memory().unwrap()));
+        let raw_json = br#"{"model":"gemini-3-pro","messages":[{"role":"user","content":"hi"}]}"#;
+        let mut enc = GzEncoder::new(Vec::new(), Compression::fast());
+        enc.write_all(raw_json).unwrap();
+        let compressed = enc.finish().unwrap();
+
+        let uri: axum::http::Uri = "/agy/v1/chat/completions".parse().unwrap();
+        let req = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri(uri.clone())
+            .header(axum::http::header::CONTENT_TYPE, "application/json")
+            .header(axum::http::header::CONTENT_ENCODING, "gzip")
+            .body(axum::body::Body::from(compressed))
+            .unwrap();
+        let err = handle_agy(State(state), uri, req)
+            .await
+            .expect_err("no providers configured in empty memory db");
+        assert!(
+            !matches!(err, ProxyError::InvalidRequest(_)),
+            "handle_agy must decompress gzip before JSON parse, got: {err:?}"
+        );
     }
 }

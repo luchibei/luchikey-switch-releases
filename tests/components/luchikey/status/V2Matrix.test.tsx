@@ -54,9 +54,13 @@ const modelRows = (n: number) =>
     }),
   );
 
-function setup(rows: (q: Record<string, string>) => unknown[]) {
+function setup(
+  rows: (q: Record<string, string>) => unknown[],
+  settings: Record<string, unknown> = {},
+) {
   mockInvoke.mockImplementation(
     createGateway({
+      settings,
       overrides: {
         "monitor.v2Matrix": (q) => ({
           group_by: q.group_by,
@@ -171,5 +175,117 @@ describe("V2 matrix rows and health mode", () => {
       "服务异常 (<50)",
       "无流量 / 样本不足",
     ]);
+  });
+
+  it("updates V2GroupCard header StatusPill when switching health mode (P0-29)", async () => {
+    setup(() => [
+      matrixRow({
+        health: {
+          overall: "healthy",
+          error_rate: "healthy",
+          ttft: "down",
+          cache: "warning",
+          score: 92,
+          error_rate_score: 95,
+          ttft_score: 30,
+          cache_score: 65,
+          minimum_sample: 1,
+        },
+      }),
+    ]);
+    const card = await screen.findByTestId("lk-status-group-3");
+    expect(within(card).getByText("正常")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "首字" }));
+    await waitFor(() =>
+      expect(within(card).getByText("服务异常")).toBeInTheDocument(),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "缓存率" }));
+    await waitFor(() =>
+      expect(within(card).getByText("性能下降")).toBeInTheDocument(),
+    );
+  });
+
+  it("resets CompactList expanded state when groupBy or range changes (P2)", async () => {
+    setup((q) =>
+      q.group_by === "platform_model" || q.group_by === "platform_group_model"
+        ? modelRows(13)
+        : [matrixRow()],
+    );
+    await screen.findByText("实时分组");
+    await chooseGroupBy("平台 / 模型");
+    expect(await screen.findByText("model-10")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "展开其余 3 个" }));
+    expect(screen.getByText("model-13")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "24 小时" }));
+    await waitFor(() =>
+      expect(screen.queryByText("model-13")).not.toBeInTheDocument(),
+    );
+    expect(
+      screen.getByRole("button", { name: "展开其余 3 个" }),
+    ).toBeInTheDocument();
+  });
+
+  it("formats TTFT P50 consistently with formatLatency (s vs ms) and aligns report-issue CTA with active mode (P2-7 / P2-8)", async () => {
+    setup(
+      () => [
+        matrixRow({
+          metrics: {
+            has_samples: true,
+            request_count: 10,
+            success_requests: 10,
+            error_requests: 0,
+            error_rate: 0,
+            success_rate: 1,
+            cache_rate: 0.7,
+            rpm: 1,
+            tpm: 100,
+            ttft: {
+              sample_count: 10,
+              p50_ms: 11200,
+              p90_ms: 15000,
+              p95_ms: 16000,
+              avg_ms: 11500,
+            },
+            duration: {
+              p50_ms: 18000,
+              p90_ms: 25000,
+              p95_ms: 28000,
+              avg_ms: 19000,
+            },
+          },
+          health: {
+            overall: "healthy",
+            error_rate: "healthy",
+            ttft: "down",
+            cache: "healthy",
+            score: 92,
+            error_rate_score: 95,
+            ttft_score: 30,
+            cache_score: 90,
+            minimum_sample: 1,
+          },
+        }),
+      ],
+      { support_ticket_enabled: true },
+    );
+    const card = await screen.findByTestId("lk-status-group-3");
+    // Consistent seconds formatting (never raw "11200 ms")
+    expect(card).toHaveTextContent("首字 P50 11.2 s");
+    expect(card).not.toHaveTextContent("11200 ms");
+    // Overall is healthy -> no report issue button
+    expect(
+      within(card).queryByRole("button", { name: "提交状态工单" }),
+    ).toBeNull();
+    // Switch to TTFT mode where state is down -> report issue button appears matching pill
+    fireEvent.click(screen.getByRole("button", { name: "首字" }));
+    await waitFor(() =>
+      expect(within(card).getByText("服务异常")).toBeInTheDocument(),
+    );
+    expect(
+      within(card).getByRole("button", { name: "提交状态工单" }),
+    ).toBeInTheDocument();
   });
 });

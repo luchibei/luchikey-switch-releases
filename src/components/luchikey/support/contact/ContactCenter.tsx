@@ -1,32 +1,28 @@
 import {
-  createContext,
-  useContext,
+  Suspense,
+  lazy,
   useEffect,
   useMemo,
   useState,
-  useSyncExternalStore,
   type ReactNode,
 } from "react";
 import { useGatewaySettings } from "../../account/queries";
-import { ContactSupportDialog } from "./ContactSupportDialog";
+import { publishContactCenter, type ContactCenter } from "./contactBridge";
 import {
-  publishContactCenter,
-  publishedContactCenter,
-  subscribeContactCenter,
-  type ContactCenter,
-} from "./contactBridge";
+  ContactCenterContext,
+  useContactSupport,
+} from "./ContactCenterContext";
 import { usableChannels } from "./contactChannels";
 import type { ContactContext } from "./contactTypes";
 
 export type { ContactCenter } from "./contactBridge";
+export { useContactSupport };
 
-const ContactCenterContext = createContext<ContactCenter | null>(null);
-
-/** 外面没有 Provider 时（单独渲染的测试）：什么也不做 */
-const NO_CONTACT_CENTER: ContactCenter = {
-  open: () => undefined,
-  hasChannels: false,
-};
+const ContactSupportDialog = lazy(() =>
+  import("./ContactSupportDialog").then((m) => ({
+    default: m.ContactSupportDialog,
+  })),
+);
 
 /**
  * 「联系客服」对话框只放一份：账号菜单、全部功能、登录失败、充值失败、兑换失败、工单……都开同一个。
@@ -47,14 +43,18 @@ export function ContactCenterProvider({ children }: { children: ReactNode }) {
     context: ContactContext | null;
     session: number;
   }>({ open: false, context: null, session: 0 });
+  const [everOpened, setEverOpened] = useState(false);
+
   const value = useMemo<ContactCenter>(
     () => ({
-      open: (context) =>
+      open: (context) => {
+        setEverOpened(true);
         setState((current) => ({
           open: true,
           context: context ?? null,
           session: current.session + 1,
-        })),
+        }));
+      },
       hasChannels,
     }),
     [hasChannels],
@@ -63,26 +63,18 @@ export function ContactCenterProvider({ children }: { children: ReactNode }) {
   return (
     <ContactCenterContext.Provider value={value}>
       {children}
-      <ContactSupportDialog
-        key={state.session}
-        open={state.open}
-        context={state.context}
-        onOpenChange={(open) => setState((current) => ({ ...current, open }))}
-      />
+      {(state.open || everOpened) && (
+        <Suspense fallback={null}>
+          <ContactSupportDialog
+            key={state.session}
+            open={state.open}
+            context={state.context}
+            onOpenChange={(open) =>
+              setState((current) => ({ ...current, open }))
+            }
+          />
+        </Suspense>
+      )}
     </ContactCenterContext.Provider>
   );
-}
-
-/**
- * 联系客服的入口（见 {@link ContactCenterProvider}）。不在 Provider 里面时（工单对话框）
- * 用登记着的那一份；一份都没有时什么也不做。
- */
-export function useContactSupport(): ContactCenter {
-  const fromContext = useContext(ContactCenterContext);
-  const fromBridge = useSyncExternalStore(
-    subscribeContactCenter,
-    publishedContactCenter,
-    publishedContactCenter,
-  );
-  return fromContext ?? fromBridge ?? NO_CONTACT_CENTER;
 }

@@ -84,7 +84,7 @@ export function WalletPage({
         {/* 右边少 8px：常显的滚动条槽占着 8px，内容右边和页头右边对齐 */}
         <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
           {signedIn && <WalletHero onOpenPrices={onOpenPrices} />}
-          {signedIn && <SubscriptionSection />}
+          {signedIn && <SubscriptionSection key={`sub-${userId ?? "guest"}`} />}
           {signedIn && <PlatformQuotasSection />}
           {signedIn && (
             <WalletMoreLinks
@@ -94,7 +94,9 @@ export function WalletPage({
             />
           )}
           {/* 换账号时整节重新挂载：里面的筛选、对话框都复位 */}
-          {signedIn && couponsOn && <CouponsSection key={userId ?? "guest"} />}
+          {signedIn && couponsOn && (
+            <CouponsSection key={`coupons-${userId ?? "guest"}`} />
+          )}
           {signedIn && <RedeemHistory />}
           {/* 还在读本机记住的登录时先不画：已登录的用户不会先闪一下「登录后查看…」 */}
           {!signedIn && !loading && <SignedOutWalletHero />}

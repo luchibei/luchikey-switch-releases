@@ -37,20 +37,24 @@ pub const TRAY_PANEL_ALLOWED_COMMANDS: &[&str] = &[
     "get_usage_summary",
     "get_usage_trends",
     "get_settings",
+    "relay_account_status",
+    "relay_dashboard",
+    "relay_tray_subscriptions_summary",
 ];
 
 /// 地址是不是应用自己的页面。
 ///
-/// - `tauri://localhost`：macOS、Linux 上的应用页面；
-/// - `http(s)://tauri.localhost`：Windows 上的应用页面（不带端口）；
+/// - `tauri://localhost`：macOS、Linux（以及通用）上的应用页面；
+/// - `http(s)://tauri.localhost`：仅 Windows 上的应用页面（不带端口）；
 /// - `dev_url`：开发模式下前端开发服务器的地址（同源即可），只在开发模式下传入。
 pub fn is_app_origin(url: &Url, dev_url: Option<&Url>) -> bool {
     let host = url.host_str();
     match url.scheme() {
         "tauri" => host == Some("localhost") && url.port().is_none(),
         "http" | "https" => {
-            (host == Some("tauri.localhost") && url.port().is_none())
-                || dev_url.is_some_and(|dev| is_same_web_origin(url, dev))
+            let is_windows_tauri_origin =
+                cfg!(windows) && host == Some("tauri.localhost") && url.port().is_none();
+            is_windows_tauri_origin || dev_url.is_some_and(|dev| is_same_web_origin(url, dev))
         }
         _ => false,
     }
@@ -144,11 +148,14 @@ mod tests {
     fn app_pages_are_trusted() {
         assert!(is_app_origin(&url("tauri://localhost"), None));
         assert!(is_app_origin(&url("tauri://localhost/index.html"), None));
-        assert!(is_app_origin(&url("http://tauri.localhost"), None));
-        assert!(is_app_origin(
-            &url("https://tauri.localhost/tray-panel.html"),
-            None
-        ));
+        assert_eq!(
+            is_app_origin(&url("http://tauri.localhost"), None),
+            cfg!(windows)
+        );
+        assert_eq!(
+            is_app_origin(&url("https://tauri.localhost/tray-panel.html"), None),
+            cfg!(windows)
+        );
     }
 
     #[test]
@@ -216,6 +223,26 @@ mod tests {
         "ok"
     }
 
+    #[tauri::command]
+    fn relay_account_status() -> &'static str {
+        "status-ok"
+    }
+
+    #[tauri::command]
+    fn relay_dashboard() -> &'static str {
+        "dashboard-ok"
+    }
+
+    #[tauri::command]
+    fn relay_tray_subscriptions_summary() -> &'static str {
+        "subs-ok"
+    }
+
+    #[tauri::command]
+    fn relay_call() -> &'static str {
+        "must-not-run"
+    }
+
     fn request(cmd: &str, origin: Option<&str>, page_url: &str) -> InvokeRequest {
         let mut headers = tauri::http::HeaderMap::new();
         if let Some(origin) = origin {
@@ -234,7 +261,14 @@ mod tests {
 
     fn mock_app() -> tauri::App<tauri::test::MockRuntime> {
         mock_builder()
-            .invoke_handler(guard(tauri::generate_handler![ping, tray_panel_state]))
+            .invoke_handler(guard(tauri::generate_handler![
+                ping,
+                tray_panel_state,
+                relay_account_status,
+                relay_dashboard,
+                relay_tray_subscriptions_summary,
+                relay_call,
+            ]))
             .build(mock_context(noop_assets()))
             .unwrap()
     }
@@ -268,13 +302,26 @@ mod tests {
             call(&main, Some("tauri://localhost"), "tauri://localhost"),
             Ok("pong".to_string())
         );
+        let expected_windows_origin = if cfg!(windows) {
+            Ok("pong".to_string())
+        } else {
+            Err(DENIED_MESSAGE.to_string())
+        };
         assert_eq!(
             call(
                 &main,
                 Some("http://tauri.localhost"),
                 "http://tauri.localhost"
             ),
-            Ok("pong".to_string())
+            expected_windows_origin
+        );
+        assert_eq!(
+            call(
+                &main,
+                Some("https://tauri.localhost"),
+                "https://tauri.localhost"
+            ),
+            expected_windows_origin
         );
         // postMessage 通道没有 Origin 头：看 webview 当前的地址
         assert_eq!(
@@ -366,24 +413,35 @@ mod tests {
         )
         .build()
         .unwrap();
-        assert_eq!(
-            call_cmd(
-                &tray_panel,
-                "tray_panel_state",
-                Some("tauri://localhost"),
-                "tauri://localhost/tray-panel.html",
-            ),
-            Ok("ok".to_string())
-        );
-        assert_eq!(
-            call_cmd(
-                &tray_panel,
-                "ping",
-                Some("tauri://localhost"),
-                "tauri://localhost/tray-panel.html",
-            ),
-            Err(DENIED_MESSAGE.to_string())
-        );
+        for (cmd, expected) in [
+            ("tray_panel_state", "ok"),
+            ("relay_account_status", "status-ok"),
+            ("relay_dashboard", "dashboard-ok"),
+            ("relay_tray_subscriptions_summary", "subs-ok"),
+        ] {
+            assert_eq!(
+                call_cmd(
+                    &tray_panel,
+                    cmd,
+                    Some("tauri://localhost"),
+                    "tauri://localhost/tray-panel.html",
+                ),
+                Ok(expected.to_string()),
+                "allowlisted read-only command `{cmd}` must succeed from tray-panel"
+            );
+        }
+        for rejected in ["ping", "relay_call"] {
+            assert_eq!(
+                call_cmd(
+                    &tray_panel,
+                    rejected,
+                    Some("tauri://localhost"),
+                    "tauri://localhost/tray-panel.html",
+                ),
+                Err(DENIED_MESSAGE.to_string()),
+                "`{rejected}` must be rejected from tray-panel"
+            );
+        }
         for blocked in [
             "relay_call",
             "relay_browser_auth_start",

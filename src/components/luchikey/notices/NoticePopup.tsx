@@ -1,27 +1,18 @@
 import {
+  Suspense,
+  lazy,
   useEffect,
   useMemo,
   useRef,
   useState,
   useSyncExternalStore,
-  type RefObject,
 } from "react";
-import { useTranslation } from "react-i18next";
-import { Check, Copy, Megaphone } from "lucide-react";
-import {
-  DialogActions,
-  DialogHeading,
-  PillButton,
-  useCopyFeedback,
-} from "@/components/luchikey/kit";
-import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { focusManager } from "@tanstack/react-query";
 import { popupQueue, type Announcement } from "@/lib/api/relayNotices";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useProfile } from "../account/accountQueries";
 import { useAnnouncements } from "../account/supportQueries";
-import { NoticeMarkdown } from "./NoticeMarkdown";
-import { noticeCopyText } from "./noticeMarkdownCopy";
 import {
   isPopupsDeferredThisSession,
   popupMemory,
@@ -29,7 +20,6 @@ import {
   shownPopupIds,
   subscribePopupMemory,
 } from "./noticeSession";
-import { noticeTimeLabel } from "./noticeTime";
 import {
   FIRST_POPUP_DELAY_MS,
   NEXT_POPUP_DELAY_MS,
@@ -37,6 +27,10 @@ import {
   POPUP_RECHECK_MS,
 } from "./popupTiming";
 import { useNoticeActions } from "./useNoticeActions";
+
+const NoticePopupDialog = lazy(() =>
+  import("./NoticePopupDialog").then((m) => ({ default: m.NoticePopupDialog })),
+);
 
 let lastInteractionAt = 0;
 
@@ -74,24 +68,33 @@ function focusedElement(): HTMLElement | null {
  * 登录后（或启动时已经登录）弹出要提醒的公告（网关标了 popup、还没读的），一次一条：
  * 「我知道了」标为已读；「稍后再看」只是关掉，这次运行里不再弹，下次启动再提醒。
  * 没登录时什么都不做。挂在登录页之后（App.tsx 的 AfterLogin 里）。
+ * 对话框与 Markdown 渲染正文按需懒加载，有待弹公告时才下载。
  */
 export function NoticePopup() {
   const { signedIn, status } = useRelayAccount();
-  if (!signedIn) return null;
-  const userId = status?.user?.id ?? 0;
+  const userId = status?.user?.id;
+  if (!signedIn || !userId) return null;
   // 换了账号：重新开始（第一条也重新等一会儿）
   return <SignedInNoticePopup key={userId} userId={userId} />;
 }
 
 function SignedInNoticePopup({ userId }: { userId: number }) {
-  const announcements = useAnnouncements();
+  // 登录后常驻挂载，作为全局唯一的公告定时轮询拥有者（铃铛与弹窗列表共享缓存，不重复挂轮询）
+  const announcements = useAnnouncements({ poll: true });
+  const profile = useProfile();
   const { markRead } = useNoticeActions();
   const memory = useSyncExternalStore(subscribePopupMemory, popupMemory);
   const items = announcements.data;
-  const queue = useMemo(
-    () => popupQueue(items ?? [], shownPopupIds(memory, userId)),
-    [items, memory, userId],
+  const shownIds = useMemo(
+    () => shownPopupIds(memory, userId),
+    [memory, userId],
   );
+  const userCreatedAt = profile.data?.createdAt ?? null;
+  const queue = useMemo(() => {
+    // 每次会话最多自动弹 1 条公告（其余留在铃铛红点中），且需等待用户注册时间加载完成以过滤注册前旧公告
+    if (profile.isPending || shownIds.size >= 1) return [];
+    return popupQueue(items ?? [], shownIds, userCreatedAt);
+  }, [items, profile.isPending, shownIds, userCreatedAt]);
   const [currentId, setCurrentId] = useState<number | null>(null);
   // 关掉后的淡出动画里还画刚才那条（不然先变成空白再消失）
   const [lastShown, setLastShown] = useState<Announcement | null>(null);
@@ -168,111 +171,21 @@ function SignedInNoticePopup({ userId }: { userId: number }) {
   };
 
   const shown = current ?? lastShown;
-  const others = shown
-    ? queue.filter((item) => item.id !== shown.id).length
-    : 0;
+  if (!shown) return null;
+
+  const others = queue.filter((item) => item.id !== shown.id).length;
 
   return (
-    <Dialog
-      open={current !== null}
-      onOpenChange={(open) => {
-        if (!open) close(false);
-      }}
-    >
-      <DialogContent
-        className="max-w-[520px]"
-        data-testid="lk-notice-popup"
-        // 焦点放在「稍后再看」上：它只是关掉。不放在「我知道了」上（手上正按着的空格、回车会把
-        // 还没看的公告标成已读），也不落在正文的链接上（一按回车就打开网页）
-        onOpenAutoFocus={(event) => {
-          event.preventDefault();
-          laterRef.current?.focus();
-        }}
-        // 关掉后焦点回到弹出前的地方（还在页面上的话）；没有触发按钮，Radix 默认放不回去
-        onCloseAutoFocus={(event) => {
-          const target = returnFocus.current;
-          returnFocus.current = null;
-          if (!target || !document.contains(target)) return;
-          event.preventDefault();
-          target.focus();
-        }}
-      >
-        {shown && (
-          <PopupBody
-            notice={shown}
-            others={others}
-            laterRef={laterRef}
-            onLater={() => close(false)}
-            onAcknowledge={() => close(true)}
-          />
-        )}
-      </DialogContent>
-    </Dialog>
-  );
-}
-
-function PopupBody({
-  notice,
-  others,
-  laterRef,
-  onLater,
-  onAcknowledge,
-}: {
-  notice: Announcement;
-  others: number;
-  laterRef: RefObject<HTMLButtonElement>;
-  onLater: () => void;
-  onAcknowledge: () => void;
-}) {
-  const { t, i18n } = useTranslation();
-  const { copied, copy } = useCopyFeedback();
-  const time = noticeTimeLabel(notice.createdAt, i18n.language, t);
-  const description =
-    others > 0
-      ? `${time} · ${t("luchikey.notices.popupMore", { n: others })}`
-      : time;
-  return (
-    <>
-      <DialogHeading
-        icon={Megaphone}
-        tone="amber"
-        title={notice.title || t("luchikey.notices.untitled")}
-        description={description}
+    <Suspense fallback={null}>
+      <NoticePopupDialog
+        open={current !== null}
+        notice={shown}
+        others={others}
+        laterRef={laterRef}
+        returnFocus={returnFocus}
+        onLater={() => close(false)}
+        onAcknowledge={() => close(true)}
       />
-      {/* 窗口矮时只滚正文：标题和按钮一直看得见 */}
-      <div className="min-h-0 flex-auto overflow-y-auto px-7 py-2">
-        <NoticeMarkdown text={notice.content} />
-      </div>
-      <DialogActions>
-        <PillButton
-          variant="ghost"
-          icon={copied ? Check : Copy}
-          className="me-auto"
-          onClick={() =>
-            void copy(noticeCopyText(notice.title, notice.content), {
-              successMessage: t("luchikey.notices.copied"),
-              errorMessage: t("luchikey.notices.copyFailed"),
-            })
-          }
-        >
-          {t("luchikey.notices.copy")}
-        </PillButton>
-        <PillButton
-          ref={laterRef}
-          variant="muted"
-          title={t("luchikey.notices.popupLaterHint")}
-          onClick={onLater}
-        >
-          {t("luchikey.notices.popupLater")}
-        </PillButton>
-        <PillButton
-          icon={Check}
-          title={t("luchikey.notices.popupAckHint")}
-          onClick={onAcknowledge}
-        >
-          {t("luchikey.notices.popupAck")}
-        </PillButton>
-      </DialogActions>
-    </>
+    </Suspense>
   );
 }

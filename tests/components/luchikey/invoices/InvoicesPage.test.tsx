@@ -51,6 +51,10 @@ const toast = vi.hoisted(() => ({
   error: vi.fn(),
   info: vi.fn(),
 }));
+const support = vi.hoisted(() => ({
+  enabled: true,
+  openTickets: vi.fn(),
+}));
 
 vi.mock("@/lib/api/relayInvoices", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayInvoices")>()),
@@ -70,9 +74,21 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
   useOptionalRelayAccount: () => account,
 }));
+vi.mock("@/components/luchikey/support/SupportCenter", () => ({
+  useSupportCenter: () => support,
+}));
+vi.mock("@/components/luchikey/wallet/payment/QrCode", () => ({
+  QrCode: ({ text, label }: { text: string; label: string }) => (
+    <div data-testid="mock-qr" aria-label={label}>
+      {text}
+    </div>
+  ),
+}));
 vi.mock("@/lib/toast", () => ({ toast }));
 
 import { InvoicesPage } from "@/components/luchikey/invoices/InvoicesPage";
+import { InvoiceFeePayDialog } from "@/components/luchikey/invoices/InvoiceFeePayDialog";
+import { openInvoicesPage } from "@/components/luchikey/invoices/invoiceIntent";
 
 const SUMMARY: InvoiceSummary = {
   enabled: true,
@@ -225,6 +241,11 @@ beforeEach(() => {
     filename: "invoice.pdf",
   });
   openSavedInvoiceFile.mockReset().mockResolvedValue(undefined);
+  invoicesApi.payFee.mockReset();
+  invoicesApi.get.mockReset();
+  invoicesApi.cancel.mockReset();
+  support.enabled = true;
+  support.openTickets.mockReset();
   toast.success.mockReset();
   toast.error.mockReset();
 });
@@ -251,9 +272,7 @@ describe("InvoicesPage", () => {
     expect(mergeBar).toHaveTextContent("已选 1 笔");
 
     // 切到官方代充来源：必须清空已选站内订单，避免跨源混选
-    await user.click(
-      screen.getByRole("button", { name: /官方代充（普票 7%/ }),
-    );
+    await user.click(screen.getByRole("button", { name: /官方代充（普票 7%/ }));
     await waitFor(() =>
       expect(screen.queryByTestId("lk-invoice-merge-bar")).toBeNull(),
     );
@@ -352,5 +371,225 @@ describe("InvoicesPage", () => {
         true,
       );
     });
+  });
+
+  it("renders submit-ticket shortcut on before_start blocked orders and opens prefilled ticket", async () => {
+    const user = userEvent.setup();
+    invoicesApi.orders.mockResolvedValue({
+      items: [
+        {
+          ...GW_ORDER,
+          id: 202,
+          outTradeNo: "LK20250101001",
+          eligible: false,
+          blockedReason: "before_start",
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+    });
+    renderPage();
+
+    const ticketBtn = await screen.findByRole("button", { name: "提交工单" });
+    await user.click(ticketBtn);
+    expect(support.openTickets).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: expect.stringContaining("LK20250101001"),
+        body: expect.stringContaining("LK20250101001"),
+      }),
+    );
+  });
+
+  it("opens invoice detail directly via invoiceId deep link and surfaces real errors", async () => {
+    invoicesApi.get.mockResolvedValue({
+      ...ISSUED_INVOICE,
+      id: 99,
+      invoiceNo: "INV202612209999",
+      feeRefundStatus: "manual_required",
+      feeRefundNote:
+        "[lock_release_pending:invoice_cancelled] auto refund failed",
+    });
+    openInvoicesPage({ invoiceId: 99, invoiceNo: "INV202612209999" });
+    renderPage();
+
+    const detail = await screen.findByTestId("lk-invoice-detail-dialog");
+    expect(
+      within(detail).getAllByText("INV202612209999").length,
+    ).toBeGreaterThan(0);
+    expect(
+      within(detail).getByText(/自动退款失败，已转人工处理/),
+    ).toBeInTheDocument();
+    expect(within(detail).queryByText(/lock_release_pending/)).toBeNull();
+    expect(
+      within(detail).getByRole("button", { name: "复制申请单号" }),
+    ).toBeInTheDocument();
+  });
+
+  it("clamps invoice page back to page 1 when cancelling/filtering shrinks totalPages", async () => {
+    const user = userEvent.setup();
+    invoicesApi.list
+      .mockResolvedValueOnce({
+        items: [ISSUED_INVOICE],
+        total: 25,
+        page: 1,
+        pageSize: 20,
+        pages: 2,
+      })
+      .mockResolvedValueOnce({
+        items: [{ ...ISSUED_INVOICE, id: 89, invoiceNo: "INV-P2" }],
+        total: 21,
+        page: 2,
+        pageSize: 20,
+        pages: 2,
+      })
+      .mockResolvedValue({
+        items: [ISSUED_INVOICE],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        pages: 1,
+      });
+
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "下一页" }));
+    await waitFor(() => expect(screen.getByText("INV-P2")).toBeInTheDocument());
+
+    // Refresh now returns only 1 total page -> invoicePage clamps from 2 to 1
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() =>
+      expect(invoicesApi.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ page: 1 }),
+      ),
+    );
+  });
+
+  it("resets title/taxNo when InvoiceApplyDialog reopens without default profile and formats gateway balance in USD", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    await user.click(
+      await screen.findByRole("checkbox", { name: "LK20261220001" }),
+    );
+    await user.click(screen.getByRole("button", { name: "合并开票" }));
+    const dialog1 = await screen.findByTestId("lk-invoice-apply-dialog");
+    await user.type(within(dialog1).getByLabelText(/发票抬头/), "临时抬头");
+    // Switch to special invoice -> balance change should render in USD ($)
+    await user.click(within(dialog1).getByRole("button", { name: /专用发票/ }));
+    expect(
+      within(dialog1).getByText(/\$200\.00 → \$195\.00/),
+    ).toBeInTheDocument();
+    // Close and reopen: title must be reset
+    await user.click(
+      within(dialog1).getByRole("button", { name: /取消|cancel/i }),
+    );
+    await user.click(screen.getByRole("button", { name: "合并开票" }));
+    const dialog2 = await screen.findByTestId("lk-invoice-apply-dialog");
+    expect(within(dialog2).getByLabelText(/发票抬头/)).toHaveValue("");
+  });
+
+  it("auto-invokes idempotent payFee on open when awaiting_fee_payment lacks QR/payUrl and omits live region from 1s countdown", async () => {
+    const awaitingInvoice: Invoice = {
+      ...ISSUED_INVOICE,
+      id: 77,
+      status: "awaiting_fee_payment",
+      sourceType: "shop",
+      fee: 7,
+      feeRate: 7,
+      feePaymentMode: "direct",
+      feeExpiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      payUrl: null,
+      qrCode: null,
+    };
+    invoicesApi.payFee.mockResolvedValue({
+      ...awaitingInvoice,
+      payUrl: "https://sub2api.luchi.cc/pay/fee/77",
+      qrCode: "https://qr.alipay.com/bax12345",
+    });
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <InvoiceFeePayDialog
+          invoice={awaitingInvoice}
+          onClose={vi.fn()}
+          onPaid={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => expect(invoicesApi.payFee).toHaveBeenCalledWith(77));
+    expect(invoicesApi.payFee).toHaveBeenCalledTimes(1);
+    const dialog = screen.getByTestId("lk-invoice-fee-pay-dialog");
+    expect(within(dialog).getByTestId("mock-qr")).toHaveTextContent(
+      "https://qr.alipay.com/bax12345",
+    );
+    const countdown = within(dialog).getByText(/支付剩余时间/);
+    expect(countdown).not.toHaveAttribute("role", "status");
+    expect(countdown).not.toHaveAttribute("aria-live");
+  });
+
+  it("drops stale cross-invoice poll responses in InvoiceFeePayDialog", async () => {
+    const user = userEvent.setup();
+    let resolveSlowPoll: (inv: Invoice) => void = () => undefined;
+    invoicesApi.get.mockImplementation(
+      () =>
+        new Promise<Invoice>((resolve) => {
+          resolveSlowPoll = resolve;
+        }),
+    );
+    const invoiceA: Invoice = {
+      ...ISSUED_INVOICE,
+      id: 71,
+      invoiceNo: "INV-A",
+      status: "awaiting_fee_payment",
+      sourceType: "shop",
+      fee: 7,
+      feeRate: 7,
+      feePaymentMode: "direct",
+      feeExpiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+      payUrl: "https://sub2api.luchi.cc/pay/fee/71",
+      qrCode: "https://qr.alipay.com/71",
+    };
+    const invoiceB: Invoice = {
+      ...invoiceA,
+      id: 72,
+      invoiceNo: "INV-B",
+      payUrl: "https://sub2api.luchi.cc/pay/fee/72",
+      qrCode: "https://qr.alipay.com/72",
+    };
+    const onPaid = vi.fn();
+    const client = createTestQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <InvoiceFeePayDialog
+          invoice={invoiceA}
+          onClose={vi.fn()}
+          onPaid={onPaid}
+        />
+      </QueryClientProvider>,
+    );
+
+    const dialog = screen.getByTestId("lk-invoice-fee-pay-dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: "我已支付，检查状态" }),
+    );
+    expect(invoicesApi.get).toHaveBeenCalledWith(71);
+
+    // Switch dialog to invoice B while poll for A is still in flight
+    rerender(
+      <QueryClientProvider client={client}>
+        <InvoiceFeePayDialog
+          invoice={invoiceB}
+          onClose={vi.fn()}
+          onPaid={onPaid}
+        />
+      </QueryClientProvider>,
+    );
+    resolveSlowPoll({ ...invoiceA, status: "pending" });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onPaid).not.toHaveBeenCalled();
+    expect(within(dialog).getByText("INV-B")).toBeInTheDocument();
   });
 });

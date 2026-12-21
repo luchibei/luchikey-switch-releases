@@ -81,6 +81,7 @@ export function SignedOutCard({ onSignIn }: { onSignIn: () => void }) {
 
 interface SubscriptionNotice {
   id: number;
+  kind: "exhausted" | "expiring";
   text: string;
 }
 
@@ -107,7 +108,7 @@ function subscriptionNotices(
   subscriptions: readonly RelaySubscription[],
   viaRedeem: boolean,
 ): SubscriptionNotice[] {
-  return subscriptions.flatMap((sub) => {
+  return subscriptions.flatMap<SubscriptionNotice>((sub) => {
     if (sub.status !== "active") return [];
     const group = sub.group?.name ?? `#${sub.groupId}`;
     const windows = subscriptionWindowProgress(sub);
@@ -115,13 +116,20 @@ function subscriptionNotices(
       return [
         {
           id: sub.id,
+          kind: "exhausted",
           text: t("luchikey.subscriptions.homeNoticeExhausted", { group }),
         },
       ];
     }
     const days = daysUntilExpiry(sub.expiresAt);
     if (days === null || days < 0 || days > 7) return [];
-    return [{ id: sub.id, text: expiringText(t, group, days, viaRedeem) }];
+    return [
+      {
+        id: sub.id,
+        kind: "expiring",
+        text: expiringText(t, group, days, viaRedeem),
+      },
+    ];
   });
 }
 
@@ -164,7 +172,13 @@ export function SubscriptionNotices({
           <p className="m-0 min-w-0 flex-[1_1_240px] text-[13px] font-semibold leading-5 text-[var(--lk-ink-1)]">
             {notice.text}
           </p>
-          {viaRedeem ? (
+          {notice.kind === "exhausted" ? (
+            <PillButton size="sm" onClick={onOpenWallet}>
+              {t("luchikey.subscriptions.viewAction", {
+                defaultValue: "查看订阅",
+              })}
+            </PillButton>
+          ) : viaRedeem ? (
             <PillButton size="sm" icon={Gift} onClick={openRedeem}>
               {t("luchikey.subscriptions.redeemAction")}
             </PillButton>

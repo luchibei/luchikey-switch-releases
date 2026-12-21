@@ -684,6 +684,9 @@ export const handlers = [
       user: null,
     }),
   ),
+  http.post(`${TAURI_ENDPOINT}/relay_tray_subscriptions_summary`, () =>
+    success([]),
+  ),
   http.post(`${TAURI_ENDPOINT}/dsh_account_status`, () =>
     success({
       signedIn: false,

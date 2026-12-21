@@ -26,11 +26,15 @@ const relayAccountApi = vi.hoisted(() => ({
   dashboard: vi.fn(),
 }));
 const checkinApi = vi.hoisted(() => ({ status: vi.fn(), checkIn: vi.fn() }));
-const account = vi.hoisted(() => ({ reportError: vi.fn() }));
+const account = vi.hoisted(() => ({
+  reportError: vi.fn(),
+  watchRecharge: vi.fn(),
+}));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
   info: vi.fn(),
+  warning: vi.fn(),
 }));
 
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
@@ -40,6 +44,7 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
 vi.mock("@/lib/api/relayCheckin", () => ({ checkinApi }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useOptionalRelayAccount: () => account,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 
@@ -120,9 +125,11 @@ beforeEach(() => {
   checkinApi.status.mockReset().mockResolvedValue(NOT_YET);
   checkinApi.checkIn.mockReset().mockResolvedValue(DONE);
   account.reportError.mockReset();
+  account.watchRecharge.mockReset();
   toast.success.mockReset();
   toast.error.mockReset();
   toast.info.mockReset();
+  toast.warning.mockReset();
 });
 
 afterEach(() => {
@@ -300,5 +307,149 @@ describe("CheckinDialog", () => {
       landingIndex(WHEEL, 0.8),
     );
     expect(disc?.style.transform).toBe(`rotate(${expectedDeg}deg)`);
+  });
+
+  it("shows warning toast and binding reason instead of false cap blame when rewardEligible is false", async () => {
+    const user = userEvent.setup();
+    const blockedToday = {
+      ...TODAY,
+      dailyReward: 0,
+      drawnDailyReward: 0.5,
+      milestoneDays: null,
+      milestoneReward: null,
+      totalReward: 0,
+    };
+    checkinApi.checkIn.mockResolvedValue({
+      ...NOT_YET,
+      today: blockedToday,
+      totalDays: 7,
+      weekRecords: [blockedToday],
+      rewardEligible: false,
+      rewardBlockedReason: "device_already_bound",
+    });
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "每日签到" });
+    await user.click(
+      await within(dialog).findByRole("button", { name: "立即签到" }),
+    );
+    expect(toast.success).not.toHaveBeenCalled();
+    expect(toast.warning).toHaveBeenCalledWith(
+      expect.stringContaining("当前设备已绑定其他账号领取签到奖励"),
+      expect.anything(),
+    );
+    expect(
+      within(dialog).getByTestId("lk-checkin-blocked-note"),
+    ).toHaveTextContent("当前设备已绑定其他账号领取签到奖励");
+    expect(within(dialog).queryByText(/受额度上限实际发放/)).toBeNull();
+  });
+
+  it("renders qualifying principal, spendable balance, principal unlock notice, zero-cap notice, non-paid milestone reason, and meter aria-label", async () => {
+    checkinApi.status.mockResolvedValue({
+      ...NOT_YET,
+      temporaryBalance: 0.5,
+      policy: {
+        enforced: true,
+        hybridEnabled: true,
+        matchPercent: 50,
+        hybridRemainingCapUsd: 10,
+        qualifyingPrincipalBalance: 0,
+        spendableCheckinBalance: 0,
+        netPaidCny: 0,
+        minNetPaidCny: 50,
+        lifetimeCapPercent: 50,
+        lifetimeCapUsd: 0,
+        lifetimeGrantedUsd: 0,
+        remainingLifetimeUsd: 0,
+        recentUsageUsd: 0,
+        recentUsageMinUsd: 1,
+        recentUsageWindowDays: 30,
+        recentUsageQualifies: false,
+        milestones: [
+          {
+            days: 7,
+            standardReward: 2,
+            desiredReward: 2,
+            reward: 0.5,
+            reached: false,
+            claimed: false,
+            paidEligible: false,
+            fallback: true,
+            capLimited: false,
+          },
+          {
+            days: 15,
+            standardReward: 5,
+            desiredReward: 5,
+            reward: 0,
+            reached: false,
+            claimed: false,
+            paidEligible: false,
+            fallback: false,
+            capLimited: false,
+          },
+          {
+            days: 26,
+            standardReward: 10,
+            desiredReward: 10,
+            reward: 0,
+            reached: false,
+            claimed: false,
+            paidEligible: false,
+            fallback: false,
+            capLimited: false,
+          },
+        ],
+      },
+    });
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "每日签到" });
+    const meter = await within(dialog).findByRole("meter", {
+      name: "本月累计签到奖励",
+    });
+    expect(meter).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/合格充值本金 \$0\.00/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/当前可用签到额度 \$0\.00/),
+    ).toBeInTheDocument();
+    expect(
+      within(dialog).getByTestId("lk-checkin-principal-unlock"),
+    ).toHaveTextContent(/去充值/);
+    expect(within(dialog).getByTestId("lk-checkin-zero-cap")).toHaveTextContent(
+      /去充值/,
+    );
+    expect(
+      within(dialog).getByText(/达充值门槛解锁 \$5\.00/),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/未达充值门槛，降档/)).toBeInTheDocument();
+  });
+
+  it("toasts checkin outcome when dialog unmounts mid-spin", async () => {
+    window.matchMedia = vi.fn().mockImplementation(() => ({
+      matches: false,
+      media: "",
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    })) as unknown as typeof window.matchMedia;
+    const user = userEvent.setup();
+    const client = createTestQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <CheckinDialog open onOpenChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const dialog = await screen.findByRole("dialog", { name: "每日签到" });
+    await user.click(
+      await within(dialog).findByRole("button", { name: "立即签到" }),
+    );
+    await waitFor(() => expect(checkinApi.checkIn).toHaveBeenCalledTimes(1));
+    // Unmount mid-spin (before 2200ms SPIN_MS completes)
+    rerender(
+      <QueryClientProvider client={client}>
+        <CheckinDialog open={false} onOpenChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    expect(toast.success).toHaveBeenCalledWith("签到成功，临时余额已到账");
   });
 });

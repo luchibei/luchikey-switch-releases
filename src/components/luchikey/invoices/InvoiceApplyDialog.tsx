@@ -1,4 +1,11 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -16,6 +23,7 @@ import {
   FIELD_CLASS,
   FIELD_LABEL_CLASS,
   FieldError,
+  FormErrorAlert,
   PillButton,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -35,11 +43,15 @@ import {
   type InvoiceType,
 } from "@/lib/api/relayInvoices";
 import type { ShopBridgeOrder } from "@/lib/api/relayShopBridge";
-import { formatDateTime } from "@/lib/luchikey/format";
+import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import {
@@ -160,7 +172,12 @@ export function InvoiceApplyDialog({
 
   const [title, setTitle] = useState("");
   const [taxNo, setTaxNo] = useState("");
-  const [itemName, setItemName] = useState(config.items[0] ?? "技术服务费");
+  const defaultItemFallback = t("luchikey.invoices.apply.defaultItemName", {
+    defaultValue: "技术服务费",
+  });
+  const [itemName, setItemName] = useState(
+    config.items[0] ?? defaultItemFallback,
+  );
   const [optionalOpen, setOptionalOpen] = useState(false);
   const [spec, setSpec] = useState("");
   const [unit, setUnit] = useState("");
@@ -179,12 +196,20 @@ export function InvoiceApplyDialog({
     itemName?: string;
   }>({});
 
+  const mountedRef = useRef(true);
   const defaultAppliedRef = useRef(false);
   const attemptRef = useRef<InvoiceSubmitAttempt | null>(null);
   const openSessionRef = useRef<{
     open: boolean;
     source: InvoiceSourceType;
   }>({ open: false, source });
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const ids = {
     title: useId(),
@@ -212,7 +237,9 @@ export function InvoiceApplyDialog({
     setType(availableTypes[0] ?? "normal");
     setEntity(config.entities[0] ?? "");
     setIncludeFee(false);
-    setItemName(config.items[0] ?? "技术服务费");
+    setTitle("");
+    setTaxNo("");
+    setItemName(config.items[0] ?? defaultItemFallback);
     setSpec("");
     setUnit("");
     setRemark("");
@@ -223,7 +250,15 @@ export function InvoiceApplyDialog({
     setFieldErrors({});
     defaultAppliedRef.current = false;
     attemptRef.current = null;
-  }, [open, source, initialOrders, availableTypes, config.entities, config.items]);
+  }, [
+    open,
+    source,
+    initialOrders,
+    availableTypes,
+    config.entities,
+    config.items,
+    defaultItemFallback,
+  ]);
 
   // summary 异步返回后仅回填空的主体 / 项目名称，不动已填内容与错误提示
   useEffect(() => {
@@ -236,7 +271,7 @@ export function InvoiceApplyDialog({
     }
   }, [open, entity, itemName, config.entities, config.items]);
 
-  // 自动填充默认常用抬头（仅打开后首次）
+  // 自动填充默认常用抬头（仅打开后首次或切换订单来源后首次）
   useEffect(() => {
     if (!open || defaultAppliedRef.current || profiles.length === 0) return;
     const def = profiles.find((p) => p.isDefault);
@@ -245,7 +280,7 @@ export function InvoiceApplyDialog({
       setTaxNo(def.taxNo);
     }
     defaultAppliedRef.current = true;
-  }, [open, profiles]);
+  }, [open, source, profiles]);
 
   const selectedOrders = useMemo(
     () => Array.from(selectedMap.values()),
@@ -445,6 +480,7 @@ export function InvoiceApplyDialog({
     );
     attemptRef.current = attempt;
 
+    const sessionTarget = captureProfileTarget(queryClient);
     setSubmitting(true);
     setFormError(null);
     setFieldErrors({});
@@ -453,6 +489,7 @@ export function InvoiceApplyDialog({
         ...payloadBody,
         idempotencyKey: attempt.key,
       });
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       attemptRef.current = null;
 
       if (saveProfile && canSaveProfile) {
@@ -462,16 +499,21 @@ export function InvoiceApplyDialog({
             taxNo: normalizedTax,
             isDefault: saveAsDefault,
           })
-          .then(() =>
-            queryClient.invalidateQueries({
-              queryKey: invoiceQueryKeys.profiles,
-            }),
-          )
+          .then(() => {
+            if (isSameSessionTarget(queryClient, sessionTarget)) {
+              return queryClient.invalidateQueries({
+                queryKey: invoiceQueryKeys.profiles,
+              });
+            }
+          })
           .catch(() => undefined);
       }
 
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       void queryClient.invalidateQueries({ queryKey: invoiceQueryKeys.all });
-      void queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.dashboard,
+      });
 
       if (created.status !== "awaiting_fee_payment") {
         toast.success(
@@ -480,8 +522,10 @@ export function InvoiceApplyDialog({
           }),
         );
       }
+      if (!mountedRef.current) return;
       onCreated(created);
     } catch (error) {
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       if (isInvoiceBusinessRefusal(error)) {
         // 业务拒单：轮换幂等键并刷新摘要与订单状态
         attemptRef.current = null;
@@ -495,17 +539,22 @@ export function InvoiceApplyDialog({
               : invoiceQueryKeys.ordersAll,
         });
       }
-      const message = relayErrorMessage(t, error);
-      setFormError(
-        isRelayError(error) && error.reason === "INVOICE_QUOTE_CHANGED"
-          ? `${message}`
-          : message,
-      );
+      if (mountedRef.current) {
+        const message = relayErrorMessage(t, error);
+        setFormError(
+          isRelayError(error) && error.reason === "INVOICE_QUOTE_CHANGED"
+            ? `${message}`
+            : message,
+        );
+      }
       reportError(error);
     } finally {
-      setSubmitting(false);
+      if (mountedRef.current) setSubmitting(false);
     }
   };
+
+  const gatewaySpecialRate =
+    config.taxOptions.find((opt) => opt.feeRate > 0)?.feeRate ?? 5;
 
   const submitLabel = submitting
     ? t("luchikey.invoices.apply.submitting", { defaultValue: "提交中…" })
@@ -516,8 +565,8 @@ export function InvoiceApplyDialog({
         })
       : quote.feePaymentMode === "balance" && quote.fee > 0
         ? t("luchikey.invoices.apply.submitBalance", {
-            fee: formatCny(quote.fee, locale),
-            defaultValue: `确认扣费 ${formatCny(quote.fee, locale)} 并提交审核`,
+            fee: formatUsd(quote.fee, locale),
+            defaultValue: `确认扣费 ${formatUsd(quote.fee, locale)} 并提交审核`,
           })
         : t("luchikey.invoices.apply.submitFree", {
             defaultValue: "提交审核",
@@ -553,7 +602,8 @@ export function InvoiceApplyDialog({
                     defaultValue: "官方代充（普票 7% / 专票 10%）",
                   })
                 : t("luchikey.invoices.sources.gateway", {
-                    defaultValue: "中转站充值（普票免费 / 专票 5%）",
+                    rate: gatewaySpecialRate,
+                    defaultValue: `中转站充值（普票免费 / 专票 ${gatewaySpecialRate}%）`,
                   })
             }
           />
@@ -561,10 +611,7 @@ export function InvoiceApplyDialog({
           <div className="flex max-h-[min(64vh,560px)] flex-col gap-4 overflow-y-auto px-7 py-2">
             {config.notice && (
               <div className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-status-info-bg)] px-3.5 py-2.5 text-[12.5px] leading-5 text-[var(--lk-status-info-fg)]">
-                <Info
-                  aria-hidden="true"
-                  className="mt-0.5 h-4 w-4 shrink-0"
-                />
+                <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
                 <span className="min-w-0 whitespace-pre-wrap">
                   {config.notice}
                 </span>
@@ -586,6 +633,7 @@ export function InvoiceApplyDialog({
                 <PillButton
                   size="sm"
                   variant="ghost"
+                  aria-expanded={pickerOpen}
                   disabled={submitting}
                   onClick={() => setPickerOpen((v) => !v)}
                 >
@@ -614,12 +662,15 @@ export function InvoiceApplyDialog({
                       </span>
                       <button
                         type="button"
-                        aria-label={`Remove ${o.label}`}
+                        aria-label={t("luchikey.invoices.apply.removeOrder", {
+                          order: o.label,
+                          defaultValue: `移除订单 ${o.label}`,
+                        })}
                         disabled={submitting}
                         onClick={() => toggleOrder(o)}
-                        className="inline-flex h-4 w-4 items-center justify-center rounded-full text-[var(--lk-ink-3)] hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)]"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded-full text-[var(--lk-ink-3)] hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)]"
                       >
-                        <X className="h-3 w-3" />
+                        <X aria-hidden="true" className="h-3 w-3" />
                       </button>
                     </span>
                   ))}
@@ -648,9 +699,43 @@ export function InvoiceApplyDialog({
                       </PillButton>
                     )}
                   </div>
-                  {(source === "gateway"
-                    ? eligibleGatewayQuery.isLoading
-                    : eligibleShopQuery.isLoading) ? (
+                  {(
+                    source === "gateway"
+                      ? eligibleGatewayQuery.isError
+                      : eligibleShopQuery.isError
+                  ) ? (
+                    <div className="flex flex-col gap-2">
+                      <FormErrorAlert>
+                        {relayErrorMessage(
+                          t,
+                          source === "gateway"
+                            ? eligibleGatewayQuery.error
+                            : eligibleShopQuery.error,
+                        )}
+                      </FormErrorAlert>
+                      <PillButton
+                        size="sm"
+                        variant="outline"
+                        className="self-start"
+                        loading={
+                          source === "gateway"
+                            ? eligibleGatewayQuery.isFetching
+                            : eligibleShopQuery.isFetching
+                        }
+                        onClick={() =>
+                          void (source === "gateway"
+                            ? eligibleGatewayQuery.refetch()
+                            : eligibleShopQuery.refetch())
+                        }
+                      >
+                        {t("common.retry")}
+                      </PillButton>
+                    </div>
+                  ) : (
+                      source === "gateway"
+                        ? eligibleGatewayQuery.isLoading
+                        : eligibleShopQuery.isLoading
+                    ) ? (
                     <div className="h-[72px] rounded-[12px] bg-[var(--lk-fill)] motion-safe:animate-pulse" />
                   ) : pickerCandidates.length === 0 ? (
                     <p className="m-0 py-2 text-center text-[12.5px] text-[var(--lk-ink-3)]">
@@ -674,7 +759,7 @@ export function InvoiceApplyDialog({
                                     (!checked && selectedMap.size >= maxOrders)
                                   }
                                   onChange={() => toggleOrder(cand)}
-                                  className="h-4 w-4 rounded accent-[var(--lk-navy)]"
+                                  className="ui-checkbox shrink-0"
                                 />
                                 <span className="lk-num truncate font-medium text-[var(--lk-ink-1)]">
                                   {cand.label}
@@ -744,7 +829,7 @@ export function InvoiceApplyDialog({
                           ? 10
                           : 7
                         : tp === "special"
-                          ? 5
+                          ? gatewaySpecialRate
                           : 0;
                     const label = t(`luchikey.invoices.types.${tp}`, {
                       defaultValue: tp === "special" ? "专用发票" : "普通发票",
@@ -924,7 +1009,9 @@ export function InvoiceApplyDialog({
                   maxLength={100}
                   disabled={submitting}
                   aria-invalid={fieldErrors.title ? true : undefined}
-                  aria-describedby={fieldErrors.title ? ids.titleErr : undefined}
+                  aria-describedby={
+                    fieldErrors.title ? ids.titleErr : undefined
+                  }
                   placeholder={t(
                     "luchikey.invoices.apply.headerTitlePlaceholder",
                     { defaultValue: "个人姓名或企业全称" },
@@ -953,7 +1040,9 @@ export function InvoiceApplyDialog({
                   maxLength={24}
                   disabled={submitting}
                   aria-invalid={fieldErrors.taxNo ? true : undefined}
-                  aria-describedby={fieldErrors.taxNo ? ids.taxNoErr : undefined}
+                  aria-describedby={
+                    fieldErrors.taxNo ? ids.taxNoErr : undefined
+                  }
                   placeholder={
                     type === "special"
                       ? t("luchikey.invoices.apply.taxNoRequiredHint", {
@@ -985,7 +1074,7 @@ export function InvoiceApplyDialog({
                       checked={saveProfile}
                       disabled={submitting}
                       onChange={(e) => setSaveProfile(e.target.checked)}
-                      className="h-4 w-4 rounded accent-[var(--lk-navy)]"
+                      className="ui-checkbox shrink-0"
                     />
                     <span>
                       {t("luchikey.invoices.apply.saveAsProfile", {
@@ -1004,7 +1093,7 @@ export function InvoiceApplyDialog({
                         checked={saveAsDefault}
                         disabled={submitting}
                         onChange={(e) => setSaveAsDefault(e.target.checked)}
-                        className="h-4 w-4 rounded accent-[var(--lk-navy)]"
+                        className="ui-checkbox shrink-0"
                       />
                       <span>
                         {t("luchikey.invoices.apply.saveAsDefault", {
@@ -1034,9 +1123,12 @@ export function InvoiceApplyDialog({
                   aria-describedby={
                     fieldErrors.itemName ? ids.itemNameErr : undefined
                   }
-                  placeholder={t("luchikey.invoices.apply.itemNamePlaceholder", {
-                    defaultValue: "如：技术服务费",
-                  })}
+                  placeholder={t(
+                    "luchikey.invoices.apply.itemNamePlaceholder",
+                    {
+                      defaultValue: "如：技术服务费",
+                    },
+                  )}
                   onChange={(e) => {
                     setItemName(e.target.value);
                     setFieldErrors((p) => ({ ...p, itemName: undefined }));
@@ -1060,13 +1152,14 @@ export function InvoiceApplyDialog({
               <div>
                 <button
                   type="button"
+                  aria-expanded={optionalOpen}
                   onClick={() => setOptionalOpen((v) => !v)}
                   className="inline-flex items-center gap-1 text-[12.5px] font-semibold text-[var(--lk-link)] hover:opacity-80"
                 >
                   {optionalOpen ? (
-                    <ChevronUp className="h-3.5 w-3.5" />
+                    <ChevronUp aria-hidden="true" className="h-3.5 w-3.5" />
                   ) : (
-                    <ChevronDown className="h-3.5 w-3.5" />
+                    <ChevronDown aria-hidden="true" className="h-3.5 w-3.5" />
                   )}
                   <span>
                     {t("luchikey.invoices.apply.optionalToggle", {
@@ -1178,7 +1271,9 @@ export function InvoiceApplyDialog({
                 </dt>
                 <dd className="lk-num m-0 font-bold text-[var(--lk-ink-1)]">
                   {quote.fee > 0
-                    ? formatCny(quote.fee, locale)
+                    ? quote.feePaymentMode === "balance"
+                      ? formatUsd(quote.fee, locale)
+                      : formatCny(quote.fee, locale)
                     : t("luchikey.invoices.apply.freeLabel", {
                         defaultValue: "免费",
                       })}
@@ -1192,8 +1287,8 @@ export function InvoiceApplyDialog({
                       })}
                     </dt>
                     <dd className="lk-num m-0 font-semibold text-[var(--lk-ink-1)]">
-                      {formatCny(balance, locale)} →{" "}
-                      {formatCny(balanceAfter, locale)}
+                      {formatUsd(balance, locale)} →{" "}
+                      {formatUsd(balanceAfter, locale)}
                     </dd>
                   </>
                 )}
@@ -1215,7 +1310,8 @@ export function InvoiceApplyDialog({
               {source === "shop" && (
                 <p className="m-0 border-t border-[var(--lk-line)] pt-2 text-[12px] text-[var(--lk-ink-3)]">
                   {t("luchikey.invoices.apply.shopDirectFeeNote", {
-                    defaultValue: "单独通过支付宝支付手续费，不扣减中转站余额。",
+                    defaultValue:
+                      "单独通过支付宝支付手续费，不扣减中转站余额。",
                   })}
                 </p>
               )}
@@ -1224,9 +1320,9 @@ export function InvoiceApplyDialog({
                 <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-[var(--lk-danger-bg)] px-3 py-2 text-[12px] font-medium text-[var(--lk-danger-fg)]">
                   <span>
                     {t("luchikey.invoices.apply.balanceInsufficient", {
-                      fee: formatCny(quote.fee, locale),
-                      balance: formatCny(balance, locale),
-                      defaultValue: `余额不足（需 ${formatCny(quote.fee, locale)}，当前可用 ${formatCny(balance, locale)}），请先充值。`,
+                      fee: formatUsd(quote.fee, locale),
+                      balance: formatUsd(balance, locale),
+                      defaultValue: `余额不足（需 ${formatUsd(quote.fee, locale)}，当前可用 ${formatUsd(balance, locale)}），请先充值。`,
                     })}
                   </span>
                   <PillButton

@@ -2,8 +2,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    atomic_write, delete_file, get_home_dir, path_is_within, read_json_file,
-    write_json_file_private, write_text_file_private,
+    delete_file, get_home_dir, path_is_within, read_json_file, write_json_file_private,
 };
 use crate::error::AppError;
 use crate::model_capabilities::{image_input_capability_from_modalities, ImageInputCapability};
@@ -972,6 +971,7 @@ pub fn get_codex_model_catalog_path() -> PathBuf {
 }
 
 /// 原子写 Codex 的 `auth.json` 与 `config.toml`，在第二步失败时回滚第一步
+#[cfg(test)]
 pub fn write_codex_live_atomic(
     auth: &Value,
     config_text_opt: Option<&str>,
@@ -1020,10 +1020,10 @@ pub fn write_codex_live_atomic(
     write_json_file_private(&auth_path, auth)?;
 
     // 第二步：写 config.toml（失败则回滚 auth.json）
-    if let Err(e) = write_text_file_private(&config_path, &cfg_text) {
+    if let Err(e) = crate::config::write_text_file_private(&config_path, &cfg_text) {
         // 回滚 auth.json
         if let Some(bytes) = old_auth {
-            let _ = atomic_write(&auth_path, &bytes);
+            let _ = crate::config::atomic_write(&auth_path, &bytes);
         } else {
             let _ = delete_file(&auth_path);
         }

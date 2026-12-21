@@ -54,20 +54,38 @@ interface ToolRelayState {
   proxyRunning: boolean | undefined;
 }
 
+/** 首页提升的共享本地代理状态查询（复用根组件 App 的 2s 轮询，不额外挂轮询定时器） */
+export function useSharedProxyRunning(): boolean | undefined {
+  const { data } = useQuery({
+    queryKey: proxyKeys.status,
+    queryFn: () => proxyApi.getProxyStatus(),
+    refetchInterval: false,
+    placeholderData: (previousData) => previousData,
+    select: (status) => status.running,
+  });
+  return data;
+}
+
 /** 读本机的供应商配置，看这个工具和中转站的关系。accountKeys 只有登录了才有。 */
 export function useToolRelayState(
   appId: RelayAppId,
   accountKeys: RelayApiKey[] | undefined,
+  proxyRunningOverride?: boolean | null,
 ): ToolRelayState {
   const { data, isLoading, dataUpdatedAt } = useProvidersQuery(appId);
   const { data: appModeView } = useAppMode(appId);
-  const { data: proxyRunning } = useQuery({
+  const ownProxyStatus = useQuery({
     queryKey: proxyKeys.status,
     queryFn: () => proxyApi.getProxyStatus(),
-    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    enabled: proxyRunningOverride === undefined,
+    refetchInterval: false,
     placeholderData: (previousData) => previousData,
     select: (status) => status.running,
   });
+  const proxyRunning =
+    proxyRunningOverride === undefined
+      ? ownProxyStatus.data
+      : (proxyRunningOverride ?? undefined);
   const providers = data?.providers ?? {};
   const mode = relayModeOf(appId, providers, data?.currentProviderId);
   const relayProvider = findRelayProvider(appId, providers);

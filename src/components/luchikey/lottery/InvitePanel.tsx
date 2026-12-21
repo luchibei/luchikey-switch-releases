@@ -55,18 +55,43 @@ export function InvitePanel({ pool }: { pool: LotteryPool }) {
           )}
         </p>
         {summary && (
-          <dl className="m-0 flex gap-4">
-            {METRICS.map((metric) => (
-              // 数字在上、名称在下（读屏按 dt、dd 的顺序读）
-              <div key={metric} className="flex flex-col-reverse text-center">
-                <dt className="text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-                  {t(`luchikey.lottery.invite.${metric}`)}
-                </dt>
-                <dd className="lk-num m-0 text-[16px] font-extrabold leading-5 text-[var(--lk-ink-1)]">
-                  {formatCount(summary[metric], locale)}
-                </dd>
-              </div>
-            ))}
+          <dl className="m-0 flex items-center gap-3">
+            {METRICS.map((metric) => {
+              const highlight = metric === "qualified" && summary.qualified > 0;
+              return (
+                // 数字在上、名称在下（读屏按 dt、dd 的顺序读）
+                <div
+                  key={metric}
+                  data-qualified-highlight={highlight ? "true" : undefined}
+                  className={cn(
+                    "flex flex-col-reverse text-center",
+                    highlight &&
+                      "rounded-[var(--lk-radius-inner)] bg-[var(--lk-status-ok-bg)] px-2.5 py-1 text-[var(--lk-status-ok-fg)]",
+                  )}
+                >
+                  <dt
+                    className={cn(
+                      "text-[11.5px] leading-4",
+                      highlight
+                        ? "font-semibold text-[var(--lk-status-ok-fg)]"
+                        : "text-[var(--lk-ink-3)]",
+                    )}
+                  >
+                    {t(`luchikey.lottery.invite.${metric}`)}
+                  </dt>
+                  <dd
+                    className={cn(
+                      "lk-num m-0 text-[16px] font-extrabold leading-5",
+                      highlight
+                        ? "text-[var(--lk-status-ok-fg)]"
+                        : "text-[var(--lk-ink-1)]",
+                    )}
+                  >
+                    {formatCount(summary[metric], locale)}
+                  </dd>
+                </div>
+              );
+            })}
           </dl>
         )}
       </div>
@@ -96,6 +121,24 @@ export function InvitePanel({ pool }: { pool: LotteryPool }) {
             }
           >
             {t("luchikey.lottery.invite.copy")}
+          </PillButton>
+        </div>
+      )}
+      {summary && !link && !invite.isError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--lk-radius-inner)] border border-[var(--lk-line)] bg-[var(--lk-raised)] px-3 py-2">
+          <p className="m-0 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+            {t("luchikey.lottery.invite.linkUnavailable", {
+              defaultValue: "暂未生成专属邀请链接，请稍后重试。",
+            })}
+          </p>
+          <PillButton
+            variant="outline"
+            size="sm"
+            icon={RotateCw}
+            loading={invite.isFetching}
+            onClick={() => void invite.refetch()}
+          >
+            {t("luchikey.lottery.retry")}
           </PillButton>
         </div>
       )}

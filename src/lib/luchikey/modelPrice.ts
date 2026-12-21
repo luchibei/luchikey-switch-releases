@@ -94,6 +94,43 @@ function parseUtcOffsetMinutes(utcOffset?: string): number | null {
   return sign * (hours * 60 + mins);
 }
 
+const MAX_INTL_CACHE = 64;
+const zonedClockFormatCache = new Map<string, Intl.DateTimeFormat>();
+const scaledNumberFormatCache = new Map<number, Intl.NumberFormat>();
+
+function getZonedClockFormat(tz: string): Intl.DateTimeFormat {
+  const cached = zonedClockFormatCache.get(tz);
+  if (cached) return cached;
+  const created = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    hour12: false,
+    weekday: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+  if (zonedClockFormatCache.size >= MAX_INTL_CACHE) {
+    const oldest = zonedClockFormatCache.keys().next().value;
+    if (oldest !== undefined) zonedClockFormatCache.delete(oldest);
+  }
+  zonedClockFormatCache.set(tz, created);
+  return created;
+}
+
+function getScaledNumberFormat(maxDigits: number): Intl.NumberFormat {
+  const cached = scaledNumberFormatCache.get(maxDigits);
+  if (cached) return cached;
+  const created = new Intl.NumberFormat("en-US", {
+    minimumFractionDigits: 2,
+    maximumFractionDigits: maxDigits,
+  });
+  if (scaledNumberFormatCache.size >= MAX_INTL_CACHE) {
+    const oldest = scaledNumberFormatCache.keys().next().value;
+    if (oldest !== undefined) scaledNumberFormatCache.delete(oldest);
+  }
+  scaledNumberFormatCache.set(maxDigits, created);
+  return created;
+}
+
 function clockInZone(
   now: Date,
   ianaTimezone?: string,
@@ -102,13 +139,7 @@ function clockInZone(
   const tz = ianaTimezone?.trim();
   if (tz) {
     try {
-      const parts = new Intl.DateTimeFormat("en-US", {
-        timeZone: tz,
-        hour12: false,
-        weekday: "short",
-        hour: "2-digit",
-        minute: "2-digit",
-      }).formatToParts(now);
+      const parts = getZonedClockFormat(tz).formatToParts(now);
       const weekday = parts.find((p) => p.type === "weekday")?.value;
       const hRaw = Number(parts.find((p) => p.type === "hour")?.value);
       const mRaw = Number(parts.find((p) => p.type === "minute")?.value);
@@ -448,10 +479,7 @@ function formatScaledCurrency(amount: number, sym: "$" | "¥"): string {
   const maxDigits = abs > 0 && abs < 0.01 ? 6 : 4;
   if (amount === 0) return `${sym}0.00`;
   const sign = amount < 0 ? "-" : "";
-  const formattedAbs = new Intl.NumberFormat("en-US", {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: maxDigits,
-  }).format(abs);
+  const formattedAbs = getScaledNumberFormat(maxDigits).format(abs);
   // 非 0 的极小金额避免显示成 $0.0000 / ¥0.0000
   if (Number(formattedAbs.replace(/,/g, "")) === 0 && abs > 0) {
     return `${sign}<${sym}0.000001`;
@@ -481,6 +509,36 @@ export function formatModelAmount(
 /** 站内按充值 ¥1 = $1 平台美元计价，直接按 1:1 数值格式化为人民币。 */
 export function formatSiteCnyAmount(amount: number): string {
   return formatScaledCurrency(amount, "¥");
+}
+
+/**
+ * 按选定展示币种（CNY / USD）与网关钱包币种配置格式化站内价格。
+ * - 默认（未传 `currencyMeta` 或未声明 `walletCurrency`）沿用 LuchiKey 1:1 CNY 口径；
+ * - 若网关配置了 `walletCurrency`（如 USD）或 `walletUnitValue`（单钱包单位面值），先按
+ *   `amount * walletUnitValue` 换算为源币种金额，再按 `usdToCnyRate` 换算到目标展示币种，
+ *   避免把原生 USD 网关的价格误除以汇率或与折扣徽标口径不一致。
+ */
+export function formatSiteAmount(
+  amount: number,
+  displayCurrency: PriceDisplayCurrency = "CNY",
+  usdToCnyRate = 0,
+  currencyMeta?: PricingCurrency | null,
+): string {
+  if (!Number.isFinite(amount)) return "—";
+  const walletUnit =
+    currencyMeta?.walletUnitValue && currencyMeta.walletUnitValue > 0
+      ? currencyMeta.walletUnitValue
+      : 1;
+  const sourceCurrency: PriceDisplayCurrency = currencyMeta?.walletCurrency
+    ? normalizePriceCurrency(currencyMeta.walletCurrency)
+    : "CNY";
+  const scaled = amount * walletUnit;
+  return formatModelAmount(
+    scaled,
+    displayCurrency,
+    usdToCnyRate,
+    sourceCurrency,
+  );
 }
 
 export function officialDiscountLabel(

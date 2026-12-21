@@ -23,6 +23,8 @@ const KNOWN_METHODS = new Set([
   "wxpay",
   "stripe",
   "airwallex",
+  "binance_pay",
+  "okx_pay",
   "usdt_trc20",
   "usdt_bep20",
   "usdt_erc20",
@@ -31,13 +33,23 @@ const KNOWN_METHODS = new Set([
   "usdt_plasma",
 ]);
 
+const METHOD_DEFAULTS: Partial<Record<string, string>> = {
+  binance_pay: "币安支付（Binance Pay）",
+  okx_pay: "欧易支付（OKX Pay）",
+};
+
 export function methodLabel(
   t: TFunction,
   type: string,
   displayName?: string | null,
 ): string {
   const name = visibleMethod(type);
-  if (KNOWN_METHODS.has(name)) return t(`luchikey.pay.method.${name}`);
+  if (KNOWN_METHODS.has(name)) {
+    const fallback = METHOD_DEFAULTS[name];
+    return fallback
+      ? t(`luchikey.pay.method.${name}`, { defaultValue: fallback })
+      : t(`luchikey.pay.method.${name}`);
+  }
   return displayName?.trim() || type;
 }
 

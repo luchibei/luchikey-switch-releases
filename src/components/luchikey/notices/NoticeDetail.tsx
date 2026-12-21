@@ -1,9 +1,16 @@
 import { useTranslation } from "react-i18next";
-import { ArrowLeft, ChevronLeft, ChevronRight, Copy } from "lucide-react";
+import {
+  ArrowLeft,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+} from "lucide-react";
 import {
   DialogActions,
   IconCircleButton,
   PillButton,
+  useCopyFeedback,
 } from "@/components/luchikey/kit";
 import {
   DialogDescription,
@@ -11,8 +18,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import type { Announcement } from "@/lib/api/relayNotices";
-import { copyText } from "@/lib/clipboard";
-import { toast } from "@/lib/toast";
 import { useAnnouncements } from "../account/supportQueries";
 import { NoticeMarkdown } from "./NoticeMarkdown";
 import { noticeCopyText } from "./noticeMarkdownCopy";
@@ -39,22 +44,12 @@ export function NoticeDetail({
   onClose,
 }: NoticeDetailProps) {
   const { t } = useTranslation();
+  const { copied, copy } = useCopyFeedback();
   const notice = useAnnouncements().data?.find((item) => item.id === id);
   const position = ids.indexOf(id);
   const previousId = position > 0 ? ids[position - 1] : undefined;
   const nextId =
     position >= 0 && position < ids.length - 1 ? ids[position + 1] : undefined;
-
-  const copy = async () => {
-    if (!notice) return;
-    try {
-      // 复制看到的文字：不带 Markdown 符号和标签，链接写成「文字 (地址)」
-      await copyText(noticeCopyText(notice.title, notice.content));
-      toast.success(t("luchikey.notices.copied"));
-    } catch {
-      toast.error(t("luchikey.notices.copyFailed"));
-    }
-  };
 
   return (
     <>
@@ -108,7 +103,16 @@ export function NoticeDetail({
           </div>
         )}
         {notice && (
-          <PillButton variant="ghost" icon={Copy} onClick={() => void copy()}>
+          <PillButton
+            variant="ghost"
+            icon={copied ? Check : Copy}
+            onClick={() =>
+              void copy(noticeCopyText(notice.title, notice.content), {
+                successMessage: t("luchikey.notices.copied"),
+                errorMessage: t("luchikey.notices.copyFailed"),
+              })
+            }
+          >
             {t("luchikey.notices.copy")}
           </PillButton>
         )}

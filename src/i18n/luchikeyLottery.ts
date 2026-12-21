@@ -39,7 +39,7 @@ const zh: Messages = {
     topUp: "去充值",
     drawFailed: "抽奖没有成功：{{error}}",
     retryHint:
-      "{{error}} 结果还没确认，点「查询上次抽奖结果」继续，不会多扣次数。",
+      "{{error}}。结果还没确认，点「查询上次抽奖结果」继续，不会多扣次数。",
     pendingHint:
       "上次抽奖还有结果没确认，点「查询上次抽奖结果」继续，不会多扣次数。",
     pendingHintSplit:
@@ -89,6 +89,7 @@ const zh: Messages = {
       copied: "邀请链接已复制",
       copyFailed: "没能复制，请选中链接后手动复制",
       loadFailed: "邀请链接没有取到：{{error}}",
+      linkUnavailable: "暂未生成专属邀请链接，请稍后重试。",
       incoming: "你的受邀充值进度：{{amount}} / {{threshold}}",
       limits:
         "每个奖池每天最多接受 {{limit}} 位好友，同一 IP 每天最多 {{ip}} 次有效访问，每天重置；部分地区不可领取奖励。",
@@ -234,7 +235,7 @@ const zhTW: Messages = {
     topUp: "去儲值",
     drawFailed: "抽獎沒有成功：{{error}}",
     retryHint:
-      "{{error}} 結果還沒確認，點「查詢上次抽獎結果」繼續，不會多扣次數。",
+      "{{error}}。結果還沒確認，點「查詢上次抽獎結果」繼續，不會多扣次數。",
     pendingHint:
       "上次抽獎還有結果沒確認，點「查詢上次抽獎結果」繼續，不會多扣次數。",
     pendingHintSplit:
@@ -284,6 +285,7 @@ const zhTW: Messages = {
       copied: "邀請連結已複製",
       copyFailed: "沒能複製，請選取連結後手動複製",
       loadFailed: "邀請連結沒有取到：{{error}}",
+      linkUnavailable: "暫未產生專屬邀請連結，請稍後重試。",
       incoming: "你的受邀儲值進度：{{amount}} / {{threshold}}",
       limits:
         "每個獎池每天最多接受 {{limit}} 位好友，同一 IP 每天最多 {{ip}} 次有效造訪，每天重置；部分地區不可領取獎勵。",
@@ -353,7 +355,7 @@ const zhTW: Messages = {
       viewPools: "查看獎池",
       bodyRecharge:
         "按實際到帳的站內 USD 餘額計算，包含儲值活動贈金；購買訂閱不參與。",
-      bodyRedeem: "僅餘額兌換碼實際增加的 USD 餘額參與，訂閱和並發兌換不參與。",
+      bodyRedeem: "僅餘額兌換碼實際增加的 USD 餘額參與，訂閱和並行兌換不參與。",
       paused: "仍可獲得次數，抽獎暫時關閉",
       separator: "；",
       usdWithPay: "{{usd}}（約 {{pay}}）",
@@ -433,7 +435,7 @@ const en: Messages = {
     topUp: "Top up",
     drawFailed: "The draw did not go through: {{error}}",
     retryHint:
-      "{{error}} The result is not confirmed yet. Use Check last draw to continue; it will not use another draw.",
+      "{{error}} — The result is not confirmed yet. Use Check last draw to continue; it will not use another draw.",
     pendingHint:
       "Your last draw has unconfirmed results. Use Check last draw to continue; it will not use another draw.",
     pendingHintSplit:
@@ -485,6 +487,8 @@ const en: Messages = {
       copied: "Invite link copied",
       copyFailed: "Could not copy. Select the link and copy it yourself.",
       loadFailed: "Could not load your invite link: {{error}}",
+      linkUnavailable:
+        "Your invite link is not available right now. Please try again later.",
       incoming:
         "Your top-up progress as an invitee: {{amount}} / {{threshold}}",
       limits:

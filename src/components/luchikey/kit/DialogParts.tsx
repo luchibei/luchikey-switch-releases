@@ -30,7 +30,7 @@ export function DialogHeading({
   description: ReactNode;
 }) {
   return (
-    <DialogHeader className="flex-row items-center gap-3.5 px-7 pb-2 pt-6">
+    <DialogHeader className="flex-row items-center gap-3.5 border-b border-[var(--lk-line)] px-7 pb-3.5 pt-6">
       <RoundBadge icon={icon} tone={tone} size={44} />
       <div className="min-w-0">
         <DialogTitle className="break-words text-page font-extrabold leading-6 tracking-[-0.01em] text-[var(--lk-ink-1)] [overflow-wrap:anywhere]">
@@ -56,7 +56,7 @@ export function DialogActions({
   error?: ReactNode;
 }) {
   return (
-    <DialogFooter className="flex-wrap px-7 pb-6 pt-4">
+    <DialogFooter className="flex-wrap border-t border-[var(--lk-line)] px-7 pb-6 pt-4">
       {error ? (
         <div className="w-full">
           <FormErrorAlert>{error}</FormErrorAlert>

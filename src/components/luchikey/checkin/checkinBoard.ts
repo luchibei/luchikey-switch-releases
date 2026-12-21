@@ -1,4 +1,5 @@
 import type { CheckinStatus } from "@/lib/api/relayCheckin";
+import { getCachedDateTimeFormat } from "@/lib/luchikey/intlCache";
 import { CHECKIN_MILESTONES } from "./wheel";
 
 export type CheckinRecord = CheckinStatus["weekRecords"][number];
@@ -206,11 +207,15 @@ export function monthCalendar(
   }
 
   const monthLabel = (locale: string) =>
-    new Intl.DateTimeFormat(locale, {
-      timeZone: "UTC",
-      year: "numeric",
-      month: "long",
-    }).format(firstDay);
+    getCachedDateTimeFormat(
+      locale,
+      {
+        timeZone: "UTC",
+        year: "numeric",
+        month: "long",
+      },
+      `${locale}::ym-long-utc`,
+    ).format(firstDay);
 
   return { monthLabel, weeks, signedCount: signedSet.size };
 }
@@ -224,13 +229,17 @@ export function formatBeijingExpiry(
   if (Number.isNaN(date.getTime())) {
     return { formatted: value, isBeijing: false };
   }
-  const formatted = new Intl.DateTimeFormat(locale, {
-    timeZone: "Asia/Shanghai",
-    month: "2-digit",
-    day: "2-digit",
-    hour: "2-digit",
-    minute: "2-digit",
-    hourCycle: "h23",
-  }).format(date);
+  const formatted = getCachedDateTimeFormat(
+    locale,
+    {
+      timeZone: "Asia/Shanghai",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    },
+    `${locale}::bj-expiry-h23`,
+  ).format(date);
   return { formatted, isBeijing: true };
 }

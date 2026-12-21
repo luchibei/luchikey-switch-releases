@@ -130,6 +130,33 @@ describe("errorDiagnosisKey", () => {
       },
       "luchikey.usageErrors.diagnosis.generic",
     ],
+    [
+      {
+        category: "upstream",
+        statusCode: 402,
+        message: "insufficient balance",
+        errorBody: "",
+      },
+      "luchikey.usageErrors.diagnosis.upstream",
+    ],
+    [
+      {
+        category: "quota",
+        statusCode: 403,
+        message: "request failed",
+        errorBody: '{"error":{"message":"余额不足"}}',
+      },
+      "luchikey.usageErrors.diagnosis.upstream",
+    ],
+    [
+      {
+        category: "invalid_request",
+        statusCode: 400,
+        message: "new-api thinking error",
+        errorBody: "",
+      },
+      "luchikey.usageErrors.diagnosis.upstream",
+    ],
   ])("maps %j -> %s", (input, expected) => {
     expect(errorDiagnosisKey(input)).toBe(expected);
   });

@@ -16,8 +16,9 @@ import {
   rangeLabel,
 } from "./statusFormat";
 
-const GRID_CLASS =
-  "grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-3 rounded-[22px] p-3";
+const GRID_BASE_CLASS = "grid gap-3 rounded-[22px] p-3";
+const GRID_CLASS_THREE = `${GRID_BASE_CLASS} grid-cols-1 sm:grid-cols-3`;
+const GRID_CLASS_FIVE = `${GRID_BASE_CLASS} grid-cols-2 sm:grid-cols-3 xl:grid-cols-5`;
 
 interface SnapshotQuery {
   data?: V2SnapshotData;
@@ -62,10 +63,11 @@ export function V2SnapshotTiles({
   const { t } = useTranslation();
   const data = query.data;
   const count = showThroughput ? 5 : 3;
+  const gridClass = showThroughput ? GRID_CLASS_FIVE : GRID_CLASS_THREE;
   if (!data) {
     // 汇总取不到时不挡住下面的分组（各分组自己有指标）
     return query.isLoading ? (
-      <div aria-hidden="true" className={cn(GRID_CLASS, "bg-[var(--lk-fill)]")}>
+      <div aria-hidden="true" className={cn(gridClass, "bg-[var(--lk-fill)]")}>
         {Array.from({ length: count }, (_, i) => (
           <div
             key={i}
@@ -87,7 +89,7 @@ export function V2SnapshotTiles({
       aria-busy={query.isPlaceholderData}
       className={cn(
         "lk-panel motion-safe:transition-opacity",
-        GRID_CLASS,
+        gridClass,
         query.isPlaceholderData && "opacity-60",
       )}
     >
@@ -165,11 +167,10 @@ function TtftTile({ data }: { data: V2SnapshotData }) {
   );
 }
 
-/** 缓存命中率；状态取缓存的健康度，旧网关没有时回落到综合状态 */
+/** 缓存命中率；严格尊重网关返回的 cacheHealth（显式 unknown 不再用综合健康度覆盖） */
 function CacheTile({ data, range }: TileProps) {
   const { t } = useTranslation();
   const { metrics: m, health: h } = data;
-  const state = h.cacheHealth === "unknown" ? h.health : h.cacheHealth;
   return (
     <StatTile
       label={t("luchikey.status.metrics.cacheRate")}
@@ -178,7 +179,7 @@ function CacheTile({ data, range }: TileProps) {
         m.hasSamples ? (
           <HintWithState
             text={t("luchikey.statusV2.kpi.cacheHint")}
-            state={state}
+            state={h.cacheHealth}
           />
         ) : (
           t("luchikey.status.range.samplesEmpty", {

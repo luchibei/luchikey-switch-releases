@@ -7,7 +7,10 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { KeyRow } from "@/components/luchikey/keys/KeyRow";
 
-const keyEditApi = vi.hoisted(() => ({ update: vi.fn() }));
+const keyEditApi = vi.hoisted(() => ({
+  update: vi.fn(),
+  groupModels: vi.fn(),
+}));
 const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
 
 vi.mock("@/lib/api/relayKeyEdit", async (importOriginal) => ({
@@ -68,6 +71,7 @@ function renderRow(
   apiKey: RelayApiKey,
   inUseBy: Array<"claude" | "codex" | "gemini"> = [],
   onRecover = vi.fn(),
+  onEdit = vi.fn(),
 ) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -83,7 +87,7 @@ function renderRow(
         compact={false}
         onUseFor={vi.fn()}
         onDelete={vi.fn()}
-        onEdit={vi.fn()}
+        onEdit={onEdit}
         onShowUsage={vi.fn()}
         onToggleStatus={vi.fn()}
         onRecover={onRecover}
@@ -98,6 +102,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   keyEditApi.update.mockReset().mockResolvedValue(undefined);
+  keyEditApi.groupModels.mockReset().mockResolvedValue([]);
   toast.success.mockReset();
   toast.error.mockReset();
 });
@@ -157,5 +162,64 @@ describe("GroupQuickChange and card Edit button", () => {
     expect(
       within(card).getByRole("button", { name: "编辑" }),
     ).toBeInTheDocument();
+  });
+
+  it("detects incompatible allowedModels on target group and lets user open EditKeyDialog", async () => {
+    keyEditApi.groupModels.mockResolvedValue(["gpt-5"]);
+    const user = userEvent.setup();
+    const onEdit = vi.fn();
+    renderRow(
+      {
+        ...makeKey(),
+        allowedModels: ["claude-sonnet-4-6"],
+      } as RelayApiKey,
+      [],
+      vi.fn(),
+      onEdit,
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "更换「我的电脑」的分组" }),
+    );
+    await user.click(screen.getByTestId("lk-group-option-4"));
+
+    expect(
+      await screen.findByTestId("lk-group-quick-models-conflict"),
+    ).toHaveTextContent(/1 个白名单模型不在目标分组中/);
+
+    await user.click(screen.getByRole("button", { name: "去编辑…" }));
+    expect(onEdit).toHaveBeenCalledTimes(1);
+    await waitFor(() =>
+      expect(screen.queryByTestId("lk-group-option-4")).toBeNull(),
+    );
+  });
+
+  it("detects incompatible allowedModels on target group and clears allowedModels when confirmed", async () => {
+    keyEditApi.groupModels.mockResolvedValue(["gpt-5"]);
+    const user = userEvent.setup();
+    renderRow(
+      {
+        ...makeKey(),
+        allowedModels: ["claude-sonnet-4-6"],
+      } as RelayApiKey,
+      [],
+      vi.fn(),
+      vi.fn(),
+    );
+
+    await user.click(
+      screen.getByRole("button", { name: "更换「我的电脑」的分组" }),
+    );
+    await user.click(await screen.findByTestId("lk-group-option-4"));
+    await screen.findByTestId("lk-group-quick-models-conflict");
+    await user.click(screen.getByRole("button", { name: "清空模型并换分组" }));
+
+    await waitFor(() =>
+      expect(keyEditApi.update).toHaveBeenCalledWith(1, {
+        groupId: 4,
+        groupIds: [4],
+        allowedModels: [],
+      }),
+    );
   });
 });

@@ -87,9 +87,9 @@ describe("brandText", () => {
     expect(brandText("请换一个标识，例如 cc-switch-{{key}}。", "zh")).toBe(
       "请换一个标识，例如 luchikey-{{key}}。",
     );
-    expect(brandText("Use a different key, e.g. cc-switch-{{key}}.", "en")).toBe(
-      "Use a different key, e.g. luchikey-{{key}}.",
-    );
+    expect(
+      brandText("Use a different key, e.g. cc-switch-{{key}}.", "en"),
+    ).toBe("Use a different key, e.g. luchikey-{{key}}.");
   });
 
   it("renames the data directory wherever a path mentions it", () => {
@@ -270,11 +270,17 @@ describe("editionTranslation", () => {
     );
     expect(translation.settings.advanced.logConfig.exportBundle).toBeTruthy();
     // 5 newly added keys must be injected into non-zh/en languages via NEW_KEYS_ONLY
-    expect(translation.autoUpdate.downloadFailed).toBe("Failed to download update");
+    expect(translation.autoUpdate.downloadFailed).toBe(
+      "Failed to download update",
+    );
     expect(translation.firstRunNotice.dismissForSession).toBe("Close for now");
-    expect(translation.settings.goToDownloadVersion).toBe("Download v{{version}}");
+    expect(translation.settings.goToDownloadVersion).toBe(
+      "Download v{{version}}",
+    );
     expect(translation.settings.manualUpdateHintLinux).toContain(".deb");
-    expect(translation.settings.portableUpdateHintLinux).toContain("portable.ini");
+    expect(translation.settings.portableUpdateHintLinux).toContain(
+      "portable.ini",
+    );
   });
 
   it("defines the same message keys in all three written languages", () => {
@@ -291,7 +297,9 @@ describe("editionTranslation", () => {
   it("keeps interpolation placeholders consistent across languages", () => {
     const placeholders = (text: string) =>
       (text.match(/\{\{\w+\}\}/g) ?? []).sort();
-    const allowedOverrides: Record<string, string[]> = {};
+    const allowedOverrides: Record<string, string[]> = {
+      "en luchikey.pricing.officialDiscount": ["{{percent}}"],
+    };
     const zhStrings = new Map(strings(EDITION_MESSAGES.zh));
     for (const language of ["zh-TW", "en"] as const) {
       for (const [key, text] of strings(EDITION_MESSAGES[language])) {
@@ -312,6 +320,204 @@ describe("editionTranslation", () => {
     expect(jaOut.appsPage.showInSidebar).toBe(
       (ja as Record<string, any>).appsPage.showInSidebar,
     );
+  });
+
+  it("enforces LuchiKey terminology, USD balance-fee currency, parameterized gateway rate, and zh-TW localization hygiene", () => {
+    const zhLk = EDITION_MESSAGES.zh.luchikey as Record<string, any>;
+    const zhTwLk = EDITION_MESSAGES["zh-TW"].luchikey as Record<string, any>;
+    const enLk = EDITION_MESSAGES.en.luchikey as Record<string, any>;
+
+    // C-P0-3: no misleading "优先抵扣 / 签到赠送先扣" copy
+    expect(zhLk.checkin.usageHint).not.toContain("优先抵扣");
+    expect(zhLk.walletBreakdown.permanentHint).not.toContain("签到赠送先扣");
+    expect(zhTwLk.checkin.usageHint).not.toContain("優先抵扣");
+    expect(zhTwLk.walletBreakdown.permanentHint).not.toContain("簽到贈送先扣");
+    expect(enLk.checkin.usageHint).not.toContain(
+      "pays for pay-as-you-go groups first",
+    );
+    expect(enLk.walletBreakdown.permanentHint).not.toContain("spent first");
+
+    // HV-P1-4: Relay terminology, USD balance-fee currency, parameterized {{rate}}%
+    expect(enLk.invoices.sources.gatewayShort).toBe("Relay");
+    expect(enLk.invoices.sources.gateway).toContain("Relay");
+    expect(enLk.invoices.sources.gateway).toContain("{{rate}}%");
+    expect(zhLk.invoices.sources.gateway).toContain("{{rate}}%");
+    expect(zhTwLk.invoices.sources.gateway).toContain("{{rate}}%");
+    expect(enLk.invoices.apply.balanceAfterLabel).toBe("Relay balance change");
+    expect(enLk.shopOrders.tabGateway).toBe("Relay orders");
+    expect(enLk.billingLedger.totalRecharged).toContain("Total topped up");
+    expect(zhLk.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH_FEE).toContain(
+      "${{fee}}",
+    );
+    expect(zhTwLk.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH_FEE).toContain(
+      "${{fee}}",
+    );
+    expect(enLk.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH_FEE).toContain(
+      "${{fee}}",
+    );
+
+    // HV-P2-2: zh-TW time window & Mainland terminology fixes
+    expect(zhTwLk.status.range.v1Label).not.toContain("視窗");
+    expect(zhTwLk.statusV2.bootstrap.body).not.toContain("視窗");
+    expect(zhTwLk.statusV2.trend.emptyTitle).not.toContain("視窗");
+    expect(zhTwLk.usageApi.params.end_time).not.toContain("視窗");
+    expect(zhTwLk.usageApi.csvHelp).not.toContain("視窗");
+    expect(zhTwLk.usageApi.overlap).not.toContain("視窗");
+    expect(zhTwLk.shopOrders.cardCodeLabel).toBe("兌換序號");
+    expect(zhTwLk.shopOrders.statusDelivered).toBe("已發放");
+    expect(zhTwLk.billingLedger.types.concurrency).toBe("並行額度");
+    expect(zhTwLk.billingLedger.types.admin_concurrency).toBe("管理員並行");
+
+    // Cycle 3 visual P2-8: lottery retryHint cleanly separates {{error}} from recovery hint
+    expect(zhLk.lottery.retryHint).toMatch(/^\{\{error\}\}。/);
+    expect(zhTwLk.lottery.retryHint).toMatch(/^\{\{error\}\}。/);
+    expect(enLk.lottery.retryHint).toMatch(/^\{\{error\}\} — /);
+
+    // Verify all Cycle 1 coordinated keys (#568, #575, #576) exist as non-empty strings across all 3 locales
+    const requiredCycle1Keys = [
+      "luchikey.tools.codexImageSiteDefault",
+      "luchikey.subscriptions.viewAction",
+      "luchikey.usageCharts.models.requests",
+      "luchikey.usageCharts.models.requests_one",
+      "luchikey.usageCharts.models.requests_other",
+      "luchikey.usageCharts.models.empty",
+      "luchikey.usageCharts.models.loadError",
+      "luchikey.hub.palette.mirrorPickerTitle",
+      "luchikey.hub.palette.modelNotConfigured",
+      "luchikey.hub.palette.goToHomeSetup",
+      "luchikey.hub.f.allFeatures.label",
+      "luchikey.hub.f.switchMirror.label",
+      "luchikey.hub.f.networkSelfCheck.label",
+      "luchikey.hub.f.auth.label",
+      "luchikey.hub.f.toolClaude.label",
+      "luchikey.hub.f.toolCodex.label",
+      "luchikey.hub.f.toolGemini.label",
+      "luchikey.hub.f.signOut.label",
+      "luchikey.keyTools.elsewhere.blockLabels.envVars",
+      "luchikey.keyTools.elsewhere.blockLabels.codexAuthLegacy",
+      "luchikey.keyTools.elsewhere.blockLabels.tempUseOnly",
+      "luchikey.keyTools.elsewhere.blockLabels.geminiModelComment",
+      "luchikey.keyTools.elsewhere.blockLabels.curlListModels",
+      "luchikey.keyTools.elsewhere.blockLabels.curlChat",
+      "luchikey.keyTools.elsewhere.blockLabels.pythonSdk",
+      "luchikey.keyTools.elsewhere.blockLabels.nodeSdk",
+      "luchikey.keyTools.allowedModels.partialUnavailable",
+      "luchikey.keyTools.allowedModels.outOfGroupHint",
+      "luchikey.keyTools.allowedModels.pruneIncompatible",
+      "luchikey.keyTools.allowedModels.outOfGroupTag",
+      "luchikey.keyTools.allowedModels.outOfGroupSaveError",
+      "luchikey.keyTools.groupQuick.incompatibleModels",
+      "luchikey.keyTools.groupQuick.unverifiedModels",
+      "luchikey.keyTools.groupQuick.clearModelsOption",
+      "luchikey.keyTools.groupQuick.openEdit",
+      "luchikey.keyTools.groupQuick.submitClearModels",
+      "luchikey.keyTools.recoverNotice.inactiveExpired",
+      "luchikey.pricing.currencyToggleLabel",
+      "luchikey.pricing.currencyUsdNote",
+      "luchikey.usage.export.serverCancelHint",
+      "luchikey.usage.trend.zeroCost",
+      "luchikey.usage.trend.zeroMetric",
+      "luchikey.usage.trend.switchMetric",
+      "luchikey.usageApi.curlWindowsNote",
+      "luchikey.status.degradation.reasonPrefix",
+      "luchikey.statusV2.overviewScope",
+      "luchikey.statusV2.trend.ttftEmptyTitle",
+      "luchikey.statusV2.trend.ttftEmptyHint",
+      "luchikey.pay.method.binance_pay",
+      "luchikey.pay.method.okx_pay",
+      "luchikey.tickets.categoryLabels.api",
+      "luchikey.tickets.categoryLabels.billing",
+      "luchikey.checkinPolicy.blockedDevice",
+      "luchikey.checkinPolicy.blockedPayment",
+      "luchikey.checkinPolicy.blockedGeneric",
+      "luchikey.checkinPolicy.hybridUsageHint",
+      "luchikey.checkinPolicy.qualifyingPrincipal",
+      "luchikey.checkinPolicy.spendableCheckin",
+      "luchikey.checkinPolicy.principalUnlockNotice",
+      "luchikey.checkinPolicy.zeroCapNotice",
+      "luchikey.checkinPolicy.zeroCapNoticeNoMin",
+      "luchikey.checkinPolicy.capExhaustedNotice",
+      "luchikey.checkinPolicy.goRecharge",
+      "luchikey.checkinPolicy.milestoneFallback",
+      "luchikey.checkinPolicy.milestoneNeedPaid",
+      "luchikey.checkinPolicy.milestoneCapNote",
+      "luchikey.shopOrders.statusAwaitingDelivery",
+      "luchikey.shopOrders.statusProcessing",
+      "luchikey.shopOrders.statusDelivering",
+      "luchikey.shopOrders.statusRefunding",
+      "luchikey.shopOrders.statusFailed",
+      "luchikey.shopOrders.filterLabel",
+      "luchikey.shopOrders.filterAll",
+      "luchikey.shopOrders.filterInvoicable",
+      "luchikey.shopOrders.emptyInvoicable",
+      "luchikey.shopOrders.unavailableGuide",
+      "luchikey.shopOrders.revealCode",
+      "luchikey.shopOrders.hideCode",
+      "luchikey.shopOrders.walletPaid",
+      "luchikey.shopOrders.refundedAmount",
+      "luchikey.shopOrders.hasRefundRecord",
+      "luchikey.shopOrders.openRedemptionFailed",
+      "luchikey.shopOrders.viewInvoiceAria",
+      "luchikey.invoices.apply.defaultItemName",
+      "luchikey.invoices.apply.removeOrder",
+      "luchikey.invoices.detail.copyField",
+      "luchikey.invoices.detail.feeRefundRefLine",
+      "luchikey.invoices.detail.feeRefundNoteLine",
+      "luchikey.invoices.detail.refundNoteBalance",
+      "luchikey.invoices.detail.refundNoteAuto",
+      "luchikey.invoices.detail.refundNoteManual",
+      "luchikey.invoices.detail.refundNoteCancelled",
+      "luchikey.invoices.detail.refundNoteRejected",
+      "luchikey.invoices.detail.refundNoteVoided",
+      "luchikey.invoices.orders.submitTicket",
+      "luchikey.invoices.orders.preCutoffTicketTitle",
+      "luchikey.invoices.orders.preCutoffTicketBody",
+      "luchikey.invoices.errors.SHOP_BRIDGE_NOT_CONFIGURED",
+      "luchikey.errors.checkinInactivityReset",
+      "luchikey.pay.reason.PAYMENT_METHOD_CURRENCY_CONFLICT",
+      "luchikey.pay.reason.PAYMENT_SUBTYPE_REQUIRED",
+      "luchikey.pay.reason.PAYMENT_PROVIDER_UNAVAILABLE",
+      "luchikey.pay.reason.PAYMENT_TYPE_NOT_SUPPORTED",
+      "luchikey.pay.reason.PAYMENT_ORDER_NOT_FOUND",
+      "luchikey.pay.reason.REFUND_DISABLED",
+      "luchikey.pay.reason.REFUND_AMOUNT_EXCEEDED",
+      "luchikey.pay.reason.COUPON_REQUEST_CHANGED",
+      "luchikey.pay.reason.BINANCE_COUPON_UNSUPPORTED",
+      "luchikey.pay.reason.OKX_COUPON_UNSUPPORTED",
+      "luchikey.orders.alreadyPaidInvoiceFee",
+      "luchikey.orders.alreadyPaidSubscription",
+      "luchikey.orders.verifyCreditingSubscription",
+      "luchikey.walletBreakdown.permanentHintHybrid",
+      "luchikey.walletBreakdown.bonusSpendableLocked",
+      "luchikey.walletBreakdown.bonusLockedHint",
+      "luchikey.walletBreakdown.bonusLockedHintNoPrincipal",
+      "luchikey.affiliate.unlockTitle",
+      "luchikey.affiliate.unlockMet",
+      "luchikey.affiliate.unlockGap",
+      "luchikey.affiliate.unlockProgressAria",
+      "luchikey.affiliate.unlockSummary",
+      "luchikey.affiliate.inviteeRewardsTitle",
+      "luchikey.affiliate.inviteeSignupBalanceUnlimited",
+      "luchikey.affiliate.inviteeSignupBalanceLimited",
+      "luchikey.affiliate.inviteeSignupBalanceExhausted",
+      "luchikey.affiliate.inviteeCouponFixed",
+      "luchikey.affiliate.inviteeCouponPercent",
+      "luchikey.affiliate.inviteeCouponPercentWithCap",
+      "luchikey.affiliate.inviteeCouponBonus",
+      "luchikey.affiliate.howPerInviteeCap",
+      "luchikey.affiliate.howThresholdMet",
+      "luchikey.affiliate.howThresholdGap",
+      "luchikey.affiliate.howThresholdGeneral",
+      "luchikey.affiliate.inviteeCapReached",
+      "luchikey.tickets.errors.statusInvalid",
+      "luchikey.lottery.invite.linkUnavailable",
+    ];
+    for (const lang of ["zh", "zh-TW", "en"] as const) {
+      const flat = new Map(strings(EDITION_MESSAGES[lang]));
+      for (const key of requiredCycle1Keys) {
+        expect(flat.get(key), `${lang}:${key}`).toBeTruthy();
+      }
+    }
   });
 });
 

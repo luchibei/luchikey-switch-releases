@@ -9,7 +9,9 @@ import {
   useCopyFeedback,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { EDITION } from "@/config/edition";
 import type { GlobalPage } from "@/lib/navigation";
+import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   pelicanApiExamples,
   pelicanApiUrls,
@@ -32,6 +34,11 @@ export function PelicanApiDialog({
   onNavigate: (page: GlobalPage) => void;
 }) {
   const { t } = useTranslation();
+  const { status } = useRelayAccount();
+  const origin = (status?.effectiveOrigin || EDITION.relayBaseUrl).replace(
+    /\/+$/,
+    "",
+  );
   const manageKeys = () => {
     onClose();
     onNavigate("lkKeys");
@@ -50,14 +57,14 @@ export function PelicanApiDialog({
         />
         <div className="flex min-h-0 flex-auto flex-col gap-4 overflow-y-auto px-7 pt-2">
           <p className={NOTE_CLASS}>{t("luchikey.pelican.api.readOnly")}</p>
-          <Endpoints />
+          <Endpoints origin={origin} />
           <p className={NOTE_CLASS}>{t("luchikey.pelican.api.auth")}</p>
           <section className="flex flex-col gap-3">
             <h3 className="m-0 text-[14px] font-bold leading-5 text-[var(--lk-ink-1)]">
               {t("luchikey.pelican.api.examples")}
             </h3>
             <p className={NOTE_CLASS}>{t("luchikey.pelican.api.shellNote")}</p>
-            {pelicanApiExamples().map((example) => (
+            {pelicanApiExamples(origin).map((example) => (
               <ExampleBlock key={example.key} example={example} />
             ))}
           </section>
@@ -91,9 +98,9 @@ function useCopyText() {
   return { copied, copyText };
 }
 
-function Endpoints() {
+function Endpoints({ origin }: { origin: string }) {
   const { t } = useTranslation();
-  const urls = pelicanApiUrls();
+  const urls = pelicanApiUrls(origin);
   const rows = [
     { key: "manifest", name: t("luchikey.pelican.api.manifestEndpoint") },
     { key: "item", name: t("luchikey.pelican.api.itemEndpoint") },

@@ -239,6 +239,56 @@ fn can_fallback_plain(kind: RelayErrorKind) -> bool {
     )
 }
 
+/// 清理外部浏览器打开失败报错中可能回显的一次性换票码（`&code=` / `?code=` / 精确换票码）。
+pub(crate) fn redact_open_error_for_log(err: &str, secret_code: Option<&str>) -> String {
+    let mut scrubbed = err.to_string();
+    const SENSITIVE_PARAMS: &[&str] = &[
+        "code=",
+        "handoff=",
+        "token=",
+        "access_token=",
+        "refresh_token=",
+        "resume_token=",
+    ];
+    let mut cursor = 0usize;
+    while cursor < scrubbed.len() {
+        let lower_tail = scrubbed[cursor..].to_ascii_lowercase();
+        let mut next_hit: Option<(usize, usize)> = None;
+        for param in SENSITIVE_PARAMS {
+            let mut search_from = 0usize;
+            while let Some(rel) = lower_tail[search_from..].find(param) {
+                let abs_rel = search_from + rel;
+                let preceded_by_query_delim =
+                    abs_rel > 0 && matches!(lower_tail.as_bytes()[abs_rel - 1], b'?' | b'&');
+                if preceded_by_query_delim {
+                    let candidate = (cursor + abs_rel, param.len());
+                    if next_hit.is_none_or(|best| candidate.0 < best.0) {
+                        next_hit = Some(candidate);
+                    }
+                    break;
+                }
+                search_from = abs_rel + param.len();
+            }
+        }
+        let Some((param_start, param_len)) = next_hit else {
+            break;
+        };
+        let value_start = param_start + param_len;
+        let value_end = scrubbed[value_start..]
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '&' | '#' | '"' | '\'' | ')' | '>' | ']')
+            })
+            .map(|rel| value_start + rel)
+            .unwrap_or(scrubbed.len());
+        scrubbed.replace_range(value_start..value_end, "<redacted>");
+        cursor = value_start + "<redacted>".len();
+    }
+    if let Some(code) = secret_code.filter(|c| !c.is_empty()) {
+        scrubbed = scrubbed.replace(code, "<redacted>");
+    }
+    crate::error_for_log(&scrubbed)
+}
+
 impl RelayAccount {
     /// 申请工作台一次性换票码并用系统浏览器打开。
     pub async fn open_studio(
@@ -283,12 +333,12 @@ impl RelayAccount {
         F: FnMut(&str) -> Fut,
         Fut: std::future::Future<Output = Result<(), String>>,
     {
-        let open_failed = |err: String, relay_origin: &str| {
+        let open_failed = |err: String, relay_origin: &str, secret_code: Option<&str>| {
             // 只记录裸站点地址，绝不带一次性换票码
             let bare = target.fallback_url(relay_origin);
             log::warn!(
                 "failed to open studio at {bare}: {}",
-                crate::error_for_log(&err)
+                redact_open_error_for_log(&err, secret_code)
             );
             RelayError::with_reason(
                 RelayErrorKind::Local,
@@ -326,20 +376,23 @@ impl RelayAccount {
                 let handoff_url = build_handoff_url(target, &code, &active_origin)?;
                 let opened = open_url(&handoff_url).await;
                 drop(handoff_url);
-                drop(code);
                 if let Err(err) = opened {
-                    return Err(open_failed(err, &active_origin));
+                    let res = open_failed(err, &active_origin, Some(&code));
+                    drop(code);
+                    return Err(res);
                 }
+                drop(code);
                 Ok(StudioOpenOutcome {
                     outcome: StudioOpenKind::SignedIn,
                     fallback_kind: None,
                 })
             }
             Err(error) if can_fallback_plain(error.kind) => {
+                self.client.ensure_preferred_origin().await;
                 let active_origin = self.client.effective_origin();
                 let fallback_url = target.fallback_url(active_origin);
                 if let Err(err) = open_url(&fallback_url).await {
-                    return Err(open_failed(err, active_origin));
+                    return Err(open_failed(err, active_origin, None));
                 }
                 Ok(StudioOpenOutcome {
                     outcome: StudioOpenKind::Plain,
@@ -423,12 +476,12 @@ impl RelayAccount {
         F: FnMut(&str) -> Fut,
         Fut: std::future::Future<Output = Result<(), String>>,
     {
-        let open_failed = |err: String, relay_origin: &str| {
+        let open_failed = |err: String, relay_origin: &str, secret_code: Option<&str>| {
             // 只记录裸商店 origin，绝不带一次性换票码
             let bare = StudioTarget::Shop.fallback_url(relay_origin);
             log::warn!(
                 "failed to open shop at {bare}: {}",
-                crate::error_for_log(&err)
+                redact_open_error_for_log(&err, secret_code)
             );
             RelayError::with_reason(
                 RelayErrorKind::Local,
@@ -451,7 +504,7 @@ impl RelayAccount {
                     drop(code);
                     let fallback = build_shop_fallback_url(&active_origin, theme, lang)?;
                     if let Err(err) = open_url(&fallback).await {
-                        return Err(open_failed(err, &active_origin));
+                        return Err(open_failed(err, &active_origin, None));
                     }
                     return Ok(StudioOpenOutcome {
                         outcome: StudioOpenKind::Plain,
@@ -461,10 +514,12 @@ impl RelayAccount {
                 let sso_url = build_shop_sso_url(&code, &active_origin, theme, lang)?;
                 let opened = open_url(&sso_url).await;
                 drop(sso_url);
-                drop(code);
                 if let Err(err) = opened {
-                    return Err(open_failed(err, &active_origin));
+                    let res = open_failed(err, &active_origin, Some(&code));
+                    drop(code);
+                    return Err(res);
                 }
+                drop(code);
                 Ok(StudioOpenOutcome {
                     outcome: StudioOpenKind::SignedIn,
                     fallback_kind: None,
@@ -475,10 +530,11 @@ impl RelayAccount {
                     "shop SSO handoff unavailable, falling back to plain shop URL: {}",
                     crate::error_for_log(&error.to_string())
                 );
+                self.client.ensure_preferred_origin().await;
                 let active_origin = self.client.effective_origin();
                 let fallback = build_shop_fallback_url(active_origin, theme, lang)?;
                 if let Err(err) = open_url(&fallback).await {
-                    return Err(open_failed(err, active_origin));
+                    return Err(open_failed(err, active_origin, None));
                 }
                 Ok(StudioOpenOutcome {
                     outcome: StudioOpenKind::Plain,
@@ -685,8 +741,8 @@ mod unit_tests {
             "https://shop.luchi.cc/auth/luchikey-callback?code=handoff_token_012345&src=cc&theme=light&lang=zh-CN"
         );
 
-        let fb_org = build_shop_fallback_url("https://app.luchikey.org", Some("DARK"), None)
-            .unwrap();
+        let fb_org =
+            build_shop_fallback_url("https://app.luchikey.org", Some("DARK"), None).unwrap();
         assert_eq!(
             fb_org,
             "https://home.luchikey.org/?src=org&theme=dark&lang=zh-CN"
@@ -698,8 +754,7 @@ mod unit_tests {
             fb_cn,
             "https://shop.luchikey.cn/?src=cn&theme=light&lang=en-US"
         );
-        let fb_com =
-            build_shop_fallback_url("https://sub2api.luchikey.com", None, None).unwrap();
+        let fb_com = build_shop_fallback_url("https://sub2api.luchikey.com", None, None).unwrap();
         assert_eq!(
             fb_com,
             "https://shop.luchikey.com/?src=com&theme=light&lang=zh-CN"
@@ -733,11 +788,13 @@ mod unit_tests {
         let dir = tempfile::tempdir().unwrap();
         let store = super::super::session::SessionStore::new(
             Some(dir.path().join("relay-account.json")),
-            Some(Box::new(super::super::secrets::memory::MemoryStore::default())),
+            Some(Box::new(
+                super::super::secrets::memory::MemoryStore::default(),
+            )),
             "127.0.0.1".to_string(),
         );
-        let client = super::super::client::GatewayClient::new(&format!("http://127.0.0.1:{port}"))
-            .unwrap();
+        let client =
+            super::super::client::GatewayClient::new(&format!("http://127.0.0.1:{port}")).unwrap();
         let account = RelayAccount::new(client, store);
 
         // 1) 未登录时自动降级打开普通商店 URL
@@ -792,5 +849,81 @@ mod unit_tests {
         );
 
         task.abort();
+    }
+
+    #[test]
+    fn redact_open_error_strips_code_and_handoff_params() {
+        let raw = "xdg-open failed for https://shop.luchi.cc/auth/luchikey-callback?src=cc&code=secret_handoff_999&theme=dark";
+        let scrubbed = redact_open_error_for_log(raw, Some("secret_handoff_999"));
+        assert!(!scrubbed.contains("secret_handoff_999"), "{scrubbed}");
+        assert!(
+            scrubbed.contains("&code=<redacted>&theme=dark"),
+            "{scrubbed}"
+        );
+
+        let raw_no_secret = "failed to open https://image.luchi.cc/?handoff=abc123&code=xyz789";
+        let scrubbed2 = redact_open_error_for_log(raw_no_secret, None);
+        assert!(!scrubbed2.contains("abc123"), "{scrubbed2}");
+        assert!(!scrubbed2.contains("xyz789"), "{scrubbed2}");
+    }
+
+    #[tokio::test]
+    async fn cold_start_signed_out_studio_fallback_probes_preferred_origin() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Dead primary (closed port) + healthy backup
+        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+
+        let backup = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backup_port = backup.local_addr().unwrap().port();
+        let backup_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = backup.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf).await;
+                    let body = r#"{"code":0,"message":"ok","data":{}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = super::super::session::SessionStore::new(
+            Some(dir.path().join("relay-account.json")),
+            Some(Box::new(
+                super::super::secrets::memory::MemoryStore::default(),
+            )),
+            "127.0.0.1".to_string(),
+        );
+        let client = super::super::client::GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_port}"),
+            &format!("http://127.0.0.1:{backup_port}"),
+        )
+        .unwrap();
+        let account = RelayAccount::new(client, store);
+        assert_eq!(
+            account.effective_origin(),
+            format!("http://127.0.0.1:{dead_port}")
+        );
+
+        let outcome = account
+            .open_studio_with(StudioTarget::Shop, |_| Ok(()))
+            .await
+            .unwrap();
+        assert_eq!(outcome.outcome, StudioOpenKind::Plain);
+        assert_eq!(
+            account.effective_origin(),
+            format!("http://127.0.0.1:{backup_port}"),
+            "cold-start signed-out fallback must probe and switch to reachable origin"
+        );
+
+        backup_task.abort();
     }
 }

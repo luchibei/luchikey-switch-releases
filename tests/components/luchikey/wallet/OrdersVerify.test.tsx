@@ -51,6 +51,9 @@ vi.mock("@/components/luchikey/support/SupportCenter", () => ({
 }));
 
 import { OrdersDialog } from "@/components/luchikey/wallet/payment/OrdersDialog";
+import { canVerifyOrder } from "@/components/luchikey/wallet/payment/useVerifyOrder";
+import { invoiceQueryKeys } from "@/components/luchikey/invoices/invoiceQueries";
+import { couponKeys } from "@/components/luchikey/wallet/coupons/couponQueries";
 
 const order = (
   amount: number,
@@ -168,6 +171,21 @@ describe("Orders verify status", () => {
     expect(invalidateSpy).toHaveBeenCalledWith({
       queryKey: ["luchikey-relay", "payment-orders"],
     });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: ["luchikey-relay", "billing"],
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: invoiceQueryKeys.summary,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: invoiceQueryKeys.ordersAll,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: relayQueryKeys.checkin,
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: couponKeys.all,
+    });
     expect(btn).toBeDisabled();
   });
 
@@ -252,5 +270,107 @@ describe("Orders verify status", () => {
     expect(await screen.findByRole("status")).toHaveTextContent(
       "没找到这笔订单",
     );
+  });
+
+  it("allows expired >24h orders and cancelled binance/okx orders in canVerifyOrder and branches verify copy by orderType (W-P1-3)", async () => {
+    expect(
+      canVerifyOrder(
+        order(30, "EXPIRED", {
+          expiresAt: "2020-01-01T00:00:00Z",
+        }),
+      ),
+    ).toBe(true);
+    expect(
+      canVerifyOrder(order(31, "CANCELLED", { paymentType: "binance_pay" })),
+    ).toBe(true);
+    expect(
+      canVerifyOrder(order(32, "CANCELLED", { paymentType: "okx_pay" })),
+    ).toBe(true);
+    expect(
+      canVerifyOrder(order(33, "CANCELLED", { paymentType: "alipay" })),
+    ).toBe(false);
+
+    const feeOrder = order(40, "PENDING", {
+      orderType: "invoice_fee",
+      invoiceId: 12,
+      invoiceNo: "INV-12",
+    });
+    paymentApi.myOrders.mockResolvedValue({
+      items: [feeOrder],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+    });
+    paymentApi.verify.mockResolvedValue({ ...feeOrder, status: "COMPLETED" });
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <OrdersDialog
+          open
+          onOpenChange={vi.fn()}
+          onResume={vi.fn()}
+          onTopUp={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    await screen.findByText("开票服务费 · INV-12");
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "核验状态" }));
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith("开票服务费已支付"),
+    );
+  });
+
+  it("propagates relayBaseUrl to paymentApi.myOrders and verify on mirror origins (W-P1-8)", async () => {
+    const prevAccount = { ...account };
+    Object.assign(account, {
+      status: {
+        signedIn: true,
+        host: "sub2api.luchikey.com",
+        effectiveOrigin: "https://sub2api.luchikey.cn",
+        user: { id: 1, email: "a@b.com", username: "a", role: "user" },
+      },
+    });
+    try {
+      const pending = order(50, "PENDING");
+      paymentApi.myOrders.mockResolvedValue({
+        items: [pending],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        pages: 1,
+      });
+      paymentApi.verify.mockResolvedValue(pending);
+
+      render(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <OrdersDialog
+            open
+            onOpenChange={vi.fn()}
+            onResume={vi.fn()}
+            onTopUp={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+
+      await screen.findByText("充值 $50.00");
+      expect(paymentApi.myOrders).toHaveBeenCalledWith(
+        expect.objectContaining({ page: 1, pageSize: 20 }),
+        "https://sub2api.luchikey.cn",
+      );
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "核验状态" }));
+      await waitFor(() =>
+        expect(paymentApi.verify).toHaveBeenCalledWith(
+          pending.outTradeNo,
+          "https://sub2api.luchikey.cn",
+        ),
+      );
+    } finally {
+      delete (account as { status?: unknown }).status;
+      Object.assign(account, prevAccount);
+    }
   });
 });

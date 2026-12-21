@@ -23,11 +23,11 @@ export function MethodBadge({
         : "h-8 w-8 text-[13px]";
   const tone = (() => {
     if (name === "alipay")
-      return { glyph: "支", className: "bg-[#1677ff] text-white" };
+      return { glyph: "支", className: "bg-[#1263d6] text-white" };
     if (name === "wxpay")
-      return { glyph: "微", className: "bg-[#07c160] text-white" };
+      return { glyph: "微", className: "bg-[#047c3d] text-white" };
     if (isCryptoMethod(name))
-      return { glyph: "₮", className: "bg-[#26a17b] text-white" };
+      return { glyph: "₮", className: "bg-[#1a7d5e] text-white" };
     return null;
   })();
   if (tone) {

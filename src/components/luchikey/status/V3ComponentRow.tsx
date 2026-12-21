@@ -2,6 +2,7 @@ import { useTranslation } from "react-i18next";
 import { PillButton, StatusPill, StatusStrip } from "@/components/luchikey/kit";
 import { HelpTip } from "@/components/ui/help-tip";
 import { formatMultiplier } from "@/lib/luchikey/modelPrice";
+import { cn } from "@/lib/utils";
 import { TONE_FOR_HEALTH } from "./statusFormat";
 import { buildV3Cells, v3HealthText, type V3CellContext } from "./v3Cells";
 import { formatV3Availability, type V3Component } from "./v3Format";
@@ -29,10 +30,12 @@ export function V3ModelsLine({ models }: { models: readonly string[] }) {
 export function V3ComponentRow({
   comp,
   cellContext,
+  highlighted = false,
   onReportIssue,
 }: {
   comp: V3Component;
   cellContext: V3CellContext;
+  highlighted?: boolean;
   /** 只在最新时段给：历史时段的状态是那时的，不该据此提工单 */
   onReportIssue?: (name: string) => void;
 }) {
@@ -41,7 +44,14 @@ export function V3ComponentRow({
   const troubled = comp.health === "down" || comp.health === "degraded";
 
   return (
-    <section className="lk-row rounded-[20px] p-4">
+    <section
+      data-v3-component-id={comp.id}
+      data-highlighted={highlighted ? "true" : undefined}
+      className={cn(
+        "lk-row rounded-[20px] p-4",
+        highlighted && "ring-2 ring-[var(--lk-link)]",
+      )}
+    >
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-2">

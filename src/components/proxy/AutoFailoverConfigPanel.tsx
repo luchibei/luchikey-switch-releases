@@ -19,7 +19,13 @@ export function AutoFailoverConfigPanel({
   disabled = false,
 }: AutoFailoverConfigPanelProps) {
   const { t } = useTranslation();
-  const { data: config, isLoading, error } = useAppProxyConfig(appType);
+  const {
+    data: config,
+    isLoading,
+    isFetching,
+    error,
+    refetch,
+  } = useAppProxyConfig(appType);
   const updateConfig = useUpdateAppProxyConfig();
 
   // 使用字符串状态以支持完全清空数字输入框
@@ -119,7 +125,7 @@ export function AutoFailoverConfigPanel({
         (raw.streamingIdleTimeout < 60 || raw.streamingIdleTimeout > 600))
     ) {
       errors.push(
-        `${t("proxy.autoFailover.streamingIdle", "流式静默超时")}: 0 或 60-600`,
+        `${t("proxy.autoFailover.streamingIdle", "流式静默超时")}: 0 / 60-600`,
       );
     }
     checkRange(
@@ -210,14 +216,28 @@ export function AutoFailoverConfigPanel({
     );
   }
 
-  const isDisabled = disabled || updateConfig.isPending;
+  const isDisabled = disabled || !config || updateConfig.isPending;
 
   return (
     <div className="border-0 rounded-none shadow-none bg-transparent">
       <div className="space-y-4">
         {error && (
           <Alert variant="destructive">
-            <AlertDescription>{extractErrorMessage(error)}</AlertDescription>
+            <AlertDescription className="flex items-center justify-between gap-3">
+              <span className="min-w-0 break-words">
+                {extractErrorMessage(error) || t("common.unknown", "未知错误")}
+              </span>
+              <Button
+                type="button"
+                variant="outline"
+                size="compact"
+                onClick={() => void refetch()}
+                disabled={isFetching}
+                className="shrink-0"
+              >
+                {t("common.retry", "重试")}
+              </Button>
+            </AlertDescription>
           </Alert>
         )}
 

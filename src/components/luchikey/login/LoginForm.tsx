@@ -165,10 +165,14 @@ export function LoginForm({
   };
 
   // 验证码 5 分钟过期：快到期时自动换一张，免得用户填完才发现过期。
-  // 已经填的答案对应旧图，一起清掉；进入两步验证时暂停定时刷新；
+  // 已经填的答案对应旧图，一起清掉；进入两步验证或切到邮箱验证码登录时暂停定时刷新；
   // 窗口未聚焦或在后台时不空转拉取新验证码，回到前台聚焦时再补刷。
   useEffect(() => {
-    if (twoFactorEmail !== null || !captcha?.expiresIn) return;
+    if (loginMode !== "password" || twoFactorEmail !== null) {
+      captchaExpiredWhileHiddenRef.current = false;
+      return;
+    }
+    if (!captcha?.expiresIn) return;
     const delay = Math.max(
       CAPTCHA_RENEW_MIN_MS,
       captcha.expiresIn * 1000 - CAPTCHA_RENEW_BEFORE_MS,
@@ -186,13 +190,14 @@ export function LoginForm({
       void refetchCaptcha();
     }, delay);
     return () => clearTimeout(timer);
-  }, [captcha, refetchCaptcha, twoFactorEmail]);
+  }, [captcha, refetchCaptcha, twoFactorEmail, loginMode]);
 
   useEffect(() => {
     return focusManager.subscribe((focused) => {
       if (
         focused === false ||
         !focusManager.isFocused() ||
+        loginMode !== "password" ||
         twoFactorEmail !== null ||
         !captchaExpiredWhileHiddenRef.current ||
         (typeof document !== "undefined" && document.hidden)
@@ -203,7 +208,7 @@ export function LoginForm({
       setCaptchaAnswer("");
       void refetchCaptcha();
     });
-  }, [refetchCaptcha, twoFactorEmail]);
+  }, [refetchCaptcha, twoFactorEmail, loginMode]);
 
   const canSubmit =
     loginMode === "emailCode"
@@ -303,7 +308,7 @@ export function LoginForm({
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
     if (loginMode === "emailCode") {
-      await submitEmailCode(false);
+      await submitEmailCode(createConfirm !== null);
       return;
     }
     if (
@@ -417,7 +422,11 @@ export function LoginForm({
   const nudging = wrongPasswords >= FORGOT_NUDGE_AFTER;
 
   return (
-    <form className="flex flex-col gap-3" onSubmit={handleSubmit} noValidate>
+    <form
+      className="flex flex-col gap-3 [@media(max-height:860px)]:gap-1.5"
+      onSubmit={handleSubmit}
+      noValidate
+    >
       {emailCodeAllowed && (
         <SegmentedSwitch
           ariaLabel={t("luchikey.emailCodeLogin.tabsLabel", {
@@ -448,7 +457,7 @@ export function LoginForm({
         />
       )}
 
-      <div className="flex flex-col gap-1.5">
+      <div className="flex flex-col gap-1.5 [@media(max-height:860px)]:gap-1">
         <Label htmlFor={ids.email} className={FIELD_LABEL_CLASS}>
           {t("luchikey.login.email")}
         </Label>
@@ -458,8 +467,8 @@ export function LoginForm({
           type="email"
           autoComplete="username"
           autoFocus={!prefilled}
-          readOnly={submitting}
-          className={FIELD_CLASS}
+          readOnly={formBusy}
+          className={cn(FIELD_CLASS, "[@media(max-height:860px)]:h-9")}
           placeholder={t("luchikey.login.emailPlaceholder")}
           value={email}
           onChange={(event) => {
@@ -467,9 +476,7 @@ export function LoginForm({
             setEmail(nextEmail);
             onEmailChange?.(nextEmail);
             setCreateConfirm(null);
-            setCodeSentTo((sent) =>
-              sent === nextEmail.trim() ? sent : null,
-            );
+            setCodeSentTo((sent) => (sent === nextEmail.trim() ? sent : null));
           }}
         />
       </div>
@@ -486,7 +493,7 @@ export function LoginForm({
               ref={emailCodeInputRef}
               id={ids.emailCode}
               compact
-              disabled={submitting}
+              disabled={formBusy}
               className="min-w-0 flex-1 placeholder:font-sans placeholder:tracking-normal"
               placeholder={t("luchikey.emailCodeLogin.codePlaceholder", {
                 defaultValue: "输入 6 位验证码",
@@ -500,7 +507,7 @@ export function LoginForm({
             <SendCodeButton
               resetKey={email.trim().toLowerCase()}
               className="h-10"
-              disabled={submitting || !emailReady}
+              disabled={formBusy || !emailReady}
               onSend={sendLoginCode}
               onError={(err) =>
                 setErrorState({
@@ -545,6 +552,7 @@ export function LoginForm({
                   <PillButton
                     size="sm"
                     variant="link"
+                    disabled={formBusy}
                     className="h-auto p-0 text-[12px]"
                     onClick={() => {
                       const suggested = createConfirm.suggestedEmail ?? "";
@@ -565,9 +573,10 @@ export function LoginForm({
               )}
               <div className="flex flex-wrap items-center gap-2 pt-0.5">
                 <PillButton
+                  type="submit"
                   size="sm"
                   loading={submitting}
-                  onClick={() => void submitEmailCode(true)}
+                  disabled={!canSubmit}
                 >
                   {t("luchikey.emailCodeLogin.confirmCreate", {
                     defaultValue: "确认创建并登录",
@@ -575,8 +584,8 @@ export function LoginForm({
                 </PillButton>
                 <PillButton
                   size="sm"
-                  variant="muted"
-                  disabled={submitting}
+                  variant="outline"
+                  disabled={formBusy}
                   onClick={() => {
                     setCreateConfirm(null);
                     emailInputRef.current?.focus();
@@ -592,7 +601,7 @@ export function LoginForm({
         </div>
       ) : (
         <>
-          <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1.5">
+          <div className="grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1.5 [@media(max-height:860px)]:gap-y-1">
             <Label
               htmlFor={ids.password}
               className={cn(FIELD_LABEL_CLASS, "col-start-1 row-start-1")}
@@ -605,7 +614,7 @@ export function LoginForm({
                 id={ids.password}
                 autoComplete="current-password"
                 autoFocus={prefilled}
-                readOnly={submitting}
+                readOnly={formBusy}
                 aria-describedby={noticeId}
                 value={password}
                 onValueChange={setPassword}
@@ -616,7 +625,7 @@ export function LoginForm({
               variant="link"
               className="col-start-2 row-start-1 -my-[9px] -me-4 justify-self-end"
               loading={forgotBusy}
-              disabled={submitting}
+              disabled={formBusy}
               onClick={askForgot}
             >
               {t("luchikey.login.forgot")}
@@ -633,7 +642,7 @@ export function LoginForm({
             </div>
           </div>
 
-          <div className="flex flex-col gap-1.5">
+          <div className="flex flex-col gap-1.5 [@media(max-height:860px)]:gap-1">
             <Label htmlFor={ids.captcha} className={FIELD_LABEL_CLASS}>
               {t("luchikey.login.captcha")}
             </Label>
@@ -644,10 +653,10 @@ export function LoginForm({
                 autoComplete="off"
                 spellCheck={false}
                 maxLength={CAPTCHA_MAX_LENGTH}
-                readOnly={submitting}
+                readOnly={formBusy}
                 className={cn(
                   FIELD_CLASS,
-                  "min-w-0 flex-1 uppercase tracking-[0.2em] placeholder:normal-case placeholder:tracking-normal",
+                  "min-w-0 flex-1 uppercase tracking-[0.2em] placeholder:normal-case placeholder:tracking-normal [@media(max-height:860px)]:h-9",
                 )}
                 placeholder={t("luchikey.login.captchaPlaceholder")}
                 value={captchaAnswer}
@@ -657,12 +666,12 @@ export function LoginForm({
                 imageDataUrl={captcha?.imageDataUrl}
                 loading={captchaQuery.isFetching}
                 failed={captchaQuery.isError}
-                disabled={submitting}
+                disabled={formBusy}
                 onRefresh={refreshCaptcha}
               />
             </div>
             {!captchaQuery.isError && (
-              <p className="m-0 text-end text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+              <p className="m-0 text-end text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
                 {t("luchikey.login.captchaHint")}
               </p>
             )}
@@ -690,7 +699,7 @@ export function LoginForm({
 
       <AgreementGateField
         gate={agreement}
-        disabled={submitting}
+        disabled={formBusy}
         attention={agreementAttention}
         onAgreed={() =>
           setErrorState((prev) => (prev?.kind === "agreement" ? null : prev))
@@ -723,26 +732,28 @@ export function LoginForm({
       )}
       {nudging && <ForgotNudge closed={forgotClosed} onForgot={askForgot} />}
 
-      <PillButton
-        type="submit"
-        size="lg"
-        fullWidth
-        className="mt-1"
-        loading={submitting}
-        disabled={!canSubmit}
-      >
-        {loginMode === "emailCode"
-          ? submitting
-            ? t("luchikey.emailCodeLogin.submitting", {
-                defaultValue: "登录中…",
-              })
-            : t("luchikey.emailCodeLogin.submit", {
-                defaultValue: "验证码登录",
-              })
-          : submitting
-            ? t("luchikey.login.submitting")
-            : t("luchikey.login.submit")}
-      </PillButton>
+      {!(loginMode === "emailCode" && createConfirm !== null) && (
+        <PillButton
+          type="submit"
+          size="lg"
+          fullWidth
+          className="mt-1 [@media(max-height:860px)]:mt-0 [@media(max-height:860px)]:h-10"
+          loading={submitting}
+          disabled={!canSubmit}
+        >
+          {loginMode === "emailCode"
+            ? submitting
+              ? t("luchikey.emailCodeLogin.submitting", {
+                  defaultValue: "登录中…",
+                })
+              : t("luchikey.emailCodeLogin.submit", {
+                  defaultValue: "验证码登录",
+                })
+            : submitting
+              ? t("luchikey.login.submitting")
+              : t("luchikey.login.submit")}
+        </PillButton>
+      )}
 
       <BrowserAuthSection
         context="login"

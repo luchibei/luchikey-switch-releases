@@ -6,6 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { RefreshCw, Tags } from "lucide-react";
 import {
@@ -17,11 +18,20 @@ import type { PricingGroup, PricingModel } from "@/lib/api/relayPricing";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { copyText } from "@/lib/clipboard";
 import type { GlobalPage } from "@/lib/navigation";
-import { resolveBaseRate } from "@/lib/luchikey/modelPrice";
+import {
+  formatMultiplier,
+  normalizePriceCurrency,
+  resolveBaseRate,
+  type PriceDisplayCurrency,
+} from "@/lib/luchikey/modelPrice";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { useGatewaySettings, useRelayGroups } from "../account/queries";
+import {
+  relayQueryKeys,
+  useGatewaySettings,
+  useRelayGroups,
+} from "../account/queries";
 import {
   useGroupRates,
   useModelPlaza,
@@ -32,8 +42,12 @@ import { requestCreateKey } from "../keys/createKeyIntent";
 import { useContactSupport } from "../support/contact/ContactCenter";
 import { ContactSupportLink } from "../support/contact/ContactSupportLink";
 import { useTopUpState } from "../wallet/payment/useTopUpState";
-import { AvailableChannelsView } from "./AvailableChannelsView";
+import {
+  AVAILABLE_CHANNELS_QUERY_KEY,
+  AvailableChannelsView,
+} from "./AvailableChannelsView";
 import { ByModelList } from "./ByModelList";
+import { PRICING_PERFORMANCE_QUERY_PREFIX } from "./GroupPerformanceStrip";
 import { PriceDescription } from "./PriceDescription";
 import { PriceFilters } from "./PriceFilters";
 import { PriceGroupCard } from "./PriceGroupCard";
@@ -43,6 +57,7 @@ import {
   buildGroupOptions,
   buildRateOptions,
   buildSearchText,
+  groupMatchesPlatform,
   isImageModel,
   rateKey,
 } from "./priceSearch";
@@ -53,11 +68,18 @@ interface PricesPageProps {
 
 export function PricesPage({ onNavigate }: PricesPageProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { loading, signedIn, status, openLogin } = useRelayAccount();
   const currentOwner = signedIn ? (status?.user?.id ?? null) : null;
   const lastOwnerRef = useRef<number | null>(currentOwner);
   const publicSettingsQuery = useGatewaySettings(true);
   const publicSettings = publicSettingsQuery.data;
+  const channelsFetching = useIsFetching({
+    queryKey: AVAILABLE_CHANNELS_QUERY_KEY,
+  });
+  const perfFetching = useIsFetching({
+    queryKey: PRICING_PERFORMANCE_QUERY_PREFIX,
+  });
   // 网关关了在线支付：订阅也买不了，不给「开通订阅」（钩子不能放进 && 后面按条件调）
   const paymentOff = useTopUpState() === "paymentOff";
   const canBuySubscription =
@@ -92,7 +114,11 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   const [prefs, setPrefs] = usePricePrefs();
   const { mode, platform, groupId, rate, imageOnly } = prefs;
   const [section, setSection] = useState<"pricing" | "channels">("pricing");
-  const activeSection = availableChannelsEnabled ? section : "pricing";
+  const activeSection =
+    signedIn && availableChannelsEnabled ? section : "pricing";
+  const [currencyOverride, setCurrencyOverride] = useState<
+    "auto" | PriceDisplayCurrency
+  >("auto");
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
   const [keyScope, setKeyScope] = useState<{
@@ -102,6 +128,17 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   const [copiedModel, setCopiedModel] = useState<string | null>(null);
   const copyTimerRef = useRef<number | null>(null);
 
+  const usdToCnyRate = pricingData?.usdToCnyRate ?? 0;
+  const canToggleCurrency = Number.isFinite(usdToCnyRate) && usdToCnyRate > 0;
+  const defaultDisplayCurrency: PriceDisplayCurrency = pricingData?.currency
+    ?.customerCurrency
+    ? normalizePriceCurrency(pricingData.currency.customerCurrency)
+    : "CNY";
+  const activeDisplayCurrency: PriceDisplayCurrency =
+    canToggleCurrency && currencyOverride !== "auto"
+      ? currencyOverride
+      : defaultDisplayCurrency;
+
   useEffect(() => {
     const prevOwner = lastOwnerRef.current;
     lastOwnerRef.current = currentOwner;
@@ -109,23 +146,36 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     if (!switchedAccount) return;
     setKeyScope(null);
     setSearch("");
-    setPrefs({ platform: "all", groupId: "all", rate: "all" });
+    setSection("pricing");
+    setCurrencyOverride("auto");
+    setPrefs({
+      platform: "all",
+      groupId: "all",
+      rate: "all",
+      imageOnly: false,
+    });
   }, [currentOwner, setPrefs]);
 
   useEffect(() => {
     const applyIntent = () => {
       const payload = takePriceViewPayload();
       if (!payload) return;
+      if (payload.section) {
+        setSection(payload.section);
+      }
       if (payload.groupIds && payload.groupIds.length > 0) {
+        setSection(payload.section ?? "pricing");
         setKeyScope({ groupIds: payload.groupIds, keyName: payload.keyName });
         setPrefs({
           mode: "byGroup",
+          platform: "all",
           groupId: "all",
           rate: "all",
           imageOnly: false,
         });
-      }
-      if (payload.search !== undefined) {
+        setSearch(payload.search ?? "");
+      } else if (payload.search !== undefined) {
+        setSection(payload.section ?? "pricing");
         setSearch(payload.search);
       }
     };
@@ -142,23 +192,34 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   );
 
   const handleCopyModel = useCallback(
-    async (name: string) => {
-      try {
-        await copyText(name);
-        setCopiedModel(name);
-        toast.success(t("luchikey.pricing.copiedModelId", { name }));
-        if (copyTimerRef.current !== null)
-          window.clearTimeout(copyTimerRef.current);
-        copyTimerRef.current = window.setTimeout(
-          () => setCopiedModel(null),
-          1500,
-        );
-      } catch (error) {
-        toast.error(relayErrorMessage(t, error));
-      }
+    (name: string) => {
+      void (async () => {
+        try {
+          await copyText(name);
+          setCopiedModel(name);
+          toast.success(t("luchikey.pricing.copiedModelId", { name }));
+          if (copyTimerRef.current !== null)
+            window.clearTimeout(copyTimerRef.current);
+          copyTimerRef.current = window.setTimeout(
+            () => setCopiedModel(null),
+            1500,
+          );
+        } catch (error) {
+          toast.error(relayErrorMessage(t, error));
+        }
+      })();
     },
     [t],
   );
+
+  const handleCreateKeyForGroup = useCallback(
+    (gid: number) => {
+      requestCreateKey({ groupId: gid });
+      onNavigate("lkKeys");
+    },
+    [onNavigate],
+  );
+  const createKeyForGroup = signedIn ? handleCreateKeyForGroup : undefined;
 
   const bindableGroupIds = useMemo(
     () =>
@@ -193,20 +254,37 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     return allGroups.filter((g) => wanted.has(g.id));
   }, [allGroups, keyScope]);
 
+  const platformRateOptions = useMemo(
+    () =>
+      buildRateOptions(
+        scopedGroups,
+        activePlatform,
+        "all",
+        groupRatesQuery.data,
+      ),
+    [scopedGroups, activePlatform, groupRatesQuery.data],
+  );
+
+  const validatedRate =
+    rate !== "all" && platformRateOptions.some((o) => o.value === rate)
+      ? rate
+      : "all";
+
   const groupOptions = useMemo(
     () =>
       buildGroupOptions(
         scopedGroups,
         activePlatform,
-        rate,
+        validatedRate,
         groupRatesQuery.data,
         t,
       ),
-    [scopedGroups, activePlatform, rate, groupRatesQuery.data, t],
+    [scopedGroups, activePlatform, validatedRate, groupRatesQuery.data, t],
   );
 
   const activeGroupId =
-    groupId !== "all" && groupOptions.some((o) => o.id === groupId)
+    groupId !== "all" &&
+    groupOptions.some((o) => o.id === groupId && !o.disabled)
       ? groupId
       : "all";
 
@@ -222,7 +300,32 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   );
 
   const activeRate =
-    rate !== "all" && rateOptions.some((o) => o.value === rate) ? rate : "all";
+    validatedRate !== "all" &&
+    rateOptions.some((o) => o.value === validatedRate && !o.disabled)
+      ? validatedRate
+      : "all";
+
+  const handlePlatformChange = useCallback(
+    (nextPlatform: string) => {
+      const nextPlatformGroups = scopedGroups.filter((g) =>
+        groupMatchesPlatform(g, nextPlatform),
+      );
+      const keepGroup =
+        groupId !== "all" && nextPlatformGroups.some((g) => g.id === groupId);
+      const nextRates = new Set(
+        nextPlatformGroups.map((g) =>
+          rateKey(resolveBaseRate(g, groupRatesQuery.data)),
+        ),
+      );
+      const keepRate = rate !== "all" && nextRates.has(rate);
+      setPrefs({
+        platform: nextPlatform,
+        groupId: keepGroup ? groupId : "all",
+        rate: keepRate ? rate : "all",
+      });
+    },
+    [scopedGroups, groupId, rate, groupRatesQuery.data, setPrefs],
+  );
 
   const hasImageModels = useMemo(
     () => scopedGroups.some((g) => g.models.some(isImageModel)),
@@ -276,7 +379,8 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
       }
       if (queryLower) {
         const indexed =
-          searchIndex.get(group)?.get(model) ?? buildSearchText(group, model, t);
+          searchIndex.get(group)?.get(model) ??
+          buildSearchText(group, model, t);
         if (!indexed.includes(queryLower)) {
           return false;
         }
@@ -475,59 +579,67 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
       );
     }
 
+    const forceExpandKey = `${queryLower}|${keyScope ? keyScope.groupIds.join(",") : ""}|${activeGroupId}|${imageOnly ? 1 : 0}`;
+
     if (mode === "byModel") {
       return (
         <ByModelList
           groups={facetGroups}
           filterFn={modelMatches}
-          usdToCnyRate={pricingData?.usdToCnyRate ?? 0}
+          usdToCnyRate={usdToCnyRate}
           currencyMeta={pricingData?.currency ?? null}
+          displayCurrency={activeDisplayCurrency}
           groupRates={groupRatesQuery.data}
           bindableGroupIds={signedIn ? bindableGroupIds : undefined}
           serverTimezone={publicSettings?.serverTimezone}
           serverUtcOffset={publicSettings?.serverUtcOffset}
           performanceEnabled={performanceEnabled}
           copiedModel={copiedModel}
-          onCopyModel={(name) => void handleCopyModel(name)}
+          onCopyModel={handleCopyModel}
+          onCreateKeyForGroup={createKeyForGroup}
         />
       );
     }
 
     return (
       <div className="flex flex-col gap-3">
-        {visibleGroupBlocks.map(({ group, models }, idx) => (
-          <PriceGroupCard
-            key={group.id}
-            group={group}
-            models={models}
-            usdToCnyRate={pricingData?.usdToCnyRate ?? 0}
-            currencyMeta={pricingData?.currency ?? null}
-            groupRates={groupRatesQuery.data}
-            bindableGroupIds={signedIn ? bindableGroupIds : undefined}
-            serverTimezone={publicSettings?.serverTimezone}
-            serverUtcOffset={publicSettings?.serverUtcOffset}
-            defaultExpanded={
-              idx < 2 ||
-              Boolean(
+        {visibleGroupBlocks.map(({ group, models }, idx) => {
+          const groupCopiedModel =
+            copiedModel !== null && models.some((m) => m.name === copiedModel)
+              ? copiedModel
+              : null;
+          return (
+            <PriceGroupCard
+              key={group.id}
+              group={group}
+              models={models}
+              usdToCnyRate={usdToCnyRate}
+              currencyMeta={pricingData?.currency ?? null}
+              displayCurrency={activeDisplayCurrency}
+              groupRates={groupRatesQuery.data}
+              bindableGroupIds={signedIn ? bindableGroupIds : undefined}
+              serverTimezone={publicSettings?.serverTimezone}
+              serverUtcOffset={publicSettings?.serverUtcOffset}
+              defaultExpanded={
+                idx < 2 ||
+                Boolean(
+                  queryLower ||
+                    keyScope ||
+                    activeGroupId !== "all" ||
+                    imageOnly,
+                )
+              }
+              forceExpanded={Boolean(
                 queryLower || keyScope || activeGroupId !== "all" || imageOnly,
-              )
-            }
-            forceExpanded={Boolean(
-              queryLower || keyScope || activeGroupId !== "all" || imageOnly,
-            )}
-            performanceEnabled={performanceEnabled}
-            copiedModel={copiedModel}
-            onCopyModel={(name) => void handleCopyModel(name)}
-            onCreateKeyForGroup={
-              signedIn
-                ? (gid) => {
-                    requestCreateKey({ groupId: gid });
-                    onNavigate("lkKeys");
-                  }
-                : undefined
-            }
-          />
-        ))}
+              )}
+              forceExpandKey={forceExpandKey}
+              performanceEnabled={performanceEnabled}
+              copiedModel={groupCopiedModel}
+              onCopyModel={handleCopyModel}
+              onCreateKeyForGroup={createKeyForGroup}
+            />
+          );
+        })}
       </div>
     );
   };
@@ -535,7 +647,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
   return (
     <>
       <SheetHeader
-        className="px-[30px] pt-6"
+        className="px-[30px] pt-5"
         icon={Tags}
         tone="cyan"
         title={t("luchikey.pricing.title")}
@@ -544,33 +656,83 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             ? t("luchikey.pricing.subtitle")
             : t("luchikey.pricing.plazaSubtitle")
         }
+        titleAddon={
+          signedIn && availableChannelsEnabled ? (
+            <SegmentedSwitch<"pricing" | "channels">
+              ariaLabel={t("luchikey.pricing.sectionLabel")}
+              value={activeSection}
+              onChange={setSection}
+              options={[
+                {
+                  value: "pricing",
+                  label: t("luchikey.pricing.sectionPricing"),
+                },
+                {
+                  value: "channels",
+                  label: t("luchikey.pricing.sectionChannels"),
+                },
+              ]}
+            />
+          ) : undefined
+        }
         actions={
-          <PillButton
-            size="md"
-            variant="muted"
-            icon={RefreshCw}
-            loading={
-              activeQuery.isFetching ||
-              (!signedIn && publicSettingsQuery.isFetching)
-            }
-            disabled={
-              loading ||
-              (!signedIn && !canShowPublicPlaza && !publicSettingsQuery.isError)
-            }
-            onClick={() => {
-              void activeQuery.refetch();
-              void publicSettingsQuery.refetch();
-              if (signedIn) {
-                void groupRatesQuery.refetch();
-                void groupsQuery.refetch();
-                if (canFetchDescription) {
-                  void descriptionQuery.refetch();
-                }
+          <div className="flex flex-wrap items-center justify-end gap-2">
+            {activeSection === "pricing" &&
+              (signedIn || canShowPublicPlaza) &&
+              pricingData &&
+              canToggleCurrency && (
+                <div data-testid="lk-pricing-currency-toggle">
+                  <SegmentedSwitch<PriceDisplayCurrency>
+                    ariaLabel={t("luchikey.pricing.currencyToggleLabel", {
+                      defaultValue: "价格显示币种",
+                    })}
+                    value={activeDisplayCurrency}
+                    onChange={setCurrencyOverride}
+                    options={[
+                      { value: "CNY", label: "¥ CNY" },
+                      { value: "USD", label: "$ USD" },
+                    ]}
+                  />
+                </div>
+              )}
+            <PillButton
+              size="md"
+              variant="muted"
+              icon={RefreshCw}
+              loading={
+                activeSection === "channels"
+                  ? channelsFetching > 0 || publicSettingsQuery.isFetching
+                  : activeQuery.isFetching ||
+                    perfFetching > 0 ||
+                    (!signedIn && publicSettingsQuery.isFetching)
               }
-            }}
-          >
-            {t("luchikey.pricing.refresh")}
-          </PillButton>
+              disabled={
+                loading ||
+                (activeSection !== "channels" &&
+                  !signedIn &&
+                  !canShowPublicPlaza &&
+                  !publicSettingsQuery.isError)
+              }
+              onClick={() => {
+                void publicSettingsQuery.refetch();
+                if (activeSection === "channels") {
+                  void queryClient.invalidateQueries({
+                    queryKey: AVAILABLE_CHANNELS_QUERY_KEY,
+                  });
+                  return;
+                }
+                void queryClient.invalidateQueries({
+                  queryKey: relayQueryKeys.pricing,
+                });
+                if (signedIn) {
+                  void groupRatesQuery.refetch();
+                  void groupsQuery.refetch();
+                }
+              }}
+            >
+              {t("luchikey.pricing.refresh")}
+            </PillButton>
+          </div>
         }
       />
 
@@ -578,33 +740,13 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
         id="main-content"
         className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
-        <div className="flex flex-col gap-4 pb-8 pe-[22px] ps-[30px] pt-[18px]">
-          {signedIn && availableChannelsEnabled && (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <SegmentedSwitch<"pricing" | "channels">
-                ariaLabel={t("luchikey.pricing.sectionLabel")}
-                value={activeSection}
-                onChange={setSection}
-                options={[
-                  {
-                    value: "pricing",
-                    label: t("luchikey.pricing.sectionPricing"),
-                  },
-                  {
-                    value: "channels",
-                    label: t("luchikey.pricing.sectionChannels"),
-                  },
-                ]}
-              />
-            </div>
-          )}
-
+        <div className="flex flex-col gap-3 pb-8 pe-[22px] ps-[30px] pt-3.5">
           {signedIn && activeSection === "channels" ? (
             <AvailableChannelsView signedIn={signedIn} />
           ) : (
             <>
               {canShowPublicPlaza && (
-                <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--lk-notice-bg)] px-4 py-2.5 text-[12.5px] text-[var(--lk-ink-2)]">
+                <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--lk-notice-bg)] px-4 py-2 text-[12.5px] text-[var(--lk-ink-2)]">
                   <div className="flex items-center gap-2">
                     <Tags className="h-4 w-4 shrink-0 text-[var(--lk-link)]" />
                     <span>{t("luchikey.pricing.plazaNotice")}</span>
@@ -638,7 +780,7 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
                     onModeChange={(next) => setPrefs({ mode: next })}
                     platforms={platforms}
                     platform={activePlatform}
-                    onPlatformChange={(next) => setPrefs({ platform: next })}
+                    onPlatformChange={handlePlatformChange}
                     groupOptions={groupOptions}
                     groupId={activeGroupId}
                     onGroupIdChange={(next) => setPrefs({ groupId: next })}
@@ -659,7 +801,13 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
                   />
 
                   <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
-                    {t("luchikey.pricing.parityNote")}
+                    {activeDisplayCurrency === "USD" && canToggleCurrency
+                      ? t("luchikey.pricing.currencyUsdNote", {
+                          rate: formatMultiplier(usdToCnyRate),
+                          defaultValue:
+                            "当前按参考汇率 1 USD ≈ {{rate}} CNY 换算为美元展示；官方参考价保持官方原价，实际扣费以用量记录为准",
+                        })
+                      : t("luchikey.pricing.parityNote")}
                   </p>
                 </>
               )}

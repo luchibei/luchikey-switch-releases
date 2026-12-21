@@ -1,5 +1,13 @@
 import { z } from "zod";
-import { bool, list, num, optionalNum, relayCall, str } from "./relayGateway";
+import {
+  bool,
+  list,
+  num,
+  optionalNum,
+  optionalStr,
+  relayCall,
+  str,
+} from "./relayGateway";
 
 /**
  * 每日签到（网关 `GET / POST /api/v1/user/check-in`）：每天转一次轮盘，领本周有效的临时余额；
@@ -62,14 +70,14 @@ const PolicyMilestoneSchema = z
     capLimited: m.cap_limited,
   }));
 
-export type CheckinPolicyMilestone = z.output<typeof PolicyMilestoneSchema>;
-
 const PolicySchema = z
   .object({
     enforced: bool(),
     hybrid_enabled: bool(),
     match_percent: num(),
     hybrid_remaining_cap_usd: optionalNum(),
+    qualifying_principal_balance: optionalNum(),
+    spendable_checkin_balance: optionalNum(),
     net_paid_cny: num(),
     min_net_paid_cny: num(),
     lifetime_cap_percent: num(),
@@ -87,6 +95,12 @@ const PolicySchema = z
     hybridEnabled: p.hybrid_enabled,
     matchPercent: p.match_percent,
     hybridRemainingCapUsd: p.hybrid_remaining_cap_usd,
+    ...(p.qualifying_principal_balance !== null
+      ? { qualifyingPrincipalBalance: p.qualifying_principal_balance }
+      : {}),
+    ...(p.spendable_checkin_balance !== null
+      ? { spendableCheckinBalance: p.spendable_checkin_balance }
+      : {}),
     netPaidCny: p.net_paid_cny,
     minNetPaidCny: p.min_net_paid_cny,
     lifetimeCapPercent: p.lifetime_cap_percent,
@@ -146,8 +160,12 @@ const StatusSchema = z
         record: RecordSchema.nullish(),
         total_days: num(),
         temporary_balance: optionalNum(),
+        reward_eligible: z.boolean().nullish(),
+        reward_blocked_reason: optionalStr(),
       })
       .nullish(),
+    reward_eligible: z.boolean().nullish(),
+    reward_blocked_reason: optionalStr(),
     policy: PolicySchema.nullish(),
     consecutive_days: num(),
     // 老网关没有这几个字段：当作有调用、没锁，不提醒
@@ -160,6 +178,10 @@ const StatusSchema = z
     const monthDates = parseMonthDates(status.month_dates);
     const claimedMilestones = parseClaimedMilestones(status.claimed_milestones);
     const temporaryBalance = status.result?.temporary_balance;
+    const rewardEligible =
+      status.result?.reward_eligible ?? status.reward_eligible;
+    const rewardBlockedReason =
+      status.result?.reward_blocked_reason ?? status.reward_blocked_reason;
     return {
       currentDate: status.current_date.slice(0, 10),
       /** 轮盘的几格（奖励金额、权重百分比），顺时针 */
@@ -173,6 +195,8 @@ const StatusSchema = z
       ...(monthDates !== undefined ? { monthDates } : {}),
       ...(claimedMilestones !== undefined ? { claimedMilestones } : {}),
       ...(temporaryBalance !== undefined ? { temporaryBalance } : {}),
+      ...(typeof rewardEligible === "boolean" ? { rewardEligible } : {}),
+      ...(rewardBlockedReason ? { rewardBlockedReason } : {}),
       ...(status.policy !== undefined ? { policy: status.policy } : {}),
       /** 临时余额到什么时候失效（RFC 3339） */
       temporaryExpiresAt: status.temporary_expires_at,

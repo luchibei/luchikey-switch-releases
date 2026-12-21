@@ -12,6 +12,7 @@ import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { RelayDashboardStats } from "@/lib/api/relayAccount";
+import type { CheckinStatus } from "@/lib/api/relayCheckin";
 import type { Profile } from "@/lib/api/relayProfile";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { relayQueryKeys } from "@/components/luchikey/account/queries";
@@ -25,6 +26,7 @@ const relay = vi.hoisted(() => ({
   dashboard: {} as Record<string, unknown>,
 }));
 const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
+const checkinApi = vi.hoisted(() => ({ status: vi.fn() }));
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -39,6 +41,10 @@ vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
 vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
   profileApi,
+}));
+vi.mock("@/lib/api/relayCheckin", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayCheckin")>()),
+  checkinApi,
 }));
 
 import { BalanceBreakdown } from "@/components/luchikey/wallet/BalanceBreakdown";
@@ -71,9 +77,10 @@ function profileOf(frozenBalance: number, id = 7): Profile {
   } as unknown as Profile;
 }
 
-function renderBreakdown(profile?: Profile) {
+function renderBreakdown(profile?: Profile, checkin?: CheckinStatus) {
   const client = createTestQueryClient();
   if (profile) client.setQueryData(relayQueryKeys.profile, profile);
+  if (checkin) client.setQueryData(relayQueryKeys.checkin, checkin);
   render(
     <QueryClientProvider client={client}>
       <BalanceBreakdown />
@@ -95,6 +102,16 @@ beforeAll(() => {
 beforeEach(() => {
   withStats();
   profileApi.get.mockReset().mockResolvedValue(profileOf(0));
+  checkinApi.status.mockReset().mockResolvedValue({
+    currentDate: "2026-12-20",
+    wheel: [],
+    today: null,
+    totalDays: 0,
+    nextMilestoneDays: 7,
+    weekRecords: [],
+    temporaryExpiresAt: "",
+    policy: null,
+  });
 });
 
 afterEach(() => {
@@ -119,7 +136,7 @@ describe("BalanceBreakdown", () => {
     const region = screen.getByRole("region", { name: "余额明细" });
     expect(within(region).getAllByRole("listitem")).toHaveLength(2);
     expect(tileText("永久余额")).toContain("$36.50");
-    expect(tileText("永久余额")).toContain("不含签到赠送，签到赠送先扣");
+    expect(tileText("永久余额")).toContain("不含签到赠送");
     expect(tileText("签到赠送")).toContain("$3.50");
     expect(tileText("签到赠送")).toContain(
       `${formatDateTime(EXPIRES, "zh")} 到期`,
@@ -164,5 +181,73 @@ describe("BalanceBreakdown", () => {
     relay.dashboard = { data: undefined, isError: false };
     renderBreakdown(profileOf(5));
     expect(screen.queryByRole("region", { name: "余额明细" })).toBeNull();
+  });
+
+  it("shows spendable vs locked check-in amounts and suppresses misleading spend-first hint when hybrid-locked (W-P0-3)", () => {
+    withStats({
+      balance: 1,
+      availableBalance: 4.5,
+      activeTemporaryBalance: 3.5,
+      temporaryBalanceExpiresAt: EXPIRES,
+    });
+    renderBreakdown(profileOf(0), {
+      currentDate: "2026-12-20",
+      wheel: [],
+      today: null,
+      totalDays: 3,
+      nextMilestoneDays: 7,
+      weekRecords: [],
+      temporaryExpiresAt: EXPIRES,
+      policy: {
+        enforced: true,
+        hybridEnabled: true,
+        matchPercent: 50,
+        hybridRemainingCapUsd: 10,
+        qualifyingPrincipalBalance: 1,
+        spendableCheckinBalance: 1,
+        netPaidCny: 20,
+        minNetPaidCny: 20,
+        lifetimeCapPercent: 50,
+        lifetimeCapUsd: 25,
+        lifetimeGrantedUsd: 3.5,
+        remainingLifetimeUsd: 21.5,
+        recentUsageUsd: 1,
+        recentUsageMinUsd: 1,
+        recentUsageWindowDays: 7,
+        recentUsageQualifies: true,
+        milestones: [],
+      },
+    });
+    expect(tileText("永久余额")).not.toContain("签到赠送先扣");
+    expect(tileText("签到赠送")).toContain("$3.50");
+    expect(tileText("签到赠送")).toContain("当前可用 $1.00");
+    expect(tileText("签到赠送")).toContain("待解锁 $2.50");
+    const notice = screen.getByTestId("lk-checkin-locked-hint");
+    expect(notice).toHaveTextContent("$1.00");
+    expect(notice).toHaveTextContent("$2.50");
+    expect(notice).toHaveTextContent("充值本金解锁");
+  });
+
+  it("does not query checkin status when activeTemporaryBalance is 0", async () => {
+    renderBreakdown(profileOf(2.25));
+    await waitFor(() =>
+      expect(screen.getByText("冻结金额")).toBeInTheDocument(),
+    );
+    expect(checkinApi.status).not.toHaveBeenCalled();
+  });
+
+  it("uses 2x2 / 4x1 responsive grid for 4 tiles so narrow 900px viewports avoid clipping and orphans (C3-P2-5)", () => {
+    withStats({
+      balance: 36.5,
+      availableBalance: 40,
+      activeTemporaryBalance: 3.5,
+      temporaryBalanceExpiresAt: EXPIRES,
+    });
+    renderBreakdown(profileOf(2.25));
+    const region = screen.getByRole("region", { name: "余额明细" });
+    const list = within(region).getByRole("list");
+    expect(within(list).getAllByRole("listitem")).toHaveLength(4);
+    expect(list.className).toContain("sm:grid-cols-2");
+    expect(list.className).toContain("lg:grid-cols-4");
   });
 });

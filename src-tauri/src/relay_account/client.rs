@@ -8,7 +8,7 @@ use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use reqwest::{header, Method, StatusCode};
@@ -55,6 +55,7 @@ pub(crate) struct ApiRequest {
     pub query: Vec<(String, String)>,
     pub body: Option<Value>,
     pub idempotency_key: Option<String>,
+    pub checkin_device_id: Option<String>,
     pub max_body_bytes: Option<usize>,
     pub timeout_override: Option<Duration>,
 }
@@ -75,6 +76,7 @@ impl std::fmt::Debug for ApiRequest {
             .field("query_count", &self.query.len())
             .field("body", &body_summary)
             .field("has_idempotency_key", &self.idempotency_key.is_some())
+            .field("has_checkin_device_id", &self.checkin_device_id.is_some())
             .finish()
     }
 }
@@ -87,6 +89,7 @@ impl ApiRequest {
             query: Vec::new(),
             body,
             idempotency_key: None,
+            checkin_device_id: None,
             max_body_bytes: None,
             timeout_override: None,
         }
@@ -113,6 +116,13 @@ impl ApiRequest {
     pub fn with_idempotency_key(self, key: impl Into<String>) -> Self {
         Self {
             idempotency_key: Some(key.into()),
+            ..self
+        }
+    }
+
+    pub fn with_checkin_device_id(self, device_id: impl Into<String>) -> Self {
+        Self {
+            checkin_device_id: Some(device_id.into()),
             ..self
         }
     }
@@ -147,6 +157,8 @@ const DEAD_PROXY_TTL: Duration = Duration::from_secs(30);
 const FAILED_PROBE_COOLDOWN: Duration = Duration::from_secs(30);
 /// 幂等只读请求（GET/HEAD）多域延迟对冲间隔（避免主域静默丢包时干等 15–30s 超时）。
 const HEDGE_STAGGER_DELAY: Duration = Duration::from_millis(2500);
+/// 二进制下载响应头（建连 + TLS + TTFB）等待上限：避免黑洞镜像卡满 120s 整单超时。
+const BINARY_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 
 #[derive(Debug, Default)]
 struct RoutingState {
@@ -160,9 +172,18 @@ struct RoutingState {
 
 struct SendOnceError {
     err: RelayError,
-    is_transport: bool,
+    /// 可触发多域轮换（传输层故障、边缘 502/503/504/520..=526/530 且非网关应用应答、或 3xx/HTML 劫持）。
+    is_failover: bool,
+    /// 请求确定尚未进入真实网关（TCP 建连失败或边缘 3xx/网页劫持），非幂等写也可安全切域重试。
     is_connect: bool,
     http_status: Option<StatusCode>,
+}
+
+fn should_rotate_http_error(status: StatusCode, is_gateway_answer: bool, err: &RelayError) -> bool {
+    if err.reason.as_deref() == Some("ANSWERED_BY_WEB_PAGE") {
+        return true;
+    }
+    !is_gateway_answer && crate::proxy::forwarder::is_luchikey_failover_http_status(status)
 }
 
 struct PrimaryProbeGuard<'a> {
@@ -175,6 +196,64 @@ impl Drop for PrimaryProbeGuard<'_> {
             state.primary_probe_inflight = false;
         }
     }
+}
+
+/// `.setup()` 阶段后台初始化全局 HTTP 客户端与中转站客户端时的就绪屏障。
+/// 单元测试中不调用 `begin_http_client_startup_init()`，等待函数立即返回（0 开销）。
+static HTTP_CLIENT_STARTUP_RX: OnceLock<tokio::sync::watch::Receiver<bool>> = OnceLock::new();
+
+pub(crate) struct HttpClientStartupGuard {
+    tx: Option<tokio::sync::watch::Sender<bool>>,
+}
+
+impl Drop for HttpClientStartupGuard {
+    fn drop(&mut self) {
+        if let Some(tx) = self.tx.take() {
+            let _ = tx.send(true);
+        }
+    }
+}
+
+/// 在 `.setup()` 启动后台 `http_client::init` 前调用，守卫释放（正常结束或早退/panic）时自动唤醒等待方。
+pub(crate) fn begin_http_client_startup_init() -> HttpClientStartupGuard {
+    let (tx, rx) = tokio::sync::watch::channel(false);
+    if HTTP_CLIENT_STARTUP_RX.set(rx).is_ok() {
+        HttpClientStartupGuard { tx: Some(tx) }
+    } else {
+        let _ = tx.send(true);
+        HttpClientStartupGuard { tx: None }
+    }
+}
+
+/// 若 `.setup()` 仍在后台线程初始化全局 HTTP 客户端与原生根证书缓存，则异步等待其就绪，
+/// 避免首屏并发请求竞态重复构建客户端或绕过刚配置的全局代理。
+pub(crate) async fn wait_http_client_startup_ready() {
+    let Some(rx) = HTTP_CLIENT_STARTUP_RX.get() else {
+        return;
+    };
+    if *rx.borrow() {
+        return;
+    }
+    let mut rx = rx.clone();
+    let _ = rx.wait_for(|ready| *ready).await;
+}
+
+/// 在阻塞线程池上解析目标 URL 对应的不跟随重定向 HTTP 客户端，
+/// 避免冷启动或系统代理变更重建客户端时在 Tokio 异步工作线程上同步加载系统根证书/注册表。
+pub(super) async fn resolve_no_redirect_client_async(url: &str) -> Result<reqwest::Client, String> {
+    wait_http_client_startup_ready().await;
+    let url = url.to_string();
+    tokio::task::spawn_blocking(move || crate::proxy::http_client::no_redirect_for_url(&url))
+        .await
+        .map_err(|e| format!("Failed to resolve HTTP client: {e}"))?
+}
+
+/// 在阻塞线程池上解析直连回退不跟随重定向 HTTP 客户端。
+pub(super) async fn resolve_direct_no_redirect_client_async() -> Result<reqwest::Client, String> {
+    wait_http_client_startup_ready().await;
+    tokio::task::spawn_blocking(crate::proxy::http_client::direct_no_redirect_client_for_fallback)
+        .await
+        .map_err(|e| format!("Failed to resolve direct HTTP client: {e}"))?
 }
 
 /// 指向一个网关（正式是 [`crate::edition::HOME_URLS`] 三域环形候选，测试是本机的模拟网关）。
@@ -435,7 +514,7 @@ impl GatewayClient {
             let reachable = match outcome {
                 Ok(_) => true,
                 Err(err) => {
-                    !err.is_transport && err.http_status.is_some_and(Self::is_sticky_http_status)
+                    !err.is_failover && err.http_status.is_some_and(Self::is_sticky_http_status)
                 }
             };
             if reachable {
@@ -576,7 +655,7 @@ impl GatewayClient {
         }
     }
 
-    fn hedge_stagger_delay(&self) -> Duration {
+    pub(super) fn hedge_stagger_delay(&self) -> Duration {
         #[cfg(test)]
         if let Some(delay) = self.hedge_delay_override {
             return delay;
@@ -608,6 +687,7 @@ impl GatewayClient {
         let mut inflight = FuturesUnordered::new();
         let mut next_pos = 0usize;
         let mut first_transport_err: Option<RelayError> = None;
+        let mut first_http_failover_err: Option<RelayError> = None;
 
         let commit_on_success = |idx: usize| {
             if probe_primary_on_ttl {
@@ -690,7 +770,7 @@ impl GatewayClient {
                     commit_on_success(idx);
                     return Ok(data);
                 }
-                Err(err) if !err.is_transport => {
+                Err(err) if !err.is_failover => {
                     if err.http_status.is_some_and(Self::is_sticky_http_status) {
                         commit_on_success(idx);
                     }
@@ -700,16 +780,22 @@ impl GatewayClient {
                     if probe_primary_on_ttl && idx == configured_primary_idx {
                         self.refresh_fallback_timer();
                     }
-                    if first_transport_err.is_none() {
+                    if err.http_status.is_some() {
+                        if first_http_failover_err.is_none() {
+                            first_http_failover_err = Some(err.err);
+                        }
+                    } else if first_transport_err.is_none() {
                         first_transport_err = Some(err.err);
                     }
                 }
             }
         }
 
-        Err(first_transport_err.unwrap_or_else(|| {
-            RelayError::new(RelayErrorKind::Network, "all gateway origins failed")
-        }))
+        Err(first_http_failover_err
+            .or(first_transport_err)
+            .unwrap_or_else(|| {
+                RelayError::new(RelayErrorKind::Network, "all gateway origins failed")
+            }))
     }
 
     fn can_fallback_retry(request: &ApiRequest, is_connect_err: bool) -> bool {
@@ -802,7 +888,7 @@ impl GatewayClient {
             }
             Err(first_err) => {
                 if probe_primary_on_ttl {
-                    if !first_err.is_transport {
+                    if !first_err.is_failover {
                         if first_err
                             .http_status
                             .is_some_and(Self::is_sticky_http_status)
@@ -815,7 +901,7 @@ impl GatewayClient {
                     self.refresh_fallback_timer();
                 }
 
-                if first_err.is_transport && !alt_indices.is_empty() {
+                if first_err.is_failover && !alt_indices.is_empty() {
                     let compute_routing = |target_idx: usize| {
                         let state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
                         let latest_idx = state.active_index;
@@ -856,7 +942,7 @@ impl GatewayClient {
                                     }
                                     return Ok(data);
                                 }
-                                Err(alt_err) if !alt_err.is_transport => {
+                                Err(alt_err) if !alt_err.is_failover => {
                                     let (_, already_switched, effective_epoch) =
                                         compute_routing(alt_idx);
                                     if !already_switched
@@ -879,7 +965,7 @@ impl GatewayClient {
                         }
                     }
 
-                    // 非幂等写请求发生超时/断流时严禁重放：仅对轻量只读探路持 fallback_probe_lock 合并探测
+                    // 非幂等写请求发生超时/断流/边缘 5xx 时严禁重放：仅对轻量只读探路持 fallback_probe_lock 合并探测
                     let remaining_alts = &alt_indices[probe_candidates_start..];
                     if !remaining_alts.is_empty() {
                         let _probe_lock = self.fallback_probe_lock.lock().await;
@@ -899,7 +985,7 @@ impl GatewayClient {
                                         break;
                                     }
                                     Err(probe_err)
-                                        if !probe_err.is_transport
+                                        if !probe_err.is_failover
                                             && probe_err
                                                 .http_status
                                                 .is_some_and(Self::is_sticky_http_status) =>
@@ -930,6 +1016,183 @@ impl GatewayClient {
     ) -> Result<BinaryResponse, RelayError> {
         self.send_binary_with_query(method, path, &[], token, max_bytes, timeout)
             .await
+    }
+
+    /// 二进制只读下载（GET/HEAD）响应头阶梯对冲：仅对冲建连与响应头阶段（单域 10s TTFB 上限 + 2.5s 阶梯），
+    /// 首个有效响应头到达即取消其余镜像，避免大文件双份下载与黑洞镜像长时间卡死。
+    #[allow(clippy::too_many_arguments)]
+    async fn send_hedged_binary_read(
+        &self,
+        method: &Method,
+        path: &str,
+        query: &[(String, String)],
+        bearer: Option<&str>,
+        max_bytes: usize,
+        timeout: Duration,
+        route: HedgedReadRoute<'_>,
+    ) -> Result<BinaryResponse, RelayError> {
+        use futures::stream::{FuturesUnordered, StreamExt};
+
+        let HedgedReadRoute {
+            candidates,
+            current_idx,
+            configured_primary_idx,
+            start_epoch,
+            probe_primary_on_ttl,
+        } = route;
+
+        let stagger = self.hedge_stagger_delay();
+        let mut inflight = FuturesUnordered::new();
+        let mut next_pos = 0usize;
+        let mut first_failover_err: Option<RelayError> = None;
+        let mut first_http_failover_err: Option<RelayError> = None;
+
+        let commit_on_success = |idx: usize| {
+            if probe_primary_on_ttl {
+                if idx == configured_primary_idx {
+                    self.commit_sticky_route(start_epoch, configured_primary_idx);
+                    return;
+                }
+                self.refresh_fallback_timer();
+            }
+            if idx != current_idx {
+                let (latest_idx, latest_epoch) = {
+                    let state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
+                    (state.active_index, state.epoch)
+                };
+                let already_switched =
+                    !probe_primary_on_ttl && latest_epoch != start_epoch && latest_idx == idx;
+                let effective_epoch = if already_switched {
+                    latest_epoch
+                } else {
+                    start_epoch
+                };
+                if !already_switched {
+                    self.commit_sticky_route(effective_epoch, idx);
+                }
+            }
+        };
+
+        let make_attempt = |idx: usize| {
+            let origin = self.origins[idx].as_str();
+            async move {
+                let res = self
+                    .send_binary_headers_once(origin, method, path, query, bearer, timeout)
+                    .await;
+                (idx, res)
+            }
+        };
+
+        if let Some(&idx) = candidates.get(next_pos) {
+            next_pos += 1;
+            inflight.push(make_attempt(idx));
+        }
+        let hedge_timer = tokio::time::sleep(stagger);
+        tokio::pin!(hedge_timer);
+
+        let mut winner: Option<(usize, reqwest::Response)> = None;
+        while !inflight.is_empty() || next_pos < candidates.len() {
+            let has_more = next_pos < candidates.len();
+            if inflight.is_empty() && has_more {
+                let idx = candidates[next_pos];
+                next_pos += 1;
+                inflight.push(make_attempt(idx));
+                hedge_timer
+                    .as_mut()
+                    .reset(tokio::time::Instant::now() + stagger);
+                continue;
+            }
+
+            let finished = if has_more {
+                tokio::select! {
+                    biased;
+                    item = inflight.next() => item,
+                    () = &mut hedge_timer => {
+                        let idx = candidates[next_pos];
+                        next_pos += 1;
+                        inflight.push(make_attempt(idx));
+                        hedge_timer
+                            .as_mut()
+                            .reset(tokio::time::Instant::now() + stagger);
+                        continue;
+                    }
+                }
+            } else {
+                inflight.next().await
+            };
+
+            let Some((idx, outcome)) = finished else {
+                break;
+            };
+
+            match outcome {
+                Ok(response) => {
+                    winner = Some((idx, response));
+                    break;
+                }
+                Err(err) if !err.is_failover => {
+                    if err.http_status.is_some_and(Self::is_sticky_http_status) {
+                        commit_on_success(idx);
+                    }
+                    return Err(err.err);
+                }
+                Err(err) => {
+                    if probe_primary_on_ttl && idx == configured_primary_idx {
+                        self.refresh_fallback_timer();
+                    }
+                    if err.http_status.is_some() {
+                        if first_http_failover_err.is_none() {
+                            first_http_failover_err = Some(err.err);
+                        }
+                    } else if first_failover_err.is_none() {
+                        first_failover_err = Some(err.err);
+                    }
+                }
+            }
+        }
+        // 立即释放其余在途对冲请求，防止败者镜像浪费连接或拉取正文。
+        drop(inflight);
+
+        let Some((winner_idx, response)) = winner else {
+            return Err(first_http_failover_err
+                .or(first_failover_err)
+                .unwrap_or_else(|| {
+                    RelayError::new(RelayErrorKind::Network, "all gateway origins failed")
+                }));
+        };
+
+        match finish_binary_body(response, max_bytes).await {
+            Ok(bin) => {
+                commit_on_success(winner_idx);
+                Ok(bin)
+            }
+            Err(body_err) if !body_err.is_failover => Err(body_err.err),
+            Err(body_err) => {
+                let err_to_return = body_err.err;
+                for &alt_idx in candidates.iter().filter(|&&c| c != winner_idx) {
+                    let alt_origin = self.origins[alt_idx].as_str();
+                    match self
+                        .send_binary_once(
+                            alt_origin, method, path, query, bearer, max_bytes, timeout,
+                        )
+                        .await
+                    {
+                        Ok(bin) => {
+                            commit_on_success(alt_idx);
+                            return Ok(bin);
+                        }
+                        Err(alt_err) if !alt_err.is_failover => {
+                            if alt_err.http_status.is_some_and(Self::is_sticky_http_status) {
+                                commit_on_success(alt_idx);
+                            }
+                            return Err(alt_err.err);
+                        }
+                        Err(_) => {}
+                    }
+                }
+                Err(err_to_return)
+            }
+        }
     }
 
     pub async fn send_binary_with_query(
@@ -987,9 +1250,40 @@ impl GatewayClient {
             (current_idx, alts)
         };
 
+        if is_idempotent_read && !alt_indices.is_empty() {
+            let mut candidates = Vec::with_capacity(1 + alt_indices.len());
+            candidates.push(primary_idx);
+            candidates.extend_from_slice(&alt_indices);
+            return self
+                .send_hedged_binary_read(
+                    &method,
+                    path,
+                    query,
+                    token,
+                    max_bytes,
+                    timeout,
+                    HedgedReadRoute {
+                        candidates: &candidates,
+                        current_idx,
+                        configured_primary_idx,
+                        start_epoch,
+                        probe_primary_on_ttl,
+                    },
+                )
+                .await;
+        }
+
         let primary_origin = self.origins[primary_idx].as_str();
         match self
-            .send_binary_once(primary_origin, &method, path, query, token, max_bytes, timeout)
+            .send_binary_once(
+                primary_origin,
+                &method,
+                path,
+                query,
+                token,
+                max_bytes,
+                timeout,
+            )
             .await
         {
             Ok(resp) => {
@@ -1000,7 +1294,7 @@ impl GatewayClient {
             }
             Err(first_err) => {
                 if probe_primary_on_ttl {
-                    if !first_err.is_transport {
+                    if !first_err.is_failover {
                         if first_err
                             .http_status
                             .is_some_and(Self::is_sticky_http_status)
@@ -1012,7 +1306,7 @@ impl GatewayClient {
                     self.refresh_fallback_timer();
                 }
 
-                if first_err.is_transport && !alt_indices.is_empty() {
+                if first_err.is_failover && !alt_indices.is_empty() {
                     let mut prev_connect_only = first_err.is_connect;
                     if is_idempotent_read || prev_connect_only {
                         for &alt_idx in &alt_indices {
@@ -1040,10 +1334,8 @@ impl GatewayClient {
                                     }
                                     return Ok(resp);
                                 }
-                                Err(alt_err) if !alt_err.is_transport => {
-                                    if alt_err
-                                        .http_status
-                                        .is_some_and(Self::is_sticky_http_status)
+                                Err(alt_err) if !alt_err.is_failover => {
+                                    if alt_err.http_status.is_some_and(Self::is_sticky_http_status)
                                     {
                                         self.commit_sticky_route(start_epoch, alt_idx);
                                     }
@@ -1067,14 +1359,15 @@ impl GatewayClient {
         build: impl Fn(&reqwest::Client) -> reqwest::RequestBuilder,
     ) -> Result<reqwest::Response, SendOnceError> {
         if self.has_live_dead_proxy_mark() {
-            let direct = crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+            let direct = resolve_direct_no_redirect_client_async()
+                .await
                 .map_err(|e| SendOnceError {
                     err: RelayError::with_reason(
                         RelayErrorKind::Local,
                         "HTTP_CLIENT_INIT_FAILED",
                         e,
                     ),
-                    is_transport: false,
+                    is_failover: false,
                     is_connect: false,
                     http_status: None,
                 })?;
@@ -1085,24 +1378,24 @@ impl GatewayClient {
                 let is_connect = e.is_connect();
                 SendOnceError {
                     err: transport_error(e),
-                    is_transport: true,
+                    is_failover: true,
                     is_connect,
                     http_status: None,
                 }
             })
         } else {
-            let http = crate::proxy::http_client::no_redirect_for_url(url).map_err(|e| {
-                SendOnceError {
+            let http = resolve_no_redirect_client_async(url)
+                .await
+                .map_err(|e| SendOnceError {
                     err: RelayError::with_reason(
                         RelayErrorKind::Local,
                         "HTTP_CLIENT_INIT_FAILED",
                         e,
                     ),
-                    is_transport: false,
+                    is_failover: false,
                     is_connect: false,
                     http_status: None,
-                }
-            })?;
+                })?;
             match build(&http).send().await {
                 Ok(resp) => Ok(resp),
                 Err(err)
@@ -1115,23 +1408,23 @@ impl GatewayClient {
                         "[RelayAccount] Local proxy connection refused for {}, falling back to direct connection",
                         crate::url_for_log(url)
                     );
-                    let direct =
-                        crate::proxy::http_client::direct_no_redirect_client_for_fallback()
-                            .map_err(|e| SendOnceError {
-                                err: RelayError::with_reason(
-                                    RelayErrorKind::Local,
-                                    "HTTP_CLIENT_INIT_FAILED",
-                                    e,
-                                ),
-                                is_transport: false,
-                                is_connect: false,
-                                http_status: None,
-                            })?;
+                    let direct = resolve_direct_no_redirect_client_async()
+                        .await
+                        .map_err(|e| SendOnceError {
+                            err: RelayError::with_reason(
+                                RelayErrorKind::Local,
+                                "HTTP_CLIENT_INIT_FAILED",
+                                e,
+                            ),
+                            is_failover: false,
+                            is_connect: false,
+                            http_status: None,
+                        })?;
                     build(&direct).send().await.map_err(|e| {
                         let is_connect = e.is_connect();
                         SendOnceError {
                             err: transport_error(e),
-                            is_transport: true,
+                            is_failover: true,
                             is_connect,
                             http_status: None,
                         }
@@ -1141,13 +1434,124 @@ impl GatewayClient {
                     let is_connect = err.is_connect();
                     Err(SendOnceError {
                         err: transport_error(err),
-                        is_transport: true,
+                        is_failover: true,
                         is_connect,
                         http_status: None,
                     })
                 }
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_binary_headers_once(
+        &self,
+        origin: &str,
+        method: &Method,
+        path: &str,
+        query: &[(String, String)],
+        bearer: Option<&str>,
+        timeout: Duration,
+    ) -> Result<reqwest::Response, SendOnceError> {
+        let url = format!("{origin}{API_PREFIX}{path}");
+        let header_timeout = timeout.min(BINARY_HEADER_TIMEOUT);
+        let response = tokio::time::timeout(
+            header_timeout,
+            self.execute_with_proxy_fallback(&url, |http| {
+                build_binary_request(http, method, &url, query, bearer, timeout)
+            }),
+        )
+        .await
+        .map_err(|_| SendOnceError {
+            err: RelayError::new(
+                RelayErrorKind::Timeout,
+                "timed out waiting for response headers",
+            ),
+            is_failover: true,
+            is_connect: false,
+            http_status: None,
+        })??;
+
+        let status = response.status();
+        let is_gateway_answer =
+            crate::proxy::forwarder::is_luchikey_gateway_answer(response.headers());
+        let retry_after = parse_retry_after(response.headers());
+        let content_encoding = response
+            .headers()
+            .get(header::CONTENT_ENCODING)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_ascii_lowercase());
+        let content_type = response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        if status.is_redirection() {
+            return Err(SendOnceError {
+                err: RelayError {
+                    status: Some(status.as_u16()),
+                    ..RelayError::with_reason(
+                        RelayErrorKind::Network,
+                        "ANSWERED_BY_WEB_PAGE",
+                        format!("HTTP {} with a web page", status.as_u16()),
+                    )
+                },
+                is_failover: true,
+                is_connect: true,
+                http_status: Some(status),
+            });
+        }
+
+        if !status.is_success() {
+            let err_limit = MAX_BODY_BYTES;
+            let raw_body = read_limited(response, err_limit).await.map_err(|e| {
+                let is_failover =
+                    matches!(e.kind, RelayErrorKind::Network | RelayErrorKind::Timeout);
+                SendOnceError {
+                    err: e,
+                    is_failover,
+                    is_connect: false,
+                    http_status: Some(status),
+                }
+            })?;
+            let body = decompress_if_needed(content_encoding.as_deref(), raw_body, err_limit)
+                .unwrap_or_default();
+            let err = decode_gateway_error(status, retry_after, &body);
+            let is_failover = should_rotate_http_error(status, is_gateway_answer, &err);
+            return Err(SendOnceError {
+                err,
+                is_failover,
+                is_connect: false,
+                http_status: Some(status),
+            });
+        }
+
+        let is_html = content_type.as_deref().is_some_and(|ct| {
+            ct.split(';').next().is_some_and(|mime| {
+                let m = mime.trim();
+                m.eq_ignore_ascii_case("text/html")
+                    || m.eq_ignore_ascii_case("application/xhtml+xml")
+            })
+        });
+        if is_html {
+            return Err(SendOnceError {
+                err: RelayError {
+                    status: Some(status.as_u16()),
+                    ..RelayError::with_reason(
+                        RelayErrorKind::Network,
+                        "ANSWERED_BY_WEB_PAGE",
+                        format!("HTTP {} with a web page", status.as_u16()),
+                    )
+                },
+                is_failover: true,
+                is_connect: true,
+                http_status: Some(status),
+            });
+        }
+
+        Ok(response)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1161,111 +1565,10 @@ impl GatewayClient {
         max_bytes: usize,
         timeout: Duration,
     ) -> Result<BinaryResponse, SendOnceError> {
-        let url = format!("{origin}{API_PREFIX}{path}");
         let response = self
-            .execute_with_proxy_fallback(&url, |http| {
-                build_binary_request(http, method, &url, query, bearer, timeout)
-            })
+            .send_binary_headers_once(origin, method, path, query, bearer, timeout)
             .await?;
-
-        let status = response.status();
-        let retry_after = parse_retry_after(response.headers());
-        let content_encoding = response
-            .headers()
-            .get(header::CONTENT_ENCODING)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().to_ascii_lowercase());
-        let content_type = response
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty());
-        let filename = parse_content_disposition_filename(response.headers());
-
-        if status.is_redirection() {
-            return Err(SendOnceError {
-                err: RelayError {
-                    status: Some(status.as_u16()),
-                    ..RelayError::with_reason(
-                        RelayErrorKind::Network,
-                        "ANSWERED_BY_WEB_PAGE",
-                        format!("HTTP {} with a web page", status.as_u16()),
-                    )
-                },
-                is_transport: false,
-                is_connect: false,
-                http_status: Some(status),
-            });
-        }
-
-        if !status.is_success() {
-            let err_limit = MAX_BODY_BYTES;
-            let raw_body = read_limited(response, err_limit).await.map_err(|e| {
-                let is_transport =
-                    matches!(e.kind, RelayErrorKind::Network | RelayErrorKind::Timeout);
-                SendOnceError {
-                    err: e,
-                    is_transport,
-                    is_connect: false,
-                    http_status: Some(status),
-                }
-            })?;
-            let body = decompress_if_needed(content_encoding.as_deref(), raw_body, err_limit)
-                .unwrap_or_default();
-            return Err(SendOnceError {
-                err: decode_gateway_error(status, retry_after, &body),
-                is_transport: false,
-                is_connect: false,
-                http_status: Some(status),
-            });
-        }
-
-        let is_html = content_type.as_deref().is_some_and(|ct| {
-            ct.split(';')
-                .next()
-                .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("text/html"))
-        });
-        if is_html {
-            return Err(SendOnceError {
-                err: RelayError {
-                    status: Some(status.as_u16()),
-                    ..RelayError::with_reason(
-                        RelayErrorKind::Network,
-                        "ANSWERED_BY_WEB_PAGE",
-                        format!("HTTP {} with a web page", status.as_u16()),
-                    )
-                },
-                is_transport: false,
-                is_connect: false,
-                http_status: Some(status),
-            });
-        }
-
-        let raw_body = read_limited(response, max_bytes).await.map_err(|e| {
-            let is_transport = matches!(e.kind, RelayErrorKind::Network | RelayErrorKind::Timeout);
-            SendOnceError {
-                err: e,
-                is_transport,
-                is_connect: false,
-                http_status: Some(status),
-            }
-        })?;
-        let bytes =
-            decompress_if_needed(content_encoding.as_deref(), raw_body, max_bytes).map_err(|e| {
-                SendOnceError {
-                    err: e,
-                    is_transport: false,
-                    is_connect: false,
-                    http_status: Some(status),
-                }
-            })?;
-
-        Ok(BinaryResponse {
-            bytes,
-            content_type,
-            filename,
-        })
+        finish_binary_body(response, max_bytes).await
     }
 
     async fn send_once<T: DeserializeOwned>(
@@ -1289,6 +1592,8 @@ impl GatewayClient {
             })
             .await?;
         let status = response.status();
+        let is_gateway_answer =
+            crate::proxy::forwarder::is_luchikey_gateway_answer(response.headers());
         let retry_after = parse_retry_after(response.headers());
         let content_encoding = response
             .headers()
@@ -1297,10 +1602,10 @@ impl GatewayClient {
             .map(|s| s.trim().to_ascii_lowercase());
         let limit = request.max_body_bytes.unwrap_or(MAX_BODY_BYTES);
         let raw_body = read_limited(response, limit).await.map_err(|e| {
-            let is_transport = matches!(e.kind, RelayErrorKind::Network | RelayErrorKind::Timeout);
+            let is_failover = matches!(e.kind, RelayErrorKind::Network | RelayErrorKind::Timeout);
             SendOnceError {
                 err: e,
-                is_transport,
+                is_failover,
                 is_connect: false,
                 http_status: None,
             }
@@ -1309,18 +1614,66 @@ impl GatewayClient {
             decompress_if_needed(content_encoding.as_deref(), raw_body, limit).map_err(|e| {
                 SendOnceError {
                     err: e,
-                    is_transport: false,
+                    is_failover: false,
                     is_connect: false,
                     http_status: Some(status),
                 }
             })?;
-        decode(status, retry_after, &body).map_err(|e| SendOnceError {
-            err: e,
-            is_transport: false,
-            is_connect: false,
-            http_status: Some(status),
+        decode(status, retry_after, &body).map_err(|e| {
+            let is_failover = should_rotate_http_error(status, is_gateway_answer, &e);
+            let is_connect = e.reason.as_deref() == Some("ANSWERED_BY_WEB_PAGE");
+            SendOnceError {
+                err: e,
+                is_failover,
+                is_connect,
+                http_status: Some(status),
+            }
         })
     }
+}
+
+async fn finish_binary_body(
+    response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<BinaryResponse, SendOnceError> {
+    let status = response.status();
+    let content_encoding = response
+        .headers()
+        .get(header::CONTENT_ENCODING)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_ascii_lowercase());
+    let content_type = response
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let filename = parse_content_disposition_filename(response.headers());
+
+    let raw_body = read_limited(response, max_bytes).await.map_err(|e| {
+        let is_failover = matches!(e.kind, RelayErrorKind::Network | RelayErrorKind::Timeout);
+        SendOnceError {
+            err: e,
+            is_failover,
+            is_connect: false,
+            http_status: Some(status),
+        }
+    })?;
+    let bytes =
+        decompress_if_needed(content_encoding.as_deref(), raw_body, max_bytes).map_err(|e| {
+            SendOnceError {
+                err: e,
+                is_failover: false,
+                is_connect: false,
+                http_status: Some(status),
+            }
+        })?;
+
+    Ok(BinaryResponse {
+        bytes,
+        content_type,
+        filename,
+    })
 }
 
 fn build_gateway_request(
@@ -1345,6 +1698,9 @@ fn build_gateway_request(
     }
     if let Some(key) = &request.idempotency_key {
         builder = builder.header("Idempotency-Key", key);
+    }
+    if let Some(device_id) = &request.checkin_device_id {
+        builder = builder.header("X-Checkin-Device-ID", device_id);
     }
     if let Some(body) = &request.body {
         builder = builder.json(body);
@@ -1645,11 +2001,7 @@ fn decode<T: DeserializeOwned>(
         .map_err(|e| unexpected(format!("unexpected data ({:?})", e.classify())))
 }
 
-fn decode_gateway_error(
-    status: StatusCode,
-    retry_after: Option<u64>,
-    body: &[u8],
-) -> RelayError {
+fn decode_gateway_error(status: StatusCode, retry_after: Option<u64>, body: &[u8]) -> RelayError {
     let parsed: Option<Value> = serde_json::from_slice(body).ok();
     let (reason, message) = error_fields(parsed.as_ref(), status);
     let metadata = error_metadata(parsed.as_ref());
@@ -2993,5 +3345,197 @@ mod tests {
 
         dead_srv.abort();
         ok_task.abort();
+    }
+
+    #[tokio::test]
+    async fn edge_5xx_and_web_page_rotate_while_gateway_5xx_stops() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Primary returns edge 502 (no x-client-request-id) for /edge-502,
+        // HTML captive portal for /portal, and gateway 503 (WITH x-client-request-id) for /gw-503.
+        let primary = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary_port = primary.local_addr().unwrap().port();
+        let primary_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = primary.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let resp = if req.contains("/api/v1/edge-502") {
+                        "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/html\r\nContent-Length: 11\r\nConnection: close\r\n\r\nBad Gateway"
+                    } else if req.contains("/api/v1/portal") {
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 18\r\nConnection: close\r\n\r\n<html>login</html>"
+                    } else {
+                        "HTTP/1.1 503 Service Unavailable\r\nX-Client-Request-Id: req-123\r\nContent-Type: application/json\r\nContent-Length: 45\r\nConnection: close\r\n\r\n{\"code\":503,\"message\":\"overloaded\",\"reason\":\"O\"}"
+                    };
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let backup = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backup_port = backup.local_addr().unwrap().port();
+        let backup_hits = Arc::new(AtomicUsize::new(0));
+        let backup_hits_c = Arc::clone(&backup_hits);
+        let backup_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = backup.accept().await {
+                let hits = Arc::clone(&backup_hits_c);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf).await;
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let body = r#"{"code":0,"message":"ok","data":{"from":"backup"}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        // 1. Gateway 503 with X-Client-Request-Id MUST NOT rotate to backup
+        let client_gw = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{primary_port}"),
+            &format!("http://127.0.0.1:{backup_port}"),
+        )
+        .unwrap()
+        .with_hedge_delay_for_test(Duration::from_secs(5));
+        let err = client_gw
+            .send::<Value>(&ApiRequest::get("/gw-503"), None)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, RelayErrorKind::Server);
+        assert_eq!(backup_hits.load(Ordering::SeqCst), 0);
+
+        // 2. Edge 502 without X-Client-Request-Id rotates to backup immediately
+        let client_edge = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{primary_port}"),
+            &format!("http://127.0.0.1:{backup_port}"),
+        )
+        .unwrap()
+        .with_hedge_delay_for_test(Duration::from_secs(5));
+        let ok_edge: Value = client_edge
+            .send(&ApiRequest::get("/edge-502"), None)
+            .await
+            .unwrap();
+        assert_eq!(ok_edge["from"], "backup");
+
+        // 3. Captive portal 200 HTML rotates to backup immediately
+        let client_portal = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{primary_port}"),
+            &format!("http://127.0.0.1:{backup_port}"),
+        )
+        .unwrap()
+        .with_hedge_delay_for_test(Duration::from_secs(5));
+        let ok_portal: Value = client_portal
+            .send(&ApiRequest::get("/portal"), None)
+            .await
+            .unwrap();
+        assert_eq!(ok_portal["from"], "backup");
+
+        primary_task.abort();
+        backup_task.abort();
+    }
+
+    #[tokio::test]
+    async fn send_binary_staggered_hedging_rescues_blackholed_primary() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Blackholed primary accepts TCP and stalls forever
+        let blackhole = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let blackhole_port = blackhole.local_addr().unwrap().port();
+        let blackhole_task = tokio::spawn(async move {
+            while let Ok((stream, _)) = blackhole.accept().await {
+                tokio::spawn(async move {
+                    let _keep = stream;
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                });
+            }
+        });
+
+        // Fast backup mirror returns PDF immediately
+        let backup = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backup_port = backup.local_addr().unwrap().port();
+        let backup_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = backup.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf).await;
+                    let pdf = b"%PDF-1.7\nhedged";
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/pdf\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        pdf.len()
+                    );
+                    let _ = stream.write_all(hdr.as_bytes()).await;
+                    let _ = stream.write_all(pdf).await;
+                });
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{blackhole_port}"),
+            &format!("http://127.0.0.1:{backup_port}"),
+        )
+        .unwrap()
+        .with_hedge_delay_for_test(Duration::from_millis(80));
+
+        let started = Instant::now();
+        let resp = client
+            .send_binary(
+                Method::GET,
+                "/invoices/1/files/pdf",
+                Some("tok"),
+                1024,
+                Duration::from_secs(10),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.bytes, b"%PDF-1.7\nhedged");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "hedged binary download should rescue stalled primary well before header timeout"
+        );
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{backup_port}")
+        );
+
+        blackhole_task.abort();
+        backup_task.abort();
+    }
+
+    #[tokio::test]
+    async fn resolve_no_redirect_client_async_offloads_off_worker_and_returns_client() {
+        let client = resolve_no_redirect_client_async("http://127.0.0.1:18080")
+            .await
+            .expect("loopback no_redirect client");
+        let direct = resolve_direct_no_redirect_client_async()
+            .await
+            .expect("direct fallback client");
+        // Verify both resolve cleanly without blocking or failing.
+        let _ = (client, direct);
+    }
+
+    #[tokio::test]
+    async fn startup_guard_releases_waiters_on_drop() {
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let guard = HttpClientStartupGuard { tx: Some(tx) };
+        let mut waiter_rx = rx.clone();
+        let waiter = tokio::spawn(async move {
+            waiter_rx
+                .wait_for(|ready| *ready)
+                .await
+                .expect("startup barrier must become ready");
+        });
+        tokio::task::yield_now().await;
+        assert!(!*rx.borrow());
+        drop(guard);
+        tokio::time::timeout(Duration::from_secs(2), waiter)
+            .await
+            .expect("waiter must wake promptly on guard drop")
+            .expect("waiter task succeeded");
+        assert!(*rx.borrow());
     }
 }

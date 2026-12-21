@@ -165,7 +165,9 @@ export function codexImageGroupSelection(
   const resolved = keyGroups(key, groups);
   if (resolved.length === 0) return undefined;
 
-  const nonImageGroups = resolved.filter((g) => g.allowImageGeneration !== true);
+  const nonImageGroups = resolved.filter(
+    (g) => g.allowImageGeneration !== true,
+  );
   const boundImageGroups = resolved.filter(isOpenAiImageGroup);
 
   const imageGroups = groups

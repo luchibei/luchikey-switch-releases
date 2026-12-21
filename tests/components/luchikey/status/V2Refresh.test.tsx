@@ -152,4 +152,53 @@ describe("V2 status line", () => {
     );
     expect(queriesTo(mockInvoke, "monitor.v2Matrix").length).toBe(matrices);
   });
+
+  it("hides countdown instead of freezing at 0s on terminal errors and uses full nextPollMs on 429 for long ranges (P1-37)", async () => {
+    let failKind: "none" | "terminal" | "rateLimited" = "none";
+    const { client } = setup((q) => {
+      if (failKind === "terminal") {
+        throw {
+          kind: "forbidden",
+          status: 403,
+          reason: "CHANNEL_MONITOR_DISABLED",
+          message: "disabled",
+        };
+      }
+      if (failKind === "rateLimited") {
+        throw {
+          kind: "rateLimited",
+          status: 429,
+          retryAfter: 60,
+          message: "slow down",
+        };
+      }
+      return snapshotFor(q.range);
+    });
+
+    // 切到 24h（基础轮询 300s），先成功拿到数据
+    await screen.findByText("55.0%");
+    fireEvent.click(screen.getByRole("button", { name: "24 小时" }));
+    expect(await screen.findByText(/^(300|299) 秒后刷新$/)).toBeInTheDocument();
+
+    // 429（retryAfter=60）在 24h 长范围下实际下次轮询是 max(300s, 60s) = 300s，不会倒数 60s 后卡在 0 秒
+    failKind = "rateLimited";
+    await act(() =>
+      client.invalidateQueries({
+        queryKey: ["luchikey-relay", "channel-status", "v2-snapshot"],
+      }),
+    );
+    expect(await screen.findByText(/^(300|299) 秒后重试$/)).toBeInTheDocument();
+
+    // 终止性错误（403 / CHANNEL_MONITOR_DISABLED）停止轮询，隐藏倒计时，不卡在 0 秒
+    failKind = "terminal";
+    await act(() =>
+      client.invalidateQueries({
+        queryKey: ["luchikey-relay", "channel-status", "v2-snapshot"],
+      }),
+    );
+    await waitFor(() => {
+      expect(screen.queryByText(/秒后刷新$/)).toBeNull();
+      expect(screen.queryByText(/秒后重试$/)).toBeNull();
+    });
+  });
 });

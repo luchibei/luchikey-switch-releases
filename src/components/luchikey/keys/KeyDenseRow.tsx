@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { memo, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { RotateCcw, ShieldCheck } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
@@ -31,15 +31,17 @@ import { KEY_TEST_IDLE } from "./keyTestModel";
 
 /**
  * 紧凑列表的一行（Key 多时用）：平台色条、名字和打码的 Key、状态、分组、今日花费和最近使用、
- * 操作。和 Key 卡同一套操作、补救按钮和右键菜单；列表窄时收起分组那一栏。
+ * 操作。和 Key 卡同一套操作、补救按钮和右键菜单；窄宽时自动换行并保留分组快捷切换。
  */
-export function KeyDenseRow(props: KeyRowProps) {
+export const KeyDenseRow = memo(function KeyDenseRow(props: KeyRowProps) {
   const {
     apiKey,
     groups,
     groupsById,
     groupRates,
     usage,
+    concurrency,
+    queuePolicy,
     inUseBy,
     applying,
     applyLocked = false,
@@ -58,13 +60,20 @@ export function KeyDenseRow(props: KeyRowProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const titleId = useId();
+  const currentNow = now ?? Date.now();
   const resolvedGroups = groupsById
     ? resolveKeyGroupsById(apiKey, groupsById)
     : keyGroups(apiKey, groups);
-  const view = keyRowView(t, apiKey, resolvedGroups, now ?? Date.now());
+  const view = keyRowView(t, apiKey, resolvedGroups, currentNow);
   const tone = keyCardTone(apiKey, resolvedGroups);
   const groupText = keyGroupText(t, apiKey, resolvedGroups, groupRates);
   const primaryGroup = resolvedGroups[0] ?? apiKey.group;
+  const subType = primaryGroup?.subscriptionType;
+  const isSubscriptionGroup = Boolean(subType && subType !== "standard");
+  const concurrencyLimit = apiKey.concurrencyLimit ?? 0;
+  const maxWaiting = queuePolicy?.maxWaiting ?? 0;
+  const currentConcurrency = concurrency?.currentConcurrency ?? 0;
+  const currentWaiting = concurrency?.currentWaiting ?? 0;
   const capLabels = groupCapabilities(t, primaryGroup).map((c) => c.label);
   const groupTitle =
     capLabels.length > 0
@@ -88,7 +97,23 @@ export function KeyDenseRow(props: KeyRowProps) {
         time: formatDateTime(apiKey.lastUsedAt, locale),
       })
     : t("luchikey.keyTools.neverUsed");
-  const menu = keyMenuActions(props);
+  const menu = keyMenuActions(props, currentNow);
+
+  const quickChange = (className?: string) => (
+    <GroupQuickChange
+      apiKey={apiKey}
+      groups={groups}
+      groupRates={groupRates}
+      inUseBy={inUseBy}
+      disabled={isStudioManagedKey(apiKey) || applying !== null}
+      onOpenMultiEdit={() => onRecover?.("group")}
+      onEditKey={props.onEdit}
+      title={groupTitle}
+      className={className}
+    >
+      {groupText}
+    </GroupQuickChange>
+  );
 
   return (
     <KeyRowContextMenu titleId={titleId} menu={menu}>
@@ -98,7 +123,7 @@ export function KeyDenseRow(props: KeyRowProps) {
         aria-labelledby={titleId}
         className="lk-row flex flex-col gap-2 py-2.5 pe-3 ps-3 [--lk-radius-card:18px]"
       >
-        <div className="flex items-center gap-3">
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
           {selection && (
             <Checkbox
               aria-label={t("luchikey.keyTools.bulk.selectOne", {
@@ -117,12 +142,12 @@ export function KeyDenseRow(props: KeyRowProps) {
           ) : (
             <ToolGlyph app={tone} size={16} />
           )}
-          <div className="min-w-0 flex-[1_1_160px]">
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+          <div className="min-w-0 flex-[1_1_180px]">
+            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
               <h2
                 id={titleId}
                 title={apiKey.name}
-                className="m-0 min-w-0 truncate text-[14px] font-extrabold leading-5 text-[var(--lk-ink-1)]"
+                className="m-0 min-w-0 max-w-full truncate text-[14px] font-extrabold leading-5 text-[var(--lk-ink-1)]"
               >
                 {apiKey.name}
               </h2>
@@ -145,6 +170,11 @@ export function KeyDenseRow(props: KeyRowProps) {
               >
                 {view.effectiveStatusText}
               </StatusPill>
+              {isSubscriptionGroup && (
+                <StatusPill size="sm" tone="info">
+                  {t("luchikey.subscriptions.keySubTag")}
+                </StatusPill>
+              )}
               <KeyRiskBadge
                 keyId={apiKey.id}
                 count={riskCount}
@@ -165,6 +195,46 @@ export function KeyDenseRow(props: KeyRowProps) {
                       })}
                 </StatusPill>
               )}
+              {currentConcurrency > 0 && (
+                <StatusPill
+                  size="sm"
+                  tone={
+                    concurrencyLimit > 0 &&
+                    currentConcurrency >= concurrencyLimit
+                      ? "warn"
+                      : "info"
+                  }
+                >
+                  <span className="lk-num">
+                    {concurrencyLimit > 0
+                      ? t("luchikey.keyConcurrency.activeOf", {
+                          n: currentConcurrency,
+                          limit: concurrencyLimit,
+                        })
+                      : t("luchikey.keyConcurrency.active", {
+                          n: currentConcurrency,
+                        })}
+                  </span>
+                </StatusPill>
+              )}
+              {currentWaiting > 0 && (
+                <StatusPill size="sm" tone="warn">
+                  <span className="lk-num">
+                    {maxWaiting > 0
+                      ? `${t("luchikey.keyConcurrency.waitingOf", {
+                          n: currentWaiting,
+                          max: maxWaiting,
+                        })}${
+                          currentWaiting >= maxWaiting
+                            ? ` · ${t("luchikey.keyConcurrency.queueFull")}`
+                            : ""
+                        }`
+                      : t("luchikey.keyConcurrency.waiting", {
+                          n: currentWaiting,
+                        })}
+                  </span>
+                </StatusPill>
+              )}
               {inUseBy.length > 0 && (
                 <StatusPill size="sm" tone="cyan">
                   {t("luchikey.keys.inUse", {
@@ -176,33 +246,26 @@ export function KeyDenseRow(props: KeyRowProps) {
                 </StatusPill>
               )}
             </div>
-            <p className="m-0 flex min-w-0 gap-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+            <div className="m-0 flex min-w-0 items-center gap-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
               <span className="shrink-0 font-mono">{maskKey(apiKey.key)}</span>
               {compact && (
-                <span className="min-w-0 truncate" title={groupTitle}>
-                  · {groupText}
-                </span>
+                <>
+                  <span aria-hidden="true" className="shrink-0">
+                    ·
+                  </span>
+                  {quickChange("min-w-0 text-[12px] text-[var(--lk-ink-2)]")}
+                </>
               )}
-            </p>
+            </div>
           </div>
           {!compact && (
             <div className="min-w-0 flex-[1_1_140px] text-[12.5px] text-[var(--lk-ink-2)]">
-              <GroupQuickChange
-                apiKey={apiKey}
-                groups={groups}
-                groupRates={groupRates}
-                inUseBy={inUseBy}
-                disabled={isStudioManagedKey(apiKey) || applying !== null}
-                onOpenMultiEdit={() => onRecover?.("group")}
-                title={groupTitle}
-              >
-                {groupText}
-              </GroupQuickChange>
+              {quickChange()}
             </div>
           )}
           <div
             title={monthCostTitle}
-            className="flex w-[118px] shrink-0 flex-col items-end text-[12px] leading-4"
+            className="flex min-w-[96px] shrink-0 flex-col items-end text-[12px] leading-4 sm:w-[118px]"
           >
             <span className="lk-num font-semibold text-[var(--lk-ink-1)]">
               {usage
@@ -260,4 +323,4 @@ export function KeyDenseRow(props: KeyRowProps) {
       </article>
     </KeyRowContextMenu>
   );
-}
+});

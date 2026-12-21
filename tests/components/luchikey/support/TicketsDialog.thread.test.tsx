@@ -359,13 +359,19 @@ describe("TicketsDialog thread", () => {
       within(thread).getByRole("button", { name: "关闭工单" }),
     ).toBeDisabled();
 
-    // 这时刷新到客服把工单关了：「重新打开」也先灰着
+    // 这时刷新到客服把工单关了：「重新打开」也先灰着，且发送中的乐观气泡不被轮询/刷新冲掉
     ticketsApi.get.mockResolvedValue(
       detail({ ...BASE, status: "closed", closedBy: "admin" }, FIRST.messages),
     );
     await user.click(within(thread).getByRole("button", { name: "刷新" }));
     expect(
       await within(thread).findByText("客服已关闭这张工单。"),
+    ).toBeInTheDocument();
+    expect(
+      within(within(thread).getByRole("log")).getByText("还在吗"),
+    ).toBeInTheDocument();
+    expect(
+      within(within(thread).getByRole("log")).getByText("发送中…"),
     ).toBeInTheDocument();
     const reopen = within(thread).getByRole("button", { name: "重新打开" });
     expect(reopen).toBeDisabled();

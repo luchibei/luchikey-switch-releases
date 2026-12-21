@@ -20,9 +20,11 @@ vi.mock("sonner", () => ({
   },
 }));
 
+const tMock = vi.fn((key: string, _opts?: Record<string, unknown>) => key);
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, opts?: Record<string, unknown>) => tMock(key, opts),
   }),
 }));
 
@@ -136,6 +138,7 @@ function renderSection(config?: WebDavSyncSettings, s3Config?: S3SyncSettings) {
 
 describe("WebdavSyncSection", () => {
   beforeEach(() => {
+    tMock.mockClear();
     toastSuccessMock.mockReset();
     toastErrorMock.mockReset();
     toastWarningMock.mockReset();
@@ -934,9 +937,149 @@ describe("WebdavSyncSection", () => {
         );
       });
     });
+    it("preserves S3 secret visually for the single post-save refresh and does not resubmit it when testing untouched", async () => {
+      const view = renderSection(undefined, {
+        ...baseS3Config,
+        secretAccessKey: "",
+      });
+
+      const secretInput = screen.getByPlaceholderText(
+        "settings.s3Sync.secretAccessKeyPlaceholder",
+      ) as HTMLInputElement;
+      fireEvent.change(secretInput, { target: { value: "typed-s3-secret" } });
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.s3Sync.save" }),
+      );
+
+      await waitFor(() => {
+        expect(settingsApiMock.s3SyncSaveSettings).toHaveBeenCalledWith(
+          expect.objectContaining({
+            bucket: "cc-switch",
+            secretAccessKey: "typed-s3-secret",
+          }),
+          true,
+        );
+      });
+
+      // Backend returns redacted secretAccessKey on post-save refresh
+      view.rerender(
+        <QueryClientProvider client={view.client}>
+          <WebdavSyncSection
+            s3Config={{ ...baseS3Config, secretAccessKey: "" }}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(secretInput.value).toBe("typed-s3-secret");
+
+      // Testing without editing the secret again must send empty secret + preserveEmptyPassword=true
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.s3Sync.test" }),
+      );
+      await waitFor(() => {
+        expect(settingsApiMock.s3TestConnection).toHaveBeenLastCalledWith(
+          expect.objectContaining({ secretAccessKey: "" }),
+          true,
+        );
+      });
+
+      // A subsequent external refresh clears the one-shot preserved secret
+      view.rerender(
+        <QueryClientProvider client={view.client}>
+          <WebdavSyncSection
+            s3Config={{ ...baseS3Config, secretAccessKey: "" }}
+          />
+        </QueryClientProvider>,
+      );
+      expect(secretInput.value).toBe("");
+    });
+
+    it("does not preserve S3 secret when a refreshed config changes bucket", async () => {
+      const view = renderSection(undefined, baseS3Config);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.s3Sync.save" }),
+      );
+      await waitFor(() => {
+        expect(settingsApiMock.s3SyncSaveSettings).toHaveBeenCalledTimes(1);
+      });
+
+      view.rerender(
+        <QueryClientProvider client={view.client}>
+          <WebdavSyncSection
+            s3Config={{
+              ...baseS3Config,
+              bucket: "different-bucket",
+              secretAccessKey: "",
+            }}
+          />
+        </QueryClientProvider>,
+      );
+
+      expect(
+        (
+          screen.getByPlaceholderText(
+            "settings.s3Sync.secretAccessKeyPlaceholder",
+          ) as HTMLInputElement
+        ).value,
+      ).toBe("");
+    });
+
+    it("includes protocolVersion and dbCompatVersion in S3 incompatible-version toast", async () => {
+      settingsApiMock.s3SyncFetchRemoteInfo.mockResolvedValueOnce({
+        deviceName: "Newer Device",
+        createdAt: "2026-12-20T00:00:00Z",
+        snapshotId: "snap-v7",
+        version: 2,
+        protocolVersion: 2,
+        dbCompatVersion: 7,
+        compatible: false,
+        artifacts: ["db.sql"],
+        layout: "current",
+        remotePath: "cc-switch/cc-switch-sync/v2/db-v7/default",
+      });
+      renderSection(undefined, baseS3Config);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.s3Sync.download" }),
+      );
+
+      await waitFor(() => {
+        expect(toastErrorMock).toHaveBeenCalledWith(
+          "settings.webdavSync.incompatibleVersion",
+        );
+      });
+      expect(tMock).toHaveBeenCalledWith(
+        "settings.webdavSync.incompatibleVersion",
+        {
+          protocolVersion: 2,
+          dbCompatVersion: "db-v7",
+        },
+      );
+      expect(settingsApiMock.s3SyncDownload).not.toHaveBeenCalled();
+    });
   });
 
   describe("Cloud Data Encryption Key", () => {
+    it("associates the Cloud Data Encryption Key label and input via htmlFor/id for both WebDAV and S3", () => {
+      const view = renderSection(baseConfig);
+
+      const webdavKeyInput = screen.getByLabelText(
+        /settings\.webdavSync\.encryptionKey/,
+      ) as HTMLInputElement;
+      expect(webdavKeyInput).toHaveAttribute("type", "password");
+      expect(webdavKeyInput.id).toMatch(/-webdav-encryption-key$/);
+
+      view.unmount();
+
+      renderSection(undefined, baseS3Config);
+
+      const s3KeyInput = screen.getByLabelText(
+        /settings\.webdavSync\.encryptionKey/,
+      ) as HTMLInputElement;
+      expect(s3KeyInput).toHaveAttribute("type", "password");
+      expect(s3KeyInput.id).toMatch(/-s3-encryption-key$/);
+    });
     it("saves and clears the WebDAV encryption key", async () => {
       renderSection(baseConfig);
 

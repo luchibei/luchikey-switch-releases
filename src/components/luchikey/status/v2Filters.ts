@@ -74,7 +74,7 @@ export function visibleModels(
 }
 
 /**
- * 软裁剪：已选但不在级联范围内的分组、模型去掉。目录为空（还没到或没有）时不裁剪，
+ * 软裁剪：已选但不在当前目录或级联范围内的平台、分组、模型去掉。对应目录为空（还没到或没有）时不裁剪，
  * 免得范围切换的瞬间把筛选清空（同网页 ChannelStatusV2View L659-680）。
  */
 export function pruneFilters(
@@ -82,20 +82,27 @@ export function pruneFilters(
   dims: V2DimensionsData | undefined,
 ): V2Filters {
   if (!dims) return filters;
-  const groups = visibleGroups(dims, filters.platforms);
-  const models = visibleModels(dims, filters.platforms);
+  const platforms =
+    dims.platforms.length === 0
+      ? filters.platforms
+      : filters.platforms.filter((p) =>
+          dims.platforms.some((item) => item.value === p),
+        );
+  const groups = visibleGroups(dims, platforms);
+  const models = visibleModels(dims, platforms);
   const groupIds =
-    groups.length === 0
+    dims.groups.length === 0
       ? filters.groupIds
       : filters.groupIds.filter((id) => groups.some((g) => g.id === id));
   const modelValues =
-    models.length === 0
+    dims.models.length === 0
       ? filters.models
       : filters.models.filter((v) => models.some((m) => m.value === v));
   const unchanged =
+    platforms.length === filters.platforms.length &&
     groupIds.length === filters.groupIds.length &&
     modelValues.length === filters.models.length;
-  return unchanged ? filters : { ...filters, groupIds, models: modelValues };
+  return unchanged ? filters : { platforms, groupIds, models: modelValues };
 }
 
 function platformPrefix(t: Translate, platform: string | null): string {

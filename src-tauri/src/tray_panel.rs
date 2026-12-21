@@ -51,6 +51,9 @@ const ICON_GAP: f64 = 6.0;
 const SCREEN_MARGIN: f64 = 8.0;
 /// 前端没在这段时间内回报尺寸时，按上次的尺寸显示；Windows 必须先完成区域裁剪。
 const REVEAL_FALLBACK: Duration = Duration::from_millis(600);
+/// Windows 端等待区域裁剪的最大看门狗时长：超时仍未就绪则主动收起并复位 `PENDING_REVEAL`，
+/// 避免轻量模式下窗口永远被卡住无法释放。
+const WINDOWS_REVEAL_WATCHDOG: Duration = Duration::from_secs(2);
 /// 点托盘图标关面板时，失焦隐藏先于点击事件到达；这段时间内的点击当作「关」，不再弹出。
 const BLUR_CLICK_GRACE: Duration = Duration::from_millis(300);
 
@@ -614,8 +617,16 @@ fn show_at(app: &AppHandle, window: &WebviewWindow, icon: (f64, f64, f64, f64)) 
         tokio::time::sleep(REVEAL_FALLBACK).await;
         if SEQ.load(Ordering::Acquire) == seq && PENDING_REVEAL.load(Ordering::Acquire) {
             if cfg!(target_os = "windows") {
-                // 固定画布尚未排版和裁剪时不能显示，避免露出尚未准备好的窗口。
+                // 固定画布尚未排版和裁剪时不能显示，避免露出尚未准备好的窗口；
+                // 但最多只等待至 WINDOWS_REVEAL_WATCHDOG，超时后复位 PENDING_REVEAL 并收起面板。
                 log::debug!("[TrayPanel] 等待 Windows 面板区域就绪");
+                if let Some(remaining) = WINDOWS_REVEAL_WATCHDOG.checked_sub(REVEAL_FALLBACK) {
+                    tokio::time::sleep(remaining).await;
+                }
+                if SEQ.load(Ordering::Acquire) == seq && PENDING_REVEAL.load(Ordering::Acquire) {
+                    log::warn!("[TrayPanel] Windows 面板区域裁剪超时，自动复位待显示状态");
+                    hide_window(&fallback);
+                }
                 return;
             }
             log::debug!("[TrayPanel] 前端没回报尺寸，直接显示");
@@ -1075,8 +1086,10 @@ mod platform {
     /// 首次弹出时一次设好位置和客户区大小，之后只更新卡片的原生可见区域。
     pub fn apply(window: &WebviewWindow, frame: Option<Frame>, scale: f64, cards: Vec<CardRect>) {
         let target = window.clone();
-        let _ = window.run_on_main_thread(move || {
+        if let Err(err) = window.run_on_main_thread(move || {
             let Ok(hwnd) = target.hwnd() else {
+                log::warn!("[TrayPanel] 获取 Windows 面板 HWND 失败，复位待显示状态");
+                super::hide_window(&target);
                 return;
             };
             let mut effective_scale = scale;
@@ -1096,8 +1109,15 @@ mod platform {
             if set_card_region(hwnd.0 as _, effective_scale, &cards) {
                 // 先裁剪、再显示；不能在排队的主线程任务执行前露出整个预留画布。
                 super::reveal(&target);
+            } else {
+                // 区域裁剪失败时收起并复位 PENDING_REVEAL，避免窗口永久卡在待显示态。
+                log::warn!("[TrayPanel] Windows 面板区域裁剪失败，收起面板");
+                super::hide_window(&target);
             }
-        });
+        }) {
+            log::warn!("[TrayPanel] 派发 Windows 面板布局到主线程失败: {err}");
+            super::hide_window(window);
+        }
     }
 
     pub fn set_dark(window: &WebviewWindow, dark: Option<bool>) {
@@ -1394,7 +1414,10 @@ pub async fn tray_panel_action(app: AppHandle, id: String) {
     if !stays_open {
         hide_panel(&app);
     }
-    crate::tray::handle_tray_menu_event(&app, &id);
+    let _ = tauri::async_runtime::spawn_blocking(move || {
+        crate::tray::handle_tray_menu_event(&app, &id);
+    })
+    .await;
 }
 
 #[cfg(test)]

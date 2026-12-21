@@ -140,9 +140,19 @@ function LoginEmailForm({
       <NoticeBox tone="warn">
         {t("luchikey.loginEmail.notes.signOut")}
       </NoticeBox>
-      <EmailField form={form} id={ids.email} firstBind={mode.firstBind} />
+      <EmailField
+        form={form}
+        id={ids.email}
+        firstBind={mode.firstBind}
+        busy={control.busy}
+      />
       <CodeField form={form} id={ids.code} busy={control.busy} />
-      <BindPasswordFields form={form} ids={ids} firstBind={mode.firstBind} />
+      <BindPasswordFields
+        form={form}
+        ids={ids}
+        firstBind={mode.firstBind}
+        busy={control.busy}
+      />
       <NoticeBox>
         <NoteList items={notes} />
         {queryClient && <McpEmailResetHint />}
@@ -156,10 +166,12 @@ function EmailField({
   form,
   id,
   firstBind,
+  busy,
 }: {
   form: LoginEmailFormState;
   id: string;
   firstBind: boolean;
+  busy: boolean;
 }) {
   const { t } = useTranslation();
   return (
@@ -179,6 +191,7 @@ function EmailField({
           type="email"
           inputMode="email"
           autoComplete="email"
+          readOnly={busy}
           placeholder={t("luchikey.loginEmail.emailPlaceholder")}
           className={FIELD_CLASS}
           value={form.values.email}
@@ -213,6 +226,7 @@ function CodeField({
             ref={form.refs.code}
             {...aria}
             compact
+            readOnly={busy}
             className="min-w-0 flex-1"
             placeholder={t("luchikey.loginEmail.codePlaceholder")}
             value={form.values.code}
@@ -236,10 +250,12 @@ function BindPasswordFields({
   form,
   ids,
   firstBind,
+  busy,
 }: {
   form: LoginEmailFormState;
   ids: FieldIds;
   firstBind: boolean;
+  busy: boolean;
 }) {
   const { t } = useTranslation();
   const field = (name: "password" | "confirm") => ({
@@ -247,6 +263,7 @@ function BindPasswordFields({
     inputRef: form.refs[name],
     error: form.errors[name],
     value: form.values[name],
+    readOnly: busy,
     onValueChange: (value: string) => form.update(name, value),
   });
 

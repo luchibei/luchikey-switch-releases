@@ -73,14 +73,21 @@ export function relayPollInterval(
   };
 }
 
-export function useAnnouncements() {
+export interface PollOptions {
+  /**
+   * 定时轮询：TanStack Query 每个观察者各自跑 refetchInterval，仅在常驻单点开启 `poll: true`。
+   */
+  poll?: boolean;
+}
+
+export function useAnnouncements({ poll = false }: PollOptions = {}) {
   const signedIn = useRelaySignedIn();
   return useQuery({
     queryKey: relayQueryKeys.announcements,
     queryFn: () => noticesApi.list(),
     enabled: signedIn,
     staleTime: ANNOUNCEMENTS_STALE_MS,
-    refetchInterval: relayPollInterval(ANNOUNCEMENTS_POLL_MS),
+    refetchInterval: poll ? relayPollInterval(ANNOUNCEMENTS_POLL_MS) : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: (count, error) =>
@@ -194,14 +201,20 @@ export function useTicket(id: number | null) {
  * 一张卡一个，不能每张都去取）。其余选项必须和取数据的那份一样：react-query 让同一个查询键的
  * 观察者共用 queryFn、retry 这些选项。
  */
-export function useKeyRisks({ readOnly = false }: { readOnly?: boolean } = {}) {
+export function useKeyRisks({
+  readOnly = false,
+  poll = false,
+}: { readOnly?: boolean; poll?: boolean } = {}) {
   const signedIn = useRelaySignedIn();
   return useQuery({
     queryKey: relayQueryKeys.keyRisks,
     queryFn: () => readKeyRiskPages((before) => keyRiskApi.list(before)),
     enabled: signedIn && !readOnly,
     staleTime: KEY_RISK_POLL_MS,
-    refetchInterval: relayPollInterval(KEY_RISK_POLL_MS, isKeyRiskUnavailable),
+    refetchInterval:
+      poll && !readOnly
+        ? relayPollInterval(KEY_RISK_POLL_MS, isKeyRiskUnavailable)
+        : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: (count, error) =>

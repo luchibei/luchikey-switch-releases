@@ -13,7 +13,7 @@ const relayAccountApi = vi.hoisted(() => ({
 const keyEditApi = vi.hoisted(() => ({
   detail: vi.fn(),
   update: vi.fn(),
-  groupModels: vi.fn(async () => []),
+  groupModels: vi.fn(async (): Promise<string[]> => []),
 }));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
 const toast = vi.hoisted(() => ({
@@ -549,5 +549,98 @@ describe("CreateKeyDialog UX", () => {
     expect(whitelist).toHaveAttribute("aria-invalid", "true");
     expect(relayAccountApi.createKey).not.toHaveBeenCalled();
     await waitFor(() => expect(whitelist).toHaveFocus());
+  });
+
+  it("passes created key to onCreated, bounds GroupSelector height, avoids ApplyKeyStep flash on reopen, keeps allowedModels on scenario miss, and guards stale groupId", async () => {
+    const user = userEvent.setup();
+    keyEditApi.groupModels.mockResolvedValue(["gpt-5"]);
+    const createdKey = {
+      id: 201,
+      key: "sk-created-0201",
+      name: "Claude 标准组",
+      groupId: 13,
+      groupIds: null,
+      status: "active",
+      quota: 0,
+      quotaUsed: 0,
+      expiresAt: null,
+      rateLimit5h: 0,
+      usage5h: 0,
+      reset5hAt: null,
+      rateLimit1d: 0,
+      usage1d: 0,
+      rateLimit7d: 0,
+      usage7d: 0,
+      group: GROUPS[2],
+    };
+    relayAccountApi.createKey.mockResolvedValue(createdKey);
+
+    const onCreated = vi.fn();
+    const client = createTestQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <CreateKeyDialog
+          open
+          onOpenChange={vi.fn()}
+          groups={GROUPS}
+          onCreated={onCreated}
+        />
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByTestId("lk-create-key-dialog");
+    expect(within(dialog).getByRole("radiogroup").className).toContain(
+      "max-h-[240px]",
+    );
+
+    // Select group 11, pick model, then click missed scenario "生图": allowedModels must NOT be wiped
+    await user.click(within(dialog).getByTestId("lk-group-option-11"));
+    await user.click(within(dialog).getByRole("button", { name: /更多选项/ }));
+    await user.click(await within(dialog).findByLabelText("gpt-5"));
+    await user.click(within(dialog).getByRole("button", { name: "生图" }));
+    expect(within(dialog).getByLabelText("gpt-5")).toBeChecked();
+
+    // If selected group disappears from groups prop, submit becomes disabled
+    rerender(
+      <QueryClientProvider client={client}>
+        <CreateKeyDialog
+          open
+          onOpenChange={vi.fn()}
+          groups={GROUPS.filter((g) => g.id !== 11)}
+          onCreated={onCreated}
+        />
+      </QueryClientProvider>,
+    );
+    expect(within(dialog).getByRole("button", { name: "创建" })).toBeDisabled();
+
+    // Select group 13 and create -> onCreated receives the created key
+    await user.click(within(dialog).getByTestId("lk-group-option-13"));
+    await user.click(within(dialog).getByRole("button", { name: "创建" }));
+    await waitFor(() => expect(onCreated).toHaveBeenCalledWith(createdKey));
+    expect(await screen.findByTestId("lk-apply-step-key")).toBeInTheDocument();
+
+    // Close and reopen -> FormStep appears immediately (no ApplyKeyStep flash)
+    rerender(
+      <QueryClientProvider client={client}>
+        <CreateKeyDialog
+          open={false}
+          onOpenChange={vi.fn()}
+          groups={GROUPS}
+          onCreated={onCreated}
+        />
+      </QueryClientProvider>,
+    );
+    rerender(
+      <QueryClientProvider client={client}>
+        <CreateKeyDialog
+          open
+          onOpenChange={vi.fn()}
+          groups={GROUPS}
+          onCreated={onCreated}
+        />
+      </QueryClientProvider>,
+    );
+    expect(screen.queryByTestId("lk-apply-step-key")).toBeNull();
+    expect(screen.getByRole("button", { name: "创建" })).toBeInTheDocument();
   });
 });

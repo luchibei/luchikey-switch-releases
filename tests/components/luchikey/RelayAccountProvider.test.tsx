@@ -44,7 +44,11 @@ import {
   takeLotteryIntent,
 } from "@/components/luchikey/lottery/lotteryIntent";
 import { lotteryQueryKeys } from "@/components/luchikey/lottery/lotteryQueries";
-import { savePendingDraw } from "@/lib/luchikey/lotteryDrawStore";
+import { savePendingDrawBatch } from "@/lib/luchikey/lotteryDrawStore";
+import {
+  markShopVisit,
+  takeShopReturn,
+} from "@/components/luchikey/wallet/shopReturn";
 
 const account = (id: number, email: string) => ({
   signedIn: true,
@@ -314,7 +318,7 @@ describe("RelayAccountProvider and the lucky draw", () => {
       expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
     );
     openLotteryPage(3);
-    savePendingDraw(1, 3, [KEY]);
+    savePendingDrawBatch(1, 3, [KEY]);
 
     act(() => context.completeLogin(account(2, "b@x.io")));
 
@@ -391,5 +395,34 @@ describe("RelayAccountProvider and the lucky draw", () => {
     expect(queryClient.getQueryData(relayQueryKeys.dashboard)).toEqual({
       availableBalance: 42,
     });
+  });
+
+  it("closes login temporarily via closeLogin without persisting luchikey-login-skipped", async () => {
+    relayAccountApi.status.mockResolvedValueOnce(signedOut);
+    renderProvider();
+    await waitFor(() => expect(context.loginOpen).toBe(true));
+
+    act(() => context.closeLogin());
+
+    expect(context.loginOpen).toBe(false);
+    expect(context.loginTemporarilyClosed).toBe(true);
+    expect(localStorage.getItem("luchikey-login-skipped")).toBeNull();
+  });
+
+  it("clears shopReturn sessionStorage and keyListPrefs/pricePrefs on signOut", async () => {
+    renderProvider();
+    await waitFor(() => expect(context.signedIn).toBe(true));
+    markShopVisit(Date.now());
+    localStorage.setItem("luchikey.keys.listPrefs.v1", '{"density":"dense"}');
+    localStorage.setItem("luchikey.prices.filters.v1", '{"platform":"openai"}');
+
+    await act(async () => {
+      await context.signOut();
+    });
+
+    expect(takeShopReturn(Date.now())).toBe(false);
+    expect(sessionStorage.getItem("luchikey-shop-visit")).toBeNull();
+    expect(localStorage.getItem("luchikey.keys.listPrefs.v1")).toBeNull();
+    expect(localStorage.getItem("luchikey.prices.filters.v1")).toBeNull();
   });
 });

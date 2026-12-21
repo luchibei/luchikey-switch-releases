@@ -26,6 +26,11 @@ const MAX_PATH_LEN: usize = 512;
 /// 控制台「使用密钥」里别的客户端的导入链接：交给系统，由装了的客户端接收。
 const CLIENT_SCHEMES: &[&str] = &["cherrystudio"];
 
+/// 是否是允许由控制台页面触发的外部客户端协议（调用侧仍须校验当前页位于控制台源站）。
+pub(crate) fn is_client_scheme(url: &Url) -> bool {
+    CLIENT_SCHEMES.contains(&url.scheme())
+}
+
 /// 一次导航（或新窗口请求）该怎么处理。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavigationAction {
@@ -49,12 +54,42 @@ pub(crate) fn is_console_origin(url: &Url) -> bool {
     url.scheme() == "https" && is_console_page(url)
 }
 
-/// GitHub、Google 登录（整页跳转）要经过的精确主机名（避免开放 `*.github.com` / `*.google.com` 的任意用户托管子域）。
-fn is_sign_in_host(host: &str) -> bool {
-    matches!(
-        host.to_ascii_lowercase().as_str(),
-        "github.com" | "accounts.google.com" | "www.google.com" | "accounts.youtube.com"
-    )
+fn path_matches_prefix(path: &str, prefix: &str) -> bool {
+    path == prefix
+        || path
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
+/// GitHub、Google 登录（整页跳转）要经过的精确主机名 + OAuth/登录路径前缀
+/// （避免把 `github.com/<user>/<repo>`、`www.google.com/search` 等任意页面留在无地址栏控制台窗口内）。
+fn is_sign_in_page(url: &Url) -> bool {
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let path = url.path();
+    match host.to_ascii_lowercase().as_str() {
+        "github.com" => ["/login", "/session", "/sessions", "/u2f", "/password_reset"]
+            .iter()
+            .any(|prefix| path_matches_prefix(path, prefix)),
+        "accounts.google.com" => [
+            "/o/oauth2",
+            "/signin",
+            "/v3/signin",
+            "/ServiceLogin",
+            "/AccountChooser",
+            "/CheckCookie",
+            "/SignOutOptions",
+            "/Logout",
+            "/accounts",
+            "/InteractiveLogin",
+            "/gsi",
+        ]
+        .iter()
+        .any(|prefix| path_matches_prefix(path, prefix)),
+        "www.google.com" | "accounts.youtube.com" => path_matches_prefix(path, "/accounts"),
+        _ => false,
+    }
 }
 
 /// 页面在控制台窗口里要跳转到这个地址时怎么处理。
@@ -63,7 +98,7 @@ pub fn classify(url: &Url) -> NavigationAction {
     if edition::is_accepted_deeplink_scheme(scheme) {
         return NavigationAction::Import;
     }
-    if CLIENT_SCHEMES.contains(&scheme) {
+    if is_client_scheme(url) {
         return NavigationAction::External;
     }
     match scheme {
@@ -72,7 +107,7 @@ pub fn classify(url: &Url) -> NavigationAction {
         }
         "https" if is_console_page(url) => NavigationAction::Stay,
         "https" => match url.host_str() {
-            Some(host) if url.port().is_none() && is_sign_in_host(host) => NavigationAction::Stay,
+            Some(_) if url.port().is_none() && is_sign_in_page(url) => NavigationAction::Stay,
             Some(_) => NavigationAction::External,
             None => NavigationAction::Block,
         },
@@ -271,13 +306,32 @@ mod tests {
     #[test]
     fn sign_in_pages_stay_in_the_window() {
         for value in [
+            "https://github.com/login",
             "https://github.com/login/oauth/authorize?client_id=x",
+            "https://github.com/session",
             "https://github.com/sessions/two-factor",
             "https://accounts.google.com/o/oauth2/v2/auth?client_id=x",
+            "https://accounts.google.com/v3/signin/identifier",
             "https://www.google.com/accounts/SetSID",
             "https://accounts.youtube.com/accounts/SetSID",
         ] {
             assert_eq!(classify_str(value), NavigationAction::Stay, "{value}");
+        }
+        // 非 OAuth 路径（如仓库主页、搜索页、根路径）一律交给外部浏览器，不留在无地址栏控制台窗口
+        for external in [
+            "https://github.com/luchikey/luchikey-switch",
+            "https://github.com/login-evil",
+            "https://github.com/settings/tokens",
+            "https://www.google.com/search?q=luchikey",
+            "https://www.google.com/",
+            "https://accounts.youtube.com/",
+            "https://accounts.google.com/evil",
+        ] {
+            assert_eq!(
+                classify_str(external),
+                NavigationAction::External,
+                "{external}"
+            );
         }
     }
 

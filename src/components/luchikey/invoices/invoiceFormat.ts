@@ -2,13 +2,10 @@ import type { TFunction } from "i18next";
 import type { StatusTone } from "@/components/luchikey/kit";
 import { isRelayError } from "@/lib/api/relayAccount";
 import {
-  calcInvoiceQuote,
   type InvoiceFeeRefundStatus,
   type InvoiceStatus,
 } from "@/lib/api/relayInvoices";
 import { formatPayAmount } from "@/lib/luchikey/payment";
-
-export { calcInvoiceQuote };
 
 export const TAX_NO_REGEX = /^[0-9A-Z]{15,20}$/;
 
@@ -70,7 +67,9 @@ const REFUND_DEFAULTS: Record<InvoiceFeeRefundStatus, string> = {
   refunded_manual: "手续费已人工退回",
 };
 
-export function feeRefundStatusTone(status: InvoiceFeeRefundStatus): StatusTone {
+export function feeRefundStatusTone(
+  status: InvoiceFeeRefundStatus,
+): StatusTone {
   return REFUND_TONES[status] ?? "off";
 }
 
@@ -109,6 +108,68 @@ export function invoiceBlockedReasonText(
   if (!code) return "";
   const fallback = BLOCKED_DEFAULTS[code] ?? "该订单暂不可开票";
   return t(`luchikey.invoices.blocked.${code}`, { defaultValue: fallback });
+}
+
+export function isBeforeCutoffBlockedReason(reason?: string | null): boolean {
+  const code = (reason ?? "").trim();
+  return code === "before_start" || code === "paid_at_before_cutoff";
+}
+
+const LOCK_RELEASE_MARKER_RE = /\[lock_release_pending:[^\]]*\]/gi;
+
+const KNOWN_REFUND_NOTES: readonly {
+  pattern: RegExp;
+  key: string;
+  fallback: string;
+}[] = [
+  {
+    pattern: /^balance\s+fee\s+refunded\b/i,
+    key: "luchikey.invoices.detail.refundNoteBalance",
+    fallback: "手续费已退回账户余额",
+  },
+  {
+    pattern: /^(?:alipay\s+refund\s+succeeded|refunded\s+automatically)\b/i,
+    key: "luchikey.invoices.detail.refundNoteAuto",
+    fallback: "手续费已自动原路退回",
+  },
+  {
+    pattern:
+      /^(?:auto\s+refund\s+failed|alipay\s+refund\s+failed|manual\s+refund\s+required)\b/i,
+    key: "luchikey.invoices.detail.refundNoteManual",
+    fallback: "自动退款失败，已转人工处理",
+  },
+  {
+    pattern: /^invoice\s+cancelled\b/i,
+    key: "luchikey.invoices.detail.refundNoteCancelled",
+    fallback: "开票申请已取消",
+  },
+  {
+    pattern: /^invoice\s+rejected\b/i,
+    key: "luchikey.invoices.detail.refundNoteRejected",
+    fallback: "开票申请已驳回",
+  },
+  {
+    pattern: /^invoice\s+voided\b/i,
+    key: "luchikey.invoices.detail.refundNoteVoided",
+    fallback: "发票已作废",
+  },
+];
+
+/** 剥离内部 `[lock_release_pending:...]` 标记，并把后端默认英文退款说明映射为本地化文案 */
+export function formatFeeRefundNote(t: TFunction, raw?: string | null): string {
+  if (!raw) return "";
+  const cleaned = raw
+    .replace(LOCK_RELEASE_MARKER_RE, " ")
+    .replace(/\s+/g, " ")
+    .replace(/^[\s;:|·,-]+|[\s;:|·,-]+$/g, "")
+    .trim();
+  if (!cleaned) return "";
+  for (const entry of KNOWN_REFUND_NOTES) {
+    if (entry.pattern.test(cleaned)) {
+      return t(entry.key, { defaultValue: entry.fallback });
+    }
+  }
+  return cleaned;
 }
 
 export function formatInvoiceCountdown(ms: number): string {

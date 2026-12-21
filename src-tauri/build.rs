@@ -8,21 +8,21 @@ fn main() {
     // `tauri::test` calls fail with STATUS_ENTRYPOINT_NOT_FOUND.
     //
     // This workaround:
-    // 1. Embeds the manifest into test binaries via /MANIFEST:EMBED
+    // 1. Declares the Common Controls v6 dependency via /MANIFESTDEPENDENCY and
+    //    embeds it into test binaries via /MANIFEST:EMBED.
     // 2. Uses /MANIFEST:NO for the main binary to avoid duplicate resources
-    //    (Tauri already handles manifest embedding for the app binary)
+    //    (Tauri already embeds the app manifest via tauri-winres).
+    //    Unlike /MANIFESTINPUT, /MANIFESTDEPENDENCY + /MANIFEST:NO is accepted by
+    //    both MSVC link.exe and LLVM rust-lld.exe.
     #[cfg(target_os = "windows")]
     {
-        let manifest_path = std::path::PathBuf::from(
-            std::env::var("CARGO_MANIFEST_DIR").expect("missing CARGO_MANIFEST_DIR"),
-        )
-        .join("common-controls.manifest");
-        let manifest_arg = format!("/MANIFESTINPUT:{}", manifest_path.display());
-
-        println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
-        println!("cargo:rustc-link-arg={}", manifest_arg);
-        // Avoid duplicate manifest resources in binary builds.
-        println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
-        println!("cargo:rerun-if-changed={}", manifest_path.display());
+        if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+            println!(
+                "cargo:rustc-link-arg=/MANIFESTDEPENDENCY:type='win32' name='Microsoft.Windows.Common-Controls' version='6.0.0.0' processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+            );
+            println!("cargo:rustc-link-arg=/MANIFEST:EMBED");
+            // Avoid duplicate manifest resources in binary builds.
+            println!("cargo:rustc-link-arg-bins=/MANIFEST:NO");
+        }
     }
 }

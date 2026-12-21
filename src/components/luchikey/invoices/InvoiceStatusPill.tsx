@@ -71,7 +71,9 @@ export function InvoiceSourceBadge({
     >
       {source === "shop"
         ? t("luchikey.invoices.sources.shopShort", { defaultValue: "官方代充" })
-        : t("luchikey.invoices.sources.gatewayShort", { defaultValue: "中转站" })}
+        : t("luchikey.invoices.sources.gatewayShort", {
+            defaultValue: "中转站",
+          })}
     </StatusPill>
   );
 }

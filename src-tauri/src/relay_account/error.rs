@@ -71,9 +71,7 @@ pub struct RelayError {
     pub message: String,
 }
 
-pub(crate) fn sanitize_metadata(
-    raw: BTreeMap<String, String>,
-) -> Option<BTreeMap<String, String>> {
+pub(crate) fn sanitize_metadata(raw: BTreeMap<String, String>) -> Option<BTreeMap<String, String>> {
     let mut cleaned = BTreeMap::new();
     for (key, value) in raw {
         if cleaned.len() >= MAX_METADATA_KEYS {
@@ -396,7 +394,10 @@ mod tests {
         }
 
         let json = serde_json::to_value(&err).unwrap();
-        assert_eq!(json["metadata"].as_object().unwrap().len(), MAX_METADATA_KEYS);
+        assert_eq!(
+            json["metadata"].as_object().unwrap().len(),
+            MAX_METADATA_KEYS
+        );
 
         let empty = RelayError::not_signed_in().with_metadata(Some(BTreeMap::new()));
         assert_eq!(empty.metadata, None);

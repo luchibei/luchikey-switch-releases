@@ -118,6 +118,9 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
   const [entries, setEntries] = useState<EndpointEntry[]>(() =>
     buildInitialEntries(initialEndpoints, value),
   );
+  const [selectedUrl, setSelectedUrl] = useState<string>(() =>
+    normalizeEndpointUrl(value),
+  );
   const [customUrl, setCustomUrl] = useState("");
   const [addError, setAddError] = useState<string | null>(null);
   const [isTesting, setIsTesting] = useState(false);
@@ -130,6 +133,16 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
   );
   const mountedRef = useRef(true);
   const speedTestSeqRef = useRef(0);
+  const initialEndpointsRef = useRef(initialEndpoints);
+  initialEndpointsRef.current = initialEndpoints;
+  const valueRef = useRef(value);
+  valueRef.current = value;
+  const tRef = useRef(t);
+  tRef.current = t;
+  const sessionKeyRef = useRef<string | null>(
+    visible ? `${appId}:${providerId ?? ""}` : null,
+  );
+  const removedUrlsRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     mountedRef.current = true;
@@ -139,19 +152,41 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
     };
   }, []);
 
-  const normalizedSelected = normalizeEndpointUrl(value);
+  const normalizedSelected = selectedUrl;
 
   const hasEndpoints = entries.length > 0;
   const isEditMode = Boolean(providerId); // 编辑模式有 providerId
 
-  // 编辑模式：加载已保存的自定义端点
+  // 编辑模式：仅在弹窗打开或 (appId, providerId) 会话切换时加载已保存的自定义端点，
+  // 不随 baseUrl 派生的 initialEndpoints 重新拉取，避免复活本次会话已删除的端点。
   useEffect(() => {
+    if (!visible) {
+      sessionKeyRef.current = null;
+      speedTestSeqRef.current += 1;
+      setIsTesting(false);
+      return;
+    }
+
+    const nextSessionKey = `${appId}:${providerId ?? ""}`;
+    if (sessionKeyRef.current !== nextSessionKey) {
+      sessionKeyRef.current = nextSessionKey;
+      removedUrlsRef.current.clear();
+      setEntries(
+        buildInitialEntries(initialEndpointsRef.current, valueRef.current),
+      );
+      setSelectedUrl(normalizeEndpointUrl(valueRef.current));
+      setInitialCustomUrls(new Set());
+      setCustomUrl("");
+      setAddError(null);
+      setLastError(null);
+    }
+
+    if (!providerId) return; // 新建模式不加载
+
     let cancelled = false;
 
     const loadCustomEndpoints = async () => {
       try {
-        if (!providerId) return; // 新建模式不加载
-
         const customEndpoints = await vscodeApi.getCustomEndpoints(
           appId,
           providerId,
@@ -172,7 +207,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
         );
         setInitialCustomUrls(customUrls);
 
-        // 合并自定义端点与初始端点
+        // 合并自定义端点与初始端点（跳过本次会话中已被用户删除的条目）
         setEntries((prev) => {
           const map = new Map<string, EndpointEntry>();
 
@@ -186,7 +221,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
           // 因为它存在于数据库中，需要在 handleSave 时被正确识别
           candidates.forEach((candidate) => {
             const sanitized = normalizeEndpointUrl(candidate.url);
-            if (!sanitized) return;
+            if (!sanitized || removedUrlsRef.current.has(sanitized)) return;
 
             const existing = map.get(sanitized);
             if (existing) {
@@ -209,39 +244,20 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
         });
       } catch (error) {
         if (!cancelled) {
-          console.error(t("endpointTest.loadEndpointsFailed"), error);
+          console.error(
+            tRef.current("endpointTest.loadEndpointsFailed"),
+            error,
+          );
         }
       }
     };
 
-    // 只在编辑模式下加载
-    if (providerId) {
-      loadCustomEndpoints();
-    }
+    void loadCustomEndpoints();
 
     return () => {
       cancelled = true;
     };
-  }, [appId, providerId, t, initialEndpoints]);
-
-  // 新建模式：将自定义端点变化透传给父组件（仅限 isCustom）
-  // 编辑模式：不使用此回调，端点已通过 API 直接保存
-  useEffect(() => {
-    if (!onCustomEndpointsChange || isEditMode) return; // 编辑模式不使用回调
-    try {
-      const customUrls = Array.from(
-        new Set(
-          entries
-            .filter((e) => e.isCustom)
-            .map((e) => (e.url ? normalizeEndpointUrl(e.url) : ""))
-            .filter(Boolean),
-        ),
-      );
-      onCustomEndpointsChange(customUrls);
-    } catch (err) {
-      // ignore
-    }
-  }, [entries, onCustomEndpointsChange, isEditMode]);
+  }, [appId, providerId, visible]);
 
   const sortedEntries = useMemo(() => {
     return entries.slice().sort((a: TestResult, b: TestResult) => {
@@ -296,6 +312,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
     setLastError(null);
 
     // 更新本地状态（延迟保存，点击保存按钮时统一处理）
+    removedUrlsRef.current.delete(sanitized);
     setEntries((prev) => {
       if (prev.some((e) => e.url === sanitized)) return prev;
       return [
@@ -312,11 +329,11 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
     });
 
     if (!normalizedSelected) {
-      onChange(sanitized);
+      setSelectedUrl(sanitized);
     }
 
     setCustomUrl("");
-  }, [customUrl, entries, normalizedSelected, onChange, t]);
+  }, [customUrl, entries, normalizedSelected, t]);
 
   const handleRemoveEndpoint = useCallback(
     (entry: EndpointEntry) => {
@@ -324,14 +341,15 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
       setLastError(null);
 
       // 更新本地状态（延迟保存，点击保存按钮时统一处理）
+      removedUrlsRef.current.add(entry.url);
       const next = entries.filter((item) => item.id !== entry.id);
       setEntries(next);
       if (entry.url === normalizedSelected) {
         const fallback = next[0];
-        onChange(fallback ? fallback.url : "");
+        setSelectedUrl(fallback ? fallback.url : "");
       }
     },
-    [entries, normalizedSelected, onChange],
+    [entries, normalizedSelected],
   );
 
   const runSpeedTest = useCallback(async () => {
@@ -390,13 +408,20 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
 
       if (autoSelect) {
         const successful = results
-          .filter(
-            (item) => typeof item.latency === "number" && item.latency !== null,
-          )
-          .sort((a, b) => (a.latency! || 0) - (b.latency! || 0));
+          .filter((item) => {
+            const url = item.url ? normalizeEndpointUrl(item.url) : "";
+            return (
+              Boolean(url) &&
+              !removedUrlsRef.current.has(url) &&
+              typeof item.latency === "number" &&
+              Number.isFinite(item.latency)
+            );
+          })
+          .sort((a, b) => (a.latency as number) - (b.latency as number));
         const best = successful[0];
-        if (best && best.url && best.url !== normalizedSelected) {
-          onChange(best.url);
+        const bestUrl = best?.url ? normalizeEndpointUrl(best.url) : "";
+        if (bestUrl) {
+          setSelectedUrl(bestUrl);
         }
       }
     } catch (error) {
@@ -410,14 +435,15 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
         setIsTesting(false);
       }
     }
-  }, [entries, autoSelect, appId, normalizedSelected, onChange, t]);
+  }, [entries, autoSelect, appId, t]);
 
   const handleSelect = useCallback(
     (url: string) => {
-      if (!url || url === normalizedSelected) return;
-      onChange(url);
+      const normalized = normalizeEndpointUrl(url);
+      if (!normalized || normalized === normalizedSelected) return;
+      setSelectedUrl(normalized);
     },
-    [normalizedSelected, onChange],
+    [normalizedSelected],
   );
 
   // 保存端点变更
@@ -474,11 +500,38 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
           setIsSaving(false);
         }
       }
+    } else if (onCustomEndpointsChange) {
+      // 新建模式：仅在点击保存时回传自定义端点列表，保证取消不会污染父表单
+      const customUrls = Array.from(
+        new Set(
+          entries
+            .filter((e) => e.isCustom)
+            .map((e) => (e.url ? normalizeEndpointUrl(e.url) : ""))
+            .filter(Boolean),
+        ),
+      );
+      onCustomEndpointsChange(customUrls);
+    }
+
+    if (selectedUrl !== normalizeEndpointUrl(value)) {
+      onChange(selectedUrl);
     }
 
     // 关闭弹窗
     onClose();
-  }, [isEditMode, providerId, entries, initialCustomUrls, appId, onClose, t]);
+  }, [
+    isEditMode,
+    providerId,
+    entries,
+    initialCustomUrls,
+    appId,
+    onCustomEndpointsChange,
+    selectedUrl,
+    value,
+    onChange,
+    onClose,
+    t,
+  ]);
 
   if (!visible) return null;
 

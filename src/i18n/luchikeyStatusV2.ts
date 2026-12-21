@@ -10,6 +10,7 @@ const zh: Messages = {
       trend: "趋势",
       users: "用户排行",
     },
+    overviewScope: "全部可见分组 · 近 {{range}}（不受下方筛选影响）",
     health: {
       ok: "正常",
       degraded: "性能下降",
@@ -77,6 +78,8 @@ const zh: Messages = {
       cache: "缓存命中率",
       emptyTitle: "当前筛选窗口没有趋势数据",
       emptyHint: "尝试调整时间范围或筛选条件",
+      ttftEmptyTitle: "当前窗口暂无首字耗时数据",
+      ttftEmptyHint: "非流式请求不统计首字 P50，可切换查看错误率或缓存命中率",
       noTraffic: "{{time}} · 无流量",
       aria: "近 {{range}}{{metric}}趋势，最高 {{max}}，最低 {{min}}",
       backfilling: "历史数据补齐中",
@@ -139,6 +142,7 @@ const zhTW: Messages = {
       trend: "趨勢",
       users: "使用者排行",
     },
+    overviewScope: "全部可見分組 · 近 {{range}}（不受下方篩選影響）",
     health: {
       ok: "正常",
       degraded: "效能下降",
@@ -191,7 +195,7 @@ const zhTW: Messages = {
     },
     bootstrap: {
       title: "正在補齊歷史監控資料",
-      body: "首次啟用被動監控時，系統會在背景靜默彙整 90 分鐘、24 小時、7 天與 30 天視窗；完成後可切換全部時間範圍。",
+      body: "首次啟用被動監控時，系統會在背景靜默彙整 90 分鐘、24 小時、7 天與 30 天時間區間；完成後可切換全部時間範圍。",
       progress: "進度 {{percent}}%",
       aria: "背景彙整中…",
     },
@@ -204,8 +208,10 @@ const zhTW: Messages = {
       errorRate: "錯誤率",
       ttft: "首字 P50",
       cache: "快取命中率",
-      emptyTitle: "目前篩選視窗沒有趨勢資料",
+      emptyTitle: "目前篩選區間沒有趨勢資料",
       emptyHint: "試著調整時間範圍或篩選條件",
+      ttftEmptyTitle: "目前區間暫無首字耗時資料",
+      ttftEmptyHint: "非串流請求不統計首字 P50，可切換檢視錯誤率或快取命中率",
       noTraffic: "{{time}} · 無流量",
       aria: "近 {{range}}{{metric}}趨勢，最高 {{max}}，最低 {{min}}",
       backfilling: "歷史資料補齊中",
@@ -268,6 +274,7 @@ const en: Messages = {
       trend: "Trend",
       users: "User ranking",
     },
+    overviewScope: "All visible groups · last {{range}} (unfiltered)",
     health: {
       ok: "Healthy",
       degraded: "Degraded",
@@ -337,6 +344,9 @@ const en: Messages = {
       cache: "Cache hit rate",
       emptyTitle: "No trend data for the current filters",
       emptyHint: "Try another time range or different filters",
+      ttftEmptyTitle: "No time-to-first-token data in this range",
+      ttftEmptyHint:
+        "Non-streaming requests do not report TTFT P50; switch to error rate or cache hit rate instead",
       noTraffic: "{{time}} · no traffic",
       aria: "{{metric}} trend for the last {{range}}, high {{max}}, low {{min}}",
       backfilling: "History is still being backfilled",

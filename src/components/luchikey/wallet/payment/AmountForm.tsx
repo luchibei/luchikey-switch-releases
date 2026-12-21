@@ -17,6 +17,7 @@ import {
   amountProblem,
   currencyDigits,
   formatPayAmount,
+  formatShortPayAmount,
   hasAmountPrecision,
   isCardMethod,
   orderMethods,
@@ -297,8 +298,7 @@ export function AmountForm(props: AmountFormProps) {
       globalMin: info.globalMin,
       globalMax: info.globalMax,
     });
-    const fmt = (v: number) =>
-      formatPayAmount(v, currency, locale).replace(/\.0+$/, "");
+    const fmt = (v: number) => formatShortPayAmount(v, currency, locale);
     const rangeText =
       range.min > 0 && range.max > 0
         ? t("luchikey.pay.amountPlaceholderRange", {
@@ -313,7 +313,16 @@ export function AmountForm(props: AmountFormProps) {
     return rangeText
       ? t("luchikey.pay.noMethodForAmount", { range: rangeText })
       : null;
-  }, [allOverLimit, names, methods, currency, info.globalMin, info.globalMax, locale, t]);
+  }, [
+    allOverLimit,
+    names,
+    methods,
+    currency,
+    info.globalMin,
+    info.globalMax,
+    locale,
+    t,
+  ]);
   const cardOnly = useMemo(
     () => cardOnlyCurrencies(names, methods),
     [names, methods],
@@ -471,6 +480,7 @@ export function AmountForm(props: AmountFormProps) {
                 tiers={tiers}
                 mode={effectiveMode}
                 multiplier={info.multiplier}
+                hasBonusNotice={Boolean(!closed && info.bonusNotice?.trim())}
                 value={amountText}
                 problem={
                   allOverLimit
@@ -538,7 +548,7 @@ export function AmountForm(props: AmountFormProps) {
         {/* 关着时顶上已经说了原因：下单被拒的那条（还带「联系客服」）不再重复 */}
         {!closed && (
           <FormProblems
-            problem={allOverLimitText}
+            problem={card ? null : allOverLimitText}
             error={order.error}
             pendingLimit={order.pendingLimit}
             onOpenOrders={onOpenOrders}
@@ -575,7 +585,7 @@ export function AmountForm(props: AmountFormProps) {
             creating ||
             closed ||
             noMethods ||
-            allOverLimit ||
+            (!card && allOverLimit) ||
             !method ||
             selected?.available === false ||
             (!card && couponBlocks)

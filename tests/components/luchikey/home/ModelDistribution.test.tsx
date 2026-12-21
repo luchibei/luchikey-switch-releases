@@ -1,4 +1,12 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
@@ -118,5 +126,46 @@ describe("ModelDistribution", () => {
     });
     await waitFor(() => expect(dashboardModels).toHaveBeenCalledTimes(2));
     expect(dashboardModels.mock.calls[1][0].endDate).toBe("2026-12-06");
+  });
+
+  it("keeps header and range switcher mounted on empty range or non-404 error with inline retry", async () => {
+    const user = userEvent.setup();
+    dashboardModels
+      .mockResolvedValueOnce([
+        {
+          name: "claude-sonnet-4-5",
+          requests: 1200,
+          totalTokens: 50000,
+          standardCost: 3,
+          actualCost: 3,
+        },
+      ])
+      .mockRejectedValueOnce({
+        kind: "network",
+        message: "upstream timeout",
+      })
+      .mockResolvedValueOnce([]);
+
+    renderSignedIn();
+    expect(await screen.findByText("claude-sonnet-4-5")).toBeInTheDocument();
+
+    // 切到 30d 返回非 404 错误：卡片与区间切换器不能卸载，内联显示重试按钮
+    await user.click(screen.getByRole("button", { name: "近 30 天" }));
+    const retryBtn = await screen.findByRole("button", { name: "重试" });
+    expect(
+      screen.getByTestId("lk-home-model-distribution"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "近 7 天" })).toBeInTheDocument();
+
+    // 点重试返回空数组：同样保留头部与切换器，允许切回 7d
+    await user.click(retryBtn);
+    await waitFor(() => expect(dashboardModels).toHaveBeenCalledTimes(3));
+    expect(
+      screen.getByTestId("lk-home-model-distribution"),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "近 7 天" }));
+    expect(await screen.findByText("claude-sonnet-4-5")).toBeInTheDocument();
   });
 });

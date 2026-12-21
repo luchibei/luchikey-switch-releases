@@ -13,6 +13,7 @@ const openShopSso = vi.hoisted(() => vi.fn());
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const ticketsApi = vi.hoisted(() => ({ summary: vi.fn() }));
 const affiliateApi = vi.hoisted(() => ({ detail: vi.fn(), transfer: vi.fn() }));
+const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
 const qrApi = vi.hoisted(() => ({ matrix: vi.fn() }));
 /** 「优惠券」那一格写几张可用（和「我的优惠券」同一个查询） */
 const couponsApi = vi.hoisted(() => ({ mine: vi.fn(), quote: vi.fn() }));
@@ -45,6 +46,10 @@ vi.mock("@/lib/api/relayTickets", async (importOriginal) => ({
 vi.mock("@/lib/api/relayAffiliate", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAffiliate")>()),
   affiliateApi,
+}));
+vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
+  profileApi,
 }));
 vi.mock("@/lib/api/relayQr", () => ({ qrApi }));
 vi.mock("@/lib/api/relayCoupons", async (importOriginal) => ({
@@ -130,6 +135,32 @@ beforeEach(() => {
   });
   affiliateApi.detail.mockReset().mockResolvedValue(DETAIL);
   affiliateApi.transfer.mockReset();
+  profileApi.get.mockReset().mockResolvedValue({
+    id: 1,
+    email: "user@example.com",
+    username: "",
+    role: "user",
+    status: "active",
+    balance: 10,
+    frozenBalance: 0,
+    concurrency: 5,
+    createdAt: null,
+    avatarUrl: null,
+    balanceNotify: {
+      enabled: true,
+      thresholdType: "fixed",
+      threshold: null,
+      extraEmails: [],
+    },
+    totalRecharged: 50,
+    emailBound: true,
+    thirdParty: {
+      linuxdo: false,
+      oidc: false,
+      wechat: false,
+      dingtalk: false,
+    },
+  });
   couponsApi.mine.mockReset().mockResolvedValue({
     items: [],
     total: 0,
@@ -218,7 +249,20 @@ describe("WalletMoreLinks", () => {
     expect(screen.queryByRole("button", { name: "邀请返利" })).toBeNull();
     expect(screen.queryByRole("button", { name: /我的工单/ })).toBeNull();
     expect(ticketsApi.summary).not.toHaveBeenCalled();
-    expect(affiliateApi.detail).not.toHaveBeenCalled();
+    // 开关关闭时会后台查一次剩余可转返利；available 为 0 时依然隐藏入口
+    await waitFor(() => expect(affiliateApi.detail).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole("button", { name: "邀请返利" })).toBeNull();
+  });
+
+  it("fetches residual affiliate quota on cold cache when disabled and shows tile when available > 0 (W-P1-1)", async () => {
+    usageApi.publicSettings.mockResolvedValue(settings(false));
+    support.enabled = false;
+    affiliateApi.detail.mockResolvedValue({ ...DETAIL, available: 8.5 });
+    renderLinks(vi.fn());
+
+    const referrals = await screen.findByRole("button", { name: /邀请返利/ });
+    expect(referrals).toHaveTextContent("可转入 $8.50");
+    expect(affiliateApi.detail).toHaveBeenCalledTimes(1);
   });
 
   it("offers coupons in the app while balance top-ups are available", async () => {

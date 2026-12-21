@@ -16,6 +16,7 @@
 
 use base64::Engine;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 use url::{Host, Url};
 
@@ -299,16 +300,11 @@ fn describe_request_error(error: reqwest::Error) -> String {
     text
 }
 
-/// 解析域名，要求每个地址都是公网地址。有一个不是就整体拒绝，不挑着用。
-async fn resolve_public(url: &Url) -> Result<(String, Vec<SocketAddr>), String> {
-    let Some(Host::Domain(domain)) = url.host() else {
-        return Err("host is not a domain".to_string());
-    };
-    let domain = domain.to_string();
-    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((domain.as_str(), 443))
-        .await
-        .map_err(|e| format!("DNS lookup failed: {e}"))?
-        .collect();
+/// 校验域名解析得到的全部地址，要求每个地址都是公网地址。有一个不是就整体拒绝，不挑着用。
+fn validate_resolved_addrs(
+    domain: &str,
+    addrs: Vec<SocketAddr>,
+) -> Result<Vec<SocketAddr>, String> {
     if addrs.is_empty() {
         return Err("DNS returned no addresses".to_string());
     }
@@ -318,23 +314,79 @@ async fn resolve_public(url: &Url) -> Result<(String, Vec<SocketAddr>), String> 
             addr.ip()
         ));
     }
-    Ok((domain, addrs))
+    Ok(addrs)
+}
+
+async fn resolve_public_domain(domain: &str) -> Result<Vec<SocketAddr>, String> {
+    let addrs: Vec<SocketAddr> = tokio::net::lookup_host((domain, 443))
+        .await
+        .map_err(|e| format!("DNS lookup failed: {e}"))?
+        .collect();
+    validate_resolved_addrs(domain, addrs)
+}
+
+/// 连接期 DNS 解析器：每一跳（含重定向目标）在真正建连前即时校验全部解析结果均为公网 IP，
+/// 既防止 DNS 重绑定，又允许在重定向与多次下载之间复用同一个共享 TLS 客户端。
+struct PublicOnlyDnsResolver;
+
+impl reqwest::dns::Resolve for PublicOnlyDnsResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let domain = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs = resolve_public_domain(&domain).await.map_err(
+                |reason| -> Box<dyn std::error::Error + Send + Sync> {
+                    std::io::Error::new(std::io::ErrorKind::PermissionDenied, reason).into()
+                },
+            )?;
+            let iter: reqwest::dns::Addrs = Box::new(addrs.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+fn build_icon_tls_config() -> rustls::ClientConfig {
+    let provider = rustls::crypto::CryptoProvider::get_default()
+        .cloned()
+        .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .expect("default rustls protocol versions must be valid")
+        .with_root_certificates(crate::proxy::http_client::shared_native_root_certs())
+        .with_no_client_auth();
+    tls.enable_sni = true;
+    tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    tls
+}
+
+fn shared_icon_client_sync() -> Result<reqwest::Client, String> {
+    static ICON_CLIENT: OnceLock<Result<reqwest::Client, String>> = OnceLock::new();
+    ICON_CLIENT
+        .get_or_init(|| {
+            reqwest::Client::builder()
+                .use_preconfigured_tls(build_icon_tls_config())
+                .dns_resolver(Arc::new(PublicOnlyDnsResolver))
+                .no_proxy()
+                .https_only(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .referer(false)
+                .pool_idle_timeout(Some(Duration::from_secs(30)))
+                .user_agent(concat!("LuchiKey-Switch/", env!("CARGO_PKG_VERSION")))
+                .build()
+                .map_err(|e| format!("failed to build client: {}", describe_request_error(e)))
+        })
+        .clone()
+}
+
+async fn shared_icon_client() -> Result<reqwest::Client, String> {
+    tokio::task::spawn_blocking(shared_icon_client_sync)
+        .await
+        .map_err(|e| format!("failed to build client: {e}"))?
 }
 
 async fn fetch_unbounded(raw_url: &str) -> Result<String, String> {
     let mut url = parse_icon_url(raw_url).ok_or("URL is not an allowed https address")?;
+    let client = shared_icon_client().await?;
     for _ in 0..=MAX_REDIRECTS {
-        let (domain, addrs) = resolve_public(&url).await?;
-        // 每一跳单独建客户端：把这个域名钉在刚核对过的地址上
-        let client = reqwest::Client::builder()
-            .no_proxy()
-            .https_only(true)
-            .redirect(reqwest::redirect::Policy::none())
-            .referer(false)
-            .resolve_to_addrs(&domain, &addrs)
-            .user_agent(concat!("LuchiKey-Switch/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .map_err(|e| format!("failed to build client: {}", describe_request_error(e)))?;
         let mut response = client
             .get(url.clone())
             .header(
@@ -613,5 +665,30 @@ mod tests {
         assert_eq!(fetch_deeplink_icon("http://example.com/a.png").await, None);
         assert_eq!(fetch_deeplink_icon("https://127.0.0.1/a.png").await, None);
         assert_eq!(fetch_deeplink_icon("https://localhost/a.png").await, None);
+    }
+
+    #[tokio::test]
+    async fn shared_icon_client_reuses_preconfigured_tls_and_rejects_non_public_dns() {
+        let first = shared_icon_client().await.expect("shared icon client");
+        let second = shared_icon_client().await.expect("cached icon client");
+        // 仅确认多次调用均可复用共享客户端且不会重建失败
+        let _ = (first, second);
+
+        // DNS 校验：任一非公网地址即整体拒绝，全部公网地址则放行
+        assert!(validate_resolved_addrs("empty.example", vec![]).is_err());
+        assert!(validate_resolved_addrs(
+            "mixed.example",
+            vec![
+                SocketAddr::from(([8, 8, 8, 8], 443)),
+                SocketAddr::from(([127, 0, 0, 1], 443)),
+            ]
+        )
+        .is_err());
+        let ok = validate_resolved_addrs(
+            "public.example",
+            vec![SocketAddr::from(([1, 1, 1, 1], 443))],
+        )
+        .expect("public addresses should pass");
+        assert_eq!(ok.len(), 1);
     }
 }

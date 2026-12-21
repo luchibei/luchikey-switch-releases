@@ -13,7 +13,10 @@ import { channel, contactSettings } from "./contactFixtures";
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const copyText = vi.hoisted(() => vi.fn());
 const settingsApi = vi.hoisted(() => ({ openExternal: vi.fn() }));
-const account = vi.hoisted(() => ({ signedIn: false }));
+const account = vi.hoisted(() => ({
+  signedIn: false,
+  status: undefined as { effectiveOrigin?: string; host?: string } | undefined,
+}));
 const support = vi.hoisted(() => ({ openTickets: vi.fn(), enabled: true }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
@@ -104,6 +107,7 @@ beforeEach(() => {
   support.openTickets.mockReset();
   support.enabled = true;
   account.signedIn = false;
+  account.status = undefined;
   toast.success.mockReset();
   toast.error.mockReset();
 });
@@ -322,5 +326,15 @@ describe("ContactSupportDialog", () => {
     );
     const dialog = await openDialog(user);
     expect(within(dialog).getByText("工单之外的紧急问题")).toBeInTheDocument();
+  });
+
+  it("propagates mirror effectiveOrigin to default docsUrl", async () => {
+    const user = userEvent.setup();
+    account.status = { effectiveOrigin: "https://sub2api.luchikey.cn" };
+    renderCenter(contactSettings({ docUrl: undefined }));
+    const dialog = await openDialog(user);
+    await user.click(within(dialog).getByRole("button", { name: "帮助文档" }));
+    const opened = settingsApi.openExternal.mock.calls[0]?.[0] as string;
+    expect(opened).toContain("luchikey.cn");
   });
 });

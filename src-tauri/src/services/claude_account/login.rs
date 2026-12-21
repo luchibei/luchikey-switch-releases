@@ -495,21 +495,49 @@ pub fn apply_global_proxy_env(cmd: &mut std::process::Command) {
 
 /// 全局代理对应的子进程环境变量。`socks` 为 false 时只传 http(s)；为 true 时也传 SOCKS5
 /// （给 Go 写的 agy：Go 的 socks5 本来就把域名交给代理解析，`socks5h` 改写成 `socks5`）。
+///
+/// 拒绝包含原始双引号或控制字符（含 `\r`/`\n`/`\0`）的 URL，并返回经 `url::Url` 规范化后的
+/// 字符串，避免未编码字符写入 Windows `.bat` 启动脚本时发生批处理逃逸。
 pub(crate) fn global_proxy_env(
     url: &str,
     socks: bool,
     is_set: impl Fn(&str) -> bool,
 ) -> Vec<(&'static str, String)> {
     let url = url.trim();
-    let scheme = url::Url::parse(url)
-        .map(|parsed| parsed.scheme().to_string())
-        .unwrap_or_default();
-    let url = match scheme.as_str() {
-        "http" | "https" => url.to_string(),
-        "socks5" if socks => url.to_string(),
-        "socks5h" if socks => format!("socks5{}", &url["socks5h".len()..]),
+    if url.is_empty()
+        || url
+            .chars()
+            .any(|c| matches!(c, '"' | '\r' | '\n' | '\0') || c.is_control())
+    {
+        return Vec::new();
+    }
+    let Ok(parsed) = url::Url::parse(url) else {
+        return Vec::new();
+    };
+    if parsed.host_str().is_none() {
+        return Vec::new();
+    }
+    let mut normalized = parsed.as_str().to_string();
+    if !url.ends_with('/')
+        && parsed.path() == "/"
+        && parsed.query().is_none()
+        && parsed.fragment().is_none()
+        && normalized.ends_with('/')
+    {
+        normalized.pop();
+    }
+    let url = match parsed.scheme() {
+        "http" | "https" => normalized,
+        "socks5" if socks => normalized,
+        "socks5h" if socks => format!("socks5{}", &normalized["socks5h".len()..]),
         _ => return Vec::new(),
     };
+    if url
+        .chars()
+        .any(|c| matches!(c, '"' | '\r' | '\n' | '\0') || c.is_control())
+    {
+        return Vec::new();
+    }
     let mut vars: Vec<(&'static str, String)> =
         ["HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy"]
             .into_iter()
@@ -573,6 +601,25 @@ mod tests {
         let vars = global_proxy_env("socks5://127.0.0.1:1080", true, |_| false);
         assert!(vars.contains(&("http_proxy", "socks5://127.0.0.1:1080".to_string())));
         assert!(global_proxy_env("not a url", true, |_| false).is_empty());
+
+        // 拒绝包含原始双引号或换行/控制字符的代理 URL，防止 Windows 批处理逃逸
+        for hostile in [
+            "http://u:p\"&calc&rem \"@127.0.0.1:7890",
+            "http://127.0.0.1:7890\r\ncalc",
+            "http://127.0.0.1:7890\ncalc",
+            "http://127.0.0.1:7890\0foo",
+            "http://u:p\t@127.0.0.1:7890",
+            "socks5h://u:p\"@127.0.0.1:1080",
+        ] {
+            assert!(
+                global_proxy_env(hostile, true, |_| false).is_empty(),
+                "hostile proxy url must be rejected: {hostile:?}"
+            );
+        }
+
+        // 大写 scheme 也能经 Url 规范化为标准小写形式
+        let vars = global_proxy_env("SOCKS5H://127.0.0.1:1080", true, |_| false);
+        assert!(vars.contains(&("HTTPS_PROXY", "socks5://127.0.0.1:1080".to_string())));
     }
 
     #[cfg(unix)]

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   CalendarCheck,
@@ -18,9 +18,14 @@ import type { GlobalPage } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useCheckinStatus } from "../account/queries";
-import { CheckinDialog } from "../checkin/CheckinDialog";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { useTopUpState } from "../wallet/payment/useTopUpState";
+
+const CheckinDialog = lazy(() =>
+  import("../checkin/CheckinDialog").then((m) => ({
+    default: m.CheckinDialog,
+  })),
+);
 import { requestCreateKey } from "../keys/createKeyIntent";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
 import { useShellRail } from "./rail";
@@ -52,6 +57,10 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
   const balanceDisabled = useTopUpState() !== "available";
   const rail = useShellRail();
   const [checkinOpen, setCheckinOpen] = useState(false);
+  const [checkinEverOpened, setCheckinEverOpened] = useState(false);
+  if (checkinOpen && signedIn && !checkinEverOpened) {
+    setCheckinEverOpened(true);
+  }
   const checkedInToday = Boolean(useCheckinStatus().data?.today);
 
   useEffect(() => {
@@ -113,19 +122,22 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
   const spansRow = (index: number) =>
     actions.length % 2 === 1 && index === actions.length - 1;
 
-  const checkinDialog = (
-    <CheckinDialog
-      key={currentOwner ?? "guest"}
-      open={checkinOpen && signedIn}
-      onOpenChange={(next) => {
-        if (next && !signedIn) {
-          openLogin();
-          return;
-        }
-        setCheckinOpen(next);
-      }}
-    />
-  );
+  const checkinDialog =
+    (checkinOpen && signedIn) || checkinEverOpened ? (
+      <Suspense fallback={null}>
+        <CheckinDialog
+          key={currentOwner ?? "guest"}
+          open={checkinOpen && signedIn}
+          onOpenChange={(next) => {
+            if (next && !signedIn) {
+              openLogin();
+              return;
+            }
+            setCheckinOpen(next);
+          }}
+        />
+      </Suspense>
+    ) : null;
 
   if (rail) {
     return (
@@ -178,9 +190,10 @@ export function QuickActions({ onSelectPage }: QuickActionsProps) {
             badge={
               <RoundBadge tone={action.tone} size={32} icon={action.icon} />
             }
-            // 字号照效果图 13.5；行高跟在字号后面写，不然 tailwind-merge 会把 leading-none 去掉
+            title={action.label}
+            // 字号收紧并压低左右内边距，确保英文「Redeem / Check in」与中文四格在 280px 侧栏内不裁切
             className={cn(
-              "h-[var(--lk-pane-action-h)] justify-start text-[13.5px] leading-none",
+              "h-[var(--lk-pane-action-h)] justify-start gap-1.5 pe-2.5 ps-1.5 text-[13px] leading-none",
               spansRow(index) && "col-span-2",
             )}
             onClick={signedIn ? action.run : openLogin}

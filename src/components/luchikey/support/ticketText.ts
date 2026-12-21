@@ -81,6 +81,11 @@ function reasonOf(error: unknown): string | undefined {
   return isRelayError(error) ? error.reason : undefined;
 }
 
+function positiveNumber(value: unknown): number | undefined {
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
+}
+
 /** 工单接口的错误 → 给用户看的一句话 */
 export function ticketErrorMessage(
   t: TFunction,
@@ -93,12 +98,19 @@ export function ticketErrorMessage(
       return t(`${T}.errors.titleTooLong`, { max: TICKET_TITLE_MAX });
     case "SUPPORT_TICKET_BODY_TOO_LONG":
       return t(`${T}.errors.bodyTooLong`, { max: TICKET_BODY_MAX });
-    case "SUPPORT_TICKET_TOO_MANY_OPEN":
-      return context.maxOpen
-        ? t(`${T}.errors.tooManyOpen`, { max: context.maxOpen })
+    case "SUPPORT_TICKET_TOO_MANY_OPEN": {
+      const max =
+        positiveNumber(context.maxOpen) ??
+        (isRelayError(error) ? positiveNumber(error.metadata?.max) : undefined);
+      return max
+        ? t(`${T}.errors.tooManyOpen`, { max })
         : t(`${T}.errors.tooManyOpenPlain`);
+    }
     case "SUPPORT_TICKET_TOO_FAST": {
-      const wait = isRelayError(error) ? error.retryAfter : undefined;
+      const wait = isRelayError(error)
+        ? (positiveNumber(error.retryAfter) ??
+          positiveNumber(error.metadata?.retry_after))
+        : undefined;
       return wait
         ? t(`${T}.errors.tooFastWait`, { wait: formatWait(t, wait) })
         : t(`${T}.errors.tooFast`);

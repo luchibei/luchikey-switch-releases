@@ -76,6 +76,25 @@ export function MultiSelectFilter({
         : [...selected, value],
     );
 
+  const trigger = (
+    <PillButton
+      size="sm"
+      variant="outline"
+      trailingIcon={ChevronDown}
+      disabled={Boolean(disabledReason)}
+      title={disabledReason}
+      aria-haspopup="dialog"
+      className="max-w-[260px]"
+    >
+      <span className="truncate">
+        {t("luchikey.statusV2.filters.trigger", {
+          label,
+          value: triggerValue(t, options, selected),
+        })}
+      </span>
+    </PillButton>
+  );
+
   return (
     <Popover
       open={open}
@@ -84,23 +103,13 @@ export function MultiSelectFilter({
         if (!next) setSearch("");
       }}
     >
-      <PopoverTrigger asChild>
-        <PillButton
-          size="sm"
-          variant="outline"
-          trailingIcon={ChevronDown}
-          disabled={Boolean(disabledReason)}
-          aria-haspopup="dialog"
-          className="max-w-[260px]"
-        >
-          <span className="truncate">
-            {t("luchikey.statusV2.filters.trigger", {
-              label,
-              value: triggerValue(t, options, selected),
-            })}
-          </span>
-        </PillButton>
-      </PopoverTrigger>
+      {disabledReason ? (
+        <span className="inline-flex" title={disabledReason}>
+          <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+        </span>
+      ) : (
+        <PopoverTrigger asChild>{trigger}</PopoverTrigger>
+      )}
       <PopoverContent className={POPOVER_CLASS} aria-label={label}>
         {options.length >= SEARCH_FROM && (
           <label className="mb-1 flex h-8 items-center gap-2 rounded-xl bg-[var(--lk-fill)] px-2.5">
@@ -194,19 +203,22 @@ function FilterOptionRows({
     <>
       {shown.map((option) => {
         const checked = selected.includes(option.value);
+        const overLimit =
+          !checked && exceedsFilterLimit(selected, option.value);
         const blocked =
-          !checked &&
-          (option.disabledReason === "comma" ||
-            exceedsFilterLimit(selected, option.value));
+          !checked && (option.disabledReason === "comma" || overLimit);
         const title =
           option.disabledReason === "comma"
             ? t("luchikey.statusV2.filters.commaModel")
-            : option.label;
+            : overLimit
+              ? t("luchikey.statusV2.filters.tooMany")
+              : option.label;
         return (
           <label key={option.value} className={ROW_CLASS} title={title}>
             <Checkbox
               checked={checked}
               disabled={blocked}
+              title={blocked ? title : undefined}
               onCheckedChange={() => onToggle(option.value)}
             />
             <span

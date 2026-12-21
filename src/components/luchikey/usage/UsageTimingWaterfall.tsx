@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { usageLogApi, type UsageTiming } from "@/lib/api/relayUsageLog";
 import { formatDuration } from "@/lib/luchikey/usageFormat";
-import { useRelaySignedIn } from "../account/queries";
+import { useProfile } from "../account/accountQueries";
+import { useRelaySignedIn, useRelayStatus } from "../account/queries";
 
 export interface WaterfallSegment {
   key: string;
@@ -39,16 +40,29 @@ export function buildWaterfallSegments(
       const start = stage.startMs ?? cursor;
       cursor = Math.max(cursor, start + dur);
       const norm = stage.name.toLowerCase();
-      const color = norm.includes("queue")
-        ? STAGE_COLORS.queue
-        : norm.includes("stream")
-          ? STAGE_COLORS.stream
-          : norm.includes("ttft") || norm.includes("first")
-            ? STAGE_COLORS.ttft
-            : STAGE_COLORS.upstream;
+      const color =
+        norm.includes("queue") ||
+        norm.includes("sched") ||
+        norm.includes("auth")
+          ? STAGE_COLORS.queue
+          : norm.includes("stream") || norm.includes("downstream")
+            ? STAGE_COLORS.stream
+            : norm.includes("ttft") || norm.includes("first")
+              ? STAGE_COLORS.ttft
+              : STAGE_COLORS.upstream;
+      const defaultLabel =
+        norm === "queue"
+          ? labels.queue
+          : norm === "upstream"
+            ? labels.upstream
+            : norm === "ttft"
+              ? labels.ttft
+              : norm === "stream"
+                ? labels.stream
+                : stage.name;
       segments.push({
-        key: `${stage.name}-${start}`,
-        label: stage.label || stage.name,
+        key: `${stage.name}-${start}-${segments.length}`,
+        label: stage.label || defaultLabel,
         startMs: Math.max(0, start),
         durationMs: dur,
         color,
@@ -129,11 +143,18 @@ export function UsageTimingWaterfall({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const signedIn = useRelaySignedIn();
+  const status = useRelayStatus().data;
+  const profile = useProfile();
+  // 线上 `GET /usage/:id/timing` 仅对 `observer` 角色开放，普通用户与管理员调用必返 403
+  const statusRole = (status?.user as { role?: string } | null | undefined)
+    ?.role;
+  const isObserver =
+    statusRole === "observer" || profile.data?.role === "observer";
 
   const timingQuery = useQuery({
     queryKey: ["luchikey-relay", "usage-timing", logId],
     queryFn: () => usageLogApi.timing(logId),
-    enabled: signedIn && logId > 0,
+    enabled: signedIn && isObserver && logId > 0,
     staleTime: 60_000,
     retry: false,
   });

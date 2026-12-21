@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
@@ -12,13 +12,25 @@ import {
 } from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 
+export interface ChangeKeyGroupOptions {
+  clearAllowedModels?: boolean;
+}
+
 export function useChangeKeyGroup(onDone: () => void) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const [busy, setBusy] = useState(false);
   const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const clearError = () => setError(null);
 
@@ -26,6 +38,7 @@ export function useChangeKeyGroup(onDone: () => void) {
     apiKey: RelayApiKey,
     newGroupId: number,
     newGroupName: string,
+    options?: ChangeKeyGroupOptions,
   ) => {
     if (inFlightRef.current || busy) return;
     inFlightRef.current = true;
@@ -36,8 +49,11 @@ export function useChangeKeyGroup(onDone: () => void) {
       await keyEditApi.update(apiKey.id, {
         groupId: newGroupId,
         groupIds: [newGroupId],
+        ...(options?.clearAllowedModels ? { allowedModels: [] } : {}),
       });
-      if (!isSameSessionTarget(queryClient, target)) return;
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       toast.success(
         t("luchikey.keyTools.groupQuick.done", {
           name: apiKey.name,
@@ -53,7 +69,9 @@ export function useChangeKeyGroup(onDone: () => void) {
       });
       onDone();
     } catch (err) {
-      if (!isSameSessionTarget(queryClient, target)) return;
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       setError(
         t("luchikey.keyTools.groupQuick.failed", {
           error: relayErrorMessage(t, err),
@@ -62,7 +80,7 @@ export function useChangeKeyGroup(onDone: () => void) {
       reportError(err);
     } finally {
       inFlightRef.current = false;
-      setBusy(false);
+      if (mountedRef.current) setBusy(false);
     }
   };
 

@@ -14,7 +14,6 @@ import {
   type CSSProperties,
 } from "react";
 import { createPortal } from "react-dom";
-import { AnimatePresence, motion } from "framer-motion";
 import { Search, X } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
@@ -738,61 +737,53 @@ export function ProviderList({
   );
 
   // 搜索框放在列表上方第一行的最右端，不盖住卡片、打开时卡片也不下移
-  const searchField = (
-    <AnimatePresence>
-      {isSearchOpen && (
-        <motion.div
-          key="provider-search"
-          initial={{ opacity: 0, x: 8 }}
-          animate={{ opacity: 1, x: 0 }}
-          exit={{ opacity: 0, x: 8 }}
-          transition={{ duration: 0.15, ease: "easeOut" }}
-          className="relative flex w-64 min-w-[10rem] shrink items-center"
+  const searchField = isSearchOpen ? (
+    <div
+      key="provider-search"
+      className="relative flex w-64 min-w-[10rem] shrink items-center motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-right-2 motion-safe:duration-150"
+    >
+      <Search className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-3" />
+      <Input
+        ref={searchInputRef}
+        value={searchTerm}
+        onChange={(event) => setSearchTerm(event.target.value)}
+        placeholder={t("provider.searchPlaceholder", {
+          defaultValue: "Search name, notes, or URL...",
+        })}
+        aria-label={t("provider.searchAriaLabel", {
+          defaultValue: "Search providers",
+        })}
+        title={`${t("provider.searchScopeHint", {
+          defaultValue:
+            "Matches provider name, notes, website, and API address.",
+        })} ${t("provider.searchCloseHint", {
+          defaultValue: "Press Esc to close",
+        })}`}
+        className={searchTerm ? "pe-[5.5rem] ps-8" : "pe-9 ps-8"}
+      />
+      {searchTerm && (
+        <Button
+          variant="quiet"
+          size="compact"
+          className="absolute end-8 top-1/2 h-6 -translate-y-1/2 px-1.5"
+          onClick={() => setSearchTerm("")}
         >
-          <Search className="pointer-events-none absolute start-2.5 top-1/2 h-4 w-4 -translate-y-1/2 text-fg-3" />
-          <Input
-            ref={searchInputRef}
-            value={searchTerm}
-            onChange={(event) => setSearchTerm(event.target.value)}
-            placeholder={t("provider.searchPlaceholder", {
-              defaultValue: "Search name, notes, or URL...",
-            })}
-            aria-label={t("provider.searchAriaLabel", {
-              defaultValue: "Search providers",
-            })}
-            title={`${t("provider.searchScopeHint", {
-              defaultValue:
-                "Matches provider name, notes, website, and API address.",
-            })} ${t("provider.searchCloseHint", {
-              defaultValue: "Press Esc to close",
-            })}`}
-            className={searchTerm ? "pe-[5.5rem] ps-8" : "pe-9 ps-8"}
-          />
-          {searchTerm && (
-            <Button
-              variant="quiet"
-              size="compact"
-              className="absolute end-8 top-1/2 h-6 -translate-y-1/2 px-1.5"
-              onClick={() => setSearchTerm("")}
-            >
-              {t("common.clear", { defaultValue: "Clear" })}
-            </Button>
-          )}
-          <Button
-            variant="quiet"
-            size="icon-compact"
-            className="absolute end-1 top-1/2 h-6 w-6 -translate-y-1/2"
-            onClick={() => setIsSearchOpen(false)}
-            aria-label={t("provider.searchCloseAriaLabel", {
-              defaultValue: "Close provider search",
-            })}
-          >
-            <X className="h-3.5 w-3.5" />
-          </Button>
-        </motion.div>
+          {t("common.clear", { defaultValue: "Clear" })}
+        </Button>
       )}
-    </AnimatePresence>
-  );
+      <Button
+        variant="quiet"
+        size="icon-compact"
+        className="absolute end-1 top-1/2 h-6 w-6 -translate-y-1/2"
+        onClick={() => setIsSearchOpen(false)}
+        aria-label={t("provider.searchCloseAriaLabel", {
+          defaultValue: "Close provider search",
+        })}
+      >
+        <X className="h-3.5 w-3.5" />
+      </Button>
+    </div>
+  ) : null;
 
   const renderSectionTitle = (section: ProviderSection) => (
     <div className="flex items-center gap-1 text-caption font-semibold text-fg-2">
@@ -824,6 +815,7 @@ export function ProviderList({
   // 卡片列表铺满主区域，和页头同宽
   return (
     <div className="space-y-4">
+      {providersErrorNotice}
       {piStateErrorNotice}
       {liveConfigErrorNotice}
       {unreadableNotice}

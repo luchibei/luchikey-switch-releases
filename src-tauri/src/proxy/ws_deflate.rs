@@ -32,7 +32,7 @@ pub(super) const DEFLATE_OFFER: &str =
 /// Same threshold as the gateway: below it the saving is less than one network packet.
 const MIN_DEFLATE_BYTES: usize = 2048;
 /// Compressing more than this takes long enough to be moved off the async threads.
-const BLOCKING_DEFLATE_BYTES: usize = 1024 * 1024;
+const BLOCKING_DEFLATE_BYTES: usize = 128 * 1024;
 /// Every sync-flushed deflate block ends with these bytes; RFC 7692 leaves them out.
 const DEFLATE_TAIL: [u8; 4] = [0x00, 0x00, 0xff, 0xff];
 const MAX_HTTP_HEAD_BYTES: usize = 64 * 1024;
@@ -133,6 +133,17 @@ impl<S: AsyncRead + Unpin> AsyncRead for InflateStream<S> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let this = self.get_mut();
+        if this.ready_pos == this.ready.len()
+            && this
+                .inflater
+                .as_ref()
+                .is_some_and(FrameInflater::is_passthrough)
+        {
+            this.inflater = None;
+            this.chunk = Vec::new();
+            this.ready = Vec::new();
+            this.ready_pos = 0;
+        }
         let Some(inflater) = this.inflater.as_mut() else {
             return Pin::new(&mut this.inner).poll_read(cx, buf);
         };
@@ -149,11 +160,29 @@ impl<S: AsyncRead + Unpin> AsyncRead for InflateStream<S> {
                 Poll::Ready(Ok(())) => inflater.push(chunk.filled(), &mut this.ready)?,
                 other => return other,
             }
+            if this.ready_pos == this.ready.len() && inflater.is_passthrough() {
+                this.inflater = None;
+                this.chunk = Vec::new();
+                this.ready = Vec::new();
+                this.ready_pos = 0;
+                return Pin::new(&mut this.inner).poll_read(cx, buf);
+            }
         }
         let ready = &this.ready[this.ready_pos..];
         let len = ready.len().min(buf.remaining());
         buf.put_slice(&ready[..len]);
         this.ready_pos += len;
+        if this.ready_pos == this.ready.len()
+            && this
+                .inflater
+                .as_ref()
+                .is_some_and(FrameInflater::is_passthrough)
+        {
+            this.inflater = None;
+            this.chunk = Vec::new();
+            this.ready = Vec::new();
+            this.ready_pos = 0;
+        }
         Poll::Ready(Ok(()))
     }
 }
@@ -221,6 +250,10 @@ impl FrameInflater {
         }
     }
 
+    fn is_passthrough(&self) -> bool {
+        matches!(self.phase, Phase::Copy)
+    }
+
     fn push(&mut self, mut input: &[u8], out: &mut Vec<u8>) -> io::Result<()> {
         while !input.is_empty() {
             match &mut self.phase {
@@ -239,8 +272,8 @@ impl FrameInflater {
                     let taken = end.unwrap_or(self.header.len()) - seen;
                     out.extend_from_slice(&input[..taken]);
                     input = &input[taken..];
-                    if end.is_some() {
-                        self.phase = if self.header.starts_with(b"HTTP/1.1 101") {
+                    if let Some(end_idx) = end {
+                        self.phase = if http_101_accepts_deflate(&self.header[..end_idx]) {
                             Phase::FrameHeader
                         } else {
                             Phase::Copy
@@ -248,6 +281,7 @@ impl FrameInflater {
                         self.header = Vec::new();
                     } else if self.header.len() > MAX_HTTP_HEAD_BYTES {
                         self.phase = Phase::Copy;
+                        self.header = Vec::new();
                     }
                 }
                 Phase::FrameHeader => {
@@ -420,12 +454,33 @@ fn invalid(message: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message.to_string())
 }
 
+/// Returns `true` only when the HTTP response head is `101` AND negotiates `permessage-deflate`.
+fn http_101_accepts_deflate(head: &[u8]) -> bool {
+    if !head.starts_with(b"HTTP/1.1 101") {
+        return false;
+    }
+    let Ok(text) = std::str::from_utf8(head) else {
+        return false;
+    };
+    text.lines().skip(1).any(|line| {
+        let Some((name, value)) = line.split_once(':') else {
+            return false;
+        };
+        name.trim()
+            .eq_ignore_ascii_case(header::SEC_WEBSOCKET_EXTENSIONS.as_str())
+            && value
+                .split(',')
+                .filter_map(|extension| extension.split(';').next())
+                .any(|ext| ext.trim().eq_ignore_ascii_case("permessage-deflate"))
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     const MAX: usize = 1 << 20;
-    const SWITCHING: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
+    const SWITCHING: &[u8] = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nSec-WebSocket-Extensions: permessage-deflate\r\n\r\n";
 
     fn frame(first_byte: u8, payload: &[u8]) -> Vec<u8> {
         let mut out = vec![first_byte];
@@ -643,5 +698,31 @@ mod tests {
         assert!(accepted("x-foo, Permessage-Deflate"));
         assert!(!accepted("x-permessage-deflate"));
         assert!(!deflate_accepted(&HeaderMap::new()));
+    }
+
+    #[tokio::test]
+    async fn switching_without_deflate_drops_inflater_to_zero_copy_passthrough() {
+        use tokio::io::AsyncReadExt;
+
+        let plain_101 = b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n\r\n";
+        let payload = frame(0x81, b"hello plain passthrough");
+        let wire = [plain_101.as_slice(), payload.as_slice()].concat();
+
+        let mut stream = InflateStream::new(io::Cursor::new(wire.clone()), true, MAX);
+        assert!(stream.inflater.is_some());
+
+        let mut head_buf = vec![0u8; plain_101.len()];
+        stream.read_exact(&mut head_buf).await.unwrap();
+        assert_eq!(head_buf, plain_101);
+
+        let mut rest = Vec::new();
+        stream.read_to_end(&mut rest).await.unwrap();
+        assert_eq!(rest, payload);
+        assert!(
+            stream.inflater.is_none(),
+            "inflater must be dropped when 101 omits permessage-deflate"
+        );
+        assert!(stream.chunk.is_empty());
+        assert!(stream.ready.is_empty());
     }
 }

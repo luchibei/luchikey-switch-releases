@@ -26,6 +26,9 @@ import {
 import { emitTauriEvent } from "../msw/tauriMocks";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
+const relayDashboardMock = vi.hoisted(() => vi.fn());
+const relaySubscriptionsMock = vi.hoisted(() => vi.fn());
+
 vi.mock("@/tray-panel/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/tray-panel/api")>()),
   trayPanelApi: {
@@ -34,21 +37,15 @@ vi.mock("@/tray-panel/api", async (importOriginal) => ({
     layout: vi.fn().mockResolvedValue(undefined),
     action: vi.fn().mockResolvedValue(undefined),
     hide: vi.fn().mockResolvedValue(undefined),
+    relaySubscriptionsSummary: relaySubscriptionsMock,
   },
 }));
-const relayDashboardMock = vi.hoisted(() => vi.fn());
-const relaySubscriptionsMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/tray-panel/UsageTab", () => ({ UsageTab: () => <div>Usage</div> }));
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi: {
     dashboard: relayDashboardMock,
-  },
-}));
-vi.mock("@/lib/api/relaySubscriptions", () => ({
-  subscriptionsApi: {
-    list: relaySubscriptionsMock,
   },
 }));
 
@@ -1286,9 +1283,9 @@ describe("TrayPanel compact quota presentation", () => {
     expect(screen.getByTestId("tray-luchikey-balance")).toHaveTextContent(
       "$42.50",
     );
-    expect(await screen.findByTestId("tray-luchikey-today-cost")).toHaveTextContent(
-      "$1.25",
-    );
+    expect(
+      await screen.findByTestId("tray-luchikey-today-cost"),
+    ).toHaveTextContent("$1.25");
 
     // P2-11: roving tabIndex on config/usage tabs
     const tabs = screen.getAllByRole("tab");
@@ -1323,9 +1320,7 @@ describe("TrayPanel compact quota presentation", () => {
         todayActualCost: 2.22,
         totalActualCost: 2,
       });
-    relaySubscriptionsMock
-      .mockResolvedValueOnce([])
-      .mockResolvedValueOnce([]);
+    relaySubscriptionsMock.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
     vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
     vi.mocked(trayPanelApi.state)
       .mockResolvedValueOnce({
@@ -1350,9 +1345,9 @@ describe("TrayPanel compact quota presentation", () => {
     renderPanel();
 
     expect(await screen.findByText("alice@example.com")).toBeVisible();
-    expect(await screen.findByTestId("tray-luchikey-balance")).toHaveTextContent(
-      "$100.00",
-    );
+    expect(
+      await screen.findByTestId("tray-luchikey-balance"),
+    ).toHaveTextContent("$100.00");
     expect(
       await screen.findByTestId("tray-luchikey-today-cost"),
     ).toHaveTextContent("$1.11");
@@ -1373,6 +1368,141 @@ describe("TrayPanel compact quota presentation", () => {
       expect(relayDashboardMock).toHaveBeenCalledTimes(2);
       expect(relaySubscriptionsMock).toHaveBeenCalledTimes(2);
     });
+  });
+
+  it("formats negative LuchiKey balance with formatUsd and sizes subscription bar by remainingPercent with amber/red tones", async () => {
+    relayDashboardMock.mockResolvedValue({
+      balance: -1.5,
+      availableBalance: -1.5,
+      activeTemporaryBalance: 0,
+      temporaryBalanceExpiresAt: null,
+      totalApiKeys: 1,
+      activeApiKeys: 1,
+      todayRequests: 1,
+      todayActualCost: 0.25,
+      totalActualCost: 1,
+    });
+    relaySubscriptionsMock.mockResolvedValue([
+      {
+        id: 1,
+        groupId: 10,
+        status: "active",
+        expiresAt: new Date(Date.now() + 10 * 86400_000).toISOString(),
+        dailyUsageUsd: 8.5,
+        weeklyUsageUsd: 8.5,
+        monthlyUsageUsd: 8.5,
+        dailyWindowStart: null,
+        weeklyWindowStart: null,
+        monthlyWindowStart: null,
+        group: {
+          id: 10,
+          name: "Low Sub",
+          platform: "anthropic",
+          dailyLimitUsd: 10,
+          weeklyLimitUsd: null,
+          monthlyLimitUsd: null,
+          rateMultiplier: 1,
+        },
+      },
+    ]);
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    vi.mocked(trayPanelApi.state).mockResolvedValue({
+      ...state,
+      luchikey: {
+        signedIn: true,
+        accountLabel: "neg@example.com",
+        balance: -1.5,
+        quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+      },
+    });
+
+    const { container } = renderPanel();
+
+    expect(
+      await screen.findByTestId("tray-luchikey-balance"),
+    ).toHaveTextContent("-$1.50");
+    const fill = await waitFor(() => {
+      const el = container.querySelector<HTMLElement>(
+        '[data-testid="tray-luchikey-card"] .bg-amber-500',
+      );
+      expect(el).not.toBeNull();
+      return el!;
+    });
+    // 85% 已用 -> 剩 15%，进度条宽度应按剩余比例 15% 绘制（且 <=20% 为琥珀色）
+    expect(fill.style.width).toBe("15%");
+  });
+
+  it("does not leave panelVisible true when HIDE_EVENT arrives during cold begin()", async () => {
+    let resolveState!: (value: TrayPanelState) => void;
+    vi.mocked(trayPanelApi.state).mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveState = resolve;
+        }),
+    );
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    relayDashboardMock.mockReset();
+
+    renderPanel();
+    await act(async () => {});
+    // 冷启等待 state 返回前收到 HIDE_EVENT
+    await act(async () => {
+      emitTauriEvent(HIDE_EVENT, undefined);
+    });
+    await act(async () => {
+      resolveState({
+        ...state,
+        luchikey: {
+          signedIn: true,
+          accountLabel: "hidden@example.com",
+          balance: 10,
+          quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+        },
+      });
+    });
+    await paint();
+    // 面板已隐藏，不能在后台开启 relay dashboard 轮询
+    expect(relayDashboardMock).not.toHaveBeenCalled();
+  });
+
+  it("calls markHidden() on transparent backdrop click so cold begin() cannot re-show hidden panel (C3-FE-P2)", async () => {
+    let resolveSecondState!: (value: TrayPanelState) => void;
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    vi.mocked(trayPanelApi.state)
+      .mockResolvedValueOnce(state)
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecondState = resolve;
+          }),
+      );
+    relayDashboardMock.mockReset();
+
+    const { container } = renderPanel();
+    await screen.findByText("Claude Code");
+    // 点击外层透明背景触发 markHidden() + hide()
+    const backdrop = container.querySelector('[data-platform="windows"]')!;
+    fireEvent.mouseDown(backdrop);
+    expect(trayPanelApi.hide).toHaveBeenCalledTimes(1);
+
+    // 紧接着一次热弹出尚未完成时又被点背景隐藏，不能被滞后的 state 翻回 visible
+    await act(async () => {
+      emitTauriEvent(SHOW_EVENT, { ...windows, seq: windows.seq + 1 });
+    });
+    fireEvent.mouseDown(backdrop);
+    await act(async () => {
+      resolveSecondState({
+        ...state,
+        luchikey: {
+          signedIn: true,
+          accountLabel: "backdrop@example.com",
+          balance: 20,
+          quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+        },
+      });
+    });
+    await paint();
+    expect(relayDashboardMock).not.toHaveBeenCalled();
   });
 
   it("renders pace markers in tray quota bars when windowSeconds is provided", async () => {
@@ -1595,5 +1725,74 @@ describe("TrayPanel compact quota presentation", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("renders a visible red track and indicator when subscription quota is 0% exhausted (P2-6)", async () => {
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    vi.mocked(trayPanelApi.state).mockResolvedValue({
+      ...state,
+      luchikey: {
+        signedIn: true,
+        accountLabel: "empty@example.com",
+        balance: 5,
+        todayCost: 2,
+        subscriptionLabel: "Monthly",
+        subscriptionRemainingPercent: 0,
+        quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+      },
+    });
+
+    renderPanel();
+
+    const track = await screen.findByTestId("tray-luchikey-sub-track");
+    const bar = screen.getByTestId("tray-luchikey-sub-bar");
+    expect(track).toHaveAttribute("data-exhausted", "true");
+    expect(track.className).toContain("bg-red-500/25");
+    expect(bar.className).toContain("bg-red-500");
+    // 0% 耗尽态不再退化为 width: 0% 隐形条
+    expect(bar.style.width).toBe("6px");
+  });
+
+  it("cleans up all resolved Tauri listeners without leaking when unmounted mid-registration or on partial listen failure (R4)", async () => {
+    const eventApi = await import("@tauri-apps/api/event");
+    const resolvers: Array<(off: () => void) => void> = [];
+    const rejectors: Array<(err: Error) => void> = [];
+    const unlisteners = [vi.fn(), vi.fn(), vi.fn(), vi.fn()];
+
+    vi.spyOn(eventApi, "listen").mockImplementation(
+      () =>
+        new Promise<() => void>((resolve, reject) => {
+          resolvers.push(resolve);
+          rejectors.push(reject);
+        }),
+    );
+
+    const view = renderPanel();
+    expect(resolvers).toHaveLength(4);
+
+    // 前两个 listener 先完成注册，随后组件在剩余两个仍未返回时卸载
+    await act(async () => {
+      resolvers[0](unlisteners[0]);
+      resolvers[1](unlisteners[1]);
+      await Promise.resolve();
+    });
+
+    view.unmount();
+    expect(unlisteners[0]).toHaveBeenCalledTimes(1);
+    expect(unlisteners[1]).toHaveBeenCalledTimes(1);
+
+    // 卸载后第 3 个才 resolve、第 4 个 reject：第 3 个应立刻解绑，前两个不能重复解绑
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    await act(async () => {
+      resolvers[2](unlisteners[2]);
+      rejectors[3](new Error("event bridge closed"));
+      await Promise.resolve();
+    });
+
+    expect(unlisteners[0]).toHaveBeenCalledTimes(1);
+    expect(unlisteners[1]).toHaveBeenCalledTimes(1);
+    expect(unlisteners[2]).toHaveBeenCalledTimes(1);
+    expect(unlisteners[3]).not.toHaveBeenCalled();
+    errSpy.mockRestore();
   });
 });

@@ -417,9 +417,21 @@ describe("codexImageGroupSelection and computeNextCodexImageGroupIds", () => {
   it("builds sorted image options with site default and replaces bound image group without duplicating chat group", () => {
     const groups: RelayGroup[] = [
       { ...makeGroup(47, "openai", false), name: "GPT-特惠不降智" },
-      { ...makeGroup(6, "openai", true), name: "GPT原生生图", imagePrice1k: 0.15 },
-      { ...makeGroup(59, "openai", true), name: "GPT生图-特惠渠道-5分每张", imagePrice1k: 0.05 },
-      { ...makeGroup(13, "openai", true), name: "GPT-Pro不降智", imagePrice1k: 0.1 },
+      {
+        ...makeGroup(6, "openai", true),
+        name: "GPT原生生图",
+        imagePrice1k: 0.15,
+      },
+      {
+        ...makeGroup(59, "openai", true),
+        name: "GPT生图-特惠渠道-5分每张",
+        imagePrice1k: 0.05,
+      },
+      {
+        ...makeGroup(13, "openai", true),
+        name: "GPT-Pro不降智",
+        imagePrice1k: 0.1,
+      },
     ];
     const fallback = {
       enabled: true,
@@ -431,7 +443,12 @@ describe("codexImageGroupSelection and computeNextCodexImageGroupIds", () => {
     const selDefault = codexImageGroupSelection(keyOnDefault, groups, fallback);
     expect(selDefault?.canSwitch).toBe(true);
     expect(selDefault?.currentId).toBe("default");
-    expect(selDefault?.options.map((o) => o.id)).toEqual(["default", 59, 13, 6]);
+    expect(selDefault?.options.map((o) => o.id)).toEqual([
+      "default",
+      59,
+      13,
+      6,
+    ]);
 
     // Switching from default -> group 6 keeps chat group 47 first and appends 6
     expect(computeNextCodexImageGroupIds(keyOnDefault, groups, 6)).toEqual({
@@ -456,6 +473,8 @@ describe("codexImageGroupSelection and computeNextCodexImageGroupIds", () => {
     const imageOnlyKey = makeKey({ groupId: 59, groupIds: [59] });
     const selImgOnly = codexImageGroupSelection(imageOnlyKey, groups, fallback);
     expect(selImgOnly?.canSwitch).toBe(false);
-    expect(computeNextCodexImageGroupIds(imageOnlyKey, groups, "default")).toBeNull();
+    expect(
+      computeNextCodexImageGroupIds(imageOnlyKey, groups, "default"),
+    ).toBeNull();
   });
 });

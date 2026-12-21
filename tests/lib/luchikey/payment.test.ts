@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   amountPresets,
   amountProblem,
+  canVerifyWithProvider,
   currencyDigits,
   feeRange,
   formatPayAmount,
+  formatShortPayAmount,
   formatRate,
   hasAmountPrecision,
   isCardMethod,
@@ -166,6 +168,54 @@ describe("quoteTopUp and amountProblem", () => {
       digits: 2,
     });
   });
+
+  it("checks globalMin/globalMax on pre-fee amount and singleMin/singleMax on fee-inclusive total (W-P0-5)", () => {
+    const withFee: PayMethodLimits = {
+      ...alipay,
+      feeRate: 3,
+      singleMin: 0,
+      singleMax: 0,
+    };
+    const quoteFor = (amount: number, method: PayMethodLimits = withFee) =>
+      quoteTopUp({
+        amount,
+        method,
+        tiers: [],
+        multiplier: 1,
+        mode: "bonus",
+        globalFeeRate: 0,
+      });
+
+    // globalMax = 1000, singleMax = 0, fee = 3%: amount=1000 -> total=1030, backend accepts pre-fee 1000
+    expect(
+      amountProblem(1000, withFee, quoteFor(1000), {
+        globalMin: 10,
+        globalMax: 1000,
+      }),
+    ).toBeNull();
+
+    // globalMin = 10, singleMin = 0, fee = 3%: amount=9.80 -> total=10.10, backend rejects pre-fee 9.80 < 10
+    expect(
+      amountProblem(9.8, withFee, quoteFor(9.8), {
+        globalMin: 10,
+        globalMax: 1000,
+      }),
+    ).toEqual({ kind: "tooLow", min: 10 });
+
+    // singleMax = 200 still enforces fee-inclusive total
+    const methodCapped: PayMethodLimits = {
+      ...alipay,
+      feeRate: 1,
+      singleMin: 0,
+      singleMax: 200,
+    };
+    expect(
+      amountProblem(198.1, methodCapped, quoteFor(198.1, methodCapped), {
+        globalMin: 10,
+        globalMax: 1000,
+      }),
+    ).toEqual({ kind: "tooHigh", max: 200 });
+  });
 });
 
 describe("helpers", () => {
@@ -184,14 +234,40 @@ describe("helpers", () => {
       orderMethods([
         "usdt_trc20",
         "wxpay_direct",
+        "okx_pay",
         "stripe",
+        "binance_pay",
         "alipay",
         "alipay_direct",
         "zzz",
       ]),
-    ).toEqual(["alipay", "wxpay", "stripe", "usdt_trc20", "zzz"]);
+    ).toEqual([
+      "alipay",
+      "wxpay",
+      "stripe",
+      "binance_pay",
+      "okx_pay",
+      "usdt_trc20",
+      "zzz",
+    ]);
     expect(isCardMethod("stripe")).toBe(true);
+    expect(isCardMethod("binance_pay")).toBe(true);
+    expect(isCardMethod("okx_pay")).toBe(true);
+    expect(isCardMethod("binance_uid")).toBe(true);
+    expect(isCardMethod("okx_uid")).toBe(true);
     expect(isCardMethod("alipay")).toBe(false);
+    expect(canVerifyWithProvider("alipay")).toBe(true);
+    expect(canVerifyWithProvider("usdt_trc20")).toBe(true);
+    expect(canVerifyWithProvider("binance_pay")).toBe(true);
+    expect(canVerifyWithProvider("   ")).toBe(false);
+  });
+
+  it("formats short pay amounts without stripping dot thousands separators (W-P2-1)", () => {
+    expect(formatShortPayAmount(1000, "CNY", "zh-CN")).toBe("¥1,000");
+    expect(formatShortPayAmount(1000.5, "CNY", "zh-CN")).toBe("¥1,000.50");
+    // 德语地区千分位是点号：1.000 不能被误当成小数削成 1
+    expect(formatShortPayAmount(1000, "CNY", "de-DE")).toContain("1.000");
+    expect(formatShortPayAmount(1000, "JPY", "de-DE")).toContain("1.000");
   });
 
   it("keeps presets inside the allowed range", () => {

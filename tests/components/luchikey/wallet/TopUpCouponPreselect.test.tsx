@@ -68,6 +68,7 @@ vi.mock("@/lib/toast", () => ({
 }));
 
 import { TopUpDialog } from "@/components/luchikey/wallet/payment/TopUpDialog";
+import { couponKeys } from "@/components/luchikey/wallet/coupons/couponQueries";
 
 const UUID = /^[0-9a-f-]{36}$/;
 
@@ -500,6 +501,46 @@ describe("coupon choices", () => {
     ).toBeInTheDocument();
     expect(
       await within(dialog).findByRole("button", { name: /去付 ¥/ }),
+    ).toBeEnabled();
+  });
+
+  it("refetches stale usable cache instead of immediately clearing a freshly clicked initialCoupon (W-P1-5)", async () => {
+    const freshCoupon = coupon(99, "刚领的满100减10");
+    const client = createTestQueryClient();
+    // Pre-populate warm usable cache that does NOT contain freshCoupon (simulating 30s stale cache)
+    client.setQueryData(couponKeys.usable, [COUPONS[1]]);
+    couponsApi.mine.mockResolvedValue({
+      items: [COUPONS[1], freshCoupon],
+      total: 2,
+      page: 1,
+      pageSize: 100,
+      pages: 1,
+    });
+    couponsApi.quote.mockResolvedValue(
+      quoteFor(100, 10, { couponId: 99, name: "刚领的满100减10" }),
+    );
+    paymentApi.checkoutInfo.mockResolvedValue(CHECKOUT);
+
+    render(
+      <QueryClientProvider client={client}>
+        <TopUpDialog
+          open
+          resume={null}
+          initialCoupon={freshCoupon}
+          onOpenChange={vi.fn()}
+          onOpenOrders={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByTestId("lk-topup-dialog");
+    const radio = await within(dialog).findByRole("radio", {
+      name: /刚领的满100减10/,
+    });
+    expect(radio).toBeChecked();
+    expect(within(dialog).queryByText(/现在用不了/)).not.toBeInTheDocument();
+    expect(
+      await within(dialog).findByRole("button", { name: "去付 ¥90.90" }),
     ).toBeEnabled();
   });
 });

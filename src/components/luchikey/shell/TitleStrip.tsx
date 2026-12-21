@@ -1,11 +1,6 @@
 import { useContext, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
-import {
-  PanelLeftClose,
-  PanelLeftOpen,
-  Search,
-  Settings,
-} from "lucide-react";
+import { PanelLeftClose, PanelLeftOpen, Search, Settings } from "lucide-react";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { IconCircleButton } from "@/components/luchikey/kit";
 import {
@@ -143,7 +138,7 @@ export function TitleStrip({
       >
         {onOpenStatus && <TitleStatusDot onOpenStatus={onOpenStatus} />}
         <MirrorOriginButton
-          className="hidden min-[960px]:inline-flex"
+          className={signedIn ? "hidden min-[960px]:inline-flex" : undefined}
           testId="lk-title-mirror-badge"
         />
         <AccountMenu

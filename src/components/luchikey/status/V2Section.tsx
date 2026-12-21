@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SegmentedSwitch } from "@/components/luchikey/kit";
 import { PageTabs } from "@/components/ui/page-tabs";
@@ -32,7 +32,7 @@ import {
 } from "./statusRangeQueries";
 import { useClearGoneGroups } from "./useClearGoneGroups";
 import { useV2Filters } from "./useV2Filters";
-import { hasV2Filters, visibleGroups } from "./v2Filters";
+import { hasV2Filters, modelSelectable, visibleGroups } from "./v2Filters";
 import type { V2HealthMode } from "./v2Health";
 
 type V2View = "groups" | "trend" | "models" | "errors" | "users";
@@ -90,6 +90,13 @@ export function V2Section({
   const models = useV2Models(range, settled, view === "models");
   const errors = useV2Errors(range, settled, view === "errors");
   const users = useV2Users(range, settled, view === "users");
+  const availableGroupIds = useMemo(
+    () =>
+      dims.data && !dims.isPlaceholderData
+        ? dims.data.groups.map((g) => g.id)
+        : undefined,
+    [dims.data, dims.isPlaceholderData],
+  );
   const notice = useClearGoneGroups(
     [
       snapshot.error,
@@ -100,30 +107,39 @@ export function V2Section({
     ],
     settled,
     applyNow,
+    availableGroupIds,
   );
 
-  const ctx: V2EmptyContext = {
-    range,
-    filtered,
-    bootstrapping: Boolean(snapshot.data?.coverage.bootstrap?.active),
-    onReset: reset,
-  };
+  const bootstrapping = Boolean(snapshot.data?.coverage.bootstrap?.active);
+  const ctx: V2EmptyContext = useMemo(
+    () => ({
+      range,
+      filtered,
+      bootstrapping,
+      onReset: reset,
+    }),
+    [range, filtered, bootstrapping, reset],
+  );
   const onlyModel =
     settled.platforms.length === 1 && settled.models.length === 1
       ? `${settled.platforms[0]}:${settled.models[0]}`
       : null;
-  const drill = (platform: string, model: string) => {
-    const allowed = dims.data ? visibleGroups(dims.data, [platform]) : [];
-    applyNow({
-      platforms: [platform],
-      groupIds: settled.groupIds.filter((id) =>
-        allowed.some((g) => g.id === id),
-      ),
-      models: [model],
-    });
-    setView("groups");
-    scrollToTop(topRef.current);
-  };
+  const drill = useCallback(
+    (platform: string, model: string) => {
+      if (!modelSelectable(model)) return;
+      const allowed = dims.data ? visibleGroups(dims.data, [platform]) : [];
+      applyNow({
+        platforms: [platform],
+        groupIds: settled.groupIds.filter((id) =>
+          allowed.some((g) => g.id === id),
+        ),
+        models: [model],
+      });
+      setView("groups");
+      scrollToTop(topRef.current);
+    },
+    [dims.data, settled.groupIds, applyNow],
+  );
 
   return (
     <div ref={topRef} className="flex scroll-mt-4 flex-col gap-4">

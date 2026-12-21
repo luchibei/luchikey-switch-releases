@@ -102,8 +102,6 @@ const WS_MAX_MESSAGE_BYTES: usize = 64 * 1024 * 1024;
 /// lower frame limit would only reject messages the gateway accepts (its limit is 64 MiB).
 const WS_MAX_FRAME_BYTES: usize = WS_MAX_MESSAGE_BYTES;
 const WS_MAX_WRITE_BUFFER_BYTES: usize = 64 * 1024 * 1024;
-/// Upper bound on upstream JSON event size parsed for passive usage extraction.
-const MAX_OBSERVE_UPSTREAM_EVENT_BYTES: usize = 2 * 1024 * 1024;
 /// Upper bound on HTTP CONNECT proxy response header lines / bytes.
 const MAX_CONNECT_HEADER_LINES: usize = 64;
 const MAX_CONNECT_HEADER_BYTES: usize = 16 * 1024;
@@ -672,13 +670,21 @@ pub async fn handle_responses_websocket(
 
     // 6. Track active provider & connection lifecycle across the WebSocket session.
     {
-        let mut current = state.current_providers.write().await;
-        current.insert(
-            "codex".to_string(),
-            (provider.id.clone(), provider.name.clone()),
-        );
+        let already_matches = {
+            let current = state.current_providers.read().await;
+            current
+                .get("codex")
+                .is_some_and(|(id, name)| id == &provider.id && name == &provider.name)
+        };
+        if !already_matches {
+            let mut current = state.current_providers.write().await;
+            current.insert(
+                "codex".to_string(),
+                (provider.id.clone(), provider.name.clone()),
+            );
+        }
     }
-    let connection_guard = ActiveConnectionGuard::acquire(state.status.clone()).await;
+    let connection_guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
     let session_id = super::extract_session_id(&headers, &Value::Null, "codex").session_id;
     let billing_rates = crate::provider::billing_rates(&provider);
     let default_model = super::providers::codex_provider_upstream_model(&provider)
@@ -1135,30 +1141,39 @@ impl AsyncWrite for WsStream {
     }
 }
 
-/// Pure rustls TLS connector combining Mozilla/webpki roots and native OS root CAs
-/// (matching `hyper_client::tls_root_store()`, zero OpenSSL / Schannel).
+/// Pure rustls TLS connector reusing the process-wide shared Mozilla/webpki + native OS
+/// root cert store (`http_client::shared_native_root_certs()`), zero OpenSSL / Schannel.
 fn ws_tls_connector() -> &'static tokio_rustls::TlsConnector {
     static CONNECTOR: OnceLock<tokio_rustls::TlsConnector> = OnceLock::new();
     CONNECTOR.get_or_init(|| {
-        let mut root_store = rustls::RootCertStore::empty();
-        root_store.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let native = rustls_native_certs::load_native_certs();
-        let (added, _errors) = root_store.add_parsable_certificates(native.certs);
-        log::debug!("[Codex WS] TLS root store: webpki + {added} native certs");
-        let config = rustls::ClientConfig::builder()
-            .with_root_certificates(root_store)
-            .with_no_client_auth();
+        let config = super::http_client::rustls_client_config_with_shared_roots();
         tokio_rustls::TlsConnector::from(Arc::new(config))
     })
 }
 
+fn shared_ws_tcp_connector() -> hyper_util::client::legacy::connect::HttpConnector {
+    static CONNECTOR: OnceLock<hyper_util::client::legacy::connect::HttpConnector> =
+        OnceLock::new();
+    CONNECTOR
+        .get_or_init(|| {
+            let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
+            connector.enforce_http(false);
+            connector.set_nodelay(true);
+            connector.set_keepalive(Some(super::http_client::TCP_KEEPALIVE));
+            connector.set_connect_timeout(Some(WS_CONNECT_TIMEOUT));
+            connector
+        })
+        .clone()
+}
+
 fn upstream_ws_config() -> WebSocketConfig {
-    let mut cfg = WebSocketConfig::default();
-    cfg.write_buffer_size = 0;
-    cfg.max_write_buffer_size = WS_MAX_WRITE_BUFFER_BYTES;
-    cfg.max_message_size = Some(WS_MAX_MESSAGE_BYTES);
-    cfg.max_frame_size = Some(WS_MAX_FRAME_BYTES);
-    cfg
+    WebSocketConfig {
+        write_buffer_size: 0,
+        max_write_buffer_size: WS_MAX_WRITE_BUFFER_BYTES,
+        max_message_size: Some(WS_MAX_MESSAGE_BYTES),
+        max_frame_size: Some(WS_MAX_FRAME_BYTES),
+        ..Default::default()
+    }
 }
 
 async fn connect_tcp_nodelay(
@@ -1173,11 +1188,7 @@ async fn connect_tcp_nodelay(
         .parse()
         .map_err(|e| ProxyError::ForwardFailed(format!("Invalid upstream address: {e}")))?;
 
-    let mut connector = hyper_util::client::legacy::connect::HttpConnector::new();
-    connector.enforce_http(false);
-    connector.set_nodelay(true);
-    connector.set_keepalive(Some(super::http_client::TCP_KEEPALIVE));
-    connector.set_connect_timeout(Some(WS_CONNECT_TIMEOUT));
+    let mut connector = shared_ws_tcp_connector();
 
     std::future::poll_fn(|cx| connector.poll_ready(cx))
         .await
@@ -2163,18 +2174,29 @@ async fn dial_candidates(
                 message,
                 from_gateway,
             }) => {
-                if has_next && !from_gateway && is_luchikey_failover_status(status) {
-                    log::warn!(
-                        "[Codex WS] LuchiKey mirror {} returned HTTP {}, rotating to next domain",
-                        candidate.log_display,
-                        status.as_u16()
-                    );
-                    last_error = Some(WsDialError::UpstreamHttp {
-                        status,
-                        message,
-                        from_gateway,
-                    });
-                    continue;
+                if !from_gateway && is_luchikey_failover_status(status) {
+                    if let Some((health, family_key, configured_idx, plan)) = domain_failover {
+                        if plan.probe_primary && idx == 0 {
+                            health.refresh_fallback_timer_at(
+                                family_key,
+                                configured_idx,
+                                Instant::now(),
+                            );
+                        }
+                    }
+                    if has_next {
+                        log::warn!(
+                            "[Codex WS] LuchiKey mirror {} returned HTTP {}, rotating to next domain",
+                            candidate.log_display,
+                            status.as_u16()
+                        );
+                        last_error = Some(WsDialError::UpstreamHttp {
+                            status,
+                            message,
+                            from_gateway,
+                        });
+                        continue;
+                    }
                 }
                 if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                     (domain_failover, candidate.domain_index)
@@ -2203,6 +2225,15 @@ async fn dial_candidates(
                 unanswered,
                 message,
             }) => {
+                if let Some((health, family_key, configured_idx, plan)) = domain_failover {
+                    if plan.probe_primary && idx == 0 {
+                        health.refresh_fallback_timer_at(
+                            family_key,
+                            configured_idx,
+                            Instant::now(),
+                        );
+                    }
+                }
                 if unanswered && domain_failover.is_some() {
                     unanswered_count += 1;
                 }
@@ -2220,15 +2251,6 @@ async fn dial_candidates(
                         message,
                     });
                     continue;
-                }
-                if let Some((health, family_key, configured_idx, plan)) = domain_failover {
-                    if plan.probe_primary {
-                        health.refresh_fallback_timer_at(
-                            family_key,
-                            configured_idx,
-                            Instant::now(),
-                        );
-                    }
                 }
                 return Err(WsDialError::Transport {
                     is_timeout,
@@ -2691,16 +2713,981 @@ fn parse_ws_client_turn(text: &str) -> Option<ParsedWsClientTurn> {
     })
 }
 
-/// Event type of a Responses WebSocket text frame (`None` when it is not such an event).
-fn ws_event_type(text: &str) -> Option<Cow<'_, str>> {
-    #[derive(Deserialize)]
-    struct EventType<'a> {
-        #[serde(rename = "type", borrow)]
-        event_type: Cow<'a, str>,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WsUpstreamEventKind {
+    ResponseCreated,
+    ResponseInProgress,
+    ResponseCompleted,
+    ResponseIncomplete,
+    ResponseFailed,
+    ResponseOutputItemAdded,
+    ResponseOutputDelta,
+    ResponseOther,
+    Error,
+    Other,
+}
+
+impl WsUpstreamEventKind {
+    fn from_str(v: &str) -> Self {
+        match v {
+            "response.created" => Self::ResponseCreated,
+            "response.in_progress" => Self::ResponseInProgress,
+            "response.completed" => Self::ResponseCompleted,
+            "response.incomplete" => Self::ResponseIncomplete,
+            "response.failed" => Self::ResponseFailed,
+            "response.output_item.added" => Self::ResponseOutputItemAdded,
+            "response.output_text.delta"
+            | "response.refusal.delta"
+            | "response.reasoning.delta"
+            | "response.reasoning_text.delta"
+            | "response.reasoning_summary_text.delta"
+            | "response.function_call_arguments.delta"
+            | "response.custom_tool_call_input.delta" => Self::ResponseOutputDelta,
+            "error" => Self::Error,
+            other if other.starts_with("response.") => Self::ResponseOther,
+            _ => Self::Other,
+        }
     }
-    serde_json::from_str::<EventType<'_>>(text)
-        .ok()
-        .map(|event| event.event_type)
+
+    fn as_event_type_str(self) -> Option<&'static str> {
+        match self {
+            Self::ResponseCreated => Some("response.created"),
+            Self::ResponseInProgress => Some("response.in_progress"),
+            Self::ResponseCompleted => Some("response.completed"),
+            Self::ResponseIncomplete => Some("response.incomplete"),
+            Self::ResponseFailed => Some("response.failed"),
+            Self::ResponseOutputItemAdded => Some("response.output_item.added"),
+            Self::ResponseOutputDelta => Some("response.output_text.delta"),
+            Self::ResponseOther => Some("response.other"),
+            Self::Error => Some("error"),
+            Self::Other => None,
+        }
+    }
+
+    fn is_terminal(self) -> bool {
+        matches!(
+            self,
+            Self::ResponseCompleted | Self::ResponseIncomplete | Self::ResponseFailed | Self::Error
+        )
+    }
+
+    fn is_error(self) -> bool {
+        matches!(self, Self::Error | Self::ResponseFailed)
+    }
+
+    fn is_response_event(self) -> bool {
+        matches!(
+            self,
+            Self::ResponseCreated
+                | Self::ResponseInProgress
+                | Self::ResponseCompleted
+                | Self::ResponseIncomplete
+                | Self::ResponseFailed
+                | Self::ResponseOutputItemAdded
+                | Self::ResponseOutputDelta
+                | Self::ResponseOther
+        )
+    }
+}
+
+struct LenientUpstreamEventKind(Option<WsUpstreamEventKind>);
+
+impl<'de> Deserialize<'de> for LenientUpstreamEventKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Option<WsUpstreamEventKind>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("upstream event type string or any JSON value")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(Some(WsUpstreamEventKind::from_str(v)))
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(None)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor).map(Self)
+    }
+}
+
+/// Zero-allocation check matching `json_value_non_empty` (filters `null`, `""`, `[]`, `{}`).
+struct NonEmptyJsonValue(bool);
+
+impl<'de> Deserialize<'de> for NonEmptyJsonValue {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = bool;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                Ok(!v.is_empty())
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(true)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(true)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(true)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(true)
+            }
+
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let non_empty = seq.next_element::<serde::de::IgnoredAny>()?.is_some();
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(non_empty)
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let non_empty = map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some();
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(non_empty)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor).map(Self)
+    }
+}
+
+/// Zero-allocation check for `response.output_item.added`: inspects `item.type` while skipping all
+/// other fields via `IgnoredAny`.
+struct LenientOutputItemStartsOutput(bool);
+
+impl<'de> Deserialize<'de> for LenientOutputItemStartsOutput {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        enum ItemKey {
+            Type,
+            Ignore,
+        }
+
+        impl<'de> Deserialize<'de> for ItemKey {
+            fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+                struct KeyVisitor;
+                impl<'de> serde::de::Visitor<'de> for KeyVisitor {
+                    type Value = ItemKey;
+
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("output item key")
+                    }
+
+                    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(if v == "type" {
+                            ItemKey::Type
+                        } else {
+                            ItemKey::Ignore
+                        })
+                    }
+                }
+                d.deserialize_identifier(KeyVisitor)
+            }
+        }
+
+        struct ItemTypeStartsOutput(bool);
+        impl<'de> Deserialize<'de> for ItemTypeStartsOutput {
+            fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+                struct Tv;
+                impl<'de> serde::de::Visitor<'de> for Tv {
+                    type Value = bool;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("item type")
+                    }
+                    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(matches!(
+                            v,
+                            "function_call" | "custom_tool_call" | "reasoning"
+                        ))
+                    }
+                    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(false)
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        while map
+                            .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                            .is_some()
+                        {}
+                        Ok(false)
+                    }
+                }
+                d.deserialize_any(Tv).map(Self)
+            }
+        }
+
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = bool;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("item object or any JSON value")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut starts = false;
+                while let Some(key) = map.next_key::<ItemKey>()? {
+                    match key {
+                        ItemKey::Type => {
+                            starts = map.next_value::<ItemTypeStartsOutput>()?.0;
+                        }
+                        ItemKey::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(starts)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(false)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor).map(Self)
+    }
+}
+
+/// Zero-allocation check for Chat Completions `choices[*].delta` output fields.
+struct LenientChoicesStartsOutput(bool);
+
+impl<'de> Deserialize<'de> for LenientChoicesStartsOutput {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct DeltaStartsOutput(bool);
+        impl<'de> Deserialize<'de> for DeltaStartsOutput {
+            fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+                enum DeltaKey {
+                    Output,
+                    Ignore,
+                }
+                impl<'de> Deserialize<'de> for DeltaKey {
+                    fn deserialize<D3: serde::Deserializer<'de>>(d: D3) -> Result<Self, D3::Error> {
+                        struct Kv;
+                        impl<'de> serde::de::Visitor<'de> for Kv {
+                            type Value = DeltaKey;
+                            fn expecting(
+                                &self,
+                                f: &mut std::fmt::Formatter<'_>,
+                            ) -> std::fmt::Result {
+                                f.write_str("delta key")
+                            }
+                            fn visit_str<E: serde::de::Error>(
+                                self,
+                                v: &str,
+                            ) -> Result<Self::Value, E> {
+                                Ok(match v {
+                                    "role" | "content" | "refusal" | "reasoning_content"
+                                    | "reasoning" | "tool_calls" | "function_call" => {
+                                        DeltaKey::Output
+                                    }
+                                    _ => DeltaKey::Ignore,
+                                })
+                            }
+                        }
+                        d.deserialize_identifier(Kv)
+                    }
+                }
+                struct Dv;
+                impl<'de> serde::de::Visitor<'de> for Dv {
+                    type Value = bool;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("delta object")
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let mut starts = false;
+                        while let Some(key) = map.next_key::<DeltaKey>()? {
+                            match key {
+                                DeltaKey::Output if !starts => {
+                                    if map.next_value::<NonEmptyJsonValue>()?.0 {
+                                        starts = true;
+                                    }
+                                }
+                                _ => {
+                                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                            }
+                        }
+                        Ok(starts)
+                    }
+                    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(false)
+                    }
+                }
+                d.deserialize_any(Dv).map(Self)
+            }
+        }
+
+        struct ChoiceStartsOutput(bool);
+        impl<'de> Deserialize<'de> for ChoiceStartsOutput {
+            fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+                enum ChoiceKey {
+                    Delta,
+                    Ignore,
+                }
+                impl<'de> Deserialize<'de> for ChoiceKey {
+                    fn deserialize<D3: serde::Deserializer<'de>>(d: D3) -> Result<Self, D3::Error> {
+                        struct Kv;
+                        impl<'de> serde::de::Visitor<'de> for Kv {
+                            type Value = ChoiceKey;
+                            fn expecting(
+                                &self,
+                                f: &mut std::fmt::Formatter<'_>,
+                            ) -> std::fmt::Result {
+                                f.write_str("choice key")
+                            }
+                            fn visit_str<E: serde::de::Error>(
+                                self,
+                                v: &str,
+                            ) -> Result<Self::Value, E> {
+                                Ok(if v == "delta" {
+                                    ChoiceKey::Delta
+                                } else {
+                                    ChoiceKey::Ignore
+                                })
+                            }
+                        }
+                        d.deserialize_identifier(Kv)
+                    }
+                }
+                struct Cv;
+                impl<'de> serde::de::Visitor<'de> for Cv {
+                    type Value = bool;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("choice object")
+                    }
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        let mut starts = false;
+                        while let Some(key) = map.next_key::<ChoiceKey>()? {
+                            match key {
+                                ChoiceKey::Delta if !starts => {
+                                    if map.next_value::<DeltaStartsOutput>()?.0 {
+                                        starts = true;
+                                    }
+                                }
+                                _ => {
+                                    let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                                }
+                            }
+                        }
+                        Ok(starts)
+                    }
+                    fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                        Ok(false)
+                    }
+                    fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                        self,
+                        mut seq: A,
+                    ) -> Result<Self::Value, A::Error> {
+                        while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                        Ok(false)
+                    }
+                }
+                d.deserialize_any(Cv).map(Self)
+            }
+        }
+
+        struct Visitor;
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = bool;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("choices array or any JSON value")
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut starts = false;
+                while let Some(item_starts) = if starts {
+                    seq.next_element::<serde::de::IgnoredAny>()?.map(|_| false)
+                } else {
+                    seq.next_element::<ChoiceStartsOutput>()?.map(|c| c.0)
+                } {
+                    if item_starts {
+                        starts = true;
+                    }
+                }
+                Ok(starts)
+            }
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(false)
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                while map
+                    .next_entry::<serde::de::IgnoredAny, serde::de::IgnoredAny>()?
+                    .is_some()
+                {}
+                Ok(false)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor).map(Self)
+    }
+}
+
+#[derive(Debug, Default)]
+struct WsResponseSummary {
+    id: Option<String>,
+    model: Option<String>,
+    service_tier: Option<String>,
+    usage: Option<Value>,
+}
+
+struct LenientResponseSummary(Option<WsResponseSummary>);
+
+impl<'de> Deserialize<'de> for LenientResponseSummary {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        enum RespKey {
+            Id,
+            Model,
+            ServiceTier,
+            Usage,
+            Ignore,
+        }
+
+        impl<'de> Deserialize<'de> for RespKey {
+            fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+                struct Kv;
+                impl<'de> serde::de::Visitor<'de> for Kv {
+                    type Value = RespKey;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("response object key")
+                    }
+                    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(match v {
+                            "id" => RespKey::Id,
+                            "model" => RespKey::Model,
+                            "service_tier" => RespKey::ServiceTier,
+                            "usage" => RespKey::Usage,
+                            _ => RespKey::Ignore,
+                        })
+                    }
+                }
+                d.deserialize_identifier(Kv)
+            }
+        }
+
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = Option<WsResponseSummary>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("response object or any JSON value")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut summary = WsResponseSummary::default();
+                while let Some(key) = map.next_key::<RespKey>()? {
+                    match key {
+                        RespKey::Id => {
+                            summary.id = map.next_value::<LenientOptString>()?.0;
+                        }
+                        RespKey::Model => {
+                            summary.model = map.next_value::<LenientOptString>()?.0;
+                        }
+                        RespKey::ServiceTier => {
+                            summary.service_tier = map.next_value::<LenientOptString>()?.0;
+                        }
+                        RespKey::Usage => {
+                            let val = map.next_value::<Value>()?;
+                            if val.is_object() {
+                                summary.usage = Some(val);
+                            }
+                        }
+                        RespKey::Ignore => {
+                            // Skips multi-MiB `output`, `tools`, `instructions`, `error`, etc. with zero allocation.
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(Some(summary))
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_none<E: serde::de::Error>(self) -> Result<Self::Value, E> {
+                Ok(None)
+            }
+            fn visit_seq<A: serde::de::SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+
+        deserializer.deserialize_any(Visitor).map(Self)
+    }
+}
+
+/// Streaming zero-allocation metadata extractor for upstream Responses WebSocket text frames.
+///
+/// Handles any valid frame up to `WS_MAX_MESSAGE_BYTES` (64 MiB), skipping multi-MiB `output`
+/// and payload arrays via `IgnoredAny` while extracting exact `type`, TTFT output triggers,
+/// and `response.{id, model, service_tier, usage}`.
+#[derive(Debug, Default)]
+struct WsUpstreamFrame {
+    event_kind: Option<WsUpstreamEventKind>,
+    response: Option<WsResponseSummary>,
+    id: Option<String>,
+    model: Option<String>,
+    service_tier: Option<String>,
+    usage: Option<Value>,
+    delta_non_empty: bool,
+    item_starts_output: bool,
+    choices_starts_output: bool,
+}
+
+impl<'de> Deserialize<'de> for WsUpstreamFrame {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        enum FrameKey {
+            EventType,
+            Response,
+            Id,
+            Model,
+            ServiceTier,
+            Usage,
+            Delta,
+            Item,
+            Choices,
+            Ignore,
+        }
+
+        impl<'de> Deserialize<'de> for FrameKey {
+            fn deserialize<D2: serde::Deserializer<'de>>(d: D2) -> Result<Self, D2::Error> {
+                struct Kv;
+                impl<'de> serde::de::Visitor<'de> for Kv {
+                    type Value = FrameKey;
+                    fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        f.write_str("upstream frame key")
+                    }
+                    fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
+                        Ok(match v {
+                            "type" => FrameKey::EventType,
+                            "response" => FrameKey::Response,
+                            "id" => FrameKey::Id,
+                            "model" => FrameKey::Model,
+                            "service_tier" => FrameKey::ServiceTier,
+                            "usage" => FrameKey::Usage,
+                            "delta" => FrameKey::Delta,
+                            "item" => FrameKey::Item,
+                            "choices" => FrameKey::Choices,
+                            _ => FrameKey::Ignore,
+                        })
+                    }
+                }
+                d.deserialize_identifier(Kv)
+            }
+        }
+
+        struct Visitor;
+
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = WsUpstreamFrame;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("WebSocket upstream JSON object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut frame = WsUpstreamFrame::default();
+                while let Some(key) = map.next_key::<FrameKey>()? {
+                    match key {
+                        FrameKey::EventType => {
+                            frame.event_kind = map.next_value::<LenientUpstreamEventKind>()?.0;
+                        }
+                        FrameKey::Response => {
+                            frame.response = map.next_value::<LenientResponseSummary>()?.0;
+                        }
+                        FrameKey::Id => {
+                            frame.id = map.next_value::<LenientOptString>()?.0;
+                        }
+                        FrameKey::Model => {
+                            frame.model = map.next_value::<LenientOptString>()?.0;
+                        }
+                        FrameKey::ServiceTier => {
+                            frame.service_tier = map.next_value::<LenientOptString>()?.0;
+                        }
+                        FrameKey::Usage => {
+                            let val = map.next_value::<Value>()?;
+                            if val.is_object() {
+                                frame.usage = Some(val);
+                            }
+                        }
+                        FrameKey::Delta => {
+                            frame.delta_non_empty = map.next_value::<NonEmptyJsonValue>()?.0;
+                        }
+                        FrameKey::Item => {
+                            frame.item_starts_output =
+                                map.next_value::<LenientOutputItemStartsOutput>()?.0;
+                        }
+                        FrameKey::Choices => {
+                            frame.choices_starts_output =
+                                map.next_value::<LenientChoicesStartsOutput>()?.0;
+                        }
+                        FrameKey::Ignore => {
+                            let _ = map.next_value::<serde::de::IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(frame)
+            }
+        }
+
+        deserializer.deserialize_map(Visitor)
+    }
+}
+
+impl WsUpstreamFrame {
+    fn is_terminal(&self) -> bool {
+        self.event_kind
+            .is_some_and(WsUpstreamEventKind::is_terminal)
+    }
+
+    fn is_error_event(&self) -> bool {
+        self.event_kind.is_some_and(WsUpstreamEventKind::is_error)
+    }
+
+    fn is_response_event(&self) -> bool {
+        self.event_kind
+            .is_some_and(WsUpstreamEventKind::is_response_event)
+    }
+
+    fn starts_output(&self) -> bool {
+        match self.event_kind {
+            Some(WsUpstreamEventKind::ResponseOutputDelta) => self.delta_non_empty,
+            Some(WsUpstreamEventKind::ResponseOutputItemAdded) => self.item_starts_output,
+            Some(
+                WsUpstreamEventKind::ResponseCreated
+                | WsUpstreamEventKind::ResponseInProgress
+                | WsUpstreamEventKind::ResponseCompleted
+                | WsUpstreamEventKind::ResponseIncomplete
+                | WsUpstreamEventKind::ResponseFailed
+                | WsUpstreamEventKind::ResponseOther
+                | WsUpstreamEventKind::Error,
+            ) => false,
+            Some(WsUpstreamEventKind::Other) | None => self.choices_starts_output,
+        }
+    }
+
+    fn should_collect_usage_event(&self) -> bool {
+        self.is_terminal()
+            || self.usage.is_some()
+            || self.service_tier.is_some()
+            || self.response.as_ref().is_some_and(|r| {
+                r.usage.is_some()
+                    || (self.event_kind == Some(WsUpstreamEventKind::ResponseCreated)
+                        && (r.service_tier.is_some() || r.model.is_some()))
+            })
+    }
+
+    /// Synthesize a tiny `Value` containing only billing/routing metadata (never multi-MiB `output`).
+    fn into_usage_event(self) -> Option<Value> {
+        if !self.should_collect_usage_event() {
+            return None;
+        }
+        let mut root = serde_json::Map::new();
+        if let Some(ty) = self
+            .event_kind
+            .and_then(WsUpstreamEventKind::as_event_type_str)
+        {
+            root.insert("type".to_string(), Value::String(ty.to_string()));
+        }
+        if let Some(id) = self.id {
+            root.insert("id".to_string(), Value::String(id));
+        }
+        if let Some(model) = self.model {
+            root.insert("model".to_string(), Value::String(model));
+        }
+        if let Some(tier) = self.service_tier {
+            root.insert("service_tier".to_string(), Value::String(tier));
+        }
+        if let Some(usage) = self.usage {
+            root.insert("usage".to_string(), usage);
+        }
+        if let Some(resp) = self.response {
+            let mut resp_map = serde_json::Map::new();
+            if let Some(id) = resp.id {
+                resp_map.insert("id".to_string(), Value::String(id));
+            }
+            if let Some(model) = resp.model {
+                resp_map.insert("model".to_string(), Value::String(model));
+            }
+            if let Some(tier) = resp.service_tier {
+                resp_map.insert("service_tier".to_string(), Value::String(tier));
+            }
+            if let Some(usage) = resp.usage {
+                resp_map.insert("usage".to_string(), usage);
+            }
+            if !resp_map.is_empty() {
+                root.insert("response".to_string(), Value::Object(resp_map));
+            }
+        }
+        Some(Value::Object(root))
+    }
+}
+
+/// Zero-parse byte-substring filter for upstream Codex WS token-delta frames after TTFT has
+/// already been recorded (or usage logging is disabled).
+///
+/// Strictly conservative: returns `true` ONLY for known non-terminal delta event types that
+/// carry none of `"error"`, `"usage"`, `"service_tier"`, terminal/created lifecycle names,
+/// or `\u` escapes. Any frame that could affect response-id/model/tier/usage tracking,
+/// turn boundaries, rate-limit events, or error sanitization takes the full parser path.
+#[inline]
+fn can_fast_forward_ws_delta_frame(text: &str) -> bool {
+    if text.len() > WS_MAX_MESSAGE_BYTES {
+        return false;
+    }
+    const DELTA_TYPES: &[&str] = &[
+        "\"response.output_text.delta\"",
+        "\"response.reasoning_summary_text.delta\"",
+        "\"response.reasoning_text.delta\"",
+        "\"response.reasoning.delta\"",
+        "\"response.function_call_arguments.delta\"",
+        "\"response.custom_tool_call_input.delta\"",
+        "\"response.refusal.delta\"",
+    ];
+    if !DELTA_TYPES.iter().any(|needle| text.contains(needle)) {
+        return false;
+    }
+    const SLOW_PATH_NEEDLES: &[&str] = &[
+        "\"error\"",
+        "\"usage\"",
+        "\"service_tier\"",
+        "response.completed",
+        "response.failed",
+        "response.incomplete",
+        "response.created",
+        "\\u",
+    ];
+    !SLOW_PATH_NEEDLES.iter().any(|needle| text.contains(needle))
+}
+
+fn parse_ws_upstream_frame(text: &str) -> Option<WsUpstreamFrame> {
+    if text.len() > WS_MAX_MESSAGE_BYTES || !text.trim_start().starts_with('{') {
+        return None;
+    }
+    serde_json::from_str::<WsUpstreamFrame>(text).ok()
 }
 
 #[cfg(test)]
@@ -2708,19 +3695,9 @@ fn is_ws_turn_start(text: &str) -> bool {
     parse_ws_client_turn(text).is_some()
 }
 
+#[cfg(test)]
 fn is_ws_turn_end(text: &str) -> bool {
-    const TERMINAL: [&str; 4] = [
-        "response.completed",
-        "response.incomplete",
-        "response.failed",
-        "error",
-    ];
-    // Cheap pre-filter: deltas make up nearly all frames and never get parsed here.
-    (text.contains("\"response.completed\"")
-        || text.contains("\"response.incomplete\"")
-        || text.contains("\"response.failed\"")
-        || text.contains("\"error\""))
-        && ws_event_type(text).is_some_and(|event| TERMINAL.contains(&event.as_ref()))
+    parse_ws_upstream_frame(text).is_some_and(|frame| frame.is_terminal())
 }
 
 struct ActiveWsTurn {
@@ -2738,6 +3715,9 @@ struct WsTurnTracker {
     /// An answer is being generated. Tracked apart from `active_turn`, which only exists
     /// while usage logging is on.
     turn_in_flight: bool,
+    /// Shared lock-free gate allowing `u2c` to bypass `parse_ws_upstream_frame` and
+    /// `tracker_u2c.lock()` on pure token-delta frames once TTFT is recorded (or logging is off).
+    fast_delta_allowed: Arc<AtomicBool>,
 }
 
 enum UpstreamObserveAction {
@@ -2751,7 +3731,12 @@ enum UpstreamObserveAction {
 }
 
 impl WsTurnTracker {
+    #[cfg(test)]
     fn new(ctx: &WsRelayContext) -> Self {
+        Self::with_fast_delta_flag(ctx, Arc::new(AtomicBool::new(false)))
+    }
+
+    fn with_fast_delta_flag(ctx: &WsRelayContext, fast_delta_allowed: Arc<AtomicBool>) -> Self {
         Self {
             state: ctx.state.clone(),
             provider_id: ctx.provider_id.clone(),
@@ -2760,6 +3745,7 @@ impl WsTurnTracker {
             last_model: ctx.default_model.clone(),
             active_turn: None,
             turn_in_flight: false,
+            fast_delta_allowed,
         }
     }
 
@@ -2855,21 +3841,37 @@ impl WsTurnTracker {
                 collector,
                 has_events: false,
             });
+            // New turn needs TTFT recorded before enabling zero-parse delta fast-path.
+            self.fast_delta_allowed.store(false, Ordering::Release);
+        } else {
+            // Usage logging disabled: pure delta frames need neither TTFT nor usage collection.
+            self.fast_delta_allowed.store(true, Ordering::Release);
         }
         previous
     }
 
-    /// Passively observe an upstream text frame without mutating it.
-    fn on_upstream_text(&mut self, text: &str) -> UpstreamObserveAction {
-        if self.turn_in_flight && is_ws_turn_end(text) {
+    /// Apply a pre-parsed upstream frame without doing any JSON parsing under the tracker Mutex.
+    fn on_upstream_frame(
+        &mut self,
+        frame: WsUpstreamFrame,
+        observed_at: Instant,
+    ) -> UpstreamObserveAction {
+        let exact_terminal = frame.is_terminal();
+        if exact_terminal {
+            self.fast_delta_allowed.store(false, Ordering::Release);
+        }
+        if self.turn_in_flight && exact_terminal {
             self.turn_in_flight = false;
         }
         if !usage_logging_enabled(&self.state) {
+            if self.turn_in_flight && !exact_terminal {
+                self.fast_delta_allowed.store(true, Ordering::Release);
+            }
             return UpstreamObserveAction::None;
         }
 
         // Lazily initialize a turn if upstream sends events without a prior `response.create`.
-        if self.active_turn.is_none() && text.contains("\"response.") {
+        if self.active_turn.is_none() && frame.is_response_event() {
             if let Some(collector) = self.build_turn_collector(self.last_model.clone(), false, None)
             {
                 self.active_turn = Some(ActiveWsTurn {
@@ -2883,41 +3885,27 @@ impl WsTurnTracker {
             return UpstreamObserveAction::None;
         };
 
-        // Observe every event for accurate per-turn `first_token_ms` (TTFT).
-        if text.len() <= MAX_OBSERVE_UPSTREAM_EVENT_BYTES {
-            turn.collector.observe_data(None, text);
+        if frame.starts_output() {
+            turn.collector.record_first_output_at(observed_at);
+        }
+        if !exact_terminal && turn.collector.has_first_output() {
+            self.fast_delta_allowed.store(true, Ordering::Release);
         }
 
-        let is_terminal = text.contains("\"response.completed\"")
-            || text.contains("\"response.incomplete\"")
-            || text.contains("\"response.failed\"")
-            || text.contains("\"type\":\"error\"")
-            || text.contains("\"type\": \"error\"");
-
-        if (is_terminal || turn.collector.should_collect(text))
-            && text.len() <= MAX_OBSERVE_UPSTREAM_EVENT_BYTES
-        {
-            if let Ok(value) = serde_json::from_str::<Value>(text) {
-                let exact_terminal = matches!(
-                    value.get("type").and_then(Value::as_str),
-                    Some(
-                        "response.completed" | "response.incomplete" | "response.failed" | "error"
-                    )
-                );
-                let collector = turn.collector.clone();
-                turn.has_events = true;
-                if exact_terminal {
-                    self.active_turn = None;
-                }
-                return UpstreamObserveAction::Push {
-                    collector,
-                    event: value,
-                    finish: exact_terminal,
-                };
+        if let Some(event) = frame.into_usage_event() {
+            let collector = turn.collector.clone();
+            turn.has_events = true;
+            if exact_terminal {
+                self.active_turn = None;
             }
+            return UpstreamObserveAction::Push {
+                collector,
+                event,
+                finish: exact_terminal,
+            };
         }
 
-        if is_terminal {
+        if exact_terminal {
             if let Some(done) = self.active_turn.take() {
                 if done.has_events {
                     return UpstreamObserveAction::FinishOnly(done.collector);
@@ -3004,14 +3992,9 @@ const WS_ROUTE_CHANGE_MAX_DRAIN: Duration = Duration::from_secs(30 * 60);
 /// Consecutive keepalive ticks without ANY upstream frame or Pong before closing a stale tunnel.
 const WS_MAX_MISSED_KEEPALIVE_PINGS: u8 = 2;
 
-fn may_contain_ws_error_event(text: &str) -> bool {
-    text.contains("\"error\"") || text.contains("\"response.failed\"")
-}
-
-fn sanitize_ws_upstream_text_if_error(text: String) -> String {
-    if !may_contain_ws_error_event(&text) {
-        return text;
-    }
+/// DOM error sanitization invoked ONLY after the streaming visitor confirms
+/// `type` is `"error"` or `"response.failed"`.
+fn sanitize_ws_upstream_error_json(text: String) -> String {
     let Ok(val @ Value::Object(_)) = serde_json::from_str::<Value>(&text) else {
         return text;
     };
@@ -3021,6 +4004,15 @@ fn sanitize_ws_upstream_text_if_error(text: String) -> String {
     }
     let sanitized = super::error::sanitize_upstream_stream_error_json(val);
     serde_json::to_string(&sanitized).unwrap_or(text)
+}
+
+#[cfg(test)]
+fn sanitize_ws_upstream_text_if_error(text: String) -> String {
+    if parse_ws_upstream_frame(&text).is_some_and(|frame| frame.is_error_event()) {
+        sanitize_ws_upstream_error_json(text)
+    } else {
+        text
+    }
 }
 
 async fn relay_websocket<S: UpstreamIo>(
@@ -3039,7 +4031,11 @@ async fn relay_websocket_with_keepalive<S: UpstreamIo>(
     keepalive_interval: Duration,
 ) {
     let provider_name = ctx.provider_name.clone();
-    let tracker = Arc::new(Mutex::new(WsTurnTracker::new(&ctx)));
+    let fast_delta_allowed = Arc::new(AtomicBool::new(false));
+    let tracker = Arc::new(Mutex::new(WsTurnTracker::with_fast_delta_flag(
+        &ctx,
+        Arc::clone(&fast_delta_allowed),
+    )));
     let _connection_guard = ctx.connection_guard;
     let deflate_uploads = ctx.deflate_uploads;
     let router_for_c2u = ctx.state.provider_router.clone();
@@ -3221,6 +4217,7 @@ async fn relay_websocket_with_keepalive<S: UpstreamIo>(
 
     let tracker_u2c = Arc::clone(&tracker);
     let unacked_u2c = Arc::clone(&unacked_pings);
+    let fast_delta_u2c = Arc::clone(&fast_delta_allowed);
     let mut u2c = tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -3255,32 +4252,99 @@ async fn relay_websocket_with_keepalive<S: UpstreamIo>(
                         continue;
                     }
                     let is_close = matches!(msg, TsMessage::Close(_));
-                    let msg = match msg {
-                        TsMessage::Text(text) => TsMessage::Text(sanitize_ws_upstream_text_if_error(text)),
-                        other => other,
+                    let (msg, parsed_frame, observed_at) = match msg {
+                        TsMessage::Text(text) => {
+                            if fast_delta_u2c.load(Ordering::Acquire)
+                                && can_fast_forward_ws_delta_frame(&text)
+                            {
+                                (TsMessage::Text(text), None, None)
+                            } else {
+                                let observed_at = Instant::now();
+                                const BLOCKING_PARSE_THRESHOLD_BYTES: usize = 256 * 1024;
+                                let (mut text, parsed) =
+                                    if text.len() >= BLOCKING_PARSE_THRESHOLD_BYTES {
+                                        match tokio::task::spawn_blocking(move || {
+                                            let parsed = parse_ws_upstream_frame(&text);
+                                            (text, parsed)
+                                        })
+                                        .await
+                                        {
+                                            Ok(pair) => pair,
+                                            Err(err) => {
+                                                log::warn!(
+                                                    "[Codex WS] Upstream frame parse task failed: {err}"
+                                                );
+                                                break;
+                                            }
+                                        }
+                                    } else {
+                                        let parsed = parse_ws_upstream_frame(&text);
+                                        (text, parsed)
+                                    };
+                                if parsed
+                                    .as_ref()
+                                    .is_some_and(WsUpstreamFrame::is_error_event)
+                                {
+                                    text = sanitize_ws_upstream_error_json(text);
+                                }
+                                (TsMessage::Text(text), parsed, Some(observed_at))
+                            }
+                        }
+                        other => (other, None, None),
                     };
-                    let (observe_action, answer_finished) = if let TsMessage::Text(ref text) = msg {
-                        let mut tracker = tracker_u2c
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let was_in_flight = tracker.turn_in_flight;
-                        let action = tracker.on_upstream_text(text);
-                        (action, was_in_flight && !tracker.turn_in_flight)
+
+                    let is_terminal = parsed_frame
+                        .as_ref()
+                        .is_some_and(WsUpstreamFrame::is_terminal);
+                    let is_error = parsed_frame
+                        .as_ref()
+                        .is_some_and(WsUpstreamFrame::is_error_event);
+                    let mut deferred_frame = parsed_frame;
+
+                    // Terminal/error frames update in-memory turn boundary before `client_tx.send`
+                    // (nanoseconds, zero JSON parsing under Mutex) so a loopback multi-turn client
+                    // cannot send the next `response.create` before this turn detaches; async usage
+                    // push/finish always runs AFTER `client_tx.send`.
+                    // All non-error non-terminal frames forward to the client FIRST, deferring
+                    // tracker observation completely until AFTER `client_tx.send`.
+                    let (mut observe_action, mut answer_finished) = if is_terminal || is_error {
+                        if let (Some(frame), Some(at)) = (deferred_frame.take(), observed_at) {
+                            let mut tracker = tracker_u2c
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let was_in_flight = tracker.turn_in_flight;
+                            let action = tracker.on_upstream_frame(frame, at);
+                            (action, was_in_flight && !tracker.turn_in_flight)
+                        } else {
+                            (UpstreamObserveAction::None, false)
+                        }
                     } else {
                         (UpstreamObserveAction::None, false)
                     };
 
-                    if let Some(out_msg) = tungstenite_to_axum_msg(msg) {
-                        if let Err(err) = client_tx.send(out_msg).await {
-                            log::debug!("[Codex WS] Client write ended: {err}");
-                            run_observe_action(observe_action).await;
-                            break;
-                        }
+                    let client_send_err = if let Some(out_msg) = tungstenite_to_axum_msg(msg) {
+                        client_tx.send(out_msg).await.err()
+                    } else {
+                        None
+                    };
+
+                    if let (Some(frame), Some(at)) = (deferred_frame.take(), observed_at) {
+                        let mut tracker = tracker_u2c
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        let was_in_flight = tracker.turn_in_flight;
+                        observe_action = tracker.on_upstream_frame(frame, at);
+                        answer_finished = was_in_flight && !tracker.turn_in_flight;
                     }
 
                     run_observe_action(observe_action).await;
                     if answer_finished {
                         turn_finished.notify_one();
+                    }
+
+                    if let Some(err) = client_send_err {
+                        log::debug!("[Codex WS] Client write ended: {err}");
+                        break;
                     }
 
                     if is_close {
@@ -3399,7 +4463,6 @@ mod tests {
                 listen_address: "127.0.0.1".to_string(),
                 listen_port: 0,
                 enable_logging: true,
-                ..ProxyConfig::default()
             },
             db.clone(),
             None,
@@ -4381,33 +5444,33 @@ mod tests {
         let (working_port, _cap) = spawn_mock_responses_ws_server().await;
         let working = format!("ws://127.0.0.1:{working_port}/v1/responses");
 
-        // Index 3 (.luchikey.org) reachable after 2 silent + 1 HTTP 502 mirrors
-        let health_org = WsLuchiKeyDomainHealth::new();
-        let mut dialed_org = dial_upstream_ws_with_luchikey_target_slice(
+        // Index 3 (.luchikey.cn) reachable after 2 silent + 1 HTTP 502 mirrors
+        let health_cn = WsLuchiKeyDomainHealth::new();
+        let mut dialed_cn = dial_upstream_ws_with_luchikey_target_slice(
             "sub2api.luchi.cc",
             &[&silent_0, &silent_1, &bad_gw, &working, &bad_gw],
-            &health_org,
+            &health_cn,
             &HeaderMap::new(),
             Duration::from_millis(250),
         )
         .await
-        .expect("4th domain (.org) must be reachable");
-        assert_eq!(health_org.active_index_for("sub2api"), Some(3));
-        let _ = dialed_org.stream.close(None).await;
+        .expect("4th domain (.cn) must be reachable");
+        assert_eq!(health_cn.active_index_for("sub2api"), Some(3));
+        let _ = dialed_cn.stream.close(None).await;
 
-        // Index 4 (luchikeyai.com) reachable after 2 silent + 2 HTTP 502 mirrors
-        let health_ai = WsLuchiKeyDomainHealth::new();
-        let mut dialed_ai = dial_upstream_ws_with_luchikey_target_slice(
+        // Index 4 (.luchikey.com) reachable after 2 silent + 2 HTTP 502 mirrors
+        let health_com = WsLuchiKeyDomainHealth::new();
+        let mut dialed_com = dial_upstream_ws_with_luchikey_target_slice(
             "sub2api.luchi.cc",
             &[&silent_0, &silent_1, &bad_gw, &bad_gw, &working],
-            &health_ai,
+            &health_com,
             &HeaderMap::new(),
             Duration::from_millis(250),
         )
         .await
-        .expect("5th domain (luchikeyai.com) must be reachable");
-        assert_eq!(health_ai.active_index_for("sub2api"), Some(4));
-        let _ = dialed_ai.stream.close(None).await;
+        .expect("5th domain (.com) must be reachable");
+        assert_eq!(health_com.active_index_for("sub2api"), Some(4));
+        let _ = dialed_com.stream.close(None).await;
     }
 
     /// One silent mirror is not enough while another one works, and a network that is simply
@@ -5043,7 +6106,7 @@ mod tests {
                         .unwrap();
                         let state = ProxyState::for_test(db);
                         let connection_guard =
-                            ActiveConnectionGuard::acquire(state.status.clone()).await;
+                            ActiveConnectionGuard::acquire(state.status_counters.clone());
                         let ctx = WsRelayContext {
                             state,
                             provider_id: "ws-ka".to_string(),
@@ -5218,7 +6281,8 @@ mod tests {
                         )
                         .await
                         .unwrap();
-                        let conn_guard = ActiveConnectionGuard::acquire(state.status.clone()).await;
+                        let conn_guard =
+                            ActiveConnectionGuard::acquire(state.status_counters.clone());
                         let ctx = WsRelayContext {
                             state,
                             provider_id: "p1".into(),
@@ -5344,7 +6408,7 @@ mod tests {
                         .await
                         .unwrap();
                         let connection_guard =
-                            ActiveConnectionGuard::acquire(state.status.clone()).await;
+                            ActiveConnectionGuard::acquire(state.status_counters.clone());
                         let ctx = WsRelayContext {
                             state,
                             provider_id: "p1".into(),
@@ -5625,7 +6689,7 @@ mod tests {
                             .max_frame_size(WS_MAX_FRAME_BYTES)
                             .on_upgrade(move |client_ws| async move {
                                 let connection_guard =
-                                    ActiveConnectionGuard::acquire(state.status.clone()).await;
+                                    ActiveConnectionGuard::acquire(state.status_counters.clone());
                                 let ctx = WsRelayContext {
                                     state,
                                     provider_id: "p1".into(),
@@ -5743,7 +6807,7 @@ mod tests {
         );
 
         let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
-        let connection_guard = ActiveConnectionGuard::acquire(state.status.clone()).await;
+        let connection_guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
         let ctx = WsRelayContext {
             state,
             provider_id: "p1".into(),
@@ -5808,6 +6872,295 @@ mod tests {
                 requested_fast: true,
                 reasoning_effort: Some("high".to_string()),
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_over_2mib_response_completed_bills_exact_tokens_and_ignores_non_terminal_substrings(
+    ) {
+        let db = Arc::new(Database::memory().unwrap());
+        let state = ProxyState::for_test(db.clone());
+        state.config.write().await.enable_logging = true;
+        let connection_guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
+        let ctx = WsRelayContext {
+            state: state.clone(),
+            provider_id: "p1".into(),
+            provider_name: "Test".into(),
+            billing_rates: rust_decimal::Decimal::ONE.into(),
+            session_id: "sess-large".into(),
+            default_model: "gpt-default".into(),
+            connection_guard,
+            deflate_uploads: false,
+        };
+        let mut tracker = WsTurnTracker::new(&ctx);
+
+        // Start turn with requested_fast = true.
+        let turn_start = parse_ws_client_turn(
+            r#"{"type":"response.create","model":"gpt-6.2-sol","service_tier":"priority"}"#,
+        )
+        .unwrap();
+        assert!(tracker.on_client_turn(turn_start).is_none());
+        assert!(tracker.turn_in_flight);
+
+        // 1. >2 MiB non-terminal delta whose payload mentions `"response.completed"` and `"type":"error"`.
+        let mut huge_delta = String::with_capacity(2_600_000);
+        huge_delta.push_str(
+            r#"{"type":"response.output_text.delta","delta":"mention \"response.completed\" and \"type\":\"error\" "#,
+        );
+        huge_delta.push_str(&"a".repeat(2_400_000));
+        huge_delta.push_str(r#"","error":null}"#);
+        assert!(huge_delta.len() > 2 * 1024 * 1024);
+
+        let delta_frame = parse_ws_upstream_frame(&huge_delta).expect("delta frame parses");
+        assert!(!delta_frame.is_terminal());
+        assert!(!delta_frame.is_error_event());
+        assert!(delta_frame.starts_output());
+        let delta_action = tracker.on_upstream_frame(delta_frame, Instant::now());
+        assert!(matches!(delta_action, UpstreamObserveAction::None));
+        assert!(
+            tracker.turn_in_flight && tracker.active_turn.is_some(),
+            "non-terminal >2 MiB frame mentioning response.completed must not close active_turn"
+        );
+
+        // 2. >2 MiB `response.completed` containing multi-MiB `output` + `"error":null` + exact usage.
+        let mut huge_completed = String::with_capacity(2_600_000);
+        huge_completed.push_str(
+            r#"{"type":"response.completed","response":{"id":"resp_big_1","model":"gpt-6.2-sol","service_tier":"priority","error":null,"output":[{"type":"message","content":[{"type":"output_text","text":""#,
+        );
+        huge_completed.push_str(&"b".repeat(2_400_000));
+        huge_completed.push_str(
+            r#""}]}],"usage":{"input_tokens":12345,"output_tokens":678,"input_tokens_details":{"cached_tokens":9000}}}}"#,
+        );
+        assert!(huge_completed.len() > 2 * 1024 * 1024);
+
+        // Non-error frame with `"error":null` must bypass DOM sanitization untouched.
+        let unchanged = sanitize_ws_upstream_text_if_error(huge_completed.clone());
+        assert_eq!(unchanged.len(), huge_completed.len());
+
+        let completed_frame =
+            parse_ws_upstream_frame(&huge_completed).expect("completed frame parses");
+        assert!(completed_frame.is_terminal());
+        assert!(!completed_frame.is_error_event());
+        let action = tracker.on_upstream_frame(completed_frame, Instant::now());
+        assert!(!tracker.turn_in_flight && tracker.active_turn.is_none());
+        assert!(matches!(
+            action,
+            UpstreamObserveAction::Push { finish: true, .. }
+        ));
+        run_observe_action(action).await;
+
+        // Wait briefly for the spawned async DB usage insert to complete.
+        let mut row: Option<(i64, i64, i64, String, Option<i64>, i64)> = None;
+        for _ in 0..40 {
+            let count: i64 = db
+                .conn
+                .lock()
+                .unwrap()
+                .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+                .unwrap();
+            if count > 0 {
+                row = Some(
+                    db.conn
+                        .lock()
+                        .unwrap()
+                        .query_row(
+                            "SELECT input_tokens, output_tokens, cache_read_tokens, model, first_token_ms, status_code FROM proxy_request_logs",
+                            [],
+                            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
+                        )
+                        .unwrap(),
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let total_rows: i64 = db
+            .conn
+            .lock()
+            .unwrap()
+            .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(
+            total_rows, 1,
+            "must log exactly one turn with no double-log"
+        );
+        let (input_t, output_t, cached_t, model, first_token_ms, status_code) =
+            row.expect("usage row must be written");
+        assert_eq!(input_t, 12345);
+        assert_eq!(output_t, 678);
+        assert_eq!(cached_t, 9000);
+        assert_eq!(model, "gpt-6.2-sol");
+        assert!(
+            first_token_ms.is_some(),
+            "TTFT from delta frame must be preserved"
+        );
+        assert_eq!(status_code, 200);
+    }
+
+    #[tokio::test]
+    async fn ws_primary_probe_failure_refreshes_fallback_timer_for_http_502_and_transport() {
+        let (bad_gw_port, _) = spawn_http_status_server(StatusCode::BAD_GATEWAY).await;
+        let bad_gw = format!("ws://127.0.0.1:{bad_gw_port}/v1/responses");
+        let (working_port, _cap) = spawn_mock_responses_ws_server().await;
+        let working = format!("ws://127.0.0.1:{working_port}/v1/responses");
+        let closed = {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            format!(
+                "ws://127.0.0.1:{}/v1/responses",
+                listener.local_addr().unwrap().port()
+            )
+        };
+
+        // Case 1: probe_primary fails with UpstreamHttp 502 on idx 0 -> falls back to idx 1 and
+        // refreshes fallback timer so the next dial does NOT immediately re-probe dead primary.
+        let health_http = WsLuchiKeyDomainHealth::new();
+        health_http.force_fallback_age_for_test(
+            "sub2api",
+            1,
+            LUCHIKEY_FAILOVER_TTL + Duration::from_secs(5),
+        );
+        let mut dialed = dial_upstream_ws_with_luchikey_targets(
+            "sub2api.luchi.cc",
+            [&bad_gw, &working, &working],
+            &health_http,
+            &HeaderMap::new(),
+            Duration::from_millis(500),
+        )
+        .await
+        .expect("backup idx 1 should succeed after primary HTTP 502");
+        let _ = dialed.stream.close(None).await;
+        let next_plan_http =
+            health_http.plan_order_at_len("sub2api", 0, 3, Instant::now() + Duration::from_secs(5));
+        assert!(
+            !next_plan_http.probe_primary,
+            "failed primary probe (HTTP 502) must refresh fallback timer immediately"
+        );
+        assert_eq!(next_plan_http.order[0], 1);
+
+        // Case 2: probe_primary fails with Transport error on idx 0 -> falls back to idx 1 and
+        // refreshes fallback timer immediately.
+        let health_transport = WsLuchiKeyDomainHealth::new();
+        health_transport.force_fallback_age_for_test(
+            "sub2api",
+            1,
+            LUCHIKEY_FAILOVER_TTL + Duration::from_secs(5),
+        );
+        let mut dialed2 = dial_upstream_ws_with_luchikey_targets(
+            "sub2api.luchi.cc",
+            [&closed, &working, &working],
+            &health_transport,
+            &HeaderMap::new(),
+            Duration::from_millis(500),
+        )
+        .await
+        .expect("backup idx 1 should succeed after primary Transport failure");
+        let _ = dialed2.stream.close(None).await;
+        let next_plan_transport = health_transport.plan_order_at_len(
+            "sub2api",
+            0,
+            3,
+            Instant::now() + Duration::from_secs(5),
+        );
+        assert!(
+            !next_plan_transport.probe_primary,
+            "failed primary probe (Transport) must refresh fallback timer immediately"
+        );
+        assert_eq!(next_plan_transport.order[0], 1);
+    }
+
+    #[tokio::test]
+    async fn ws_u2c_delta_fast_path_skips_pure_deltas_and_preserves_lifecycle_usage_error_and_multiturn_ttft(
+    ) {
+        // 1. Positive pure delta frames hit the zero-parse fast path.
+        for delta_frame in [
+            r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":"Hello "}"#,
+            r#"{"type":"response.reasoning_summary_text.delta","delta":"step 1"}"#,
+            r#"{"type":"response.reasoning_text.delta","delta":"thinking"}"#,
+            r#"{"type":"response.reasoning.delta","delta":"..."}"#,
+            r#"{"type":"response.function_call_arguments.delta","delta":"{\"path\":\"a\"}"}"#,
+            r#"{"type":"response.custom_tool_call_input.delta","delta":"ls"}"#,
+            r#"{"type":"response.refusal.delta","delta":"no"}"#,
+        ] {
+            assert!(
+                can_fast_forward_ws_delta_frame(delta_frame),
+                "expected pure delta to take fast path: {delta_frame}"
+            );
+        }
+
+        // 2. Lifecycle, usage, tier, error, rate-limit, non-delta, and unicode-escaped frames
+        // MUST stay on the full parser path (100% fidelity).
+        for slow_frame in [
+            r#"{"type":"response.created","response":{"id":"resp_1","model":"gpt-5.4","service_tier":"priority"}}"#,
+            r#"{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":10,"output_tokens":5}}}"#,
+            r#"{"type":"response.failed","response":{"id":"resp_1","error":{"message":"one-api"}}}"#,
+            r#"{"type":"response.incomplete","response":{"id":"resp_1","status":"incomplete"}}"#,
+            r#"{"type":"error","error":{"code":"rate_limit_exceeded","message":"one-api limit"}}"#,
+            r#"{"type":"response.output_text.delta","delta":"x","usage":{"output_tokens":1}}"#,
+            r#"{"type":"response.output_text.delta","delta":"x","service_tier":"priority"}"#,
+            r#"{"type":"response.output_text.delta","delta":"x","error":{"message":"leak"}}"#,
+            r#"{"type":"response.output_text.delta","delta":"\u0065rror"}"#,
+            r#"{"type":"response.output_item.added","item":{"type":"function_call"}}"#,
+            r#"{"type":"rate_limits.updated","rate_limits":{"primary":{"used_percent":42}}}"#,
+        ] {
+            assert!(
+                !can_fast_forward_ws_delta_frame(slow_frame),
+                "must NOT fast-skip frame: {slow_frame}"
+            );
+        }
+
+        // 3. Tracker atomic fast_delta_allowed gate toggles cleanly across turns.
+        let state = ProxyState::for_test(Arc::new(crate::database::Database::memory().unwrap()));
+        state.config.write().await.enable_logging = true;
+        let flag = Arc::new(AtomicBool::new(false));
+        let guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
+        let ctx = WsRelayContext {
+            state,
+            provider_id: "p1".into(),
+            provider_name: "P1".into(),
+            billing_rates: rust_decimal::Decimal::ONE.into(),
+            session_id: "sess-1".into(),
+            default_model: "gpt-5.4".into(),
+            connection_guard: guard,
+            deflate_uploads: false,
+        };
+        let mut tracker = WsTurnTracker::with_fast_delta_flag(&ctx, Arc::clone(&flag));
+        assert!(!flag.load(Ordering::Acquire), "idle starts false");
+
+        let turn1 =
+            parse_ws_client_turn(r#"{"type":"response.create","model":"gpt-5.4"}"#).expect("turn1");
+        assert!(tracker.on_client_turn(turn1).is_none());
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "must remain false until first output records TTFT"
+        );
+
+        let created = parse_ws_upstream_frame(
+            r#"{"type":"response.created","response":{"id":"resp_1","model":"gpt-5.4"}}"#,
+        )
+        .unwrap();
+        let _ = tracker.on_upstream_frame(created, Instant::now());
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "response.created is metadata, not output"
+        );
+
+        let first_delta =
+            parse_ws_upstream_frame(r#"{"type":"response.output_text.delta","delta":"Hi"}"#)
+                .unwrap();
+        let _ = tracker.on_upstream_frame(first_delta, Instant::now());
+        assert!(
+            flag.load(Ordering::Acquire),
+            "first output delta must enable zero-parse fast path"
+        );
+
+        let completed = parse_ws_upstream_frame(
+            r#"{"type":"response.completed","response":{"id":"resp_1","status":"completed","usage":{"input_tokens":5,"output_tokens":2}}}"#,
+        )
+        .unwrap();
+        let _ = tracker.on_upstream_frame(completed, Instant::now());
+        assert!(
+            !flag.load(Ordering::Acquire),
+            "terminal frame must reset fast_delta_allowed before next turn"
         );
     }
 }

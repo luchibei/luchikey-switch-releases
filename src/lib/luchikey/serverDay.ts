@@ -16,6 +16,30 @@ function parseOffsetText(utcOffset: string | null | undefined): number | null {
   return sign * (hours * 60 + mins);
 }
 
+const MAX_INTL_CACHE = 64;
+const serverDayFormatCache = new Map<string, Intl.DateTimeFormat>();
+
+function getServerDayFormat(tz: string): Intl.DateTimeFormat {
+  const cached = serverDayFormatCache.get(tz);
+  if (cached) return cached;
+  const created = new Intl.DateTimeFormat("en-US", {
+    timeZone: tz,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hourCycle: "h23",
+  });
+  if (serverDayFormatCache.size >= MAX_INTL_CACHE) {
+    const oldest = serverDayFormatCache.keys().next().value;
+    if (oldest !== undefined) serverDayFormatCache.delete(oldest);
+  }
+  serverDayFormatCache.set(tz, created);
+  return created;
+}
+
 /** 计算给定 IANA 时区或偏移字符串在 now 时刻相对 UTC 的偏移分钟数；未知返回 null */
 export function serverOffsetMinutes(
   timezone: string | null | undefined,
@@ -25,16 +49,7 @@ export function serverOffsetMinutes(
   const tz = timezone?.trim();
   if (tz) {
     try {
-      const parts = new Intl.DateTimeFormat("en-US", {
-        timeZone: tz,
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-        hourCycle: "h23",
-      }).formatToParts(now);
+      const parts = getServerDayFormat(tz).formatToParts(now);
       const map: Record<string, number> = {};
       for (const p of parts) {
         if (p.type !== "literal") map[p.type] = Number(p.value);

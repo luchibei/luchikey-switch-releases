@@ -51,6 +51,10 @@ function shouldFallbackToClientExport(error: unknown): boolean {
   );
 }
 
+type ExportState =
+  | { mode: "server" }
+  | { mode: "client"; progress: ExportProgress };
+
 /**
  * 导出 CSV：优先调用后端 `relay_export_usage_csv`（单次请求直出服务端流式 CSV）；
  * 仅在老网关返回 404/不支持时回退按页拉取并在客户端拼装 CSV。进行中显示状态并支持取消。
@@ -58,18 +62,23 @@ function shouldFallbackToClientExport(error: unknown): boolean {
 export function ExportUsageButton({
   query,
   span,
+  onBusyChange,
 }: {
   query: UsageQuery | null;
   span: DateSpan | null;
+  onBusyChange?: (busy: boolean) => void;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const reportExportBusy = useContext(ExportBusyContext);
-  const [progress, setProgress] = useState<ExportProgress | null>(null);
+  const [exportState, setExportState] = useState<ExportState | null>(null);
   const controller = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const onBusyChangeRef = useRef(onBusyChange);
+  onBusyChangeRef.current = onBusyChange;
+
   useEffect(() => {
     mountedRef.current = true;
     return () => {
@@ -77,11 +86,12 @@ export function ExportUsageButton({
     };
   }, []);
 
-  // 离开用量页：停掉还在取的导出，并重置忙状态
+  // 离开用量页或切换账号卸载时：停掉还在取的导出，并重置忙状态
   useEffect(
     () => () => {
       controller.current?.abort();
       reportExportBusy(false);
+      onBusyChangeRef.current?.(false);
     },
     [reportExportBusy],
   );
@@ -92,17 +102,23 @@ export function ExportUsageButton({
     const target = captureProfileTarget(queryClient);
     controller.current = abort;
     reportExportBusy(true);
-    setProgress({ page: 0, pages: 0 });
+    onBusyChangeRef.current?.(true);
+    const hasServerExport = typeof usageApi.exportCsv === "function";
+    setExportState(
+      hasServerExport
+        ? { mode: "server" }
+        : { mode: "client", progress: { page: 0, pages: 0 } },
+    );
     try {
-      let fallbackToClient = false;
-      if (typeof usageApi.exportCsv === "function") {
+      let fallbackToClient = !hasServerExport;
+      if (hasServerExport) {
         try {
           const serverResult = await usageApi.exportCsv(query);
-          if (
-            abort.signal.aborted ||
-            !isSameSessionTarget(queryClient, target)
-          ) {
+          if (!isSameSessionTarget(queryClient, target)) {
             return;
+          }
+          if (abort.signal.aborted) {
+            throw new ExportCancelled();
           }
           if (!serverResult?.saved) {
             return;
@@ -114,25 +130,35 @@ export function ExportUsageButton({
           );
           return;
         } catch (serverError) {
-          if (
-            abort.signal.aborted ||
-            !isSameSessionTarget(queryClient, target)
-          ) {
+          if (!isSameSessionTarget(queryClient, target)) {
+            return;
+          }
+          if (abort.signal.aborted) {
             throw new ExportCancelled();
           }
           if (shouldFallbackToClientExport(serverError)) {
             fallbackToClient = true;
+            if (mountedRef.current) {
+              setExportState({
+                mode: "client",
+                progress: { page: 0, pages: 0 },
+              });
+            }
           } else {
             throw serverError;
           }
         }
-      } else {
-        fallbackToClient = true;
       }
 
       if (!fallbackToClient) return;
 
       const display = await loadUsageDisplaySettings(queryClient);
+      if (!isSameSessionTarget(queryClient, target)) {
+        return;
+      }
+      if (abort.signal.aborted) {
+        throw new ExportCancelled();
+      }
       const result = await buildUsageExport(
         (page) => {
           if (!isSameSessionTarget(queryClient, target)) {
@@ -157,18 +183,27 @@ export function ExportUsageButton({
             imageSizeLegacy: t("luchikey.usage.export.imageSizeLegacy"),
           },
           signal: abort.signal,
-          onProgress: setProgress,
+          onProgress: (progress) => {
+            if (mountedRef.current) {
+              setExportState({ mode: "client", progress });
+            }
+          },
         },
       );
-      if (abort.signal.aborted || !isSameSessionTarget(queryClient, target)) {
+      if (!isSameSessionTarget(queryClient, target)) return;
+      if (abort.signal.aborted) {
         throw new ExportCancelled();
       }
       if (result.rows === 0) {
         toast.info(t("luchikey.usage.export.empty"));
         return;
       }
-      const path = await saveCsv(span, result.csv);
-      if (path === null || !isSameSessionTarget(queryClient, target)) return;
+      const path = await saveCsv(span, result.csv, abort.signal);
+      if (!isSameSessionTarget(queryClient, target)) return;
+      if (abort.signal.aborted) {
+        throw new ExportCancelled();
+      }
+      if (path === null) return;
       const rows = formatCount(result.rows, locale);
       toast.success(t("luchikey.usage.export.saved", { rows, path }));
       if (result.truncated) {
@@ -177,7 +212,9 @@ export function ExportUsageButton({
     } catch (error) {
       if (!isSameSessionTarget(queryClient, target)) return;
       if (error instanceof ExportCancelled) {
-        toast.info(t("luchikey.usage.export.cancelled"));
+        if (mountedRef.current) {
+          toast.info(t("luchikey.usage.export.cancelled"));
+        }
         return;
       }
       if (error instanceof ExportTooLarge) {
@@ -192,15 +229,21 @@ export function ExportUsageButton({
       reportError(error);
     } finally {
       controller.current = null;
-      if (mountedRef.current) setProgress(null);
+      if (mountedRef.current) setExportState(null);
       reportExportBusy(false);
+      onBusyChangeRef.current?.(false);
     }
   };
 
-  const saveCsv = async (range: DateSpan, content: string) => {
+  const saveCsv = async (
+    range: DateSpan,
+    content: string,
+    signal: AbortSignal,
+  ) => {
     try {
       return await usageApi.saveCsv(usageCsvName(range), content);
     } catch (error) {
+      if (signal.aborted || !mountedRef.current) return null;
       toast.error(
         t("luchikey.usage.export.saveFailed", {
           error: error instanceof Error ? error.message : String(error),
@@ -210,28 +253,44 @@ export function ExportUsageButton({
     }
   };
 
-  if (progress) {
+  if (exportState) {
+    const isClient = exportState.mode === "client";
     return (
       <div className="flex items-center gap-2">
         <span
           role="status"
           className="lk-num text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
         >
-          {progress.pages > 0
+          {isClient && exportState.progress.pages > 0
             ? t("luchikey.usage.export.progress", {
-                page: progress.page,
-                pages: progress.pages,
+                page: exportState.progress.page,
+                pages: exportState.progress.pages,
               })
             : t("luchikey.usage.export.starting")}
         </span>
-        <PillButton
-          size="sm"
-          variant="muted"
-          icon={X}
-          onClick={() => controller.current?.abort()}
-        >
-          {t("luchikey.usage.export.cancel")}
-        </PillButton>
+        {isClient ? (
+          <PillButton
+            size="sm"
+            variant="muted"
+            icon={X}
+            onClick={() => controller.current?.abort()}
+          >
+            {t("luchikey.usage.export.cancel")}
+          </PillButton>
+        ) : (
+          <PillButton
+            size="sm"
+            variant="muted"
+            icon={X}
+            disabled
+            title={t("luchikey.usage.export.serverCancelHint", {
+              defaultValue:
+                "服务端导出进行中暂不支持中途取消，可在保存对话框中取消",
+            })}
+          >
+            {t("luchikey.usage.export.cancel")}
+          </PillButton>
+        )}
       </div>
     );
   }

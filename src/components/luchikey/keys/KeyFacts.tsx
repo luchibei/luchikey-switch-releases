@@ -58,7 +58,7 @@ export function KeyFacts({
         className="flex-[1.15_1_128px]"
         wrap
       >
-        {groupNode ?? <span>{groupText}</span>}
+        {groupNode ?? <span className="line-clamp-2">{groupText}</span>}
         {primaryGroup && (
           <GroupCapabilityTags group={primaryGroup} max={2} className="mt-1" />
         )}
@@ -139,7 +139,7 @@ function Fact({
         title={title}
         className={cn(
           "m-0 mt-[3px] text-[13.5px] font-bold leading-5 text-[var(--lk-ink-1)]",
-          wrap ? "line-clamp-2 break-words" : "truncate",
+          wrap ? "break-words" : "truncate",
           valueClassName,
         )}
       >

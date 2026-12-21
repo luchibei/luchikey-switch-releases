@@ -175,9 +175,7 @@ pub enum LoginWithCodeOutcome {
         created_account: bool,
     },
     #[serde(rename_all = "camelCase")]
-    TwoFactorRequired {
-        email_masked: String,
-    },
+    TwoFactorRequired { email_masked: String },
     #[serde(rename_all = "camelCase")]
     NeedsCreateConfirmation {
         email: String,
@@ -302,6 +300,7 @@ impl RelayAccount {
                 ));
             }
             self.ensure_loaded_async().await;
+            let _store_guard = self.store_gate.lock().await;
             self.state.lock().await.pending_two_factor = Some(challenge.temp_token);
             return Ok(LoginOutcome::TwoFactorRequired {
                 email_masked: challenge.user_email_masked,
@@ -395,6 +394,7 @@ impl RelayAccount {
                 ));
             }
             self.ensure_loaded_async().await;
+            let _store_guard = self.store_gate.lock().await;
             self.state.lock().await.pending_two_factor = Some(challenge.temp_token);
             return Ok(LoginWithCodeOutcome::TwoFactorRequired {
                 email_masked: challenge.user_email_masked,
@@ -470,7 +470,6 @@ impl RelayAccount {
     /// 退出登录：先清本机（内存、凭据库、索引），再请网关注销这次的会话。
     /// 已配置给工具的 Key 不受影响。
     pub async fn logout(&self) -> LogoutOutcome {
-        crate::tray::update_luchikey_summary(false, None, None);
         let refresh_token = self.take_refresh_token_and_forget_async().await;
         let Some(refresh_token) = refresh_token else {
             return LogoutOutcome {
@@ -695,11 +694,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = super::super::session::SessionStore::new(
             Some(dir.path().join("relay-account.json")),
-            Some(Box::new(super::super::secrets::memory::MemoryStore::default())),
+            Some(Box::new(
+                super::super::secrets::memory::MemoryStore::default(),
+            )),
             "127.0.0.1".to_string(),
         );
-        let client = super::super::client::GatewayClient::new(&format!("http://127.0.0.1:{port}"))
-            .unwrap();
+        let client =
+            super::super::client::GatewayClient::new(&format!("http://127.0.0.1:{port}")).unwrap();
         let account = RelayAccount::new(client, store);
 
         // 1) NeedsCreateConfirmation + suggestedEmail

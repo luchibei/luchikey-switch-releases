@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
+import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { CalendarCheck, Gift, RotateCw } from "lucide-react";
@@ -29,6 +30,7 @@ import {
   useCheckinStatus,
   useRelayDashboard,
 } from "../account/queries";
+import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { CheckinInactivityNotice } from "./CheckinInactivityNotice";
 import { CheckinMilestones } from "./CheckinMilestones";
 import { CheckinMonthDetails } from "./CheckinMonthDetails";
@@ -55,6 +57,37 @@ const CHECKIN_UNAVAILABLE = "CHECKIN_UNAVAILABLE";
 const RESET_TOAST_MS = 8000;
 /** 网关：今天已经签过（比如在别的设备上） */
 const CHECKIN_ALREADY_COMPLETED = "CHECKIN_ALREADY_COMPLETED";
+
+function rewardBlockedMessage(t: TFunction, reason?: string | null): string {
+  if (reason === "device_already_bound") {
+    return t("luchikey.checkinPolicy.blockedDevice", {
+      defaultValue:
+        "当前设备已绑定其他账号领取签到奖励，本次签到已记录天数但未发放临时余额",
+    });
+  }
+  if (reason === "payment_already_bound") {
+    return t("luchikey.checkinPolicy.blockedPayment", {
+      defaultValue:
+        "当前支付账户已绑定其他账号领取签到奖励，本次签到已记录天数但未发放临时余额",
+    });
+  }
+  return t("luchikey.checkinPolicy.blockedGeneric", {
+    defaultValue: "本次签到已记录天数，但受设备或账号限制未发放临时余额",
+  });
+}
+
+function notifyCheckinOutcome(t: TFunction, next: CheckinStatus): void {
+  if (next.rewardEligible === false) {
+    const warn =
+      typeof toast.warning === "function" ? toast.warning : toast.error;
+    warn(rewardBlockedMessage(t, next.rewardBlockedReason), {
+      duration: RESET_TOAST_MS,
+      closeButton: true,
+    });
+    return;
+  }
+  toast.success(t("luchikey.checkin.success"));
+}
 
 function prefersReducedMotion(): boolean {
   return (
@@ -113,6 +146,7 @@ function CheckinBody({
   const locale = i18n.language;
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
+  const payment = usePaymentCenter();
   const query = useCheckinStatus();
   const dashboard = useRelayDashboard();
   const status = query.data;
@@ -122,6 +156,7 @@ function CheckinBody({
   const pendingCommitRef = useRef<{
     next: CheckinStatus;
     target: ReturnType<typeof captureProfileTarget>;
+    notify: () => void;
   } | null>(null);
   const [wheelDuringSpin, setWheelDuringSpin] = useState<
     readonly WheelSlot[] | null
@@ -145,6 +180,7 @@ function CheckinBody({
         void queryClient.invalidateQueries({
           queryKey: relayQueryKeys.dashboard,
         });
+        pending.notify();
       }
     };
   }, [queryClient]);
@@ -188,7 +224,7 @@ function CheckinBody({
         void queryClient.invalidateQueries({
           queryKey: relayQueryKeys.dashboard,
         });
-        toast.success(t("luchikey.checkin.success"));
+        notifyCheckinOutcome(t, next);
         return;
       }
       const index = landingIndex(next.wheel, wheelRewardOf(next.today));
@@ -196,7 +232,11 @@ function CheckinBody({
       setSpun((current) =>
         spinTo(current ?? resting, next.wheel.length, index),
       );
-      pendingCommitRef.current = { next, target };
+      pendingCommitRef.current = {
+        next,
+        target,
+        notify: () => notifyCheckinOutcome(t, next),
+      };
       await waitForAnimation(prefersReducedMotion() ? 0 : SPIN_MS);
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         pendingCommitRef.current = null;
@@ -208,7 +248,7 @@ function CheckinBody({
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.dashboard,
       });
-      toast.success(t("luchikey.checkin.success"));
+      notifyCheckinOutcome(t, next);
     } catch (error) {
       if (!isSameSessionTarget(queryClient, target)) {
         return;
@@ -325,14 +365,25 @@ function CheckinBody({
   const done = Boolean(status.today) && !spinning;
   const activeWheel = wheelDuringSpin ?? status.wheel;
   const range = rewardRange(activeWheel);
+  const keepResultTempForLockedPrincipal =
+    Boolean(status.policy?.hybridEnabled) &&
+    typeof status.policy?.qualifyingPrincipalBalance === "number" &&
+    status.policy.qualifyingPrincipalBalance <= 0 &&
+    (dashboard.data?.activeTemporaryBalance ?? 0) === 0;
   const tempBalance =
     typeof status.temporaryBalance === "number" &&
-    dashboard.dataUpdatedAt <= query.dataUpdatedAt + 11_000
+    (dashboard.dataUpdatedAt <= query.dataUpdatedAt + 11_000 ||
+      keepResultTempForLockedPrincipal)
       ? status.temporaryBalance
       : dashboard.data?.activeTemporaryBalance;
   const expiry = status.temporaryExpiresAt
     ? formatBeijingExpiry(status.temporaryExpiresAt, locale)
     : null;
+  const rewardBlocked = status.rewardEligible === false;
+  const handleRecharge = () => {
+    onClose();
+    payment.openTopUp();
+  };
 
   return (
     <>
@@ -370,8 +421,17 @@ function CheckinBody({
                     : null}
               </p>
             )}
+            {done && status.today && rewardBlocked && (
+              <p
+                data-testid="lk-checkin-blocked-note"
+                className="m-0 mt-0.5 text-[11.5px] leading-4 text-[var(--lk-status-warn-fg)]"
+              >
+                {rewardBlockedMessage(t, status.rewardBlockedReason)}
+              </p>
+            )}
             {done &&
               status.today &&
+              !rewardBlocked &&
               status.today.drawnDailyReward !== undefined &&
               status.today.drawnDailyReward > status.today.dailyReward && (
                 <p className="m-0 mt-0.5 text-[11.5px] leading-4 text-[var(--lk-status-warn-fg)]">
@@ -412,7 +472,7 @@ function CheckinBody({
                       {expiry.formatted}
                     </span>
                     {expiry.isBeijing && (
-                      <span className="mt-0.5 text-[10.5px] leading-3 text-[var(--lk-ink-3)]">
+                      <span className="mt-0.5 text-badge leading-3 text-[var(--lk-ink-3)]">
                         {t("luchikey.checkinBoard.beijingTime")}
                       </span>
                     )}
@@ -420,11 +480,21 @@ function CheckinBody({
                 )}
               </div>
               <p className="m-0 mt-1.5 text-center text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
-                {t("luchikey.checkin.usageHint")}
+                {status.policy?.hybridEnabled
+                  ? t("luchikey.checkinPolicy.hybridUsageHint", {
+                      percent: status.policy.matchPercent,
+                      defaultValue: `按量计费请求将按 ${status.policy.matchPercent}% 混合比例同时扣减合格本金与签到临时余额，过期自动清零，不可用于购买订阅。`,
+                    })
+                  : t("luchikey.checkin.usageHint")}
               </p>
             </div>
           )}
-          <CheckinMilestones status={status} locale={locale} />
+          <CheckinMilestones
+            status={status}
+            locale={locale}
+            tempBalance={tempBalance}
+            onRecharge={handleRecharge}
+          />
           <CheckinWeek status={status} locale={locale} />
           <CheckinMonthDetails status={status} locale={locale} />
         </div>

@@ -5,8 +5,8 @@ use reqwest::Method;
 
 use super::{endpoint, keyed_endpoint, Access, Body, Endpoint, Idempotency, NO_QUERY};
 
-/// 发票列表：状态筛选 + 分页（每页最多 100）
-const INVOICE_LIST_QUERY: &[&str] = &["status", "page", "page_size"];
+/// 发票列表：状态筛选 + 发票号精确查找 + 分页（每页最多 100）
+const INVOICE_LIST_QUERY: &[&str] = &["status", "invoice_no", "page", "page_size"];
 /// 站内可开票订单：批量 `ids` 校验（最多 100 个正整数逗号拼接，放宽到 2000 字符）+ 状态 + 分页
 const INVOICE_ORDERS_QUERY: &[&str] = &["ids", "state", "page", "page_size"];
 /// 官方代充商店订单：分页 + 仅看可开票
@@ -161,10 +161,7 @@ mod tests {
             (Method::GET, "/invoices")
         );
         assert_eq!(list.query, pairs(&list_query));
-        refused(build(
-            "invoices.list",
-            args(&[], &[("user_id", "1")], None),
-        ));
+        refused(build("invoices.list", args(&[], &[("user_id", "1")], None)));
 
         let detail = build("invoices.get", args(&[("id", "42")], &[], None)).unwrap();
         assert_eq!(
@@ -353,7 +350,11 @@ mod tests {
             args(&[("id", "9")], &[], Some(json!({}))),
         ));
 
-        let shop_query = [("invoicable_only", "true"), ("page", "1"), ("page_size", "20")];
+        let shop_query = [
+            ("invoicable_only", "true"),
+            ("page", "1"),
+            ("page_size", "20"),
+        ];
         let shop = build("shopBridge.orders", args(&[], &shop_query, None)).unwrap();
         assert_eq!(
             (shop.method, shop.path.as_str()),
@@ -363,6 +364,38 @@ mod tests {
         refused(build(
             "shopBridge.orders",
             args(&[], &[("user_id", "1")], None),
+        ));
+    }
+
+    #[test]
+    fn invoice_list_accepts_invoice_no_query_param() {
+        let req = build(
+            "invoices.list",
+            args(
+                &[],
+                &[
+                    ("invoice_no", "INV-20261220-0001"),
+                    ("page", "1"),
+                    ("page_size", "20"),
+                    ("status", "issued"),
+                ],
+                None,
+            ),
+        )
+        .unwrap();
+        assert_eq!((req.method, req.path.as_str()), (Method::GET, "/invoices"));
+        assert_eq!(
+            req.query,
+            pairs(&[
+                ("invoice_no", "INV-20261220-0001"),
+                ("page", "1"),
+                ("page_size", "20"),
+                ("status", "issued"),
+            ])
+        );
+        refused(build(
+            "invoices.list",
+            args(&[], &[("invoice_no", "bad\nno")], None),
         ));
     }
 }

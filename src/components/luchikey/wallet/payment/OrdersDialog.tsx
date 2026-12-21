@@ -29,6 +29,7 @@ import {
   retryTransient,
   useRelaySignedIn,
 } from "../../account/queries";
+import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
   OrderFilterBar,
   readOrderFilter,
@@ -132,14 +133,20 @@ function OrdersBody({
   const [filter, setFilter] = useState<OrderFilter>(readOrderFilter);
   const [refunding, setRefunding] = useState<PaymentOrder | null>(null);
   const signedIn = useRelaySignedIn();
+  const { status } = useRelayAccount();
+  const consoleOrigin = status?.effectiveOrigin ?? status?.host;
   const orders = useInfiniteQuery({
     queryKey: relayQueryKeys.paymentOrders(filter),
-    queryFn: ({ pageParam }) =>
-      paymentApi.myOrders({
+    queryFn: ({ pageParam }) => {
+      const params = {
         page: pageParam,
         pageSize: PAGE_SIZE,
         status: filter || undefined,
-      }),
+      };
+      return consoleOrigin
+        ? paymentApi.myOrders(params, consoleOrigin)
+        : paymentApi.myOrders(params);
+    },
     initialPageParam: 1,
     getNextPageParam: (last) =>
       last.page < last.pages ? last.page + 1 : undefined,

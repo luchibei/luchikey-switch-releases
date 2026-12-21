@@ -255,11 +255,15 @@ export function keyUpdateFromForm(
   if (!values.groupId) return { problem: "needGroup" };
   const quota = limitValue(values.quota);
   if (quota === null) return { problem: "badQuota" };
+  const expiryChanged =
+    values.neverExpires !== initial.neverExpires ||
+    (!values.neverExpires && values.expiryAt !== initial.expiryAt);
   const expiresAt = values.neverExpires
     ? null
     : fromLocalInput(values.expiryAt);
   if (
     !values.neverExpires &&
+    expiryChanged &&
     (expiresAt === null || Date.parse(expiresAt) <= now)
   ) {
     return { problem: "badExpiry" };
@@ -284,9 +288,6 @@ export function keyUpdateFromForm(
     whitelist: ipList(initial.ipWhitelist) ?? [],
     blacklist: ipList(initial.ipBlacklist) ?? [],
   };
-  const expiryChanged =
-    values.neverExpires !== initial.neverExpires ||
-    (!values.neverExpires && values.expiryAt !== initial.expiryAt);
   const groupId = Number(values.groupId);
   const groupIds = [
     ...new Set([

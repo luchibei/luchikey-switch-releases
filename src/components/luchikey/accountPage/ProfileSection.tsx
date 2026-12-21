@@ -15,6 +15,7 @@ const THIRD_PARTY_ORDER: readonly ThirdParty[] = [
   "linuxdo",
   "oidc",
   "wechat",
+  "qq",
   "dingtalk",
 ];
 

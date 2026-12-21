@@ -164,4 +164,43 @@ describe("UsageLogDetail", () => {
     );
     expect(screen.getAllByText("—").length).toBeGreaterThan(0);
   });
+
+  it("masks image unitPrice and totalPrice with dashes when customerCostsUnknown is true", () => {
+    const qc = createTestQueryClient();
+    render(
+      <QueryClientProvider client={qc}>
+        <UsageLogDetail
+          id="d4"
+          log={baseLog({
+            billingMode: "image",
+            imageCount: 2,
+            imageSize: "2K",
+            totalCost: 0.12,
+            actualCost: 0.12,
+            customerCostDetails: {
+              version: 99,
+              free_fast: false,
+              free_ultrafast: false,
+              input_cost: 0,
+              output_cost: 0,
+              image_input_cost: 0,
+              image_output_cost: 0,
+              cache_creation_cost: 0,
+              cache_read_cost: 0,
+              total_cost: 0.01,
+              actual_cost: 0,
+              multiplier: 1,
+              image_minimum_charge: null,
+              image_minimum_charge_adjustment: null,
+              probe_penalty: null,
+            },
+          })}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.queryByText("$0.06000000")).toBeNull();
+    expect(screen.getByText("单张价格").nextSibling).toHaveTextContent("—");
+    expect(screen.getByText("图片总价").nextSibling).toHaveTextContent("—");
+  });
 });

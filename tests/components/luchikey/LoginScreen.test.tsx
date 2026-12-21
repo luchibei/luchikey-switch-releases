@@ -380,4 +380,25 @@ describe("LoginScreen", () => {
     await user.click(screen.getByRole("checkbox"));
     expect(screen.getByRole("alert")).toHaveTextContent("请输入邮箱");
   });
+
+  it("keeps register / skip / help footer pinned at the bottom of the sheet (C3-P1-2)", async () => {
+    renderGate();
+    const footer = await screen.findByTestId("lk-login-footer");
+    expect(footer.className).toContain("sticky");
+    expect(footer.className).toContain("bottom-0");
+    expect(footer.className).toContain(
+      "bg-[color-mix(in_srgb,var(--lk-page)_95%,transparent)]",
+    );
+    expect(footer.className).toContain(
+      "[@media(prefers-reduced-transparency:reduce)]:bg-[var(--lk-page)]",
+    );
+    expect(footer.className).not.toMatch(/\[var\(--[^\]]+\)\]\//);
+    expect(
+      within(footer).getByRole("button", { name: "注册账号" }),
+    ).toBeInTheDocument();
+    expect(
+      within(footer).getByRole("button", { name: "先不登录，只用本地切换" }),
+    ).toBeInTheDocument();
+    expect(within(footer).getByTestId("lk-login-help")).toBeInTheDocument();
+  });
 });

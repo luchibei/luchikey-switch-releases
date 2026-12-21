@@ -31,15 +31,15 @@ describe("isTransientUsageError", () => {
       true,
     );
     expect(isTransientUsageError(fail("读取响应失败: eof"))).toBe(true);
-    expect(
-      isTransientUsageError(fail("请求超时，请检查网络或代理")),
-    ).toBe(true);
+    expect(isTransientUsageError(fail("请求超时，请检查网络或代理"))).toBe(
+      true,
+    );
     expect(
       isTransientUsageError(fail("Request timed out, please check network")),
     ).toBe(true);
-    expect(
-      isTransientUsageError(fail("代理连接失败（127.0.0.1:7890）")),
-    ).toBe(true);
+    expect(isTransientUsageError(fail("代理连接失败（127.0.0.1:7890）"))).toBe(
+      true,
+    );
     expect(
       isTransientUsageError(fail("Proxy connection failed (127.0.0.1:7890)")),
     ).toBe(true);
@@ -47,7 +47,9 @@ describe("isTransientUsageError", () => {
     expect(
       isTransientUsageError(fail("Connection was reset, please retry")),
     ).toBe(true);
-    expect(isTransientUsageError(fail("无法连接服务器，请检查网络"))).toBe(true);
+    expect(isTransientUsageError(fail("无法连接服务器，请检查网络"))).toBe(
+      true,
+    );
     expect(isTransientUsageError(fail("Unable to connect to server"))).toBe(
       true,
     );

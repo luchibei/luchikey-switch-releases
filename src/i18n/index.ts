@@ -1,5 +1,7 @@
 import i18n, { type BackendModule, type ResourceKey } from "i18next";
 import { initReactI18next } from "react-i18next";
+import { applyBrandOverlay, type BrandLocalePayload } from "./brandCore";
+import { registerLocaleLoader } from "./localeLoaderRegistry";
 import {
   isLanguage,
   languageFromLocale,
@@ -21,30 +23,44 @@ const LOCALE_LOADERS: Record<
   "zh-TW": () => import("./locales/zh-TW.json"),
 };
 
-/** 完整自带品牌词典的语言：首帧无需阻塞等待 `en` 回退包，英文回退在首帧后后台补载。 */
+/** 按语言拆分的品牌词典虚拟模块（由 luchikeyBrandLocalePlugin 动态从 luchikey*.ts 生成）。 */
+const BRAND_LOCALE_LOADERS: Record<
+  Language,
+  () => Promise<{ default: BrandLocalePayload }>
+> = {
+  de: () => import("virtual:luchikey-brand-locale/de"),
+  en: () => import("virtual:luchikey-brand-locale/en"),
+  ja: () => import("virtual:luchikey-brand-locale/ja"),
+  ko: () => import("virtual:luchikey-brand-locale/ko"),
+  ru: () => import("virtual:luchikey-brand-locale/ru"),
+  tr: () => import("virtual:luchikey-brand-locale/tr"),
+  zh: () => import("virtual:luchikey-brand-locale/zh"),
+  "zh-TW": () => import("virtual:luchikey-brand-locale/zh-TW"),
+};
+
+/** 完整自带品牌词典的语言：首帧无需阻塞等待 `en` 回退包，英文回退延迟到空闲后再补载。 */
 const SELF_CONTAINED_LANGUAGES: ReadonlySet<Language> = new Set([
   "zh",
   "zh-TW",
   "en",
 ]);
 
-let brandModulePromise: Promise<typeof import("./brand")> | null = null;
-const loadBrandModule = () => {
-  brandModulePromise ??= import("./brand");
-  return brandModulePromise;
-};
-
 const inFlightLoads = new Map<Language, Promise<ResourceKey>>();
 
 const loadLocaleResource = (language: Language): Promise<ResourceKey> => {
   const existing = inFlightLoads.get(language);
   if (existing) return existing;
-  const promise = Promise.all([LOCALE_LOADERS[language](), loadBrandModule()])
+  const promise = Promise.all([
+    LOCALE_LOADERS[language](),
+    BRAND_LOCALE_LOADERS[language](),
+  ])
     .then(
-      ([module, brand]) =>
-        brand.editionTranslation(
+      ([module, brandModule]) =>
+        applyBrandOverlay(
           language,
           module.default as Record<string, unknown>,
+          brandModule.default.overlay,
+          brandModule.default.wording,
         ) as ResourceKey,
     )
     .finally(() => {
@@ -62,10 +78,96 @@ const hasPopulatedBundle = (language: Language): boolean => {
   return Boolean(bundle && Object.keys(bundle).length > 0);
 };
 
+const enableEnglishFallback = (): void => {
+  if (i18n.options.fallbackLng !== "en") {
+    i18n.options.fallbackLng = "en";
+  }
+};
+
 export const ensureLocaleLoaded = async (language: Language): Promise<void> => {
-  if (hasPopulatedBundle(language)) return;
+  if (hasPopulatedBundle(language)) {
+    if (language === "en") {
+      enableEnglishFallback();
+    }
+    return;
+  }
   const resource = await loadLocaleResource(language);
+  if (language === "en") {
+    enableEnglishFallback();
+  }
   i18n.addResourceBundle(language, "translation", resource, true, true);
+};
+
+let languageSwitchSeq = 0;
+let pendingChangeLanguage: Promise<unknown> | null = null;
+
+const applyLanguageSwitch = async (
+  language: Language,
+  seq: number,
+): Promise<boolean> => {
+  if (SELF_CONTAINED_LANGUAGES.has(language)) {
+    await ensureLocaleLoaded(language);
+  } else {
+    await Promise.all([ensureLocaleLoaded(language), ensureLocaleLoaded("en")]);
+  }
+  if (seq !== languageSwitchSeq) return false;
+
+  if (pendingChangeLanguage) {
+    await pendingChangeLanguage.catch(() => {});
+    if (seq !== languageSwitchSeq) return false;
+  }
+
+  if (i18n.language !== language) {
+    const changePromise = i18n.changeLanguage(language);
+    pendingChangeLanguage = changePromise;
+    try {
+      await changePromise;
+    } finally {
+      if (pendingChangeLanguage === changePromise) {
+        pendingChangeLanguage = null;
+      }
+    }
+  }
+  return seq === languageSwitchSeq;
+};
+
+/**
+ * 零闪屏切换界面语言：先把目标语言的底包与品牌覆盖包完全写入 i18next，再触发 `languageChanged`。
+ * 使用单调递增序号避免并发切换乱序回写旧语言。
+ */
+export const switchLanguage = async (language: Language): Promise<void> => {
+  const seq = ++languageSwitchSeq;
+  await applyLanguageSwitch(language, seq);
+};
+
+registerLocaleLoader(ensureLocaleLoaded);
+
+const FALLBACK_EN_PRELOAD_IDLE_TIMEOUT_MS = 8000;
+
+const scheduleDeferredFallbackPreload = () => {
+  if (typeof window === "undefined") return;
+  const preload = () => {
+    void ensureLocaleLoaded("en")
+      .then(() => {
+        enableEnglishFallback();
+      })
+      .catch((error) => {
+        console.warn("[i18n] Failed to preload fallback locale en", error);
+      });
+  };
+  const win = window as Window & {
+    requestIdleCallback?: (
+      cb: () => void,
+      options?: { timeout?: number },
+    ) => number;
+  };
+  if (typeof win.requestIdleCallback === "function") {
+    win.requestIdleCallback(preload, {
+      timeout: FALLBACK_EN_PRELOAD_IDLE_TIMEOUT_MS,
+    });
+    return;
+  }
+  window.setTimeout(preload, FALLBACK_EN_PRELOAD_IDLE_TIMEOUT_MS);
 };
 
 const localeBackend: BackendModule = {
@@ -77,7 +179,12 @@ const localeBackend: BackendModule = {
       return;
     }
     loadLocaleResource(language)
-      .then((resource) => callback(null, resource))
+      .then((resource) => {
+        if (language === "en") {
+          enableEnglishFallback();
+        }
+        callback(null, resource);
+      })
       .catch((error) => callback(error as Error, null));
   },
 };
@@ -104,6 +211,8 @@ const getInitialLanguage = (): Language => {
 };
 
 const initialLanguage = getInitialLanguage();
+const shouldDeferEnglishFallback =
+  SELF_CONTAINED_LANGUAGES.has(initialLanguage) && initialLanguage !== "en";
 
 // 页面 `<html lang>` 跟随界面语言：启动时的语言校正、设置页切换、托盘用量页
 // 跟随都经 languageChanged，挂在这一处即可（#10097）。
@@ -115,7 +224,7 @@ export const i18nReady: Promise<void> = i18n
   .use(initReactI18next)
   .init({
     lng: initialLanguage, // 根据本地存储或系统语言按需加载初始语言
-    fallbackLng: "en", // 如果缺少翻译则退回英文
+    fallbackLng: shouldDeferEnglishFallback ? false : "en", // 简/繁体首屏延迟 en 回退，避免 init 阶段同步下载 ~536 KB en 分包
     load: "currentOnly",
     partialBundledLanguages: true,
 
@@ -133,10 +242,9 @@ export const i18nReady: Promise<void> = i18n
   .then(async () => {
     if (SELF_CONTAINED_LANGUAGES.has(initialLanguage)) {
       await ensureLocaleLoaded(initialLanguage);
-      if (initialLanguage !== "en") {
-        void ensureLocaleLoaded("en").catch((error) => {
-          console.warn("[i18n] Failed to preload fallback locale en", error);
-        });
+      if (shouldDeferEnglishFallback) {
+        // 简体/繁体自带完整品牌词典；en 回退包延迟到空闲再补载，避免首屏立即解析 ~536 KB JS
+        scheduleDeferredFallbackPreload();
       }
       return;
     }
@@ -157,12 +265,13 @@ export const syncLanguageFromSettings = async (
   language?: string | null,
 ): Promise<void> => {
   if (!isLanguage(language)) return;
+  const seq = ++languageSwitchSeq;
 
   await i18nReady;
-  await ensureLocaleLoaded(language);
-  if (i18n.language !== language) {
-    await i18n.changeLanguage(language);
-  }
+  if (seq !== languageSwitchSeq) return;
+
+  const applied = await applyLanguageSwitch(language, seq);
+  if (!applied || seq !== languageSwitchSeq) return;
 
   try {
     if (window.localStorage.getItem("language") !== language) {

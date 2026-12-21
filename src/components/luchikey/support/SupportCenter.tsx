@@ -1,7 +1,7 @@
 import {
-  createContext,
+  Suspense,
+  lazy,
   useCallback,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -26,24 +26,21 @@ import {
   TICKET_THREAD_POLL_MS,
   useTicketsEnabled,
 } from "../account/supportQueries";
-import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { focusReturnTarget } from "./focusReturn";
+import {
+  SupportCenterContext,
+  useSupportCenter,
+  type SupportCenter,
+} from "./SupportCenterContext";
 import type { TicketPrefill } from "./ticketDraft";
-import { TicketsDialog } from "./TicketsDialog";
+
+export { useSupportCenter };
+
+const TicketsDialog = lazy(() =>
+  import("./TicketsDialog").then((m) => ({ default: m.TicketsDialog })),
+);
 
 const MAX_HIDDEN_POLL_BACKOFF_MS = 15 * 60_000;
-
-interface SupportCenter {
-  /**
-   * 打开「我的工单」。带 `prefill` 时直接进「提交工单」并把标题、内容（和分类）预先填好
-   * （从失败的请求、订单过来时用）。
-   */
-  openTickets: (prefill?: TicketPrefill) => void;
-  /** 网关开了工单（没开时各处不显示工单的入口） */
-  enabled: boolean;
-}
-
-const SupportCenterContext = createContext<SupportCenter | null>(null);
 
 async function focusMainWindow() {
   if (typeof window !== "undefined") {
@@ -77,10 +74,15 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     ticketId: number | null;
     session: number;
   }>({ open: false, prefill: null, ticketId: null, session: 0 });
+  const [everOpened, setEverOpened] = useState(false);
   const currentOwner = signedIn ? userId : null;
   const lastOwnerRef = useRef<number | null>(currentOwner);
   const lastUnreadCountRef = useRef<number | null>(null);
   const notifiedKeyRef = useRef<string | null>(null);
+  const pendingReplyToastRef = useRef<{
+    ticket: Ticket | null;
+    unreadCount: number;
+  } | null>(null);
   const inFlightRef = useRef(false);
   const [cachedOpenCount, setCachedOpenCount] = useState<number | null>(
     () =>
@@ -92,6 +94,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
 
   const openTicketThread = useCallback((ticketId?: number | null) => {
     returnFocus.current = focusReturnTarget(document.activeElement);
+    setEverOpened(true);
     setState((current) => ({
       open: true,
       prefill: null,
@@ -104,6 +107,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     () => ({
       openTickets: (prefill) => {
         returnFocus.current = focusReturnTarget(document.activeElement);
+        setEverOpened(true);
         setState((current) => ({
           open: true,
           prefill: prefill ?? null,
@@ -123,6 +127,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     if (!signedIn || switchedAccount) {
       lastUnreadCountRef.current = null;
       notifiedKeyRef.current = null;
+      pendingReplyToastRef.current = null;
       setCachedOpenCount(null);
     }
     if (signedIn && !switchedAccount) return;
@@ -162,6 +167,45 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     });
   }, [signedIn, enabled, queryClient]);
 
+  const showReplyToast = useCallback(
+    (ticket: Ticket | null, unreadCount: number) => {
+      const title = t("luchikey.notices.ticketReplyTitle");
+      const body = ticket
+        ? ticket.title
+        : t("luchikey.notices.ticketReplyBody", { n: unreadCount });
+      const openAndFocus = () => {
+        void focusMainWindow();
+        openTicketThread(ticket?.id ?? null);
+      };
+      toast.info(title, {
+        description: body,
+        action: {
+          label: t("luchikey.notices.openTicket"),
+          onClick: openAndFocus,
+        },
+      });
+    },
+    [openTicketThread, t],
+  );
+
+  // 窗口处于后台且无系统通知权限时暂存回复提醒，待窗口重新可见时再弹带「查看工单」的应用内通知
+  useEffect(() => {
+    if (!signedIn || !enabled || typeof document === "undefined") return;
+    const flushPendingReplyToast = () => {
+      if (document.hidden) return;
+      const pending = pendingReplyToastRef.current;
+      if (!pending) return;
+      pendingReplyToastRef.current = null;
+      showReplyToast(pending.ticket, pending.unreadCount);
+    };
+    document.addEventListener("visibilitychange", flushPendingReplyToast);
+    window.addEventListener("focus", flushPendingReplyToast);
+    return () => {
+      document.removeEventListener("visibilitychange", flushPendingReplyToast);
+      window.removeEventListener("focus", flushPendingReplyToast);
+    };
+  }, [signedIn, enabled, currentOwner, showReplyToast]);
+
   // 仅当已知有活跃工单（openCount > 0）或尚未建立基线（null，最多探测一次）时允许后台轮询；
   // 明确 openCount === 0 时彻底不挂定时器，避免零工单每日空刷。
   const shouldPollHidden = cachedOpenCount === null || cachedOpenCount > 0;
@@ -183,45 +227,28 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     };
 
     const notifyReply = (ticket: Ticket | null, unreadCount: number) => {
-      const title = t("luchikey.notices.ticketReplyTitle");
-      const body = ticket
-        ? ticket.title
-        : t("luchikey.notices.ticketReplyBody", { n: unreadCount });
-      const openAndFocus = () => {
-        void focusMainWindow();
-        openTicketThread(ticket?.id ?? null);
-      };
-      if (typeof window !== "undefined" && "Notification" in window) {
-        if (window.Notification.permission === "granted") {
-          const notif = new window.Notification(title, { body });
-          notif.onclick = () => {
-            notif.close();
-            openAndFocus();
-          };
-          return;
-        }
-        if (window.Notification.permission === "default") {
-          toast.info(title, {
-            description: body,
-            action: {
-              label: t("luchikey.notices.enableSystemNotify"),
-              onClick: () => {
-                void window.Notification.requestPermission().then((perm) => {
-                  if (perm === "granted") openAndFocus();
-                });
-              },
-            },
-          });
-          return;
-        }
+      const hasNativePermission =
+        typeof window !== "undefined" &&
+        "Notification" in window &&
+        window.Notification.permission === "granted";
+      if (hasNativePermission) {
+        const title = t("luchikey.notices.ticketReplyTitle");
+        const body = ticket
+          ? ticket.title
+          : t("luchikey.notices.ticketReplyBody", { n: unreadCount });
+        const notif = new window.Notification(title, { body });
+        notif.onclick = () => {
+          notif.close();
+          void focusMainWindow();
+          openTicketThread(ticket?.id ?? null);
+        };
+        return;
       }
-      toast.info(title, {
-        description: body,
-        action: {
-          label: t("luchikey.notices.openTicket"),
-          onClick: openAndFocus,
-        },
-      });
+      if (typeof document !== "undefined" && document.hidden) {
+        pendingReplyToastRef.current = { ticket, unreadCount };
+        return;
+      }
+      showReplyToast(ticket, unreadCount);
     };
 
     const pollHidden = async () => {
@@ -256,7 +283,10 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
           isRelayError(error) &&
           (error.status === 429 || error.kind === "rateLimited")
             ? Math.min(
-                Math.max(TICKET_THREAD_POLL_MS, (error.retryAfter ?? 60) * 1000),
+                Math.max(
+                  TICKET_THREAD_POLL_MS,
+                  (error.retryAfter ?? 60) * 1000,
+                ),
                 MAX_HIDDEN_POLL_BACKOFF_MS,
               )
             : Math.min(
@@ -272,12 +302,10 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
       consecutiveErrors = 0;
       const prev = lastUnreadCountRef.current;
       lastUnreadCountRef.current = summary.unreadCount;
-      setCachedOpenCount(summary.openCount);
-      queryClient.setQueryData(relayQueryKeys.ticketSummary, summary);
       if (prev !== null && summary.unreadCount > prev) {
         let target: Ticket | null = null;
         try {
-          const page = await ticketsApi.list("replied", 1, 5);
+          const page = await ticketsApi.list("all", 1, 5);
           if (!active) return;
           target =
             page.items.find((item) => item.unread && item.lastFromStaff) ??
@@ -294,6 +322,8 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
           notifyReply(target, summary.unreadCount);
         }
       }
+      setCachedOpenCount(summary.openCount);
+      queryClient.setQueryData(relayQueryKeys.ticketSummary, summary);
       if (summary.openCount > 0) {
         schedule(TICKET_THREAD_POLL_MS);
       }
@@ -312,6 +342,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     queryClient,
     t,
     openTicketThread,
+    showReplyToast,
   ]);
 
   // 对话框没有 DialogTrigger，Radix 关掉时不知道把焦点还给谁（落到 body，键盘用户得从头 Tab）：
@@ -323,32 +354,24 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     event.preventDefault();
     target.focus();
   }, []);
+  const ticketsOpen = state.open && signedIn;
   return (
     <SupportCenterContext.Provider value={value}>
       {children}
-      <TicketsDialog
-        key={state.session}
-        open={state.open && signedIn}
-        prefill={state.prefill}
-        initialTicketId={state.ticketId}
-        onOpenChange={(open) => setState((current) => ({ ...current, open }))}
-        onCloseAutoFocus={restoreFocus}
-      />
+      {(ticketsOpen || everOpened) && (
+        <Suspense fallback={null}>
+          <TicketsDialog
+            key={state.session}
+            open={ticketsOpen}
+            prefill={state.prefill}
+            initialTicketId={state.ticketId}
+            onOpenChange={(open) =>
+              setState((current) => ({ ...current, open }))
+            }
+            onCloseAutoFocus={restoreFocus}
+          />
+        </Suspense>
+      )}
     </SupportCenterContext.Provider>
-  );
-}
-
-/**
- * 工单的入口。外面没有 `SupportCenterProvider` 时（单独渲染的测试）退回网页控制台的工单页。
- */
-export function useSupportCenter(): SupportCenter {
-  const center = useContext(SupportCenterContext);
-  const openConsole = useOpenRelayConsole();
-  const enabled = useTicketsEnabled();
-  return (
-    center ?? {
-      openTickets: () => void openConsole("supportTickets"),
-      enabled,
-    }
   );
 }

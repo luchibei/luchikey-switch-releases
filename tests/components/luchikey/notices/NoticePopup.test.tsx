@@ -22,6 +22,7 @@ import {
 
 const noticesApi = vi.hoisted(() => ({ list: vi.fn(), markRead: vi.fn() }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
+const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
 const account = vi.hoisted(() => ({
   signedIn: true,
   status: undefined as unknown,
@@ -41,6 +42,10 @@ vi.mock("@/lib/api/relayNotices", async (importOriginal) => ({
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
+}));
+vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
+  profileApi,
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -122,6 +127,26 @@ beforeAll(() => {
 beforeEach(() => {
   account.reportError.mockReset();
   relayAccountApi.status.mockReset();
+  profileApi.get.mockReset().mockResolvedValue({
+    id: 1,
+    email: "user@example.com",
+    username: "",
+    role: "user",
+    status: "active",
+    balance: 0,
+    concurrency: 1,
+    createdAt: "2026-01-01T00:00:00Z",
+    avatarUrl: null,
+    balanceNotify: {
+      enabled: true,
+      thresholdType: "fixed",
+      threshold: null,
+      extraEmails: [],
+    },
+    totalRecharged: 0,
+    emailBound: true,
+    thirdParty: { linuxdo: false, oidc: false, wechat: false, dingtalk: false },
+  });
   noticesApi.list.mockReset().mockResolvedValue([]);
   noticesApi.markRead.mockReset().mockResolvedValue(undefined);
   toast.success.mockReset();
@@ -129,7 +154,7 @@ beforeEach(() => {
 });
 
 describe("NoticePopup", () => {
-  it("shows unread popup notices one at a time; later just closes, got it marks read", async () => {
+  it("caps auto-popups at 1 per session; later just closes without chaining the next notice", async () => {
     const user = userEvent.setup();
     signInAs(101);
     noticesApi.list.mockResolvedValue([
@@ -154,46 +179,111 @@ describe("NoticePopup", () => {
     expect(screen.getAllByRole("dialog")).toHaveLength(1);
 
     await user.click(within(first).getByRole("button", { name: "稍后再看" }));
-    const second = await screen.findByRole("dialog", { name: "第二条弹窗" });
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+    );
     expect(noticesApi.markRead).not.toHaveBeenCalled();
-    expect(within(second).queryByText(/还有/)).not.toBeInTheDocument();
-
-    await user.click(within(second).getByRole("button", { name: "我知道了" }));
-    await waitFor(() => expect(noticesApi.markRead).toHaveBeenCalledWith(2));
-    await pause(40);
-    // 不弹的、读过的、点了「稍后再看」的都不再弹
+    // 同一会话内最多自动弹 1 条：第二条留在铃铛红点，不再连环弹出
+    await pause(60);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    expect(noticesApi.markRead).toHaveBeenCalledTimes(1);
   });
 
-  it("does not pop a notice again in this run after later", async () => {
+  it("marks a notice read on got it and stops auto-popups for the rest of the session", async () => {
     const user = userEvent.setup();
     signInAs(102);
     noticesApi.list.mockResolvedValue([
-      notice(11, { title: "先不看的", popup: true }),
+      notice(11, { title: "需要确认的弹窗", popup: true }),
+      notice(12, { title: "第二条留到铃铛", popup: true }),
     ]);
     const { unmount } = renderPopup();
     await user.click(
-      within(await screen.findByRole("dialog", { name: "先不看的" })).getByRole(
-        "button",
-        { name: "稍后再看" },
-      ),
+      within(
+        await screen.findByRole("dialog", { name: "需要确认的弹窗" }),
+      ).getByRole("button", { name: "我知道了" }),
+    );
+    await waitFor(() => expect(noticesApi.markRead).toHaveBeenCalledWith(11));
+    await waitFor(() =>
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
     );
     unmount();
 
-    // 比如退出又登录了同一个账号：还没读的那条不再弹，新来的照弹
+    // 同一个账号在同一运行会话内已达到 1 次自动弹窗上限，不再弹新的自动弹窗
     noticesApi.list.mockResolvedValue([
-      notice(11, { title: "先不看的", popup: true }),
-      notice(12, { title: "新来的弹窗", popup: true }),
+      notice(12, { title: "第二条留到铃铛", popup: true }),
+      notice(13, { title: "新来的弹窗", popup: true }),
+    ]);
+    renderPopup();
+    await waitFor(() => expect(noticesApi.list).toHaveBeenCalledTimes(2));
+    await pause(60);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  });
+
+  it("does not mount or pop with fallback userId=0 before status.user.id hydrates", async () => {
+    account.signedIn = true;
+    account.status = {
+      signedIn: true,
+      remembered: true,
+      twoFactorPending: false,
+      host: "sub2api.luchikey.com",
+      user: null,
+    };
+    relayAccountApi.status.mockResolvedValue(account.status);
+    noticesApi.list.mockResolvedValue([
+      notice(51, { title: "未就绪时不弹", popup: true }),
+    ]);
+    renderPopup();
+    await pause(60);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(noticesApi.list).not.toHaveBeenCalled();
+  });
+
+  it("skips historical popups created at or before user.createdAt and pops newer/updated ones", async () => {
+    signInAs(111);
+    profileApi.get.mockResolvedValue({
+      id: 111,
+      email: "newuser@example.com",
+      username: "",
+      role: "user",
+      status: "active",
+      balance: 0,
+      concurrency: 1,
+      createdAt: "2026-11-20T00:00:00Z",
+      avatarUrl: null,
+      balanceNotify: {
+        enabled: true,
+        thresholdType: "fixed",
+        threshold: null,
+        extraEmails: [],
+      },
+      totalRecharged: 0,
+      emailBound: true,
+      thirdParty: {
+        linuxdo: false,
+        oidc: false,
+        wechat: false,
+        dingtalk: false,
+      },
+    });
+    noticesApi.list.mockResolvedValue([
+      notice(61, {
+        title: "注册前旧公告",
+        popup: true,
+        createdAt: "2026-11-10T00:00:00Z",
+      }),
+      notice(62, {
+        title: "注册后定时生效公告",
+        popup: true,
+        createdAt: "2026-11-10T00:00:00Z",
+        startsAt: "2026-11-25T00:00:00Z",
+      }),
     ]);
     renderPopup();
     expect(
-      await screen.findByRole("dialog", { name: "新来的弹窗" }),
+      await screen.findByRole("dialog", { name: "注册后定时生效公告" }),
     ).toBeInTheDocument();
     expect(
-      screen.queryByRole("dialog", { name: "先不看的" }),
+      screen.queryByRole("dialog", { name: "注册前旧公告" }),
     ).not.toBeInTheDocument();
-    expect(noticesApi.markRead).not.toHaveBeenCalled();
   });
 
   it("does not pop a notice again when marking it read failed", async () => {

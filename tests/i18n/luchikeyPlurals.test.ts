@@ -60,6 +60,19 @@ describe("luchikey English plurals", () => {
     expect(t("luchikey.pelican.groupMeta", { count: 1 })).toBe("1 work");
   });
 
+  it("pluralizes model usage requests with formatted display numbers", async () => {
+    const t = await englishT();
+    expect(
+      t("luchikey.usageCharts.models.requests", { count: 1, formatted: "1" }),
+    ).toBe("1 req");
+    expect(
+      t("luchikey.usageCharts.models.requests", {
+        count: 1200,
+        formatted: "1,200",
+      }),
+    ).toBe("1,200 reqs");
+  });
+
   it("always pairs _one with _other and the bare key, in every language", () => {
     for (const [language, messages] of Object.entries(EDITION_MESSAGES)) {
       const keys = new Set(strings(messages).map(([key]) => key));

@@ -238,15 +238,14 @@ function ErrorRow({ row }: { row: V2ErrorsData["items"][number] }) {
     : row.category;
   const width = Math.min(100, Math.max(2, row.rate * 100));
   return (
-    <li
-      className={cn(
-        "grid grid-cols-[minmax(96px,180px)_1fr_60px] items-center gap-3 text-[12.5px]",
-        row.ignored && "opacity-60",
-      )}
-    >
+    <li className="grid grid-cols-[minmax(96px,180px)_1fr_60px] items-center gap-3 text-[12.5px]">
       <span className="flex min-w-0 items-center gap-1.5 text-[var(--lk-ink-1)]">
         <span
-          className={cn("truncate", !known && "font-mono text-[12px]")}
+          className={cn(
+            "truncate",
+            !known && "font-mono text-[12px]",
+            row.ignored && "line-through text-[var(--lk-ink-2)]",
+          )}
           title={row.category}
         >
           {label}

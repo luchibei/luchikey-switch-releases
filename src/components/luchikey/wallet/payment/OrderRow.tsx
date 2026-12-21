@@ -42,6 +42,7 @@ import { MethodBadge } from "./MethodBadge";
 import { OrderFacts } from "./OrderFacts";
 import { refreshAfterOrderPaid } from "./orderRefresh";
 import {
+  alreadyPaidMessage,
   orderStatusLabel,
   orderStatusTone,
   resumeFromServer,
@@ -234,7 +235,20 @@ export function OrderRow(props: OrderRowProps) {
             size="sm"
             variant="outline"
             icon={FileText}
-            onClick={() => goInvoices({ source: "shop" })}
+            onClick={() =>
+              goInvoices(
+                order.invoiceId || order.invoiceNo
+                  ? {
+                      ...(order.invoiceId
+                        ? { invoiceId: order.invoiceId }
+                        : {}),
+                      ...(order.invoiceNo
+                        ? { invoiceNo: order.invoiceNo }
+                        : {}),
+                    }
+                  : undefined,
+              )
+            }
           >
             {t("luchikey.invoiceFeeOrder.viewInvoice", {
               defaultValue: "查看发票",
@@ -246,9 +260,7 @@ export function OrderRow(props: OrderRowProps) {
             size="sm"
             variant="soft"
             icon={FileText}
-            onClick={() =>
-              goInvoices({ source: "gateway", orderId: order.id })
-            }
+            onClick={() => goInvoices({ source: "gateway", orderId: order.id })}
           >
             {t("luchikey.shopOrders.applyInvoice", {
               defaultValue: "申请开票",
@@ -260,7 +272,13 @@ export function OrderRow(props: OrderRowProps) {
           (invoiceInfo?.invoiceStatus || invoiceInfo?.invoiceNo) && (
             <button
               type="button"
-              onClick={() => goInvoices({ source: "gateway" })}
+              onClick={() =>
+                goInvoices(
+                  invoiceInfo.invoiceNo
+                    ? { invoiceNo: invoiceInfo.invoiceNo }
+                    : { source: "gateway" },
+                )
+              }
               className="rounded-full focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lk-link)]"
             >
               <StatusPill
@@ -274,11 +292,11 @@ export function OrderRow(props: OrderRowProps) {
                 {t("luchikey.invoices.list.invoicePill", {
                   status: invoiceInfo.invoiceStatus
                     ? invoiceStatusLabel(t, invoiceInfo.invoiceStatus)
-                    : invoiceInfo.invoiceNo ?? "",
+                    : (invoiceInfo.invoiceNo ?? ""),
                   defaultValue: `发票 · ${
                     invoiceInfo.invoiceStatus
                       ? invoiceStatusLabel(t, invoiceInfo.invoiceStatus)
-                      : invoiceInfo.invoiceNo ?? ""
+                      : (invoiceInfo.invoiceNo ?? "")
                   }`,
                 })}
               </StatusPill>
@@ -396,7 +414,7 @@ function useCancelOrder(
       forgetPayment(order.id);
       toast.success(
         result.alreadyPaid
-          ? t("luchikey.orders.alreadyPaid")
+          ? alreadyPaidMessage(t, order.orderType)
           : t("luchikey.orders.cancelled"),
       );
       await queryClient.invalidateQueries({

@@ -1691,6 +1691,74 @@ fn sync_export_and_import_exclude_and_preserve_global_proxy_url() -> Result<(), 
 
 #[test]
 #[serial]
+fn sync_export_skips_pricing_digests_and_import_does_not_preserve_stale_digests(
+) -> Result<(), AppError> {
+    let _test_home = TestHomeGuard::new();
+    let expected_seed_digest = Database::embedded_model_pricing_digest().to_string();
+
+    let remote_db = Database::memory()?;
+    remote_db.set_setting("language", "en")?;
+    remote_db.set_setting(
+        crate::database::schema::MODEL_PRICING_SEED_DIGEST_KEY,
+        "remote-seed-digest",
+    )?;
+    remote_db.set_setting("local_model_pricing_file_digest", "remote-file-digest")?;
+
+    // 1. 云同步导出必须排除两个本机定价摘要键
+    let sync_sql = remote_db.export_sql_string_for_sync()?;
+    assert!(!sync_sql.contains("remote-seed-digest"));
+    assert!(!sync_sql.contains("remote-file-digest"));
+    assert!(!sync_sql.contains("model_pricing_seed_digest"));
+    assert!(!sync_sql.contains("local_model_pricing_file_digest"));
+
+    // 2. 本地库已有当前版本的定价摘要 + 本机代理；云同步导入后必须保留 global_proxy_url，
+    //    但绝不能保留导入前的本机定价摘要，以确保 post-import / 下次冷启动自愈生效。
+    let local_db = Database::memory()?;
+    local_db.set_global_proxy_url(Some("http://127.0.0.1:7890"))?;
+    local_db.set_setting(
+        crate::database::schema::MODEL_PRICING_SEED_DIGEST_KEY,
+        &expected_seed_digest,
+    )?;
+    local_db.set_setting("local_model_pricing_file_digest", "local-file-digest")?;
+
+    local_db.import_sql_string_for_sync(&sync_sql)?;
+    assert_eq!(
+        local_db.get_global_proxy_url()?,
+        Some("http://127.0.0.1:7890".to_string()),
+        "sync import must keep preserving global_proxy_url"
+    );
+    assert_eq!(
+        local_db.get_setting(crate::database::schema::MODEL_PRICING_SEED_DIGEST_KEY)?,
+        None,
+        "sync import must NOT preserve stale pre-sync model_pricing_seed_digest"
+    );
+    assert_eq!(
+        local_db.get_setting("local_model_pricing_file_digest")?,
+        None,
+        "sync import must NOT preserve stale pre-sync local_model_pricing_file_digest"
+    );
+    assert!(
+        local_db.ensure_model_pricing_seeded_if_changed()?,
+        "next startup self-heal must re-run when post-import sync did not write fresh digests"
+    );
+
+    // 3. 即使远端是旧版全量导出（包含远端摘要），导入后也必须清掉远端携带的过期摘要。
+    let full_remote_sql = remote_db.export_sql_string()?;
+    assert!(full_remote_sql.contains("remote-seed-digest"));
+    local_db.import_sql_string_for_sync(&full_remote_sql)?;
+    assert_eq!(
+        local_db.get_setting(crate::database::schema::MODEL_PRICING_SEED_DIGEST_KEY)?,
+        None
+    );
+    assert_eq!(
+        local_db.get_setting("local_model_pricing_file_digest")?,
+        None
+    );
+    Ok(())
+}
+
+#[test]
+#[serial]
 fn failed_backup_publish_leaves_no_visible_or_temporary_file() -> Result<(), AppError> {
     let _test_home = TestHomeGuard::new();
     let db = Database::init()?;

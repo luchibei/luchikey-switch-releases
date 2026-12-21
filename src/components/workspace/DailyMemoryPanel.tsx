@@ -8,7 +8,7 @@ import React, {
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { Calendar, Trash2, Plus, Search, X, FolderOpen } from "lucide-react";
-import { AnimatePresence, motion } from "framer-motion";
+import { AnimatePresence, m } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { Input } from "@/components/ui/input";
@@ -404,7 +404,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
           {/* Search bar */}
           <AnimatePresence>
             {isSearchOpen && (
-              <motion.div
+              <m.div
                 initial={{ height: 0, opacity: 0 }}
                 animate={{ height: "auto", opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
@@ -439,7 +439,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                     {t("workspace.dailyMemory.searchCloseHint")}
                   </Button>
                 </div>
-              </motion.div>
+              </m.div>
             )}
           </AnimatePresence>
 

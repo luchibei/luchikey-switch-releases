@@ -90,6 +90,9 @@ describe("TodayStripCost", () => {
     expect(await screen.findByText("$0.0567")).toBeInTheDocument();
     const hint = screen.getByText("标准价 $0.0810");
     expect(hint).toHaveAttribute("title", "标准价 $0.0810");
+    // 金额提示允许换行完整展示，不强加 truncate 拦腰截断数字（C3-P2-4）
+    expect(hint.className).not.toContain("truncate");
+    expect(hint.parentElement?.className).toContain("flex-wrap");
     expect(screen.getByText("1 张已用完")).toHaveClass(
       "text-[var(--lk-status-exhausted-fg)]",
     );

@@ -15,29 +15,26 @@ function sameFilters(a: V2Filters, b: V2Filters): boolean {
   );
 }
 
-function useDebounced<T>(value: T, delay: number): T {
-  const [settled, setSettled] = useState(value);
-  useEffect(() => {
-    const timer = window.setTimeout(() => setSettled(value), delay);
-    return () => window.clearTimeout(timer);
-  }, [value, delay]);
-  return settled;
-}
-
 /**
  * V2 筛选状态：`filters` 给筛选栏（立刻变），`settled` 给查询（停手 400 ms 后才变）。
- * 新目录到了（不是上一个范围的占位数据）时软裁剪越界的分组和模型；切换账号由外面重新挂载清空。
+ * 新目录到了（不是上一个范围的占位数据）时软裁剪越界的平台、分组和模型；切换账号由外面重新挂载清空。
+ * 立即生效（`applyNow` / `reset`）同步更新 `filters` 和 `settled`，避免之后改动时闪回旧的防抖值。
  */
 export function useV2Filters(
   dims: V2DimensionsData | undefined,
   dimsSettled: boolean,
 ) {
   const [filters, setFiltersState] = useState<V2Filters>(EMPTY_V2_FILTERS);
-  const debounced = useDebounced(filters, FILTER_DEBOUNCE_MS);
-  // 立即生效（「重置」、下钻）时跳过防抖
-  const [immediate, setImmediateFilters] = useState<V2Filters | null>(null);
-  const settled =
-    immediate && sameFilters(immediate, filters) ? immediate : debounced;
+  const [settled, setSettled] = useState<V2Filters>(EMPTY_V2_FILTERS);
+
+  useEffect(() => {
+    if (sameFilters(settled, filters)) return;
+    const timer = window.setTimeout(
+      () => setSettled(filters),
+      FILTER_DEBOUNCE_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [filters, settled]);
 
   useEffect(() => {
     if (!dims || !dimsSettled) return;
@@ -45,13 +42,12 @@ export function useV2Filters(
   }, [dims, dimsSettled]);
 
   const setFilters = useCallback((next: V2Filters) => {
-    setImmediateFilters(null);
     setFiltersState(next);
   }, []);
 
   const applyNow = useCallback((next: V2Filters) => {
-    setImmediateFilters(next);
     setFiltersState(next);
+    setSettled((prev) => (sameFilters(prev, next) ? prev : next));
   }, []);
 
   const reset = useCallback(() => applyNow(EMPTY_V2_FILTERS), [applyNow]);

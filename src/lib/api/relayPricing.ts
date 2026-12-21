@@ -289,7 +289,9 @@ export const PlazaPerformanceSchema = z
   .object({
     start: str(),
     bucket_seconds: num(),
-    summary: PlazaPerformanceMetricsSchema.nullish().transform((v) => v ?? null),
+    summary: PlazaPerformanceMetricsSchema.nullish().transform(
+      (v) => v ?? null,
+    ),
     buckets: list(PlazaPerformanceMetricsSchema),
   })
   .transform((d) => ({
@@ -299,9 +301,6 @@ export const PlazaPerformanceSchema = z
     buckets: d.buckets,
   }));
 
-export type PlazaPerformanceMetrics = z.output<
-  typeof PlazaPerformanceMetricsSchema
->;
 export type PlazaPerformance = z.output<typeof PlazaPerformanceSchema>;
 
 export const GroupRatesSchema = z
@@ -327,7 +326,76 @@ export type PricingCurrency = NonNullable<z.output<typeof CurrencySchema>>;
 export type RelayModelPricing = z.output<typeof ModelPricingSchema>;
 export type RelayGroupRates = z.output<typeof GroupRatesSchema>;
 
-const AvailableChannelSchema = z
+const AvailableChannelGroupSchema = z
+  .object({
+    id: num(),
+    name: str(),
+    platform: str(),
+    subscription_type: str("standard"),
+    rate_multiplier: optionalNum(),
+    peak_rate_enabled: bool(),
+    peak_start: str(),
+    peak_end: str(),
+    peak_rate_multiplier: optionalNum(),
+    is_exclusive: bool(),
+  })
+  .transform((g) => ({
+    id: g.id,
+    name: g.name,
+    platform: g.platform,
+    subscriptionType: g.subscription_type,
+    rateMultiplier: g.rate_multiplier ?? null,
+    peakRateEnabled: g.peak_rate_enabled,
+    peakStart: g.peak_start,
+    peakEnd: g.peak_end,
+    peakRateMultiplier: g.peak_rate_multiplier ?? null,
+    isExclusive: g.is_exclusive,
+  }));
+
+const AvailableChannelSupportedModelSchema = z.union([
+  z.string().transform((name) => ({ name: name.trim(), platform: "" })),
+  z
+    .object({
+      name: str(),
+      platform: str(),
+    })
+    .transform((m) => ({
+      name: m.name.trim(),
+      platform: m.platform.trim(),
+    })),
+]);
+
+const AvailableChannelPlatformSectionSchema = z
+  .object({
+    platform: str(),
+    groups: list(AvailableChannelGroupSchema),
+    supported_models: list(AvailableChannelSupportedModelSchema),
+    models: list(AvailableChannelSupportedModelSchema),
+  })
+  .transform((section) => {
+    const rawModels =
+      section.supported_models.length > 0
+        ? section.supported_models
+        : section.models;
+    const modelNames: string[] = [];
+    const seenModels = new Set<string>();
+    for (const m of rawModels) {
+      if (!m.name || seenModels.has(m.name)) continue;
+      seenModels.add(m.name);
+      modelNames.push(m.name);
+    }
+    return {
+      platform: section.platform.trim(),
+      groups: section.groups,
+      models: modelNames,
+    };
+  });
+
+export type AvailableChannelPlatformSection = z.output<
+  typeof AvailableChannelPlatformSectionSchema
+>;
+
+export const AvailableChannelSchema = z
   .object({
     id: num(),
     name: str(),
@@ -339,23 +407,86 @@ const AvailableChannelSchema = z
     models: list(str()),
     rate_multiplier: optionalNum(),
     priority: optionalNum(),
+    platforms: list(AvailableChannelPlatformSectionSchema),
   })
-  .transform((ch) => ({
-    id: ch.id,
-    name: ch.name,
-    platform: ch.platform,
-    status: ch.status,
-    description: ch.description,
-    groupIds: ch.group_ids,
-    groupNames: ch.group_names,
-    models: ch.models,
-    rateMultiplier: ch.rate_multiplier ?? null,
-    priority: ch.priority ?? null,
-  }));
+  .transform((ch) => {
+    const sections = ch.platforms;
+    const hasNested = sections.length > 0;
 
-export type AvailableChannel = z.output<typeof AvailableChannelSchema>;
+    const groupIds: number[] = [];
+    const seenGroupIds = new Set<number>();
+    const groupNames: string[] = [];
+    const seenGroupNames = new Set<string>();
+    const models: string[] = [];
+    const seenModels = new Set<string>();
+    const rateValues = new Set<number>();
 
-const AvailableChannelsSchema = z
+    const addGroupId = (id: number) => {
+      if (id > 0 && !seenGroupIds.has(id)) {
+        seenGroupIds.add(id);
+        groupIds.push(id);
+      }
+    };
+    const addGroupName = (name: string) => {
+      const trimmed = name.trim();
+      if (trimmed && !seenGroupNames.has(trimmed)) {
+        seenGroupNames.add(trimmed);
+        groupNames.push(trimmed);
+      }
+    };
+    const addModel = (name: string) => {
+      const trimmed = name.trim();
+      if (trimmed && !seenModels.has(trimmed)) {
+        seenModels.add(trimmed);
+        models.push(trimmed);
+      }
+    };
+
+    if (hasNested) {
+      for (const section of sections) {
+        for (const group of section.groups) {
+          addGroupId(group.id);
+          addGroupName(group.name);
+          if (group.rateMultiplier !== null && group.rateMultiplier > 0) {
+            rateValues.add(group.rateMultiplier);
+          }
+        }
+        for (const model of section.models) {
+          addModel(model);
+        }
+      }
+    }
+    for (const id of ch.group_ids) addGroupId(id);
+    for (const name of ch.group_names) addGroupName(name);
+    for (const model of ch.models) addModel(model);
+
+    const primaryPlatform =
+      ch.platform.trim() || sections.find((s) => s.platform)?.platform || "";
+    const derivedRate =
+      ch.rate_multiplier ??
+      (rateValues.size === 1 ? Array.from(rateValues)[0] : null);
+
+    return {
+      id: ch.id,
+      name: ch.name,
+      platform: primaryPlatform,
+      status: ch.status,
+      description: ch.description,
+      groupIds,
+      groupNames,
+      models,
+      rateMultiplier: derivedRate,
+      priority: ch.priority ?? null,
+      platforms: sections,
+    };
+  });
+
+type ParsedAvailableChannel = z.output<typeof AvailableChannelSchema>;
+export type AvailableChannel = Omit<ParsedAvailableChannel, "platforms"> & {
+  platforms?: AvailableChannelPlatformSection[];
+};
+
+export const AvailableChannelsSchema = z
   .union([
     z.array(AvailableChannelSchema),
     z

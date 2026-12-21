@@ -13,6 +13,28 @@ import {
 } from "./keySnippets";
 import type { ElsewhereClientId } from "./keySnippetClients";
 
+export interface SnippetBlockLabels {
+  envVars: string;
+  codexAuthLegacy: string;
+  tempUseOnly: string;
+  geminiModelComment: string;
+  curlListModels: string;
+  curlChat: string;
+  pythonSdk: string;
+  nodeSdk: string;
+}
+
+const DEFAULT_SNIPPET_BLOCK_LABELS: SnippetBlockLabels = {
+  envVars: "环境变量",
+  codexAuthLegacy: "auth.json（旧版兼容）",
+  tempUseOnly: "只是临时用",
+  geminiModelComment: "可换成其他 Gemini 模型",
+  curlListModels: "curl 测试（列出模型）",
+  curlChat: "curl 对话",
+  pythonSdk: "Python（openai SDK）",
+  nodeSdk: "Node.js（openai SDK）",
+};
+
 export interface SnippetBlock {
   id: string;
   title: string;
@@ -134,11 +156,18 @@ export function buildClientBlocks(
   shownKey: string,
   fullKey: string,
   shell: SnippetShell,
-  options: { allowImageGeneration?: boolean } = {},
+  options: {
+    allowImageGeneration?: boolean;
+    labels?: Partial<SnippetBlockLabels>;
+  } = {},
 ): SnippetBlock[] {
   const norm = platform.trim().toLowerCase() || "openai";
   const model = PRIMARY_MODEL[norm] ?? RELAY_DEFAULT_MODELS.codex;
   const recModels = RECOMMENDED_MODELS[norm] ?? RELAY_DEFAULT_MODELS.codex;
+  const labels: SnippetBlockLabels = {
+    ...DEFAULT_SNIPPET_BLOCK_LABELS,
+    ...options.labels,
+  };
 
   switch (client) {
     case "claudeCode": {
@@ -164,7 +193,7 @@ export function buildClientBlocks(
       return [
         {
           id: "claude-env",
-          title: "环境变量",
+          title: labels.envVars,
           code: envFor(shownKey),
           copyCode: envFor(fullKey),
           usesShell: true,
@@ -223,14 +252,14 @@ export function buildClientBlocks(
         },
         {
           id: "codex-auth",
-          title: "auth.json（旧版兼容）",
+          title: labels.codexAuthLegacy,
           filePath: codexPath(shell, "auth.json"),
           code: authFor(shownKey),
           copyCode: authFor(fullKey),
         },
         {
           id: "codex-env",
-          title: "只是临时用",
+          title: labels.tempUseOnly,
           code: tempEnvFor(shownKey),
           copyCode: tempEnvFor(fullKey),
           usesShell: true,
@@ -240,7 +269,7 @@ export function buildClientBlocks(
 
     case "geminiCli": {
       const comments: Readonly<Record<string, string>> =
-        shell === "cmd" ? {} : { GEMINI_MODEL: "可换成其他 Gemini 模型" };
+        shell === "cmd" ? {} : { GEMINI_MODEL: labels.geminiModelComment };
       const envFor = (k: string) =>
         envLines(
           shell,
@@ -254,7 +283,7 @@ export function buildClientBlocks(
       return [
         {
           id: "gemini-env",
-          title: "环境变量",
+          title: labels.envVars,
           code: envFor(shownKey),
           copyCode: envFor(fullKey),
           usesShell: true,
@@ -286,7 +315,7 @@ export function buildClientBlocks(
       return [
         {
           id: "grok-env",
-          title: "环境变量",
+          title: labels.envVars,
           code: envFor(shownKey),
           copyCode: envFor(fullKey),
           usesShell: true,
@@ -458,27 +487,27 @@ export function buildClientBlocks(
       return [
         {
           id: "code-curl-models",
-          title: "curl 测试（列出模型）",
+          title: labels.curlListModels,
           code: modelsCurl(shownKey),
           copyCode: modelsCurl(fullKey),
           usesShell: true,
         },
         {
           id: "code-curl-chat",
-          title: "curl 对话",
+          title: labels.curlChat,
           code: curlChatCode(shell, endpoints, shownKey, model),
           copyCode: curlChatCode(shell, endpoints, fullKey, model),
           usesShell: true,
         },
         {
           id: "code-python",
-          title: "Python（openai SDK）",
+          title: labels.pythonSdk,
           code: py(shownKey),
           copyCode: py(fullKey),
         },
         {
           id: "code-node",
-          title: "Node.js（openai SDK）",
+          title: labels.nodeSdk,
           code: node(shownKey),
           copyCode: node(fullKey),
         },

@@ -106,6 +106,7 @@ describe("profileApi", () => {
       linuxdo: false,
       oidc: false,
       wechat: true,
+      qq: false,
       dingtalk: false,
     });
     // 老网关没有冻结金额字段：当 0

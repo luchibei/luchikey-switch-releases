@@ -1,4 +1,10 @@
-import { useCallback, useContext, useId, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useContext,
+  useId,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { QueryClientContext } from "@tanstack/react-query";
 import { TriangleAlert, X } from "lucide-react";
@@ -178,7 +184,13 @@ export function ExtraGroupsPicker({
           onChange={(event) => setSearch(event.target.value)}
           // 在新建 / 编辑 Key 的表单里：回车只是筛选，不提交表单
           onKeyDown={(event) => {
-            if (event.key === "Enter") event.preventDefault();
+            if (event.key === "Enter") {
+              event.preventDefault();
+            } else if (event.key === "Escape" && search) {
+              event.preventDefault();
+              event.stopPropagation();
+              setSearch("");
+            }
           }}
           className={cn(FIELD_CLASS, "h-9")}
         />

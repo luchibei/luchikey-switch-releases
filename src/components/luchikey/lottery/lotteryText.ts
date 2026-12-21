@@ -2,6 +2,7 @@ import type { TFunction } from "i18next";
 import { isRelayError } from "@/lib/api/relayAccount";
 import type { LotteryPool, LotteryPrize } from "@/lib/api/relayLottery";
 import { formatUsd } from "@/lib/luchikey/format";
+import { getCachedNumberFormat } from "@/lib/luchikey/intlCache";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 
 /** 抽奖的网关原因码 → 提示（`luchikey.lottery.errors.*`） */
@@ -14,6 +15,7 @@ const LOTTERY_REASON_KEYS: Record<string, string> = {
   LOTTERY_POOL_NOT_FOUND: "luchikey.lottery.errors.poolNotFound",
   LOTTERY_KEY_REUSED: "luchikey.lottery.errors.keyReused",
   LOTTERY_INVALID_INVITE_RULE: "luchikey.lottery.errors.inviteRule",
+  LOTTERY_SAVE_KEY_FAILED: "luchikey.lottery.saveKeyFailed",
 };
 
 /** 抽奖相关的出错提示：抽奖自己的原因码先认，其余按通用的说 */
@@ -60,10 +62,14 @@ export function poolRuleText(
 
 /** 概率：0.123456 → 12.3456%（最多四位小数，同网页；太小的写成 <0.0001%） */
 export function formatProbability(value: number, locale: string): string {
-  const format = new Intl.NumberFormat(locale, {
-    style: "percent",
-    maximumFractionDigits: 4,
-  });
+  const format = getCachedNumberFormat(
+    locale,
+    {
+      style: "percent",
+      maximumFractionDigits: 4,
+    },
+    `${locale}::pct-4`,
+  );
   if (value > 0 && value < 0.000001) return `<${format.format(0.000001)}`;
   return format.format(value);
 }

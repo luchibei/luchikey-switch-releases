@@ -4,46 +4,53 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ArrowUpRight, Link2, Unlink } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { PillButton, StatusPill } from "@/components/luchikey/kit";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import {
   identityBindingApi,
   type Profile,
   type ThirdPartyProvider,
 } from "@/lib/api/relayProfile";
-import { settingsApi } from "@/lib/api/settings";
+import { openRelayConsole } from "@/lib/luchikey/console";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys, useGatewaySettings } from "../account/queries";
 import { WarnNote } from "./notify/NoteParts";
 import { AccountRow } from "./parts";
 
+/** 线上网关 `StartIdentityBinding` 支持绑定发起的第三方登录方式（不含 google / github） */
+const BINDABLE_PROVIDERS: ReadonlySet<ThirdPartyProvider> = new Set([
+  "linuxdo",
+  "oidc",
+  "wechat",
+  "qq",
+  "dingtalk",
+]);
+
 const ALL_PROVIDERS: readonly ThirdPartyProvider[] = [
+  "linuxdo",
+  "oidc",
+  "wechat",
+  "qq",
+  "dingtalk",
   "google",
   "github",
-  "oidc",
-  "linuxdo",
-  "wechat",
-  "dingtalk",
 ];
-
-function isSafeHttpUrl(url: string): boolean {
-  try {
-    const parsed = new URL(url);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
 
 /**
  * 「登录与安全」里的第三方账号绑定管理卡：
- * 查看 Google / GitHub / OIDC / LinuxDo / 微信 / 钉钉 绑定状态、发起绑定（打开返回授权 URL）
- * 与解绑（二次确认），并按 publicSettings / 网关能力优雅降级。
+ * - 展示线上网关支持绑定的第三方方式（LinuxDo / OIDC / 微信 / QQ / 钉钉）以及已绑定的存量方式（含 Google / GitHub）；
+ * - 绑定流程需浏览器携带 Web 会话 / bind cookie，通过打开控制台个人设置页 `/profile` 完成并在返回窗口时刷新资料；
+ * - 解绑会在网关吊销所有会话令牌（`RevokeAllUserTokens`），二次确认明确提示并在成功后安全退出至登录页。
  */
 export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const { status, endSession, signOut, reportError } = useRelayAccount();
   const settings = useGatewaySettings().data;
   const [busyProvider, setBusyProvider] = useState<ThirdPartyProvider | null>(
     null,
@@ -51,6 +58,8 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
   const [confirmUnbind, setConfirmUnbind] = useState<ThirdPartyProvider | null>(
     null,
   );
+  const inFlightRef = useRef(false);
+  const mountedRef = useMountedRef();
   const awaitingReturnRef = useRef(false);
 
   useEffect(() => {
@@ -64,18 +73,19 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
     return () => window.removeEventListener("focus", onFocus);
   }, [queryClient]);
 
-  const enabledSet = new Set<ThirdPartyProvider>();
-  if (settings?.googleOAuthEnabled) enabledSet.add("google");
-  if (settings?.githubOAuthEnabled) enabledSet.add("github");
+  const enabledBindableSet = new Set<ThirdPartyProvider>();
+  if (settings?.qqOAuthEnabled) enabledBindableSet.add("qq");
   for (const p of settings?.otherOAuthProviders ?? []) {
-    enabledSet.add(p);
+    if (BINDABLE_PROVIDERS.has(p)) {
+      enabledBindableSet.add(p);
+    }
   }
 
   const boundCount = ALL_PROVIDERS.filter(
     (p) => profile.thirdParty[p] === true,
   ).length;
   const visible = ALL_PROVIDERS.filter(
-    (p) => enabledSet.has(p) || profile.thirdParty[p] === true,
+    (p) => enabledBindableSet.has(p) || profile.thirdParty[p] === true,
   );
 
   if (visible.length === 0) return null;
@@ -90,22 +100,38 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
   const cannotUnbindLast = !profile.emailBound && boundCount <= 1;
 
   const startBind = async (provider: ThirdPartyProvider) => {
-    if (busyProvider) return;
+    if (
+      inFlightRef.current ||
+      busyProvider ||
+      !BINDABLE_PROVIDERS.has(provider)
+    )
+      return;
+    inFlightRef.current = true;
     setBusyProvider(provider);
+    const target = captureProfileTarget(queryClient);
     const label = providerLabel(provider);
     try {
-      const result = await identityBindingApi.start(provider);
-      if (!result.authUrl || !isSafeHttpUrl(result.authUrl)) {
-        toast.error(t("luchikey.profile.bindings.bindInvalidUrl"));
+      awaitingReturnRef.current = true;
+      const result = await openRelayConsole(
+        "profile",
+        t("luchikey.account.windowTitle"),
+        status?.effectiveOrigin ?? status?.host,
+      );
+      if (!isSameSessionTarget(queryClient, target)) {
+        awaitingReturnRef.current = false;
         return;
       }
-      awaitingReturnRef.current = true;
-      await settingsApi.openExternal(result.authUrl);
+      if (result === "failed") {
+        awaitingReturnRef.current = false;
+        toast.error(t("luchikey.account.openFailed"));
+        return;
+      }
       toast.info(
         t("luchikey.profile.bindings.bindOpened", { provider: label }),
       );
     } catch (error) {
       awaitingReturnRef.current = false;
+      if (!isSameSessionTarget(queryClient, target)) return;
       toast.error(
         t("luchikey.profile.bindings.bindFailed", {
           provider: label,
@@ -114,22 +140,35 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
       );
       reportError(error);
     } finally {
-      setBusyProvider(null);
+      inFlightRef.current = false;
+      if (mountedRef.current) setBusyProvider(null);
     }
   };
 
   const runUnbind = async (provider: ThirdPartyProvider) => {
-    if (busyProvider) return;
+    if (inFlightRef.current || busyProvider) return;
+    inFlightRef.current = true;
     setBusyProvider(provider);
+    const target = captureProfileTarget(queryClient);
     const label = providerLabel(provider);
     try {
       await identityBindingApi.unbind(provider);
+      if (!isSameSessionTarget(queryClient, target)) return;
       toast.success(
         t("luchikey.profile.bindings.unbindSuccess", { provider: label }),
       );
-      await queryClient.invalidateQueries({ queryKey: relayQueryKeys.profile });
-      void queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
+      // 网关解绑成功后会调用 RevokeAllUserTokens 吊销当前全部会话，避免继续用失效令牌触发 401
+      const noticeEmail = profile.emailBound ? profile.email : "";
+      if (typeof endSession === "function") {
+        await endSession({
+          kind: "signedOutEverywhere",
+          email: noticeEmail,
+        });
+      } else if (typeof signOut === "function") {
+        await signOut();
+      }
     } catch (error) {
+      if (!isSameSessionTarget(queryClient, target)) return;
       toast.error(
         t("luchikey.profile.bindings.unbindFailed", {
           provider: label,
@@ -138,7 +177,8 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
       );
       reportError(error);
     } finally {
-      setBusyProvider(null);
+      inFlightRef.current = false;
+      if (mountedRef.current) setBusyProvider(null);
     }
   };
 
@@ -159,6 +199,9 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
               const bound = profile.thirdParty[provider] === true;
               const label = providerLabel(provider);
               const busy = busyProvider === provider;
+              const canBind =
+                BINDABLE_PROVIDERS.has(provider) &&
+                enabledBindableSet.has(provider);
               return (
                 <li
                   key={provider}
@@ -191,7 +234,7 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
                       {t("luchikey.profile.bindings.unbind")}
                     </PillButton>
                   ) : (
-                    enabledSet.has(provider) && (
+                    canBind && (
                       <PillButton
                         size="sm"
                         variant="outline"

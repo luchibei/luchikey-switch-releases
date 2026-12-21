@@ -49,6 +49,20 @@ describe("relayApiBase", () => {
     expect(relayApiBase("")).toBe(EDITION.relayBaseUrl);
     expect(relayApiBase(undefined)).toBe(EDITION.relayBaseUrl);
   });
+  it("maps LuchiKey domains through effectiveOrigin while preserving custom domains", () => {
+    expect(
+      relayApiBase(
+        "https://sub2api.luchikey.com/",
+        "https://sub2api.luchikey.cn",
+      ),
+    ).toBe("https://sub2api.luchikey.cn");
+    expect(relayApiBase(undefined, "https://app.luchikey.org")).toBe(
+      "https://app.luchikey.org",
+    );
+    expect(
+      relayApiBase("https://api.example.test/", "https://sub2api.luchikey.cn"),
+    ).toBe(BASE);
+  });
 });
 
 describe("keyEndpoints", () => {

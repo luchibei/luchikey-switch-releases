@@ -40,7 +40,8 @@ const accountMock = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api/relayAccount")>();
+  const actual =
+    await importOriginal<typeof import("@/lib/api/relayAccount")>();
   return {
     ...actual,
     openShopSso: openShopSsoMock,
@@ -70,7 +71,8 @@ vi.mock("@/lib/api/settings", async (importOriginal) => {
   };
 });
 vi.mock("@/lib/api/relayGateway", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api/relayGateway")>();
+  const actual =
+    await importOriginal<typeof import("@/lib/api/relayGateway")>();
   return { ...actual, relayCall: relayCallMock };
 });
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
@@ -128,7 +130,11 @@ describe("checkinBoard milestone claimed & policy parity (#497 P0-2)", () => {
       nextMilestoneDays: 26,
     });
     expect(states[0]).toMatchObject({ days: 7, claimed: true, reached: true });
-    expect(states[1]).toMatchObject({ days: 15, claimed: false, reached: true });
+    expect(states[1]).toMatchObject({
+      days: 15,
+      claimed: false,
+      reached: true,
+    });
     expect(states[2]).toMatchObject({
       days: 26,
       claimed: false,
@@ -378,8 +384,58 @@ describe("OrderRow invoice_fee refund suppression (#497 P0-5)", () => {
     expect(screen.queryByRole("button", { name: "开票 / 售后" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "查看发票" }));
-    expect(onOpenInvoices).toHaveBeenCalledWith({ source: "shop" });
+    expect(onOpenInvoices).toHaveBeenCalledWith({
+      invoiceId: 88,
+      invoiceNo: "INV202612200001",
+    });
     expect(onRefund).not.toHaveBeenCalled();
+  });
+
+  it("formats invoice_fee refundAmount in CNY instead of USD (W-P0-4)", () => {
+    const refundedFeeOrder: PaymentOrder = {
+      id: 902,
+      outTradeNo: "FEE20261220002",
+      amount: 0,
+      payAmount: 7,
+      feeRate: 0,
+      bonusAmount: 0,
+      currency: "CNY",
+      amountCurrency: "CNY",
+      paymentType: "alipay",
+      orderType: "invoice_fee",
+      invoiceId: 89,
+      invoiceNo: "INV202612200002",
+      status: "REFUNDED",
+      createdAt: "2026-12-20T03:00:00Z",
+      expiresAt: null,
+      paidAt: "2026-12-20T03:01:00Z",
+      completedAt: "2026-12-20T03:01:00Z",
+      refundAmount: 7,
+      refundReason: null,
+      reviewRequired: false,
+      coupon: null,
+      payUrl: null,
+      qrCode: null,
+      providerInstanceId: "alipay-1",
+    };
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ul>
+          <OrderRow
+            order={refundedFeeOrder}
+            canRefund={false}
+            onResume={vi.fn()}
+            onRefund={vi.fn()}
+            onTicket={null}
+            onCancellingChange={vi.fn()}
+          />
+        </ul>
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText(/已退 ¥7\.00/)).toBeInTheDocument();
+    expect(screen.queryByText(/已退 \$7\.00/)).toBeNull();
   });
 });
 
@@ -506,6 +562,69 @@ describe("BillingLedgerDialog valid backend event filters & concurrency formatti
       ),
     );
   });
+
+  it("shows inline error + retry when refresh fails with non-empty billing list (W-P1-6)", async () => {
+    const user = userEvent.setup();
+    relayCallMock
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 1,
+            type: "balance",
+            amount: 12.5,
+            value: 12.5,
+            status: "used",
+            code: null,
+            notes: "支付宝充值",
+            groupId: null,
+            groupName: null,
+            createdAt: "2026-12-20T01:00:00Z",
+            usedAt: "2026-12-20T01:00:00Z",
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        pages: 1,
+        totalRecharged: 12.5,
+      })
+      .mockRejectedValueOnce({ kind: "unexpectedResponse", message: "boom" })
+      .mockResolvedValueOnce({
+        items: [
+          {
+            id: 1,
+            type: "balance",
+            amount: 12.5,
+            value: 12.5,
+            status: "used",
+            code: null,
+            notes: "支付宝充值",
+            groupId: null,
+            groupName: null,
+            createdAt: "2026-12-20T01:00:00Z",
+            usedAt: "2026-12-20T01:00:00Z",
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        pages: 1,
+        totalRecharged: 12.5,
+      });
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <BillingLedgerDialog open onOpenChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("+$12.50")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("账单加载失败");
+
+    await user.click(screen.getByRole("button", { name: "common.retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
 });
 
 describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code/external activation", () => {
@@ -621,11 +740,22 @@ describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code
     expect(screen.queryByText("delivered")).toBeNull();
     expect(screen.queryByText("completed")).toBeNull();
     expect(screen.queryByText("partially_refunded")).toBeNull();
+    // Refunded amount displayed for partially_refunded order
+    expect(screen.getByText("已退 ¥20.00")).toBeInTheDocument();
 
-    // Only plain balance card (redemptionKind=null, redemptionUrl=null) renders "一键兑换"
+    // Card codes are masked by default and gated to fulfilled orders (SH-REF-3 never renders SMS-ACTIVATION-777)
+    expect(screen.queryByText("CARD-AAA-1111")).toBeNull();
+    expect(screen.queryByText("SMS-ACTIVATION-777")).toBeNull();
+    const revealBtns = screen.getAllByRole("button", { name: "显示卡密" });
+    expect(revealBtns).toHaveLength(3);
+    for (const btn of revealBtns) {
+      await user.click(btn);
+    }
     expect(screen.getByText("CARD-AAA-1111")).toBeInTheDocument();
     expect(screen.getByText("CARD-BBB-2222")).toBeInTheDocument();
     expect(screen.getByText("RC-CLAUDE-999")).toBeInTheDocument();
+    expect(screen.queryByText("SMS-ACTIVATION-777")).toBeNull();
+
     const redeemBtns = screen.getAllByRole("button", { name: "一键兑换" });
     expect(redeemBtns).toHaveLength(2);
 
@@ -640,9 +770,100 @@ describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code
     expect(openExternalMock).toHaveBeenCalledWith(
       "https://recharge.example.com/?lang=zh#product=claude&card=RC-CLAUDE-999",
     );
+
+    // openExternal error shows toast instead of failing silently
+    openExternalMock.mockRejectedValueOnce(new Error("blocked"));
+    await user.click(activationBtns[0]);
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        expect.stringContaining("无法打开激活链接"),
+      ),
+    );
   });
 
-  it("renders graceful degraded card with retry and open-shop action on 503 SHOP_BRIDGE_UNAVAILABLE", async () => {
+  it("maps paid to 待发货, shows walletPaid, supports invoicableOnly filter, and surfaces inline retry error (W-P1-2, W-P2-3)", async () => {
+    const user = userEvent.setup();
+    relayCallMock
+      .mockResolvedValueOnce({
+        items: [
+          {
+            orderNo: "SH-PAID-1",
+            createdAt: "2026-12-20T01:00:00Z",
+            paidAt: "2026-12-20T01:01:00Z",
+            status: "paid",
+            currency: "CNY",
+            totalAmount: 100,
+            onlinePaidAmount: 70,
+            walletPaidAmount: 30,
+            refundedAmount: 0,
+            hasRefundRecord: false,
+            products: [
+              {
+                productId: 1,
+                slug: "card",
+                title: "待发货订单",
+                quantity: 1,
+                unitPrice: 100,
+                skuName: null,
+              },
+            ],
+            fulfillmentPayload: "SECRET-SHOULD-NOT-SHOW",
+            redemptionUrl: null,
+            redemptionKind: null,
+            invoiceEligible: false,
+            invoiceBlockedReason: "",
+            invoiceNo: null,
+            invoiceStatus: null,
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        pages: 1,
+      })
+      .mockRejectedValueOnce({ kind: "unexpectedResponse", message: "boom" })
+      .mockResolvedValueOnce({
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 20,
+        pages: 0,
+      });
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ShopOrdersTab onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("待发货")).toBeInTheDocument();
+    expect(screen.getByText("钱包支付 ¥30.00")).toBeInTheDocument();
+    // paid (not delivered/completed) never exposes fulfillment payload
+    expect(screen.queryByText("显示卡密")).toBeNull();
+    expect(screen.queryByText("SECRET-SHOULD-NOT-SHOW")).toBeNull();
+    // Copy-order button carries accessible action label
+    expect(
+      screen.getByRole("button", { name: "复制订单号 SH-PAID-1" }),
+    ).toBeInTheDocument();
+
+    // Refresh failure with non-empty list shows inline alert + retry
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "商店订单加载失败",
+    );
+
+    // Filter chip triggers invoicable_only query param
+    await user.click(screen.getByRole("button", { name: "仅看可开票" }));
+    await waitFor(() =>
+      expect(relayCallMock).toHaveBeenCalledWith(
+        "shopBridge.orders",
+        expect.anything(),
+        { query: { page: "1", page_size: "20", invoicable_only: "true" } },
+      ),
+    );
+  });
+
+  it("renders graceful degraded card with direct-shop guidance on 503 SHOP_BRIDGE_UNAVAILABLE", async () => {
     const user = userEvent.setup();
     relayCallMock.mockRejectedValue({
       kind: "server",
@@ -660,6 +881,7 @@ describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code
 
     const card = await screen.findByTestId("lk-shop-orders-unavailable");
     expect(card).toHaveTextContent("官方代充商店服务暂时不可用");
+    expect(card).toHaveTextContent("查看历史订单");
     expect(screen.queryByRole("alert")).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "前往官方商店" }));

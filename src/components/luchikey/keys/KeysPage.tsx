@@ -47,7 +47,7 @@ import { ResetKeyUsageDialog } from "./ResetKeyUsageDialog";
 import { useKeyListView } from "./useKeyListView";
 import { useKeySelection } from "./useKeySelection";
 import { useKeyTests } from "./useKeyTests";
-import type { ResetUsageTarget } from "./useResetKeyUsage";
+import type { ResetUsageKind, ResetUsageTarget } from "./useResetKeyUsage";
 import { KeyRiskNotices } from "./KeyRiskNotices";
 import { useOpenKeyRisks } from "./keyRiskQuery";
 import { KeyUsageDialog } from "./KeyUsageDialog";
@@ -61,11 +61,7 @@ import {
 } from "./KeysPageStates";
 import { useApplyKeyTo } from "./useApplyKeyTo";
 import { useCompactRows } from "./useCompactRows";
-import {
-  toolsUsingKey,
-  unreadyToolApps,
-  useToolKeys,
-} from "./useToolKeys";
+import { toolsUsingKey, unreadyToolApps, useToolKeys } from "./useToolKeys";
 import { useToggleKeyStatus } from "./useToggleKeyStatus";
 
 interface KeysPageProps {
@@ -107,27 +103,51 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     () => unreadyApps.map((app) => APP_DISPLAY_NAME[app]),
     [unreadyApps],
   );
-  // 风险提醒：页面顶上的提醒卡自己取同一份；这里要每把 Key 有几条（Key 卡上的「风险」），
-  // 页头「刷新」时也一起重取
-  const keyRisks = useOpenKeyRisks();
+  // 风险提醒：页面级作为唯一轮询拥有者（顶部提醒卡与 Key 列表共享同一份缓存）
+  const keyRisks = useOpenKeyRisks({ poll: true });
   const { applying, applyKeyTo } = useApplyKeyTo(groups);
   const [listRef, compact] = useCompactRows<HTMLDivElement>();
   const [createOpen, setCreateOpen] = useState(false);
   const [createInitialGroupId, setCreateInitialGroupId] = useState<
     number | null
   >(null);
-  const [resetting, setResetting] = useState<ResetUsageTarget | null>(null);
-  const [deleting, setDeleting] = useState<RelayApiKey | null>(null);
-  const [editing, setEditing] = useState<RelayApiKey | null>(null);
+  const [resettingTarget, setResettingTarget] = useState<{
+    keyId: number;
+    kind: ResetUsageKind;
+  } | null>(null);
+  const [deletingId, setDeletingId] = useState<number | null>(null);
+  const [editingId, setEditingId] = useState<number | null>(null);
   // 从「调整额度」「续期」打开编辑时直接聚焦的那一项
   const [editFocus, setEditFocus] = useState<EditKeyFocusField | null>(null);
-  // 在其他软件中使用（Base URL、代码片段）
-  const [elsewhere, setElsewhere] = useState<RelayApiKey | null>(null);
+  // 在其他软件中使用（Base URL、代码片段；新建后立即打开时列表可能还没刷新，用 fallback 兜底）
+  const [elsewhereTarget, setElsewhereTarget] = useState<{
+    id: number;
+    fallback?: RelayApiKey;
+  } | null>(null);
   const keyTests = useKeyTests(reportError);
   // 看哪把 Key 近 30 天的用量
-  const [usageKey, setUsageKey] = useState<RelayApiKey | null>(null);
+  const [usageKeyId, setUsageKeyId] = useState<number | null>(null);
   // 停用一把正在用的 Key 之前先问一句
-  const [disabling, setDisabling] = useState<RelayApiKey | null>(null);
+  const [disablingId, setDisablingId] = useState<number | null>(null);
+  const keysById = useMemo(
+    () => new Map(keys.map((key) => [key.id, key])),
+    [keys],
+  );
+  const editing = editingId !== null ? (keysById.get(editingId) ?? null) : null;
+  const deleting =
+    deletingId !== null ? (keysById.get(deletingId) ?? null) : null;
+  const usageKey =
+    usageKeyId !== null ? (keysById.get(usageKeyId) ?? null) : null;
+  const disabling =
+    disablingId !== null ? (keysById.get(disablingId) ?? null) : null;
+  const elsewhere = elsewhereTarget
+    ? (keysById.get(elsewhereTarget.id) ?? elsewhereTarget.fallback ?? null)
+    : null;
+  const resetting: ResetUsageTarget | null = useMemo(() => {
+    if (!resettingTarget) return null;
+    const apiKey = keysById.get(resettingTarget.keyId);
+    return apiKey ? { apiKey, kind: resettingTarget.kind } : null;
+  }, [resettingTarget, keysById]);
   const canCreate = Boolean(groupsQuery.data);
   // 分组取不到（出错、也没有上次的）：别处点了「新建 Key」也不弹对话框（选不了分组），
   // 页面上那条「分组没加载出来」带着重试
@@ -137,7 +157,8 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     groupsUnavailableRef.current = groupsUnavailable;
   }, [groupsUnavailable]);
 
-  // 退出、登录失效或切换账号：关掉所有开着的弹窗并清掉编辑/删除目标
+  // 退出、登录失效或切换账号：关掉所有开着的弹窗并清掉编辑/删除目标与多选
+  const resetSelectionRef = useRef<() => void>(() => {});
   useEffect(() => {
     const prevOwner = lastOwnerRef.current;
     lastOwnerRef.current = currentOwner;
@@ -145,16 +166,17 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     if (signedIn && !switchedAccount) return;
     setCreateOpen(false);
     setCreateInitialGroupId(null);
-    setDeleting(null);
-    setEditing(null);
+    setDeletingId(null);
+    setEditingId(null);
     setEditFocus(null);
-    setElsewhere(null);
-    setUsageKey(null);
-    setResetting(null);
-    setDisabling(null);
+    setElsewhereTarget(null);
+    setUsageKeyId(null);
+    setResettingTarget(null);
+    setDisablingId(null);
     setBulkEditOpen(false);
     setBulkConfirm(null);
     setBulkFailures([]);
+    resetSelectionRef.current();
     keyTests.reset();
   }, [signedIn, currentOwner, keyTests.reset]);
 
@@ -189,7 +211,12 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         .map((key) => key.id),
     [listView.visible],
   );
-  const selection = useKeySelection(keyIds);
+  const regularVisibleIdSet = useMemo(
+    () => new Set(regularVisibleIds),
+    [regularVisibleIds],
+  );
+  const selection = useKeySelection(regularVisibleIds);
+  resetSelectionRef.current = selection.exitSelectMode;
   const [bulkBusy, setBulkBusy] = useState(false);
   const bulkInFlightRef = useRef(false);
   const [bulkEditOpen, setBulkEditOpen] = useState(false);
@@ -198,14 +225,28 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   );
   const [bulkFailures, setBulkFailures] = useState<string[]>([]);
 
+  // 工具条隐藏时退出多选，避免 Key 删到少于阈值后卡在多选模式
+  useEffect(() => {
+    if (!listView.showToolbar && selection.selecting) {
+      selection.exitSelectMode();
+    }
+  }, [listView.showToolbar, selection.selecting, selection.exitSelectMode]);
+
   useEffect(() => {
     if (!selection.selecting) {
       setBulkFailures((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      if (bulkBusy || document.querySelector('[role="dialog"]')) return;
+      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        bulkBusy ||
+        document.querySelector(
+          '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]',
+        )
+      ) {
+        return;
+      }
       selection.exitSelectMode();
     };
     window.addEventListener("keydown", onKeyDown);
@@ -215,9 +256,12 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   const selectedKeys = useMemo(
     () =>
       keys.filter(
-        (key) => !isStudioManagedKey(key) && selection.selectedIds.has(key.id),
+        (key) =>
+          !isStudioManagedKey(key) &&
+          regularVisibleIdSet.has(key.id) &&
+          selection.selectedIds.has(key.id),
       ),
-    [keys, selection.selectedIds],
+    [keys, regularVisibleIdSet, selection.selectedIds],
   );
   const selectedInUseApps = useMemo(() => {
     const apps = new Set<string>();
@@ -285,7 +329,8 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       const eff = effectiveKeyStatus(key, now);
       return eff === "quota_exhausted" || eff === "expired";
     });
-    const eligible = selectedKeys.filter((key) => !skipped.includes(key));
+    const skippedSet = new Set(skipped);
+    const eligible = selectedKeys.filter((key) => !skippedSet.has(key));
     if (skipped.length > 0) {
       toast.info(
         t("luchikey.keyTools.bulk.enableSkipped", { n: skipped.length }),
@@ -314,7 +359,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     focus: EditKeyFocusField | null = null,
   ) => {
     setEditFocus(focus);
-    setEditing(key);
+    setEditingId(key.id);
   };
   const concurrencyById = useMemo(
     () =>
@@ -324,24 +369,27 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     [concurrencyQuery.data?.items],
   );
 
-  // 新建、删除之后：Key 列表和首页的 Key 计数都要重新取
+  // 新建、删除、修改之后：Key 列表、首页 Key 计数与风险提醒都要重新取
   const refreshAll = async () => {
-    await queryClient.invalidateQueries({ queryKey: relayQueryKeys.keys });
-    await queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: relayQueryKeys.keys }),
+      queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard }),
+      queryClient.invalidateQueries({ queryKey: relayQueryKeys.keyRisks }),
+    ]);
   };
 
   const { busyId: togglingId, toggle } = useToggleKeyStatus(
     () => void refreshAll(),
   );
   const toggleStatus = (key: RelayApiKey) => {
-    const disablingKey = key.status === "active";
+    const disablingKey = effectiveKeyStatus(key, Date.now()) === "active";
     if (
       disablingKey &&
       (toolsUsingKey(toolKeys, key.key).length > 0 ||
         unreadyApps.length > 0 ||
         isStudioManagedKey(key))
     ) {
-      setDisabling(key);
+      setDisablingId(key.id);
       return;
     }
     void toggle(key);
@@ -377,7 +425,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         />
       </div>
     ) : null;
-  const activeCount = keys.filter((key) => key.status === "active").length;
+  const activeCount = listView.counts.active;
 
   const renderBody = () => {
     // 还在读本机记住的登录时先画轮廓：已登录的用户启动时不闪一下「登录后查看…」
@@ -469,15 +517,23 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           canCreate={canCreate}
           onCreate={openCreate}
           onUseFor={(key, app) => void applyKeyTo(key, app)}
-          onDelete={setDeleting}
+          onDelete={(key) => setDeletingId(key.id)}
           onEdit={(key) => openEdit(key)}
-          onShowUsage={setUsageKey}
+          onShowUsage={(key) => setUsageKeyId(key.id)}
           onShowPrices={
             onOpenPrices
               ? (key) => {
                   const matched = keyGroups(key, groups);
+                  const groupIds =
+                    matched.length > 0
+                      ? matched.map((group) => group.id)
+                      : key.groupIds && key.groupIds.length > 0
+                        ? [...key.groupIds]
+                        : key.groupId !== null
+                          ? [key.groupId]
+                          : [];
                   requestPriceView({
-                    groupIds: matched.map((group) => group.id),
+                    groupIds,
                     keyName: key.name,
                   });
                   onOpenPrices();
@@ -494,9 +550,11 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           testStateOf={keyTests.stateOf}
           onTest={(key) => void keyTests.run(key.id)}
           onDismissTest={(key) => keyTests.dismiss(key.id)}
-          onUseElsewhere={setElsewhere}
+          onUseElsewhere={(key) => setElsewhereTarget({ id: key.id })}
           onRecover={openEdit}
-          onResetUsage={(apiKey, kind) => setResetting({ apiKey, kind })}
+          onResetUsage={(apiKey, kind) =>
+            setResettingTarget({ keyId: apiKey.id, kind })
+          }
           selecting={selection.selecting}
           selectedIds={selection.selectedIds}
           onToggleSelect={(key) => selection.toggleId(key.id)}
@@ -515,7 +573,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
                 type="button"
                 aria-label={t("common.close")}
                 onClick={() => setBulkFailures([])}
-                className="rounded px-1.5 py-0.5 text-[11px] font-semibold hover:bg-black/5"
+                className="rounded px-1.5 py-0.5 text-[11px] font-semibold hover:bg-black/5 dark:hover:bg-white/10"
               >
                 ×
               </button>
@@ -593,7 +651,9 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
           groupRates={groupRates}
           initialGroupId={createInitialGroupId}
           onCreated={() => void refreshAll()}
-          onUseElsewhere={(key) => setElsewhere(key)}
+          onUseElsewhere={(key) =>
+            setElsewhereTarget({ id: key.id, fallback: key })
+          }
         />
       )}
 
@@ -607,25 +667,25 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         queuePolicyLoading={concurrencyQuery.isPending}
         queuePolicyError={concurrencyQuery.isError}
         focusField={editFocus}
-        onClose={() => setEditing(null)}
+        onClose={() => setEditingId(null)}
         onSaved={() => void refreshAll()}
       />
 
       <UseElsewhereDialog
         apiKey={elsewhere}
         groups={groups}
-        onClose={() => setElsewhere(null)}
+        onClose={() => setElsewhereTarget(null)}
       />
 
       <KeyUsageDialog
         apiKey={usageKey}
-        onClose={() => setUsageKey(null)}
+        onClose={() => setUsageKeyId(null)}
         onViewRecords={
           onOpenUsage
             ? (key) => {
                 // 用量页记着的筛选换成只看这把 Key，再过去
                 focusKeyInUsage(key.id);
-                setUsageKey(null);
+                setUsageKeyId(null);
                 onOpenUsage();
               }
             : undefined
@@ -648,9 +708,12 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
               apps: formatAppList(inUseApps, i18n.language),
             });
             return unreadyAppNames.length > 0
-              ? `${base} ${t("luchikey.keyTools.bulk.disableSingleUnknownExtra", {
-                  apps: formatAppList(unreadyAppNames, i18n.language),
-                })}`
+              ? `${base} ${t(
+                  "luchikey.keyTools.bulk.disableSingleUnknownExtra",
+                  {
+                    apps: formatAppList(unreadyAppNames, i18n.language),
+                  },
+                )}`
               : base;
           }
           return t("luchikey.keyTools.bulk.disableSingleUnknown", {
@@ -663,23 +726,23 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         onConfirm={() => {
           if (!disabling || togglingId === disabling.id) return;
           const target = disabling;
-          setDisabling(null);
+          setDisablingId(null);
           void toggle(target);
         }}
-        onCancel={() => setDisabling(null)}
+        onCancel={() => setDisablingId(null)}
       />
 
       <DeleteKeyDialog
         apiKey={deleting}
         inUseBy={deleting ? toolsUsingKey(toolKeys, deleting.key) : []}
         unknownApps={unreadyApps}
-        onClose={() => setDeleting(null)}
+        onClose={() => setDeletingId(null)}
         onDeleted={() => void refreshAll()}
       />
 
       <ResetKeyUsageDialog
         target={resetting}
-        onClose={() => setResetting(null)}
+        onClose={() => setResettingTarget(null)}
       />
 
       <BulkEditKeysDialog
@@ -687,11 +750,13 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         open={bulkEditOpen}
         groups={groups}
         groupRates={groupRates}
+        toolKeys={toolKeys}
         onClose={() => setBulkEditOpen(false)}
         onSuccess={() => {
           setBulkEditOpen(false);
           selection.exitSelectMode();
         }}
+        onPartialFailure={selection.retainOnly}
       />
 
       <ConfirmDialog

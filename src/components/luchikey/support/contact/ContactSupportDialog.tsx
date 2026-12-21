@@ -51,12 +51,16 @@ export function ContactSupportDialog({
   const { t } = useTranslation();
   const settingsQuery = useGatewaySettings(open);
   const settings = settingsQuery.data;
-  const signedIn = useOptionalRelayAccount()?.signedIn ?? false;
+  const relay = useOptionalRelayAccount();
+  const signedIn = relay?.signedIn ?? false;
   const support = useSupportCenter();
   const channels = usableChannels(settings?.contactChannels);
   const hours = settings?.contactServiceHours?.trim() ?? "";
   const legacy = settings?.contactInfo?.trim() ?? "";
-  const docsUrl = docsUrlOf(settings?.docUrl);
+  const docsUrl = docsUrlOf(
+    settings?.docUrl,
+    relay?.status?.effectiveOrigin ?? relay?.status?.host,
+  );
   const canTicket = signedIn && support.enabled && !context?.fromTickets;
 
   // 帮助文档只打开 https；渠道链接放行 https 与 mailto

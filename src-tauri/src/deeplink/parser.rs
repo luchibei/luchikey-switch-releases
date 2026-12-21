@@ -125,6 +125,7 @@ fn parse_provider_deeplink(
             | "omp"
             | "workbuddy"
             | "zcode"
+            | "qoder"
     ) {
         return Err(AppError::InvalidInput(format!(
             "Invalid provider app type: '{app}'"
@@ -152,10 +153,10 @@ fn parse_provider_deeplink(
     // Extract optional fields
     let model = params.get("model").cloned();
     // 这几家的节点没有模型就选不到任何模型（见 `provider::build_pi_family_settings`）；
-    // WorkBuddy 的卡至少要一个模型才能保存，ZCode 的自定义地址没有内置模型可回落
+    // WorkBuddy 的卡至少要一个模型才能保存，ZCode / Qoder 的自定义地址没有内置模型可回落
     if matches!(
         app.as_str(),
-        "pi" | "mcode" | "kimi" | "dsh" | "omp" | "workbuddy" | "zcode"
+        "pi" | "mcode" | "kimi" | "dsh" | "omp" | "workbuddy" | "zcode" | "qoder"
     ) && model.as_deref().is_none_or(|model| model.trim().is_empty())
     {
         return Err(AppError::InvalidInput(format!(
@@ -563,5 +564,18 @@ mod tests {
 
         let valid = "ccswitch://v1/import?resource=provider&app=claude&name=Test&endpoint=https%3A%2F%2Fapi.example.com&apiKey=sk-1&usageBaseUrl=https%3A%2F%2Fusage.example.com";
         assert!(parse_deeplink_url(valid).is_ok());
+    }
+
+    #[test]
+    fn parse_provider_accepts_qoder_with_model_and_rejects_without_model() {
+        let missing_model = "ccswitch://v1/import?resource=provider&app=qoder&name=MyQoder&endpoint=https%3A%2F%2Fapi.example.com%2Fv1&apiKey=sk-1";
+        let err = parse_deeplink_url(missing_model)
+            .expect_err("qoder provider without model must be rejected");
+        assert!(err.to_string().contains("model"), "{err}");
+
+        let valid = "ccswitch://v1/import?resource=provider&app=qoder&name=MyQoder&endpoint=https%3A%2F%2Fapi.example.com%2Fv1&apiKey=sk-1&model=qwen3-coder";
+        let req = parse_deeplink_url(valid).expect("qoder provider with model must parse");
+        assert_eq!(req.app.as_deref(), Some("qoder"));
+        assert_eq!(req.model.as_deref(), Some("qwen3-coder"));
     }
 }

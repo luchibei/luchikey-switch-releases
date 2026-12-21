@@ -8,7 +8,7 @@ export type TextSegment =
   | { kind: "text"; text: string }
   | { kind: "link"; url: string };
 
-const URL_PATTERN = /https?:\/\/[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+/gi;
+const URL_PATTERN = /https?:\/\/[^\s<>"'\u3000-\u303F\uFF00-\uFFEF]+/gi;
 /** 网址后面常跟的英文标点 */
 const TRAILING_PUNCTUATION = ".,;:!?'*";
 

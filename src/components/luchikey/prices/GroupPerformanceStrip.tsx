@@ -1,8 +1,15 @@
+import { memo } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Activity } from "lucide-react";
 import { StatusPill } from "@/components/luchikey/kit";
 import { fetchGroupPerformance } from "@/lib/api/relayPricing";
+
+export const PRICING_PERFORMANCE_QUERY_PREFIX = [
+  "luchikey-relay",
+  "pricing",
+  "performance",
+] as const;
 
 const PERF_STALE_MS = 5 * 60_000;
 
@@ -29,7 +36,7 @@ export interface GroupPerformanceStripProps {
  * 仅在卡片/明细展开且网关开启 `mode === "v2" && performanceEnabled` 时懒加载，
  * 老网关或 404 静默隐藏。
  */
-export function GroupPerformanceStrip({
+export const GroupPerformanceStrip = memo(function GroupPerformanceStrip({
   groupId,
   platform,
   model,
@@ -39,9 +46,7 @@ export function GroupPerformanceStrip({
   const { t } = useTranslation();
   const query = useQuery({
     queryKey: [
-      "luchikey-relay",
-      "pricing",
-      "performance",
+      ...PRICING_PERFORMANCE_QUERY_PREFIX,
       groupId,
       platform ?? "",
       model ?? "",
@@ -85,7 +90,7 @@ export function GroupPerformanceStrip({
       data-testid={`lk-group-perf-${groupId}`}
       className={
         compact
-          ? "lk-num inline-flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--lk-ink-3)]"
+          ? "lk-num inline-flex flex-wrap items-center gap-1.5 text-badge text-[var(--lk-ink-3)]"
           : "lk-num flex flex-wrap items-center gap-2 rounded-xl bg-[var(--lk-fill)] px-3 py-1.5 text-[11.5px] text-[var(--lk-ink-2)]"
       }
     >
@@ -118,4 +123,4 @@ export function GroupPerformanceStrip({
       )}
     </div>
   );
-}
+});

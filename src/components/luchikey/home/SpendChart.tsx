@@ -13,6 +13,7 @@ import {
   type SpendDay,
   type SpendWeek,
 } from "@/lib/luchikey/spendWeek";
+import { getCachedDateTimeFormat } from "@/lib/luchikey/intlCache";
 import { staleText } from "../account/staleText";
 import { useRelayUsageTrend } from "../account/queries";
 
@@ -24,10 +25,14 @@ const MIN_BAR_PX = 2;
 /** 星期几：按网关给的日期算（UTC 解析，不随本机时区偏一天）；最后一天叫「今天」 */
 function dayLabel(t: TFunction, day: SpendDay, locale: string): string {
   if (day.isToday) return t("luchikey.home.weekToday");
-  return new Intl.DateTimeFormat(locale, {
-    weekday: "short",
-    timeZone: "UTC",
-  }).format(new Date(`${day.date}T00:00:00Z`));
+  return getCachedDateTimeFormat(
+    locale,
+    {
+      weekday: "short",
+      timeZone: "UTC",
+    },
+    `${locale}::weekday-short-utc`,
+  ).format(new Date(`${day.date}T00:00:00Z`));
 }
 
 /**

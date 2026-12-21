@@ -92,7 +92,9 @@ it("translates the open installer without changing the selected app, commands or
       </I18nextProvider>
     ));
     const dialog = within(screen.getByRole("dialog"));
-    const copy = dialog.getByRole("button", { name: "common.copy npx (Web UI)" });
+    const copy = dialog.getByRole("button", {
+      name: "common.copy npx (Web UI)",
+    });
     // With no resources loaded, use the catalog names, including for accessible actions.
     expect(dialog.getByText("From source")).toBeVisible();
     await user.click(copy);
@@ -121,7 +123,9 @@ it("translates the open installer without changing the selected app, commands or
         `${locale.common.copy} ${labels.npxWebUi}`,
       );
       await user.click(copy);
-      expect(mocks.copyText).toHaveBeenLastCalledWith("npx @deepseek-ai/dsh web");
+      expect(mocks.copyText).toHaveBeenLastCalledWith(
+        "npx @deepseek-ai/dsh web",
+      );
       expect(guide).toHaveAccessibleName(
         `${locale.appsPage.installDownload} ${labels.runFromSource}`,
       );

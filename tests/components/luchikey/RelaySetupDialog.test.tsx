@@ -26,6 +26,14 @@ const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
   info: vi.fn(),
+  warning: vi.fn(),
+}));
+const relayAccountApi = vi.hoisted(() => ({
+  keys: vi.fn(),
+  groups: vi.fn(),
+}));
+const usageApi = vi.hoisted(() => ({
+  publicSettings: vi.fn(),
 }));
 
 const relayConsoleApi = vi.hoisted(() => ({
@@ -48,16 +56,51 @@ vi.mock("@/lib/api/model-fetch", async (importOriginal) => ({
   fetchModelsForConfig,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/api/relayAccount")>();
+  return {
+    ...actual,
+    relayAccountApi: {
+      ...actual.relayAccountApi,
+      keys: relayAccountApi.keys,
+      groups: relayAccountApi.groups,
+    },
+  };
+});
+vi.mock("@/lib/api/relayUsage", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/lib/api/relayUsage")>();
+  return {
+    ...actual,
+    usageApi: {
+      ...actual.usageApi,
+      publicSettings: usageApi.publicSettings,
+    },
+  };
+});
 
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import { RelaySetupDialog } from "@/components/luchikey/RelaySetupDialog";
 
 const KEY = "sk-test-0123456789abcdef";
 
 function renderDialog(
   props: Partial<Parameters<typeof RelaySetupDialog>[0]> = {},
+  options?: { signedIn?: boolean },
 ) {
   const onOpenChange = vi.fn();
-  const queryClient = new QueryClient();
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+  if (options?.signedIn) {
+    queryClient.setQueryData(relayQueryKeys.status, {
+      signedIn: true,
+      remembered: true,
+      twoFactorPending: false,
+      host: "sub2api.luchi.cc",
+      user: { id: 7, email: "u@example.com", username: "u" },
+    });
+  }
   const invalidate = vi.spyOn(queryClient, "invalidateQueries");
   const wrapper = ({ children }: { children: ReactNode }) => (
     <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
@@ -71,7 +114,7 @@ function renderDialog(
     />,
     { wrapper },
   );
-  return { onOpenChange, invalidate };
+  return { onOpenChange, invalidate, queryClient };
 }
 
 const checkbox = (name: string) =>
@@ -97,6 +140,10 @@ beforeEach(() => {
   toast.success.mockReset();
   toast.error.mockReset();
   toast.info.mockReset();
+  toast.warning.mockReset();
+  relayAccountApi.keys.mockReset().mockResolvedValue([]);
+  relayAccountApi.groups.mockReset().mockResolvedValue([]);
+  usageApi.publicSettings.mockReset().mockResolvedValue({});
 });
 
 describe("RelaySetupDialog", () => {
@@ -251,6 +298,7 @@ describe("RelaySetupDialog", () => {
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
     expect(providersApi.add.mock.calls[0][1]).toBe("claude");
+    expect(toast.warning).toHaveBeenCalledTimes(1);
   });
 
   it("stays open and names the tool when saving fails", async () => {
@@ -445,5 +493,160 @@ describe("RelaySetupDialog", () => {
       "supports_websockets = true",
     );
     expect(updated.settingsConfig.config).toContain("image_generation = true");
+  });
+
+  it("filters Studio-managed keys, renders account key fetch errors with Retry, and keeps initialApp ticked when picking an incompatible key", async () => {
+    relayAccountApi.keys.mockRejectedValue({
+      kind: "server",
+      message: "keys unavailable",
+    });
+    relayAccountApi.groups.mockResolvedValue([
+      {
+        id: 1,
+        name: "Anthropic Only",
+        description: "",
+        platform: "anthropic",
+        rateMultiplier: 1,
+        subscriptionType: "standard",
+        claudeCodeOnly: false,
+        allowMessagesDispatch: false,
+        allowImageGeneration: false,
+      },
+    ]);
+    const user = userEvent.setup();
+    renderDialog({ initialApp: "codex" }, { signedIn: true });
+
+    const retryBtn = await screen.findByRole("button", { name: "重试" });
+    relayAccountApi.keys.mockResolvedValue([
+      {
+        id: 1,
+        key: "sk-studio-managed-0001",
+        name: "luchikey-default-image",
+        groupId: 1,
+        groupIds: [1],
+        status: "active",
+        quota: 0,
+        quotaUsed: 0,
+        expiresAt: null,
+        rateLimit5h: 0,
+        usage5h: 0,
+        reset5hAt: null,
+        rateLimit1d: 0,
+        usage1d: 0,
+        rateLimit7d: 0,
+        usage7d: 0,
+        group: null,
+      },
+      {
+        id: 2,
+        key: "sk-claude-only-0123456789",
+        name: "Claude Key",
+        groupId: 1,
+        groupIds: [1],
+        status: "active",
+        quota: 0,
+        quotaUsed: 0,
+        expiresAt: null,
+        rateLimit5h: 0,
+        usage5h: 0,
+        reset5hAt: null,
+        rateLimit1d: 0,
+        usage1d: 0,
+        rateLimit7d: 0,
+        usage7d: 0,
+        group: null,
+      },
+    ]);
+
+    await user.click(retryBtn);
+    expect(await screen.findByText("Claude Key")).toBeInTheDocument();
+    expect(screen.queryByText("luchikey-default-image")).toBeNull();
+    expect(
+      screen.getByText("这把 Key 的分组里没有 Codex 可用的模型"),
+    ).toBeInTheDocument();
+
+    fetchModelsForConfig.mockResolvedValue([
+      { id: "claude-sonnet-4-6", ownedBy: null },
+    ]);
+    await user.click(screen.getByRole("button", { name: /Claude Key/ }));
+    expect(screen.getByLabelText("API Key")).toHaveValue(
+      "sk-claude-only-0123456789",
+    );
+    // 点了不兼容 initialApp 的账号 Key，不能静默取消勾选 Codex
+    expect(checkbox("Codex").checked).toBe(true);
+  });
+
+  it("shows formError instead of leaving saving stuck when handleSave throws unexpectedly", async () => {
+    fetchModelsForConfig.mockResolvedValue([
+      { id: "gpt-7-test", ownedBy: null },
+    ]);
+    const user = userEvent.setup();
+    const { onOpenChange, invalidate } = renderDialog({ initialApp: "codex" });
+    invalidate.mockRejectedValueOnce(new Error("cache invalidate failed"));
+
+    await user.type(screen.getByLabelText("API Key"), KEY);
+    await screen.findByText("这把 Key 可用于：Codex");
+    await user.click(screen.getByRole("button", { name: "保存并切换" }));
+
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "cache invalidate failed",
+    );
+    expect(onOpenChange).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "保存并切换" })).toBeEnabled();
+  });
+
+  it("loads Codex image fallback and renders image badges when Codex is ticked after opening from Claude (C3-FE-P2)", async () => {
+    usageApi.publicSettings.mockResolvedValue({
+      codexImageFallbackEnabled: true,
+      codexImageFallbackGroupName: "Image Fallback",
+      codexImageFallbackPrice: 0.08,
+    });
+    relayAccountApi.groups.mockResolvedValue([
+      {
+        id: 10,
+        name: "Multi Group",
+        description: "",
+        platform: "openai",
+        rateMultiplier: 1,
+        subscriptionType: "standard",
+        claudeCodeOnly: false,
+        allowMessagesDispatch: true,
+        allowImageGeneration: true,
+      },
+    ]);
+    relayAccountApi.keys.mockResolvedValue([
+      {
+        id: 7,
+        key: "sk-multi-codex-0123456789",
+        name: "Multi Tool Key",
+        groupId: 10,
+        groupIds: [10],
+        status: "active",
+        quota: 0,
+        quotaUsed: 0,
+        expiresAt: null,
+        rateLimit5h: 0,
+        usage5h: 0,
+        reset5hAt: null,
+        rateLimit1d: 0,
+        usage1d: 0,
+        rateLimit7d: 0,
+        usage7d: 0,
+        group: null,
+      },
+    ]);
+
+    const user = userEvent.setup();
+    renderDialog({ initialApp: "claude" }, { signedIn: true });
+
+    expect(await screen.findByText("Multi Tool Key")).toBeInTheDocument();
+    // 未勾选 Codex 时不查 Codex 公开设置，也不展示 Codex 生图徽标
+    expect(usageApi.publicSettings).not.toHaveBeenCalled();
+    expect(screen.queryByText("支持生图")).toBeNull();
+
+    // 勾选 Codex 后立即触发 publicSettings 查询并展示生图徽标
+    await user.click(checkbox("Codex"));
+    await waitFor(() => expect(usageApi.publicSettings).toHaveBeenCalled());
+    expect(await screen.findByText("支持生图")).toBeInTheDocument();
   });
 });

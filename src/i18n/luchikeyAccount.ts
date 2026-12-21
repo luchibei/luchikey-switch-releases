@@ -51,6 +51,7 @@ const zh: Messages = {
       linuxdo: "LinuxDo",
       oidc: "OIDC",
       wechat: "微信",
+      qq: "QQ",
       dingtalk: "钉钉",
     },
     bindings: {
@@ -61,11 +62,12 @@ const zh: Messages = {
       bind: "绑定",
       unbind: "解绑",
       bindOpened:
-        "已在浏览器中打开 {{provider}} 授权页，完成后返回应用即可自动刷新",
+        "已打开控制台个人设置页，请在网页中完成 {{provider}} 绑定，返回应用后将自动刷新",
       bindFailed: "发起 {{provider}} 绑定失败：{{reason}}",
       bindInvalidUrl: "网关未返回有效的授权链接",
       unbindTitle: "解绑 {{provider}}？",
-      unbindMessage: "解绑后将无法再使用该 {{provider}} 账号登录，确定继续吗？",
+      unbindMessage:
+        "解绑后将无法再使用该 {{provider}} 账号登录，且所有设备（含网页控制台与本应用）的当前会话都将退出，需要重新登录（已配置的 API Key 不受影响）。确定继续吗？",
       unbindConfirm: "确认解绑",
       unbindSuccess: "已解绑 {{provider}}",
       unbindFailed: "解绑 {{provider}} 失败：{{reason}}",
@@ -198,7 +200,7 @@ const zhTW: Messages = {
     statsLabel: "帳號概覽",
     availableBalance: "可用餘額",
     bonusIncluded: "含簽到贈送 {{amount}}",
-    concurrency: "並發上限",
+    concurrency: "並行上限",
     concurrencyUnlimited: "不限",
     concurrencyHint: "同時處理的請求數，超出的會排隊",
     memberSince: "註冊時間",
@@ -209,6 +211,7 @@ const zhTW: Messages = {
       linuxdo: "LinuxDo",
       oidc: "OIDC",
       wechat: "微信",
+      qq: "QQ",
       dingtalk: "釘釘",
     },
     bindings: {
@@ -219,11 +222,12 @@ const zhTW: Messages = {
       bind: "綁定",
       unbind: "解綁",
       bindOpened:
-        "已在瀏覽器中開啟 {{provider}} 授權頁，完成後返回應用程式即可自動重新整理",
+        "已開啟控制台個人設定頁，請在網頁中完成 {{provider}} 綁定，返回應用程式後將自動重新整理",
       bindFailed: "發起 {{provider}} 綁定失敗：{{reason}}",
       bindInvalidUrl: "閘道未傳回有效的授權連結",
       unbindTitle: "解綁 {{provider}}？",
-      unbindMessage: "解綁後將無法再使用該 {{provider}} 帳號登入，確定繼續嗎？",
+      unbindMessage:
+        "解綁後將無法再使用該 {{provider}} 帳號登入，且所有裝置（含網頁控制台與本應用程式）的目前工作階段都將登出，需要重新登入（已設定的 API Key 不受影響）。確定繼續嗎？",
       unbindConfirm: "確認解綁",
       unbindSuccess: "已解綁 {{provider}}",
       unbindFailed: "解綁 {{provider}} 失敗：{{reason}}",
@@ -369,6 +373,7 @@ const en: Messages = {
       linuxdo: "LinuxDo",
       oidc: "OIDC",
       wechat: "WeChat",
+      qq: "QQ",
       dingtalk: "DingTalk",
     },
     bindings: {
@@ -379,12 +384,12 @@ const en: Messages = {
       bind: "Link",
       unbind: "Unlink",
       bindOpened:
-        "Opened {{provider}} authorization in your browser; return to refresh",
+        "Opened console profile settings. Complete {{provider}} linking there and return to refresh",
       bindFailed: "Failed to link {{provider}}: {{reason}}",
       bindInvalidUrl: "Gateway did not return a valid authorization URL",
       unbindTitle: "Unlink {{provider}}?",
       unbindMessage:
-        "You will no longer be able to sign in with this {{provider}} account. Continue?",
+        "You will no longer be able to sign in with this {{provider}} account, and all active sessions (web console, other devices, and this app) will be signed out so you will need to sign in again (configured API keys keep working). Continue?",
       unbindConfirm: "Unlink",
       unbindSuccess: "Unlinked {{provider}}",
       unbindFailed: "Failed to unlink {{provider}}: {{reason}}",

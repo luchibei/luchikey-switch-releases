@@ -193,6 +193,7 @@ impl LivePatch for DotenvPatch {
 /// 文件里的变量和值（值原样，不去引号），按第一次出现的位置排；重复定义时取最后一个
 /// 值（和 dotenv 解析的结果一致）。
 pub fn entries(text: &str) -> Vec<(String, String)> {
+    let text = text.trim_start_matches('\u{feff}');
     let mut entries: Vec<(String, String)> = Vec::new();
     for raw in text.split('\n') {
         let raw = raw.strip_suffix('\r').unwrap_or(raw);
@@ -351,6 +352,18 @@ mod tests {
         assert_eq!(
             apply(&patch, Some(pre)),
             "export NO_PROXY=corp.internal,127.0.0.1,localhost,::1\nDEBUG=1\nno_proxy=corp.internal,127.0.0.1,localhost,::1\n"
+        );
+    }
+
+    #[test]
+    fn entries_strips_leading_utf8_bom_on_first_line() {
+        let text = "\u{feff}GEMINI_API_KEY=sk-bom-123\r\nOTHER_KEY=val\r\n";
+        assert_eq!(
+            entries(text),
+            vec![
+                ("GEMINI_API_KEY".to_string(), "sk-bom-123".to_string()),
+                ("OTHER_KEY".to_string(), "val".to_string()),
+            ]
         );
     }
 }

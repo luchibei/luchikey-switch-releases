@@ -21,7 +21,7 @@ use super::types::AuthTokens;
 use super::RelayAccount;
 
 const BROWSER_AUTH_TIMEOUT: Duration = Duration::from_secs(300);
-const MAX_HTTP_CALLBACK_BYTES: usize = 8 * 1024;
+const MAX_HTTP_CALLBACK_BYTES: usize = 16 * 1024;
 const CALLBACK_PATH: &str = "/auth/callback";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -425,7 +425,9 @@ async fn handle_callback_connection(
             break;
         }
         total += n;
-        if buf[..total].windows(2).any(|w| w == b"\r\n") {
+        if buf[..total].windows(4).any(|w| w == b"\r\n\r\n")
+            || buf[..total].windows(2).any(|w| w == b"\n\n")
+        {
             break;
         }
     }
@@ -741,5 +743,42 @@ mod tests {
                 "superseded flow must deterministically report BROWSER_AUTH_CANCELLED, got {first_err:?}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn callback_drains_full_headers_before_replying() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (cb_tx, mut cb_rx) = tokio::sync::mpsc::channel(1);
+        let server = tokio::spawn(async move {
+            let (sock, _) = listener.accept().await.unwrap();
+            handle_callback_connection(sock, "state-ok", &cb_tx).await;
+        });
+
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        client
+            .write_all(
+                b"GET /auth/callback?code=handoff_code_1234567890&state=state-ok HTTP/1.1\r\n",
+            )
+            .await
+            .unwrap();
+        // Wait briefly: handler must NOT reply until header terminator (\r\n\r\n) arrives
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(
+            cb_rx.try_recv().is_err(),
+            "handler replied before headers finished"
+        );
+
+        let padding = "X-Pad: ".to_string() + &"a".repeat(2048) + "\r\n";
+        client
+            .write_all(format!("Host: {addr}\r\n{padding}\r\n").as_bytes())
+            .await
+            .unwrap();
+        let mut resp = String::new();
+        client.read_to_string(&mut resp).await.unwrap();
+        assert!(resp.starts_with("HTTP/1.1 200"));
+        let cb = cb_rx.recv().await.expect("callback should be delivered");
+        assert_eq!(cb.code, "handoff_code_1234567890");
+        server.await.unwrap();
     }
 }

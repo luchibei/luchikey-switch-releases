@@ -1626,4 +1626,61 @@ describe("ProviderList Component", () => {
     ).toBeInTheDocument();
     expect(screen.queryByTestId("dsh-account-card")).not.toBeInTheDocument();
   });
+
+  it("renders providersErrorNotice with Retry when isError is true even with cached providers", () => {
+    const providerA = createProvider({ id: "a", name: "Provider A" });
+    const onRetry = vi.fn();
+    useDragSortMock.mockReturnValue({
+      sortedProviders: [providerA],
+      sensors: [],
+      handleDragEnd: vi.fn(),
+    });
+
+    renderWithQueryClient(
+      <ProviderList
+        {...baseProps}
+        providers={{ a: providerA }}
+        appId="claude"
+        isError
+        error={new Error("Failed to refresh providers")}
+        onRetry={onRetry}
+      />,
+    );
+
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("Failed to refresh providers");
+    expect(
+      providerCardRenderSpy.mock.calls.map(([p]) => p.provider.id),
+    ).toContain("a");
+
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders providersErrorNotice with Retry when isError is true even while DSH account is signed in", async () => {
+    const onRetry = vi.fn();
+    dshAccountStatusMock.mockReturnValue({
+      data: { signedIn: true, expired: false, profile: { name: "Jason" } },
+    });
+
+    renderWithQueryClient(
+      <ProviderList
+        {...baseProps}
+        providers={{}}
+        appId="dsh"
+        isError
+        error={new Error("DSH provider sync error")}
+        onRetry={onRetry}
+      />,
+    );
+
+    expect(await screen.findByTestId("dsh-account-card")).toHaveTextContent(
+      "Jason",
+    );
+    const alert = screen.getByRole("alert");
+    expect(alert).toHaveTextContent("DSH provider sync error");
+
+    fireEvent.click(screen.getByRole("button", { name: "重试" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
 });

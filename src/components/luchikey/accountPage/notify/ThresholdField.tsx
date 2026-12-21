@@ -9,6 +9,7 @@ import {
   PillButton,
   isImeComposing,
 } from "@/components/luchikey/kit";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { profileApi, type Profile } from "@/lib/api/relayProfile";
@@ -24,6 +25,7 @@ import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   enqueueProfileWrite,
+  isSameSessionTarget,
   isStaleProfileTargetError,
 } from "../../account/accountQueries";
 import { RowNote } from "../parts";
@@ -276,6 +278,7 @@ function useThresholdSave() {
   const [saving, setSaving] = useState<SaveKind | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const mountedRef = useMountedRef();
 
   const save = async (value: number, kind: SaveKind): Promise<void> => {
     if (inFlight.current) return;
@@ -300,6 +303,7 @@ function useThresholdSave() {
         },
         target,
       );
+      if (!isSameSessionTarget(queryClient, target)) return;
       toast.success(
         value > 0
           ? t("luchikey.notify.threshold.saved", {
@@ -308,9 +312,14 @@ function useThresholdSave() {
           : t("luchikey.notify.threshold.restored"),
       );
     } catch (error) {
-      if (isStaleProfileTargetError(error)) return;
+      if (
+        isStaleProfileTargetError(error) ||
+        !isSameSessionTarget(queryClient, target)
+      ) {
+        return;
+      }
       reportError(error);
-      if (!isSignedOutError(error)) {
+      if (mountedRef.current && !isSignedOutError(error)) {
         setSaveError(
           t("luchikey.notify.threshold.saveFailed", {
             reason: relayErrorMessage(t, error),
@@ -319,7 +328,7 @@ function useThresholdSave() {
       }
     } finally {
       inFlight.current = false;
-      setSaving(null);
+      if (mountedRef.current) setSaving(null);
     }
   };
 

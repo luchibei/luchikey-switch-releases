@@ -1749,10 +1749,31 @@ mod tests {
         std::fs::create_dir_all(&sub).expect("create dirs");
 
         // 构造循环：sub/cycle -> enc 父目录
+        let cycle_path = sub.join("cycle");
         #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(&enc, sub.join("cycle"));
+        let linked = std::os::unix::fs::symlink(&enc, &cycle_path);
         #[cfg(windows)]
-        let linked = std::os::windows::fs::symlink_dir(&enc, sub.join("cycle"));
+        let linked = match std::os::windows::fs::symlink_dir(&enc, &cycle_path) {
+            Ok(()) => Ok(()),
+            // Non-admin Windows without Developer Mode returns ERROR_PRIVILEGE_NOT_HELD (1314);
+            // fall back to an NTFS directory junction so the real reparse-point cycle check still runs.
+            Err(err) if err.raw_os_error() == Some(1314) => {
+                use std::os::windows::process::CommandExt;
+                let status = std::process::Command::new("cmd")
+                    .raw_arg(format!(
+                        "/D /V:OFF /C mklink /J \"{}\" \"{}\"",
+                        cycle_path.display(),
+                        enc.display()
+                    ))
+                    .creation_flags(0x0800_0000)
+                    .status();
+                match status {
+                    Ok(s) if s.success() => Ok(()),
+                    _ => Err(err),
+                }
+            }
+            Err(err) => Err(err),
+        };
         if let Err(err) = linked {
             // Windows 在 \\wsl.localhost 上建不了符号链接（Incorrect function），夹具无从构造
             assert!(crate::config::is_wsl_path(temp.path()), "symlink: {err}");
@@ -1765,6 +1786,8 @@ mod tests {
 
         let mut files = Vec::new();
         collect_files_named(&sessions, "updates.jsonl", &mut files, 0);
+
+        let _ = std::fs::remove_dir(&cycle_path);
 
         assert_eq!(
             files.len(),

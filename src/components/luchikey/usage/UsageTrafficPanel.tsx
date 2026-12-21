@@ -28,7 +28,11 @@ import {
 } from "@/components/luchikey/kit";
 import { Input } from "@/components/ui/input";
 import { isRelayError } from "@/lib/api/relayAccount";
-import type { TrafficPeriod } from "@/lib/api/relayTraffic";
+import type {
+  TrafficKey,
+  TrafficPeriod,
+  TrafficReport,
+} from "@/lib/api/relayTraffic";
 import { formatCount } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import {
@@ -77,11 +81,15 @@ function formatSiteTimestamp(iso: string, timeZone: string, locale: string) {
  * 「流量」分段：按站点时区自然周期统计 HTTP/SSE 上传与下载字节数。
  * 不受页面顶部时间段/模型/Key 筛选影响。
  */
-export function UsageTrafficPanel() {
+export function UsageTrafficPanel({
+  refreshNonce = 0,
+}: {
+  refreshNonce?: number;
+} = {}) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const reducedMotion = usePrefersReducedMotion();
-  const today = localDay(new Date());
+  const now = useMemo(() => new Date(), [refreshNonce]);
 
   const [period, setPeriod] = useState<TrafficPeriod>("month");
   const [date, setDate] = useState("");
@@ -89,10 +97,20 @@ export function UsageTrafficPanel() {
   const [cursorStack, setCursorStack] = useState<Array<string | null>>([null]);
   const [pinnedDate, setPinnedDate] = useState<string | null>(null);
   const [keySearch, setKeySearch] = useState("");
+  const [knownKeysById, setKnownKeysById] = useState<
+    ReadonlyMap<number, TrafficKey>
+  >(() => new Map());
+  const [cachedDetails, setCachedDetails] = useState<{
+    scope: string;
+    data: TrafficReport;
+  } | null>(null);
   const invalidCursorResetRef = useRef(false);
+  const prevRefreshNonceRef = useRef(refreshNonce);
 
   const currentCursor = cursorStack[cursorStack.length - 1] ?? null;
   const effectiveDate = pinnedDate ?? date;
+  const detailsScope = `${period}:${effectiveDate}:${apiKeyId ?? ""}`;
+  const trimmedKeySearch = keySearch.trim();
 
   const summary = useTrafficSummary({
     period,
@@ -105,19 +123,74 @@ export function UsageTrafficPanel() {
     apiKeyId,
     cursor: currentCursor,
   });
-  const trafficKeys = useTrafficKeys(keySearch);
+  const baseTrafficKeys = useTrafficKeys("");
+  const searchedTrafficKeys = useTrafficKeys(
+    trimmedKeySearch,
+    trimmedKeySearch.length > 0,
+  );
+  const activeTrafficKeys = trimmedKeySearch
+    ? searchedTrafficKeys
+    : baseTrafficKeys;
+
+  // 页面顶部点「刷新」时重置分页游标、跨零点钉住日期与游标重查标记
+  useEffect(() => {
+    if (prevRefreshNonceRef.current === refreshNonce) return;
+    prevRefreshNonceRef.current = refreshNonce;
+    invalidCursorResetRef.current = false;
+    setCursorStack([null]);
+    setPinnedDate(null);
+  }, [refreshNonce]);
+
+  // 累积已知的 Key 名称，避免远程搜索时清空表格中其他 Key 名称或选中后 300ms 回退为 #ID
+  useEffect(() => {
+    const incoming = [
+      ...(baseTrafficKeys.data ?? []),
+      ...(searchedTrafficKeys.data ?? []),
+    ];
+    if (incoming.length === 0) return;
+    setKnownKeysById((prev) => {
+      let next: Map<number, TrafficKey> | null = null;
+      for (const k of incoming) {
+        const existing = prev.get(k.id);
+        if (
+          !existing ||
+          existing.name !== k.name ||
+          existing.deleted !== k.deleted
+        ) {
+          if (!next) next = new Map(prev);
+          next.set(k.id, k);
+        }
+      }
+      return next ?? prev;
+    });
+  }, [baseTrafficKeys.data, searchedTrafficKeys.data]);
+
+  // 同一筛选条件下保留最近一次成功的明细页，避免翻页报错时表格与分页器整体塌缩
+  useEffect(() => {
+    if (!details.data || details.isPlaceholderData) return;
+    setCachedDetails({ scope: detailsScope, data: details.data });
+  }, [details.data, details.isPlaceholderData, detailsScope]);
 
   // 跨零点对齐：details 第一页返回后若与 summary 起点不同，钉住同一天重查 summary
   useEffect(() => {
-    if (currentCursor !== null || !details.data) return;
+    if (currentCursor !== null || !details.data || details.isPlaceholderData) {
+      return;
+    }
     const detailsStart = siteDate(details.data.start, details.data.timezone);
     if (
       summary.data &&
+      !summary.isPlaceholderData &&
       siteDate(summary.data.start, summary.data.timezone) !== detailsStart
     ) {
       setPinnedDate(detailsStart);
     }
-  }, [currentCursor, details.data, summary.data]);
+  }, [
+    currentCursor,
+    details.data,
+    details.isPlaceholderData,
+    summary.data,
+    summary.isPlaceholderData,
+  ]);
 
   // 游标失效（400 Invalid cursor）自动回第 1 页重查一次
   useEffect(() => {
@@ -143,8 +216,17 @@ export function UsageTrafficPanel() {
     resetPaging();
   };
 
+  const displayDetails =
+    details.data ??
+    (cachedDetails?.scope === detailsScope ? cachedDetails.data : undefined);
+  const activeReport = summary.data ?? displayDetails;
+  const serverToday = activeReport?.timezone
+    ? siteDate(now.toISOString(), activeReport.timezone)
+    : localDay(now);
+
   const handleDateChange = (next: string) => {
-    setDate(next);
+    const clamped = next && next > serverToday ? serverToday : next;
+    setDate(clamped);
     resetPaging();
   };
 
@@ -153,9 +235,17 @@ export function UsageTrafficPanel() {
     resetPaging();
   };
 
-  const activeReport = summary.data ?? details.data;
+  const nextPeriodDate = activeReport
+    ? shiftPeriodDate(activeReport.start, activeReport.timezone, period, 1)
+    : null;
+  const canStepNext =
+    Boolean(activeReport) &&
+    nextPeriodDate !== null &&
+    nextPeriodDate <= serverToday;
+
   const shiftPeriod = (dir: -1 | 1) => {
     if (!activeReport) return;
+    if (dir === 1 && !canStepNext) return;
     const nextDate = shiftPeriodDate(
       activeReport.start,
       activeReport.timezone,
@@ -167,26 +257,29 @@ export function UsageTrafficPanel() {
 
   const keyNameById = useMemo(() => {
     const map = new Map<number, string>();
-    for (const k of trafficKeys.data ?? []) {
+    const add = (k: TrafficKey) => {
       map.set(
         k.id,
         k.deleted
           ? t("luchikey.usageTraffic.deletedKey", { name: k.name })
           : k.name,
       );
-    }
+    };
+    for (const k of knownKeysById.values()) add(k);
+    for (const k of baseTrafficKeys.data ?? []) add(k);
+    for (const k of searchedTrafficKeys.data ?? []) add(k);
     return map;
-  }, [trafficKeys.data, t]);
+  }, [knownKeysById, baseTrafficKeys.data, searchedTrafficKeys.data, t]);
 
   const keyOptions = useMemo(
     () =>
-      (trafficKeys.data ?? []).map((k) => ({
+      (activeTrafficKeys.data ?? []).map((k) => ({
         value: String(k.id),
         label: k.deleted
           ? t("luchikey.usageTraffic.deletedKey", { name: k.name })
           : k.name,
       })),
-    [trafficKeys.data, t],
+    [activeTrafficKeys.data, t],
   );
 
   const tz = activeReport?.timezone ?? "UTC";
@@ -198,7 +291,7 @@ export function UsageTrafficPanel() {
         : t("luchikey.usageTraffic.trendScopes.day");
 
   const pageNumber = cursorStack.length;
-  const items = details.data?.items ?? [];
+  const items = displayDetails?.items ?? [];
 
   return (
     <div className="flex flex-col gap-4">
@@ -206,96 +299,101 @@ export function UsageTrafficPanel() {
         {t("luchikey.usageTraffic.scope")}
       </div>
 
-      <div className="flex flex-wrap items-end justify-between gap-3">
-        <div className="flex flex-wrap items-end gap-3">
-          <div className="flex flex-col gap-1.5">
-            <span className={FIELD_LABEL_CLASS}>
-              {t("luchikey.usageTraffic.period")}
-            </span>
-            <ChipGroup<TrafficPeriod>
-              ariaLabel={t("luchikey.usageTraffic.period")}
-              size="md"
-              value={period}
-              onChange={handlePeriodChange}
-              options={PERIODS.map((p) => ({
-                value: p,
-                label: t(`luchikey.usageTraffic.periods.${p}`),
-              }))}
-            />
+      <div className="flex flex-col gap-1.5">
+        <div className="flex flex-wrap items-end justify-between gap-3">
+          <div className="flex flex-wrap items-end gap-3">
+            <div className="flex flex-col gap-1.5">
+              <span className={FIELD_LABEL_CLASS}>
+                {t("luchikey.usageTraffic.period")}
+              </span>
+              <ChipGroup<TrafficPeriod>
+                ariaLabel={t("luchikey.usageTraffic.period")}
+                size="md"
+                value={period}
+                onChange={handlePeriodChange}
+                options={PERIODS.map((p) => ({
+                  value: p,
+                  label: t(`luchikey.usageTraffic.periods.${p}`),
+                }))}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <label htmlFor="lk-traffic-date" className={FIELD_LABEL_CLASS}>
+                {t("luchikey.usageTraffic.date")}
+              </label>
+              <Input
+                id="lk-traffic-date"
+                type="date"
+                value={date}
+                max={serverToday}
+                onChange={(e) => handleDateChange(e.target.value)}
+                className={cn(FIELD_CLASS, "w-[160px]")}
+              />
+            </div>
+            <div className="flex flex-col gap-1.5">
+              <span className={FIELD_LABEL_CLASS}>
+                {t("luchikey.usageTraffic.key")}
+              </span>
+              <SearchableSelect
+                value={apiKeyId === null ? null : String(apiKeyId)}
+                selectedLabel={
+                  apiKeyId !== null ? (keyNameById.get(apiKeyId) ?? null) : null
+                }
+                onChange={(v) => handleKeyChange(v === null ? null : Number(v))}
+                options={keyOptions}
+                allLabel={t("luchikey.usageTraffic.allKeys")}
+                searchPlaceholder={t("luchikey.usage.filter.searchKey")}
+                emptyLabel={t("luchikey.usage.filter.noMatch")}
+                ariaLabel={t("luchikey.usageTraffic.key")}
+                className="w-[210px]"
+                remote
+                onSearch={setKeySearch}
+                loading={activeTrafficKeys.isFetching}
+                errorText={
+                  activeTrafficKeys.isError
+                    ? t("luchikey.usageTraffic.keysFailed")
+                    : null
+                }
+                onRetry={() => void activeTrafficKeys.refetch()}
+                retryLabel={t("luchikey.home.retry")}
+              />
+            </div>
+            <div className="flex items-center gap-1.5">
+              <PillButton
+                variant="outline"
+                size="sm"
+                icon={ChevronLeft}
+                disabled={!activeReport}
+                onClick={() => shiftPeriod(-1)}
+              >
+                {t("luchikey.usageTraffic.previousPeriod")}
+              </PillButton>
+              <PillButton
+                variant="outline"
+                size="sm"
+                trailingIcon={ChevronRight}
+                disabled={!canStepNext}
+                onClick={() => shiftPeriod(1)}
+              >
+                {t("luchikey.usageTraffic.nextPeriod")}
+              </PillButton>
+            </div>
           </div>
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="lk-traffic-date" className={FIELD_LABEL_CLASS}>
-              {t("luchikey.usageTraffic.date")}
-            </label>
-            <Input
-              id="lk-traffic-date"
-              type="date"
-              value={date}
-              max={today}
-              onChange={(e) => handleDateChange(e.target.value)}
-              className={cn(FIELD_CLASS, "w-[160px]")}
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <span className={FIELD_LABEL_CLASS}>
-              {t("luchikey.usageTraffic.key")}
-            </span>
-            <SearchableSelect
-              value={apiKeyId === null ? null : String(apiKeyId)}
-              onChange={(v) => handleKeyChange(v === null ? null : Number(v))}
-              options={keyOptions}
-              allLabel={t("luchikey.usageTraffic.allKeys")}
-              searchPlaceholder={t("luchikey.usage.filter.searchKey")}
-              emptyLabel={t("luchikey.usage.filter.noMatch")}
-              ariaLabel={t("luchikey.usageTraffic.key")}
-              className="w-[210px]"
-              remote
-              onSearch={setKeySearch}
-              loading={trafficKeys.isFetching}
-              errorText={
-                trafficKeys.isError
-                  ? t("luchikey.usageTraffic.keysFailed")
-                  : null
-              }
-              onRetry={() => void trafficKeys.refetch()}
-              retryLabel={t("luchikey.home.retry")}
-            />
+          {activeReport && (
             <span className="text-[11.5px] text-[var(--lk-ink-3)]">
-              {t("luchikey.usageTraffic.keyHint")}
+              {t("luchikey.usageTraffic.range", {
+                range: rangeLabel(activeReport),
+                timezone: tz,
+              })}
             </span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <PillButton
-              variant="outline"
-              size="sm"
-              icon={ChevronLeft}
-              disabled={!activeReport}
-              onClick={() => shiftPeriod(-1)}
-            >
-              {t("luchikey.usageTraffic.previousPeriod")}
-            </PillButton>
-            <PillButton
-              variant="outline"
-              size="sm"
-              trailingIcon={ChevronRight}
-              disabled={!activeReport}
-              onClick={() => shiftPeriod(1)}
-            >
-              {t("luchikey.usageTraffic.nextPeriod")}
-            </PillButton>
-          </div>
+          )}
         </div>
-        {activeReport && (
-          <span className="text-[11.5px] text-[var(--lk-ink-3)]">
-            {t("luchikey.usageTraffic.range", {
-              range: rangeLabel(activeReport),
-              timezone: tz,
-            })}
-          </span>
-        )}
+        <p className="m-0 text-[11.5px] text-[var(--lk-ink-3)]">
+          {t("luchikey.usageTraffic.keyHint")}
+        </p>
       </div>
 
-      {summary.isError ? (
+      {summary.isError && (
         <div className="flex flex-wrap items-center gap-3">
           <FormErrorAlert>
             {t("luchikey.usageTraffic.failed", {
@@ -312,27 +410,30 @@ export function UsageTrafficPanel() {
             {t("luchikey.home.retry")}
           </PillButton>
         </div>
-      ) : !summary.data ? (
-        <div className="flex flex-col gap-2">
-          <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
-            {t("luchikey.usageTraffic.loading")}
-          </p>
-          <div
-            aria-hidden="true"
-            className="grid gap-3"
-            style={{
-              gridTemplateColumns:
-                "repeat(auto-fit, minmax(min(100%, 150px), 1fr))",
-            }}
-          >
-            {[0, 1, 2, 3].map((i) => (
-              <div
-                key={i}
-                className="h-[88px] rounded-[16px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
-              />
-            ))}
+      )}
+      {!summary.data ? (
+        summary.isError ? null : (
+          <div className="flex flex-col gap-2">
+            <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
+              {t("luchikey.usageTraffic.loading")}
+            </p>
+            <div
+              aria-hidden="true"
+              className="grid gap-3"
+              style={{
+                gridTemplateColumns:
+                  "repeat(auto-fit, minmax(min(100%, 150px), 1fr))",
+              }}
+            >
+              {[0, 1, 2, 3].map((i) => (
+                <div
+                  key={i}
+                  className="h-[88px] rounded-[16px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+                />
+              ))}
+            </div>
           </div>
-        </div>
+        )
       ) : (
         <>
           <div
@@ -522,7 +623,7 @@ export function UsageTrafficPanel() {
         <h3 className="m-0 text-[13px] font-extrabold text-[var(--lk-ink-1)]">
           {t("luchikey.usageTraffic.records")}
         </h3>
-        {details.isError ? (
+        {details.isError && (
           <div className="flex flex-wrap items-center gap-3">
             <FormErrorAlert>
               {t("luchikey.usageTraffic.recordsFailed", {
@@ -539,147 +640,164 @@ export function UsageTrafficPanel() {
               {t("luchikey.home.retry")}
             </PillButton>
           </div>
-        ) : !details.data ? (
-          <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
-            {t("luchikey.usageTraffic.loadingRecords")}
-          </p>
+        )}
+        {!displayDetails ? (
+          details.isError ? null : (
+            <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
+              {t("luchikey.usageTraffic.loadingRecords")}
+            </p>
+          )
         ) : items.length === 0 ? (
-          <p className="m-0 py-4 text-center text-[12.5px] text-[var(--lk-ink-3)]">
-            {t("luchikey.usageTraffic.empty")}
-          </p>
+          details.isError ? null : (
+            <p className="m-0 py-4 text-center text-[12.5px] text-[var(--lk-ink-3)]">
+              {t("luchikey.usageTraffic.empty")}
+            </p>
+          )
         ) : (
-          <>
-            <div className="overflow-x-auto">
-              <table className="w-full min-w-[640px] border-collapse text-start text-[12px]">
-                <thead>
-                  <tr className="border-b border-[var(--lk-chart-grid)] text-[var(--lk-ink-3)]">
-                    <th className="px-2 py-1.5 text-start">
-                      {t("luchikey.usageTraffic.time")}
-                    </th>
-                    <th className="px-2 py-1.5 text-start">
-                      {t("luchikey.usageTraffic.apiKey")}
-                    </th>
-                    <th className="px-2 py-1.5 text-start">
-                      {t("luchikey.usageTraffic.endpoint")}
-                    </th>
-                    <th className="px-2 py-1.5 text-end">
-                      {t("luchikey.usageTraffic.upload")}
-                    </th>
-                    <th className="px-2 py-1.5 text-end">
-                      {t("luchikey.usageTraffic.download")}
-                    </th>
-                    <th className="px-2 py-1.5 text-start">
-                      {t("luchikey.usageTraffic.result")}
-                    </th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {items.map((item) => {
-                    const outcomeText = t(
-                      `luchikey.usageTraffic.outcomes.${item.outcome}`,
-                      { defaultValue: item.outcome },
-                    );
-                    const completed = item.outcome === "completed";
-                    return (
-                      <tr
-                        key={item.eventId}
-                        className="border-b border-[var(--lk-chart-grid)] hover:bg-[var(--lk-fill)]"
+          <div
+            aria-busy={details.isFetching || undefined}
+            className={cn(
+              "overflow-x-auto transition-opacity",
+              (details.isPlaceholderData || details.isError) && "opacity-60",
+            )}
+          >
+            <table className="w-full min-w-[640px] border-collapse text-start text-[12px]">
+              <thead>
+                <tr className="border-b border-[var(--lk-chart-grid)] text-[var(--lk-ink-3)]">
+                  <th className="px-2 py-1.5 text-start">
+                    {t("luchikey.usageTraffic.time")}
+                  </th>
+                  <th className="px-2 py-1.5 text-start">
+                    {t("luchikey.usageTraffic.apiKey")}
+                  </th>
+                  <th className="px-2 py-1.5 text-start">
+                    {t("luchikey.usageTraffic.endpoint")}
+                  </th>
+                  <th className="px-2 py-1.5 text-end">
+                    {t("luchikey.usageTraffic.upload")}
+                  </th>
+                  <th className="px-2 py-1.5 text-end">
+                    {t("luchikey.usageTraffic.download")}
+                  </th>
+                  <th className="px-2 py-1.5 text-start">
+                    {t("luchikey.usageTraffic.result")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {items.map((item) => {
+                  const outcomeText = t(
+                    `luchikey.usageTraffic.outcomes.${item.outcome}`,
+                    { defaultValue: item.outcome },
+                  );
+                  const completed = item.outcome === "completed";
+                  return (
+                    <tr
+                      key={item.eventId}
+                      className="border-b border-[var(--lk-chart-grid)] hover:bg-[var(--lk-fill)]"
+                    >
+                      <td className="lk-num whitespace-nowrap px-2 py-1.5 text-[var(--lk-ink-2)]">
+                        {formatSiteTimestamp(item.startedAt, tz, locale)}
+                      </td>
+                      <td className="max-w-[140px] truncate px-2 py-1.5 text-[var(--lk-ink-2)]">
+                        {keyNameById.get(item.apiKeyId) ?? `#${item.apiKeyId}`}
+                      </td>
+                      <td
+                        title={item.eventId}
+                        className="max-w-[220px] px-2 py-1.5"
                       >
-                        <td className="lk-num whitespace-nowrap px-2 py-1.5 text-[var(--lk-ink-2)]">
-                          {formatSiteTimestamp(item.startedAt, tz, locale)}
-                        </td>
-                        <td className="max-w-[140px] truncate px-2 py-1.5 text-[var(--lk-ink-2)]">
-                          {keyNameById.get(item.apiKeyId) ??
-                            `#${item.apiKeyId}`}
-                        </td>
-                        <td
-                          title={item.eventId}
-                          className="max-w-[220px] px-2 py-1.5"
-                        >
-                          <div className="truncate font-mono text-[11.5px] text-[var(--lk-ink-1)]">
-                            {`${item.method} ${item.endpoint}`}
-                          </div>
-                          <div className="truncate font-mono text-[11px] text-[var(--lk-ink-3)]">
-                            {item.requestId || item.eventId}
-                          </div>
-                        </td>
-                        <td className="lk-num px-2 py-1.5 text-end">
-                          <div
-                            title={t("luchikey.usageTraffic.rawBytes", {
-                              bytes: item.uploadBytes,
-                            })}
-                          >
-                            {formatBytes(item.uploadBytes)}
-                          </div>
-                          {!item.requestComplete && (
-                            <div className="text-[11px] text-[var(--lk-status-warn-fg)]">
-                              {t("luchikey.usageTraffic.partialRead")}
-                            </div>
-                          )}
-                        </td>
-                        <td
+                        <div className="truncate font-mono text-[11.5px] text-[var(--lk-ink-1)]">
+                          {`${item.method} ${item.endpoint}`}
+                        </div>
+                        <div className="truncate font-mono text-[11px] text-[var(--lk-ink-3)]">
+                          {item.requestId || item.eventId}
+                        </div>
+                      </td>
+                      <td className="lk-num px-2 py-1.5 text-end">
+                        <div
                           title={t("luchikey.usageTraffic.rawBytes", {
-                            bytes: item.downloadBytes,
+                            bytes: item.uploadBytes,
                           })}
-                          className="lk-num px-2 py-1.5 text-end"
                         >
-                          {formatBytes(item.downloadBytes)}
-                        </td>
-                        <td className="px-2 py-1.5">
-                          <div className="lk-num text-[var(--lk-ink-1)]">
-                            {t("luchikey.usageTraffic.httpStatus", {
-                              code: item.statusCode,
-                            })}
+                          {formatBytes(item.uploadBytes)}
+                        </div>
+                        {!item.requestComplete && (
+                          <div className="text-[11px] text-[var(--lk-status-warn-fg)]">
+                            {t("luchikey.usageTraffic.partialRead")}
                           </div>
-                          <div
-                            className={cn(
-                              "text-[11px]",
-                              completed
-                                ? "text-[var(--lk-status-ok-fg)]"
-                                : "text-[var(--lk-status-warn-fg)]",
-                            )}
-                          >
-                            {outcomeText}
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                        )}
+                      </td>
+                      <td
+                        title={t("luchikey.usageTraffic.rawBytes", {
+                          bytes: item.downloadBytes,
+                        })}
+                        className="lk-num px-2 py-1.5 text-end"
+                      >
+                        {formatBytes(item.downloadBytes)}
+                      </td>
+                      <td className="px-2 py-1.5">
+                        <div className="lk-num text-[var(--lk-ink-1)]">
+                          {t("luchikey.usageTraffic.httpStatus", {
+                            code: item.statusCode,
+                          })}
+                        </div>
+                        <div
+                          className={cn(
+                            "text-[11px]",
+                            completed
+                              ? "text-[var(--lk-status-ok-fg)]"
+                              : "text-[var(--lk-status-warn-fg)]",
+                          )}
+                        >
+                          {outcomeText}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {(items.length > 0 || pageNumber > 1) && (
+          <div className="flex items-center justify-between gap-2 pt-1">
+            <span className="text-[12px] text-[var(--lk-ink-3)]">
+              {t("luchikey.usageTraffic.page", { page: pageNumber })}
+            </span>
+            <div className="flex items-center gap-2">
+              <PillButton
+                variant="outline"
+                size="sm"
+                disabled={pageNumber <= 1}
+                onClick={() =>
+                  setCursorStack((prev) =>
+                    prev.length > 1 ? prev.slice(0, -1) : prev,
+                  )
+                }
+              >
+                {t("luchikey.usageTraffic.previous")}
+              </PillButton>
+              <PillButton
+                variant="outline"
+                size="sm"
+                loading={details.isFetching && details.isPlaceholderData}
+                disabled={
+                  details.isFetching ||
+                  details.isPlaceholderData ||
+                  details.isError ||
+                  !displayDetails?.hasMore ||
+                  !displayDetails?.nextCursor
+                }
+                onClick={() => {
+                  const next = displayDetails?.nextCursor;
+                  if (!next) return;
+                  setCursorStack((prev) => [...prev, next]);
+                }}
+              >
+                {t("luchikey.usageTraffic.next")}
+              </PillButton>
             </div>
-            <div className="flex items-center justify-between gap-2 pt-1">
-              <span className="text-[12px] text-[var(--lk-ink-3)]">
-                {t("luchikey.usageTraffic.page", { page: pageNumber })}
-              </span>
-              <div className="flex items-center gap-2">
-                <PillButton
-                  variant="outline"
-                  size="sm"
-                  disabled={pageNumber <= 1}
-                  onClick={() =>
-                    setCursorStack((prev) =>
-                      prev.length > 1 ? prev.slice(0, -1) : prev,
-                    )
-                  }
-                >
-                  {t("luchikey.usageTraffic.previous")}
-                </PillButton>
-                <PillButton
-                  variant="outline"
-                  size="sm"
-                  disabled={!details.data.hasMore || !details.data.nextCursor}
-                  onClick={() => {
-                    const next = details.data?.nextCursor;
-                    if (!next) return;
-                    setCursorStack((prev) => [...prev, next]);
-                  }}
-                >
-                  {t("luchikey.usageTraffic.next")}
-                </PillButton>
-              </div>
-            </div>
-          </>
+          </div>
         )}
       </div>
     </div>

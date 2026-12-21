@@ -104,10 +104,7 @@ export function useUsageErrors(query: ErrorQuery | null, enabled: boolean) {
 }
 
 /** 错误请求总条数（只按时间段与 Key，供「错误请求」分段显示数量） */
-export function useUsageErrorCount(
-  base: UsageQuery | null,
-  enabled = true,
-) {
+export function useUsageErrorCount(base: UsageQuery | null, enabled = true) {
   const signedIn = useRelaySignedIn();
   const errorsVisible = useErrorRequestsVisible();
   return useQuery({
@@ -201,9 +198,11 @@ export function resolveUsageFilterDependencyState(
     UseQueryResult<unknown, unknown>,
     "isSuccess" | "isError" | "isFetching" | "error" | "refetch"
   >,
+  options?: { requireGroups?: boolean },
 ): UsageFilterDependencyState {
+  const requireGroups = options?.requireGroups ?? true;
   const needsKeys = filters.apiKeyId !== null;
-  const needsGroups = filters.groupId !== null;
+  const needsGroups = requireGroups && filters.groupId !== null;
   const keysFailed = needsKeys && keys.isError;
   const groupsFailed = needsGroups && groups.isError;
   const errorKind: UsageFilterDepsErrorKind | null =

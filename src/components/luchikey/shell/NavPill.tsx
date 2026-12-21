@@ -96,8 +96,8 @@ export function NavPill({
             "relative flex h-[var(--lk-pane-nav-h,40px)] w-full shrink-0 items-center justify-center rounded-full",
             "motion-safe:transition-[background-color,box-shadow] motion-safe:duration-150",
             current
-              ? "lk-shadow-navy bg-[var(--lk-navy)]"
-              : "hover:bg-[var(--lk-window-hover)]",
+              ? "lk-shadow-navy bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
+              : "text-[var(--lk-ink-icon)] hover:bg-[var(--lk-window-hover)]",
           )}
         >
           <RoundBadge tone={tone} size={28} icon={icon} />
@@ -180,7 +180,7 @@ export function NavPill({
           className="lk-num flex h-[22px] shrink-0 items-center gap-1 rounded-full bg-[var(--lk-status-ok-bg)] px-[7px] text-[12px] font-bold text-[var(--lk-status-ok-fg)]"
         >
           <Gift className="h-3 w-3" aria-hidden="true" />
-          {draws}
+          {draws > 99 ? "99+" : draws}
         </span>
       )}
       {hintText}

@@ -299,4 +299,119 @@ describe("V3 history paging", () => {
       ).not.toBeInTheDocument(),
     );
   });
+
+  it("shows spinner on Newer (not Older) when paging forward into an uncached window (P2)", async () => {
+    let pendingResolve: ((v: unknown) => void) | null = null;
+    const seen = new Set<string>();
+    const view = setup((end) => {
+      const key = String(end);
+      if (seen.has(key)) {
+        return new Promise((resolve) => {
+          pendingResolve = resolve;
+        });
+      }
+      seen.add(key);
+      return historyFor(end);
+    });
+    await clickOlder();
+    await screen.findByText("正在查看历史时段，不会自动刷新");
+    await clickOlder();
+    await screen.findByText(
+      rangeText("2026-11-26T00:00:00.000Z", "2026-11-26T00:30:00.000Z"),
+    );
+    await view.client.invalidateQueries({
+      queryKey: ["luchikey-relay", "channel-status", "v3-window", 1795654500],
+      refetchType: "none",
+    });
+
+    const olderBtn = screen.getByRole("button", { name: "更早的时段" });
+    const newerBtn = screen.getByRole("button", { name: "更新的时段" });
+    fireEvent.click(newerBtn);
+
+    await waitFor(() => {
+      expect(newerBtn).toHaveAttribute("aria-busy", "true");
+      expect(olderBtn).not.toHaveAttribute("aria-busy", "true");
+    });
+
+    await act(async () => {
+      pendingResolve?.(historyFor(1795654500));
+    });
+    await waitFor(() =>
+      expect(newerBtn).not.toHaveAttribute("aria-busy", "true"),
+    );
+  });
+
+  it("reveals, scrolls to, and highlights target component when jumping from IncidentsDialog even on latest window (P1-40)", async () => {
+    const scrollIntoView = vi.fn();
+    const origScroll = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoView;
+    try {
+      mockInvoke.mockImplementation(
+        createV3Gateway({
+          status: () =>
+            v3Status({
+              open_incidents: 1,
+              categories: [
+                category({
+                  id: 1,
+                  name: "Claude",
+                  components: [component({ id: 10, name: "Claude 标准" })],
+                }),
+                category({
+                  id: 2,
+                  name: "OpenAI",
+                  components: [component({ id: 20, name: "Codex" })],
+                }),
+              ],
+            }),
+          incidents: () => ({
+            total: 1,
+            page: 1,
+            page_size: 20,
+            since: "2026-11-19T01:30:00Z",
+            items: [
+              {
+                component_id: 10,
+                component_name: "Claude 标准",
+                started_at: "2026-11-26T01:20:00Z",
+                ended_at: null,
+                down_slots: 2,
+                top_error: "timeout",
+              },
+            ],
+          }),
+        }),
+      );
+      renderV3Page();
+      await screen.findByText("Claude 标准");
+
+      // 折叠 Claude 分类，并输入只命中 OpenAI 的搜索词
+      const collapseButtons = screen.getAllByRole("button", {
+        name: /1 个组件/,
+      });
+      fireEvent.click(collapseButtons[0]!);
+      expect(screen.queryByText("Claude 标准")).toBeNull();
+      const searchInput = screen.getByRole("searchbox", { name: "搜索组件" });
+      fireEvent.change(searchInput, { target: { value: "Codex" } });
+      expect(screen.queryByText("Claude 标准")).toBeNull();
+
+      // 在最新窗口打开事件记录并点击「在状态条中查看」
+      fireEvent.click(screen.getByRole("button", { name: /事件记录 \(1\)/ }));
+      fireEvent.click(
+        await screen.findByRole("button", { name: "在状态条中查看" }),
+      );
+
+      // 必须清空搜索、展开被折叠的分类、滚动并高亮目标组件
+      await waitFor(() => expect(searchInput).toHaveValue(""));
+      const compEl = await screen.findByText("Claude 标准");
+      const section = compEl.closest("[data-v3-component-id='10']");
+      expect(section).not.toBeNull();
+      await waitFor(() =>
+        expect(section).toHaveAttribute("data-highlighted", "true"),
+      );
+      expect(scrollIntoView).toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = origScroll;
+    }
+  });
 });

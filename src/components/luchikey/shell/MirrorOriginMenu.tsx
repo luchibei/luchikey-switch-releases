@@ -10,18 +10,39 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { HoverTip } from "@/components/ui/hover-tip";
-import { RELAY_ORIGINS } from "@/config/edition";
+import { RELAY_ORIGINS } from "@/config/editionCore";
 import {
   relayAccountApi,
   type RelayAccountStatus,
 } from "@/lib/api/relayAccount";
-import { setPreferredRelayOrigin } from "@/lib/luchikey/relay";
+import { setPreferredRelayOrigin } from "@/lib/luchikey/preferredRelayOrigin";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys } from "../account/queries";
 import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
-import { formatMirrorDomain } from "../home/toolQuickActions";
+
+/** 格式化当前命中的镜像域：短展示去掉 `sub2api.` 前缀，悬停保留完整 host。 */
+function formatMirrorDomain(
+  originOrHost: string | null | undefined,
+): { display: string; full: string } | null {
+  const raw = originOrHost?.trim();
+  if (!raw) return null;
+  let full = raw;
+  if (raw.includes("://")) {
+    try {
+      full = new URL(raw).hostname;
+    } catch {
+      full = raw.replace(/^https?:\/\//i, "").replace(/\/.*$/, "");
+    }
+  } else {
+    full = raw.replace(/\/.*$/, "").replace(/:\d+$/, "");
+  }
+  full = full.replace(/\.+$/, "").toLowerCase();
+  if (!full) return null;
+  const display = full.replace(/^sub2api\./i, "");
+  return { display, full };
+}
 
 export interface MirrorOriginState {
   status: RelayAccountStatus | undefined;
@@ -35,7 +56,7 @@ export interface MirrorOriginState {
 
 /**
  * 标题条、窄窗账号子菜单和登录页标题条共用的镜像域状态与切换动作。
- * 切换成功后同步 `relay.ts` 模块域、清除陈旧网关错误横幅并重试出错查询。
+ * 切换成功后同步 preferredRelayOrigin 模块域、清除陈旧网关错误横幅并重试出错查询。
  */
 export function useMirrorOriginSwitch(
   fallbackWhenEmpty = false,
@@ -69,6 +90,9 @@ export function useMirrorOriginSwitch(
     setSwitching(true);
     try {
       const nextStatus = await relayAccountApi.setPreferredOrigin(target);
+      const signatureChanged =
+        (nextStatus.preferredOrigin ?? null) !== preferredOrigin ||
+        (nextStatus.effectiveOrigin ?? null) !== effectiveOrigin;
       setPreferredRelayOrigin(nextStatus.effectiveOrigin ?? target ?? null);
       queryClient?.setQueryData(relayQueryKeys.status, nextStatus);
       relayAccount?.dismissGatewayError?.();
@@ -76,10 +100,15 @@ export function useMirrorOriginSwitch(
       void queryClient?.invalidateQueries({
         queryKey: ["luchikey-relay", "quick-models"],
       });
-      void queryClient?.refetchQueries({
-        queryKey: relayQueryKeys.all,
-        predicate: (query) => query.state.status === "error",
-      });
+      // RelayAccountProvider 的镜像域监听会在签名变更时统一补刷出错查询；仅在无 Provider 或签名未变时兜底触发一次，避免重复请求
+      if (!relayAccount || !signatureChanged) {
+        void queryClient?.refetchQueries({
+          queryKey: relayQueryKeys.all,
+          predicate: (query) =>
+            query.state.status === "error" &&
+            query.state.fetchStatus !== "fetching",
+        });
+      }
       const nextLabel =
         formatMirrorDomain(nextStatus.effectiveOrigin ?? target ?? "")
           ?.display ??
@@ -158,26 +187,23 @@ export function MirrorOriginMenuItems({
               <span className="truncate font-medium">
                 {parsed?.display ?? origin}
               </span>
-              <span className="truncate font-mono text-[10.5px] text-[var(--lk-ink-3)]">
+              <span className="truncate font-mono text-badge text-[var(--lk-ink-3)]">
                 {parsed?.full ?? origin}
               </span>
             </span>
             <span className="flex shrink-0 items-center gap-1">
               {selected && (
                 <>
-                  <span className="rounded bg-[var(--lk-fill)] px-1 py-0.5 text-[10px] leading-none text-[var(--lk-ink-3)]">
+                  <span className="rounded bg-[var(--lk-fill)] px-1 py-0.5 text-badge leading-none text-[var(--lk-ink-3)]">
                     {t("luchikey.shell.mirrorPinnedHint")}
                   </span>
-                  <Check
-                    className="h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
+                  <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 </>
               )}
               {isCurrentHit && (
                 <span
                   data-testid="lk-mirror-active-badge"
-                  className="rounded bg-[var(--lk-selected)] px-1 py-0.5 text-[10px] font-semibold leading-none text-[var(--lk-link)]"
+                  className="rounded bg-[var(--lk-selected)] px-1 py-0.5 text-badge font-semibold leading-none text-[var(--lk-link)]"
                 >
                   {t("luchikey.shell.mirrorCurrentHint")}
                 </span>
@@ -230,7 +256,7 @@ export function MirrorOriginButton({
               host: mirrorDomain.full,
             })}
             className={cn(
-              "inline-flex h-7 max-w-[152px] shrink-0 items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2.5 text-[11.5px] font-semibold text-[var(--lk-ink-2)] motion-safe:transition-colors hover:bg-[var(--lk-line)]/50 hover:text-[var(--lk-ink-1)] disabled:opacity-50",
+              "inline-flex h-7 max-w-[152px] shrink-0 items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2.5 text-[11.5px] font-semibold text-[var(--lk-ink-2)] motion-safe:transition-colors hover:bg-[var(--lk-fill-hover)] hover:text-[var(--lk-ink-1)] disabled:opacity-50",
               className,
             )}
           >

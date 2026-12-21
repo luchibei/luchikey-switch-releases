@@ -58,7 +58,13 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 /// 当前 Schema 版本号
 /// 每次修改表结构时递增，并在 schema.rs 中添加相应的迁移逻辑
-pub(crate) const SCHEMA_VERSION: i32 = 31;
+pub(crate) const SCHEMA_VERSION: i32 = 32;
+
+/// 数据库初始化结果：在单次打开连接内区分「可用」与「磁盘数据库版本过新」。
+pub enum DatabaseInitOutcome {
+    Ready(Database),
+    VersionTooNew { version: i32, supported: i32 },
+}
 
 /// 安全地序列化 JSON，避免 unwrap panic
 pub(crate) fn to_json_string<T: Serialize>(value: &T) -> Result<String, AppError> {
@@ -194,6 +200,12 @@ impl Database {
         self.route_revisions[app.clone() as usize].fetch_add(1, Ordering::AcqRel);
     }
 
+    pub(crate) fn advance_all_route_revisions(&self) {
+        for rev in self.route_revisions.iter() {
+            rev.fetch_add(1, Ordering::AcqRel);
+        }
+    }
+
     fn configure_connection(conn: &Connection) -> Result<(), AppError> {
         conn.execute_batch(
             "PRAGMA busy_timeout = 5000;
@@ -245,10 +257,11 @@ impl Database {
         }
     }
 
-    /// 初始化数据库连接并创建表
+    /// 初始化数据库连接并在单次打开连接内完成版本预检（避免冷启动二次打开 SQLite）。
     ///
-    /// 数据库文件位于 `~/.cc-switch/cc-switch.db`
-    pub fn init() -> Result<Self, AppError> {
+    /// 当磁盘上已存在更新版本的数据库（`user_version > SCHEMA_VERSION`）时，在任何 DDL / WAL
+    /// 写入前立即返回 [`DatabaseInitOutcome::VersionTooNew`]，不触碰原库文件。
+    pub fn init_checked() -> Result<DatabaseInitOutcome, AppError> {
         let db_path = get_app_config_dir().join("cc-switch.db");
         let db_exists = db_path.exists();
 
@@ -259,9 +272,19 @@ impl Database {
 
         let conn = Connection::open(&db_path).map_err(|e| AppError::Database(e.to_string()))?;
 
-        // 先设 busy_timeout，避免后续 WAL / auto_vacuum / 建表在并发占锁时立即失败
+        // 先设 busy_timeout，避免后续版本预检 / WAL / auto_vacuum / 建表在并发占锁时立即失败
         conn.pragma_update(None, "busy_timeout", 5000)
             .map_err(|e| AppError::Database(e.to_string()))?;
+
+        // 版本预检：先于任何写操作（PRAGMA journal_mode / auto_vacuum / DDL），避免旧应用
+        // 写入它读不懂的新版数据库，也消除 lib.rs 启动阶段单独打开一次 SQLite 的冗余开销。
+        let stored_version = Self::get_user_version(&conn)?;
+        if stored_version > SCHEMA_VERSION {
+            return Ok(DatabaseInitOutcome::VersionTooNew {
+                version: stored_version,
+                supported: SCHEMA_VERSION,
+            });
+        }
 
         // 数据库包含供应商 API Key 与账号凭据，在 Unix 上始终收紧为仅属主可读写（0600）。
         #[cfg(unix)]
@@ -293,6 +316,12 @@ impl Database {
         });
         register_db_change_hook(&conn, read_cache.clone());
 
+        let schema_up_to_date =
+            db_exists && stored_version == SCHEMA_VERSION && Self::has_core_schema_tables(&conn)?;
+        let needs_backup = db_exists
+            && stored_version < SCHEMA_VERSION
+            && (stored_version > 0 || Self::has_user_tables(&conn)?);
+
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
             log_count_cache: Arc::new(Mutex::new(None)),
@@ -300,36 +329,32 @@ impl Database {
             route_revisions: Arc::default(),
         };
 
-        // 在 create_tables/migrate 改动旧库之前读取版本并在必要时生成迁移前备份，
+        // 在 create_tables/migrate 改动旧库之前生成迁移前备份，
         // 避免新表或 DEFAULT 迁移在备份前已污染原始数据库映像。
-        let stored_version = {
-            let conn = lock_conn!(db.conn);
-            let version = Self::get_user_version(&conn)?;
-            let needs_backup = db_exists
-                && version < SCHEMA_VERSION
-                && (version > 0 || Self::has_user_tables(&conn)?);
-            (version, needs_backup)
-        };
-        if stored_version.1 {
+        if needs_backup {
             log::info!(
                 "Creating pre-migration database backup (v{} → v{SCHEMA_VERSION})",
-                stored_version.0
+                stored_version
             );
             if let Err(e) = db.backup_database_file() {
                 log::warn!("Pre-migration backup failed, continuing migration: {e}");
             }
         }
 
-        if stored_version.0 <= SCHEMA_VERSION {
+        // 常规冷启动快路径：user_version == SCHEMA_VERSION 且全量核心表与必需索引齐全时跳过无条件 DDL 与迁移扫描。
+        if !schema_up_to_date {
             db.create_tables()?;
+            db.apply_schema_migrations()?;
         }
 
-        db.apply_schema_migrations()?;
         if let Err(e) = db.ensure_incremental_auto_vacuum() {
             log::warn!("Failed to ensure incremental auto-vacuum: {e}");
         }
-        db.ensure_model_pricing_seeded()?;
-        if let Err(e) = crate::services::model_pricing::sync_local_model_pricing(&db) {
+        let pricing_seed_ran = db.ensure_model_pricing_seeded_if_changed()?;
+        if let Err(e) = crate::services::model_pricing::sync_local_model_pricing_on_startup(
+            &db,
+            pricing_seed_ran,
+        ) {
             log::warn!("Failed to sync local model pricing file: {e}");
         }
 
@@ -337,7 +362,21 @@ impl Database {
         // startup recovery, on a blocking worker. Doing them here holds up the
         // main window and repeats the same maintenance during startup.
 
-        Ok(db)
+        Ok(DatabaseInitOutcome::Ready(db))
+    }
+
+    /// 初始化数据库连接并创建表
+    ///
+    /// 数据库文件位于 `~/.cc-switch/cc-switch.db`
+    pub fn init() -> Result<Self, AppError> {
+        match Self::init_checked()? {
+            DatabaseInitOutcome::Ready(db) => Ok(db),
+            DatabaseInitOutcome::VersionTooNew { version, supported } => {
+                Err(AppError::Database(format!(
+                    "数据库版本过新（{version}），当前应用仅支持 {supported}，请升级应用后再尝试。"
+                )))
+            }
+        }
     }
 
     /// 读取磁盘上数据库的 `user_version`；仅当它比应用支持的 [`SCHEMA_VERSION`]
@@ -487,6 +526,110 @@ impl Database {
             .query_row("SELECT COUNT(*) FROM prompts", [], |row| row.get(0))
             .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(count == 0)
+    }
+}
+
+#[cfg(test)]
+mod init_checked_tests {
+    use super::{Database, DatabaseInitOutcome, SCHEMA_VERSION};
+    use crate::test_support::TempUserHome;
+    use rusqlite::Connection;
+    use serial_test::serial;
+
+    #[test]
+    #[serial]
+    fn init_checked_detects_newer_version_without_modifying_database() {
+        let _home = TempUserHome::new();
+        let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
+        std::fs::create_dir_all(db_path.parent().unwrap()).unwrap();
+        {
+            let conn = Connection::open(&db_path).unwrap();
+            conn.execute("CREATE TABLE sentinel (id INTEGER PRIMARY KEY)", [])
+                .unwrap();
+            Database::set_user_version(&conn, SCHEMA_VERSION + 5).unwrap();
+        }
+
+        match Database::init_checked().expect("init_checked succeeds with VersionTooNew") {
+            DatabaseInitOutcome::VersionTooNew { version, supported } => {
+                assert_eq!(version, SCHEMA_VERSION + 5);
+                assert_eq!(supported, SCHEMA_VERSION);
+            }
+            DatabaseInitOutcome::Ready(_) => panic!("expected VersionTooNew outcome"),
+        }
+
+        // Verify Database::init() also fails cleanly with version mismatch error.
+        let err = Database::init().err().expect("Database::init must error");
+        assert!(err.to_string().contains("版本过新"));
+
+        // Verify no extra tables were written into the newer database.
+        let conn = Connection::open(&db_path).unwrap();
+        assert!(!Database::table_exists(&conn, "providers").unwrap());
+    }
+
+    #[test]
+    #[serial]
+    fn init_checked_warm_reopen_skips_redundant_seeding_and_sync() {
+        let _home = TempUserHome::new();
+        let first = match Database::init_checked().expect("first init") {
+            DatabaseInitOutcome::Ready(db) => db,
+            DatabaseInitOutcome::VersionTooNew { .. } => panic!("unexpected VersionTooNew"),
+        };
+        let digest = first
+            .get_setting(super::schema::MODEL_PRICING_SEED_DIGEST_KEY)
+            .expect("read digest");
+        assert_eq!(
+            digest.as_deref(),
+            Some(Database::embedded_model_pricing_digest())
+        );
+        drop(first);
+
+        // Second init hits fast-path: schema matches SCHEMA_VERSION, pricing digest matches,
+        // and local model-pricing.json digest matches.
+        let second = match Database::init_checked().expect("second init") {
+            DatabaseInitOutcome::Ready(db) => db,
+            DatabaseInitOutcome::VersionTooNew { .. } => panic!("unexpected VersionTooNew"),
+        };
+        assert!(!second
+            .ensure_model_pricing_seeded_if_changed()
+            .expect("digest fast-path should skip"));
+    }
+
+    #[test]
+    #[serial]
+    fn init_checked_repairs_missing_index_and_secondary_table_at_current_schema_version() {
+        let _home = TempUserHome::new();
+        let db = match Database::init_checked().expect("initial init") {
+            DatabaseInitOutcome::Ready(db) => db,
+            DatabaseInitOutcome::VersionTooNew { .. } => panic!("unexpected VersionTooNew"),
+        };
+        drop(db);
+
+        let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
+        {
+            let conn = Connection::open(&db_path).expect("open db");
+            assert_eq!(Database::get_user_version(&conn).unwrap(), SCHEMA_VERSION);
+            conn.execute("DROP INDEX idx_request_logs_zero_cost", [])
+                .expect("drop zero_cost index");
+            conn.execute("DROP INDEX idx_stream_check_logs_tested_at", [])
+                .expect("drop tested_at index");
+            conn.execute("DROP TABLE profiles", [])
+                .expect("drop profiles table");
+            assert!(
+                !Database::has_core_schema_tables(&conn).unwrap(),
+                "tampered DB at SCHEMA_VERSION must fail schema completeness check"
+            );
+        }
+
+        // Reopening must fall back to DDL and recreate all missing tables and indexes.
+        let repaired = match Database::init_checked().expect("reopen init") {
+            DatabaseInitOutcome::Ready(db) => db,
+            DatabaseInitOutcome::VersionTooNew { .. } => panic!("unexpected VersionTooNew"),
+        };
+        let conn = repaired.conn.lock().expect("lock db conn");
+        assert!(
+            Database::has_core_schema_tables(&conn).unwrap(),
+            "init_checked must repair missing indexes and secondary tables even at SCHEMA_VERSION"
+        );
     }
 }
 

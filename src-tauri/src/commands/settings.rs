@@ -96,8 +96,21 @@ pub async fn save_settings(
     state: tauri::State<'_, crate::store::AppState>,
     settings: crate::settings::AppSettings,
 ) -> Result<bool, String> {
-    let existing = crate::settings::get_settings();
-    let merged = merge_settings_for_save(settings, &existing);
+    let next_copilot_vscode = settings.copilot_vscode.clone();
+    let (existing, merged) = tauri::async_runtime::spawn_blocking(move || {
+        // 先读取当前 copilot_vscode 判断是否需要同步 VS Code 目标文件；
+        // 真正的合并、校验与落盘在 `save_merged_settings` 的同一把设置写锁内原子完成，
+        // 避免并发后台写入（如轻量模式、迁移标记）被旧快照覆盖。
+        let previous_copilot_vscode = crate::settings::get_settings().copilot_vscode;
+        crate::copilot_config::save_vscode_settings(
+            &previous_copilot_vscode,
+            &next_copilot_vscode,
+            || crate::settings::save_merged_settings(settings, merge_settings_for_save),
+        )
+    })
+    .await
+    .map_err(|error| format!("Settings save task failed: {error}"))??;
+
     let unify_codex_changed =
         merged.unify_codex_session_history != existing.unify_codex_session_history;
     let unify_codex_enabled = merged.unify_codex_session_history;
@@ -139,29 +152,37 @@ pub async fn save_settings(
             merged.workbuddy_ai_config_dir != existing.workbuddy_ai_config_dir
         }
     };
-    let next_copilot_vscode = merged.copilot_vscode.clone();
-    let previous_copilot_vscode = existing.copilot_vscode.clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::copilot_config::save_vscode_settings(
-            &previous_copilot_vscode,
-            &next_copilot_vscode,
-            || crate::settings::update_settings(merged),
-        )
-    })
-    .await
-    .map_err(|error| format!("Settings save task failed: {error}"))??;
 
     // Qoder / WorkBuddy 只写选中的那个版本：换了版本或目录就把 MCP、Skills、提示词重新写进目标目录。
-    if qoder_edition_changed || qoder_dir_changed {
-        reproject_qoder_edition(state.inner());
-    }
-    if workbuddy_edition_changed || workbuddy_dir_changed {
-        reproject_workbuddy_edition(state.inner());
+    if qoder_edition_changed
+        || qoder_dir_changed
+        || workbuddy_edition_changed
+        || workbuddy_dir_changed
+    {
+        let reproject_state = state.inner().clone();
+        let reproject_qoder = qoder_edition_changed || qoder_dir_changed;
+        let reproject_workbuddy = workbuddy_edition_changed || workbuddy_dir_changed;
+        if let Err(err) = tauri::async_runtime::spawn_blocking(move || {
+            if reproject_qoder {
+                reproject_qoder_edition(&reproject_state);
+            }
+            if reproject_workbuddy {
+                reproject_workbuddy_edition(&reproject_state);
+            }
+        })
+        .await
+        {
+            log::warn!("版本目录重投影任务失败: {err}");
+        }
     }
 
     // 原生托盘菜单 / 托盘面板当场切换，不用重启。
     if tray_style_changed {
-        crate::tray::apply_tray_style(&app);
+        let app_for_tray = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            crate::tray::apply_tray_style(&app_for_tray);
+        })
+        .await;
     } else if visible_apps_changed
         || qoder_edition_changed
         || qoder_dir_changed
@@ -171,7 +192,11 @@ pub async fn save_settings(
         // 托盘只列应用页里开着的应用：不管从哪条路径保存（侧栏「从侧栏隐藏」不会再调
         // update_tray_menu），开关一变就重建托盘。Qoder / WorkBuddy 的「已添加」按当前版本的文件现算，
         // 换了版本或目录也要重建。
-        crate::tray::refresh_tray_menu(&app);
+        let app_for_tray = app.clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            crate::tray::refresh_tray_menu(&app_for_tray);
+        })
+        .await;
     }
 
     // 关闭自动更新时立即释放内存里已下载的安装包字节，避免几十 MB 常驻进程。
@@ -183,14 +208,23 @@ pub async fn save_settings(
     if stack_settings_changed {
         if let Err(err) = crate::mode::controller::resync_codex_stack_catalog(state.inner()).await {
             log::warn!("Codex 聚合设置变更后重写客户端配置失败，回滚设置: {err}");
-            let mut rollback = crate::settings::get_settings();
-            rollback.codex_stack_classic_tools = existing.codex_stack_classic_tools;
-            rollback.codex_stack_subagent_model = existing.codex_stack_subagent_model.clone();
-            rollback.codex_stack_subagent_reasoning_effort =
-                existing.codex_stack_subagent_reasoning_effort.clone();
-            rollback.codex_stack_auto_review_model = existing.codex_stack_auto_review_model.clone();
-            if let Err(rollback_err) = crate::settings::update_settings(rollback) {
-                log::error!("回滚 Codex 聚合设置失败: {rollback_err}");
+            let prev_classic = existing.codex_stack_classic_tools;
+            let prev_subagent_model = existing.codex_stack_subagent_model.clone();
+            let prev_subagent_effort = existing.codex_stack_subagent_reasoning_effort.clone();
+            let prev_auto_review = existing.codex_stack_auto_review_model.clone();
+            match tauri::async_runtime::spawn_blocking(move || {
+                crate::settings::mutate_settings(|s| {
+                    s.codex_stack_classic_tools = prev_classic;
+                    s.codex_stack_subagent_model = prev_subagent_model;
+                    s.codex_stack_subagent_reasoning_effort = prev_subagent_effort;
+                    s.codex_stack_auto_review_model = prev_auto_review;
+                })
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(rollback_err)) => log::error!("回滚 Codex 聚合设置失败: {rollback_err}"),
+                Err(join_err) => log::error!("回滚 Codex 聚合设置任务失败: {join_err}"),
             }
             return Err(format!(
                 "聚合设置未生效（Codex 配置重写失败） (The aggregation setting did not take effect: rewriting the Codex config failed): {err}"
@@ -202,11 +236,21 @@ pub async fn save_settings(
     if without_login_changed {
         if let Err(err) = crate::mode::controller::resync_codex_proxy(state.inner()).await {
             log::warn!("「暂停使用官方登录」变更后重写 Codex 配置失败，回滚设置: {err}");
-            let mut rollback = crate::settings::get_settings();
-            rollback.codex_proxy_without_official_login =
-                existing.codex_proxy_without_official_login;
-            if let Err(rollback_err) = crate::settings::update_settings(rollback) {
-                log::error!("回滚「暂停使用官方登录」设置失败: {rollback_err}");
+            let prev_without_login = existing.codex_proxy_without_official_login;
+            match tauri::async_runtime::spawn_blocking(move || {
+                crate::settings::mutate_settings(|s| {
+                    s.codex_proxy_without_official_login = prev_without_login;
+                })
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(rollback_err)) => {
+                    log::error!("回滚「暂停使用官方登录」设置失败: {rollback_err}")
+                }
+                Err(join_err) => {
+                    log::error!("回滚「暂停使用官方登录」设置任务失败: {join_err}")
+                }
             }
             return Err(format!(
                 "「暂停使用官方登录」未生效（Codex 配置重写失败） (\"Pause the official login\" did not take effect: rewriting the Codex config failed): {err}"
@@ -217,15 +261,29 @@ pub async fn save_settings(
     // 「非接管切换时保留官方登录」只影响直连切到第三方：当前就是直连第三方时立即重写，
     // 不必先切回官方卡再切回来；失败回滚。
     if preserve_login_changed {
-        if let Err(err) =
-            crate::services::provider::reapply_current_codex_third_party_live(state.inner())
-        {
+        let reapply_state = state.inner().clone();
+        let reapply_res = tauri::async_runtime::spawn_blocking(move || {
+            crate::services::provider::reapply_current_codex_third_party_live(&reapply_state)
+        })
+        .await
+        .map_err(|e| format!("重应用 Codex 第三方 live 配置任务失败: {e}"))?;
+        if let Err(err) = reapply_res {
             log::warn!("「非接管切换时保留官方登录」变更后重写 Codex 配置失败，回滚设置: {err}");
-            let mut rollback = crate::settings::get_settings();
-            rollback.preserve_codex_official_auth_on_switch =
-                existing.preserve_codex_official_auth_on_switch;
-            if let Err(rollback_err) = crate::settings::update_settings(rollback) {
-                log::error!("回滚「非接管切换时保留官方登录」设置失败: {rollback_err}");
+            let prev_preserve_login = existing.preserve_codex_official_auth_on_switch;
+            match tauri::async_runtime::spawn_blocking(move || {
+                crate::settings::mutate_settings(|s| {
+                    s.preserve_codex_official_auth_on_switch = prev_preserve_login;
+                })
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(rollback_err)) => {
+                    log::error!("回滚「非接管切换时保留官方登录」设置失败: {rollback_err}")
+                }
+                Err(join_err) => {
+                    log::error!("回滚「非接管切换时保留官方登录」设置任务失败: {join_err}")
+                }
             }
             return Err(format!(
                 "「非接管切换时保留官方登录」未生效（Codex 配置重写失败） (\"Keep official login for direct switches\" did not take effect: rewriting the Codex config failed): {err}"
@@ -236,17 +294,29 @@ pub async fn save_settings(
     // 统一会话开关变更时立即重写当前官方 Codex 供应商的 live 配置，
     // 不必等下一次切换才生效。
     if unify_codex_changed {
-        // live 重写失败时回滚设置并把保存整体报失败：若设置保持已切换状态，
-        // live 仍跑旧桶，后续的历史迁移/还原会让会话再次分裂（开启=历史
-        // 迁走而新会话仍写 openai 桶；关闭=会话还原而 live 仍写 custom）。
-        // 报错让前端 saved=false 短路还原；回滚是整次保存的事务语义
-        // （本开关的保存只携带开关相关字段）。
-        if let Err(err) =
-            crate::services::provider::reapply_current_codex_official_live(state.inner())
-        {
+        // live 重写失败时仅原子回滚统一会话相关字段并把保存整体报失败，
+        // 避免整份覆盖冲掉并发期间写入的其他设置字段。
+        let reapply_state = state.inner().clone();
+        let reapply_res = tauri::async_runtime::spawn_blocking(move || {
+            crate::services::provider::reapply_current_codex_official_live(&reapply_state)
+        })
+        .await
+        .map_err(|e| format!("重应用 Codex 官方 live 配置任务失败: {e}"))?;
+        if let Err(err) = reapply_res {
             log::warn!("统一 Codex 会话历史开关变更后重写 live 配置失败，回滚设置: {err}");
-            if let Err(rollback_err) = crate::settings::update_settings(existing) {
-                log::error!("回滚统一会话开关设置失败: {rollback_err}");
+            let prev_unify = existing.unify_codex_session_history;
+            let prev_migrate = existing.unify_codex_migrate_existing;
+            match tauri::async_runtime::spawn_blocking(move || {
+                crate::settings::mutate_settings(|s| {
+                    s.unify_codex_session_history = prev_unify;
+                    s.unify_codex_migrate_existing = prev_migrate;
+                })
+            })
+            .await
+            {
+                Ok(Ok(())) => {}
+                Ok(Err(rollback_err)) => log::error!("回滚统一会话开关设置失败: {rollback_err}"),
+                Err(join_err) => log::error!("回滚统一会话开关设置任务失败: {join_err}"),
             }
             return Err(format!(
                 "统一 Codex 会话历史开关未生效（live 配置重写失败）: {err}"
@@ -263,12 +333,15 @@ pub async fn save_settings(
         } else {
             // 清除标记与迁移意愿，让重新开启并再次勾选时能补迁
             // 关闭期间落入 openai 桶的官方会话。
-            if let Err(err) = crate::settings::clear_codex_official_history_unify_migration() {
-                log::warn!("清除统一会话迁移标记失败: {err}");
-            }
-            if let Err(err) = crate::settings::clear_codex_unify_migrate_existing() {
-                log::warn!("清除统一会话迁移意愿失败: {err}");
-            }
+            let _ = tauri::async_runtime::spawn_blocking(|| {
+                if let Err(err) = crate::settings::clear_codex_official_history_unify_migration() {
+                    log::warn!("清除统一会话迁移标记失败: {err}");
+                }
+                if let Err(err) = crate::settings::clear_codex_unify_migrate_existing() {
+                    log::warn!("清除统一会话迁移意愿失败: {err}");
+                }
+            })
+            .await;
         }
     }
     Ok(true)
@@ -287,23 +360,32 @@ pub struct CodexUnifyHistoryRestoreResult {
 /// 是否存在统一会话开关的迁移备份（决定关闭弹窗里是否显示"恢复备份"勾选）。
 #[tauri::command]
 pub async fn has_codex_unify_history_backup() -> Result<bool, String> {
-    Ok(crate::codex_history_migration::has_codex_official_history_unify_backup())
+    tauri::async_runtime::spawn_blocking(
+        crate::codex_history_migration::has_codex_official_history_unify_backup,
+    )
+    .await
+    .map_err(|e| e.to_string())
 }
 
 /// Codex 的 `config.toml` 是不是用 `[features] multi_agent_v2` 强制了新版子 agent 工具
 /// （这时「经典子 agent 工具」开关不生效，界面上提示）。
 #[tauri::command]
 pub async fn codex_forces_multi_agent_v2() -> Result<bool, String> {
-    let text = crate::codex_config::read_codex_config_text()?;
-    Ok(crate::codex_config::codex_config_forces_multi_agent_v2(
-        &text,
-    ))
+    tauri::async_runtime::spawn_blocking(|| {
+        crate::codex_config::read_codex_config_text()
+            .map(|text| crate::codex_config::codex_config_forces_multi_agent_v2(&text))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(Into::into)
 }
 
 /// Codex 会话压缩开关（`[features] local_thread_store_compression`）当前是否开启。
 #[tauri::command]
 pub async fn get_codex_session_compression() -> Result<bool, AppError> {
-    crate::services::codex_session_compression::is_enabled()
+    tauri::async_runtime::spawn_blocking(crate::services::codex_session_compression::is_enabled)
+        .await
+        .map_err(|e| AppError::Message(format!("Codex session compression task failed: {e}")))?
 }
 
 /// 开关 Codex 会话压缩，返回写入后的状态。
@@ -469,7 +551,11 @@ async fn install_and_restart(
             if let Some(tray) = app.tray_by_id(crate::tray::TRAY_ID) {
                 let _ = tray.set_visible(true);
             }
-            crate::tray::refresh_tray_menu(&app);
+            let app_for_tray = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                crate::tray::refresh_tray_menu(&app_for_tray);
+            })
+            .await;
             if let Some(window) = app.get_webview_window("main") {
                 crate::tray::reveal_main_window(&window, "update-install-failed");
             }
@@ -789,7 +875,7 @@ mod tests {
 pub async fn get_rectifier_config(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<crate::proxy::types::RectifierConfig, AppError> {
-    state.db.get_rectifier_config()
+    state.db.run_blocking(|db| db.get_rectifier_config()).await
 }
 
 #[tauri::command]
@@ -797,7 +883,10 @@ pub async fn set_rectifier_config(
     state: tauri::State<'_, crate::AppState>,
     config: crate::proxy::types::RectifierConfig,
 ) -> Result<bool, String> {
-    state.db.set_rectifier_config(&config)?;
+    state
+        .db
+        .run_blocking(move |db| db.set_rectifier_config(&config))
+        .await?;
     Ok(true)
 }
 
@@ -805,7 +894,7 @@ pub async fn set_rectifier_config(
 pub async fn get_optimizer_config(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<crate::proxy::types::OptimizerConfig, AppError> {
-    state.db.get_optimizer_config()
+    state.db.run_blocking(|db| db.get_optimizer_config()).await
 }
 
 #[tauri::command]
@@ -813,7 +902,10 @@ pub async fn set_optimizer_config(
     state: tauri::State<'_, crate::AppState>,
     config: crate::proxy::types::OptimizerConfig,
 ) -> Result<bool, String> {
-    state.db.set_optimizer_config(&config)?;
+    state
+        .db
+        .run_blocking(move |db| db.set_optimizer_config(&config))
+        .await?;
     Ok(true)
 }
 
@@ -821,7 +913,10 @@ pub async fn set_optimizer_config(
 pub async fn get_privacy_filter_config(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<crate::proxy::types::PrivacyFilterConfig, AppError> {
-    state.db.get_privacy_filter_config()
+    state
+        .db
+        .run_blocking(|db| db.get_privacy_filter_config())
+        .await
 }
 
 #[tauri::command]
@@ -829,8 +924,12 @@ pub async fn set_privacy_filter_config(
     state: tauri::State<'_, crate::AppState>,
     config: crate::proxy::types::PrivacyFilterConfig,
 ) -> Result<bool, String> {
-    state.db.set_privacy_filter_config(&config)?;
-    if config.enabled {
+    let enabled = config.enabled;
+    state
+        .db
+        .run_blocking(move |db| db.set_privacy_filter_config(&config))
+        .await?;
+    if enabled {
         // 规则编译有一次性耗时，开关打开时在后台预热，不压到第一个请求上
         std::thread::spawn(crate::proxy::privacy_filter::warm_up);
     }
@@ -841,7 +940,7 @@ pub async fn set_privacy_filter_config(
 pub async fn get_log_config(
     state: tauri::State<'_, crate::AppState>,
 ) -> Result<crate::proxy::types::LogConfig, AppError> {
-    state.db.get_log_config()
+    state.db.run_blocking(|db| db.get_log_config()).await
 }
 
 #[tauri::command]
@@ -849,12 +948,14 @@ pub async fn set_log_config(
     state: tauri::State<'_, crate::AppState>,
     config: crate::proxy::types::LogConfig,
 ) -> Result<bool, String> {
-    state.db.set_log_config(&config)?;
-    log::set_max_level(config.to_level_filter());
-    log::info!(
-        "日志配置已更新: enabled={}, level={}",
-        config.enabled,
-        config.level
-    );
+    let level_filter = config.to_level_filter();
+    let enabled = config.enabled;
+    let level = config.level.clone();
+    state
+        .db
+        .run_blocking(move |db| db.set_log_config(&config))
+        .await?;
+    log::set_max_level(level_filter);
+    log::info!("日志配置已更新: enabled={}, level={}", enabled, level);
     Ok(true)
 }

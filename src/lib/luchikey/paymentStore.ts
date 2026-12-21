@@ -196,7 +196,9 @@ export function saveOrderAttempt(
     (entry) =>
       !(entry.userId === attempt.userId && entry.scope === attempt.scope),
   );
-  writeAttempts([{ ...attempt, savedAt: now }, ...others].slice(0, MAX_ENTRIES));
+  writeAttempts(
+    [{ ...attempt, savedAt: now }, ...others].slice(0, MAX_ENTRIES),
+  );
 }
 
 /** 下单成功或网关明确拒绝后清除未决下单意图 */

@@ -7,6 +7,7 @@ import {
   retryTransient,
   useRelayDashboard,
   useRelaySignedIn,
+  useRelayStatus,
 } from "../account/queries";
 
 const RECENT_STALE_MS = 60_000;
@@ -73,6 +74,8 @@ export function useRollingDayKey(): string {
 /** 首页「最近使用」：近 7 天最新 5 条请求，与今日请求数联动刷新 */
 export function useHomeRecentUsage() {
   const signedIn = useRelaySignedIn();
+  const status = useRelayStatus().data;
+  const ownerKey = signedIn ? String(status?.user?.id ?? "signed-in") : "guest";
   const dashboard = useRelayDashboard();
   const dayKey = useRollingDayKey();
   const query = useMemo(() => {
@@ -102,10 +105,16 @@ export function useHomeRecentUsage() {
   });
 
   const todayRequests = dashboard.data?.todayRequests;
+  const lastOwnerRef = useRef<string>(ownerKey);
   const lastRequestsRef = useRef<number | undefined>(todayRequests);
   const { dataUpdatedAt, refetch } = result;
 
   useEffect(() => {
+    if (lastOwnerRef.current !== ownerKey) {
+      lastOwnerRef.current = ownerKey;
+      lastRequestsRef.current = todayRequests;
+      return;
+    }
     const prev = lastRequestsRef.current;
     lastRequestsRef.current = todayRequests;
     if (
@@ -116,7 +125,7 @@ export function useHomeRecentUsage() {
     ) {
       void refetch();
     }
-  }, [todayRequests, dataUpdatedAt, refetch]);
+  }, [ownerKey, todayRequests, dataUpdatedAt, refetch]);
 
   return result;
 }

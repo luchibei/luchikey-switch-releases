@@ -446,9 +446,7 @@ export const relayAccountApi = {
   status: (): Promise<RelayAccountStatus> => invoke("relay_account_status"),
 
   /** 手动切换或重置中转站网关域名端点（null 恢复自动选优） */
-  setPreferredOrigin: (
-    origin: string | null,
-  ): Promise<RelayAccountStatus> =>
+  setPreferredOrigin: (origin: string | null): Promise<RelayAccountStatus> =>
     invoke("relay_set_preferred_origin", { origin }),
 
   /** 登录前要勾选同意的协议 */
@@ -586,18 +584,6 @@ export function openSavedInvoiceFile(
   return relayAccountApi.openSavedInvoiceFile(path, reveal);
 }
 
-export function exportUsageCsv(
-  query: Record<string, string>,
-): Promise<SavedFileResult> {
-  return relayAccountApi.exportUsageCsv(query);
-}
-
 export function openShopSso(theme?: string, lang?: string): Promise<void> {
   return relayAccountApi.openShopSso(theme, lang);
-}
-
-export function loginWithEmailCode(
-  input: RelayEmailCodeLoginInput,
-): Promise<RelayEmailCodeLoginOutcome> {
-  return relayAccountApi.loginWithEmailCode(input);
 }

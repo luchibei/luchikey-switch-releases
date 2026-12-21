@@ -240,9 +240,9 @@ describe("preset filter", () => {
   });
 
   it("hides third-party universal presets and competitor relay icons in LuchiKey edition", () => {
-    expect(filterEditionUniversalPresets(universalProviderPresets, true)).toEqual(
-      [],
-    );
+    expect(
+      filterEditionUniversalPresets(universalProviderPresets, true),
+    ).toEqual([]);
     expect(
       filterEditionUniversalPresets(universalProviderPresets, false).length,
     ).toBeGreaterThan(0);

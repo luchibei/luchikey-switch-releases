@@ -264,12 +264,11 @@ impl RelayAccount {
         let (stats, session_id): (DashboardStats, u64) = self
             .authed_with_session(ApiRequest::get("/usage/dashboard/stats"))
             .await?;
-        let still_same_session = {
+        {
             let state = self.state.lock().await;
-            state.session.as_ref().is_some_and(|s| s.id() == session_id)
-        };
-        if still_same_session {
-            crate::tray::update_luchikey_summary(true, None, Some(stats.available_balance));
+            if state.session.as_ref().is_some_and(|s| s.id() == session_id) {
+                crate::tray::update_luchikey_summary(true, None, Some(stats.available_balance));
+            }
         }
         Ok(stats)
     }
@@ -292,7 +291,8 @@ impl RelayAccount {
         let first_req = ApiRequest::get("/keys")
             .with_query("page", 1usize)
             .with_query("page_size", KEY_PAGE_SIZE);
-        let first: Paginated<RelayApiKey> = self.authed(first_req).await?;
+        let (first, session_id): (Paginated<RelayApiKey>, u64) =
+            self.authed_with_session(first_req).await?;
         let fetched = first.items.len();
         let total = usize::try_from(first.total.max(0)).unwrap_or(0);
         if fetched < KEY_PAGE_SIZE || fetched >= total {
@@ -304,7 +304,8 @@ impl RelayAccount {
                 let request = ApiRequest::get("/keys")
                     .with_query("page", page)
                     .with_query("page_size", KEY_PAGE_SIZE);
-                let batch: Paginated<RelayApiKey> = self.authed(request).await?;
+                let batch: Paginated<RelayApiKey> =
+                    self.authed_for_session(session_id, request).await?;
                 Ok::<_, RelayError>((page, batch.items))
             })
             .buffer_unordered(4)
@@ -332,6 +333,7 @@ impl RelayAccount {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
+        let session_id = self.current_session_id().await?;
         let ids: Vec<i64> = ids.into_iter().collect();
         let chunks: Vec<Vec<i64>> = ids.chunks(USAGE_BATCH).map(|c| c.to_vec()).collect();
         let batches: Vec<UsageStats> = stream::iter(chunks)
@@ -340,7 +342,8 @@ impl RelayAccount {
                     "/usage/dashboard/api-keys-usage",
                     json!({ "api_key_ids": chunk }),
                 );
-                self.authed::<UsageStats>(request).await
+                self.authed_for_session::<UsageStats>(session_id, request)
+                    .await
             })
             .buffer_unordered(4)
             .collect::<Vec<_>>()

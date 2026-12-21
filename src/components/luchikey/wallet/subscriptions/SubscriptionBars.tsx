@@ -52,7 +52,9 @@ export function SubscriptionBars({
     if (row.resetsAtMs === null || row.resetsAtMs <= effectiveNow) {
       return earliest;
     }
-    return earliest === null ? row.resetsAtMs : Math.min(earliest, row.resetsAtMs);
+    return earliest === null
+      ? row.resetsAtMs
+      : Math.min(earliest, row.resetsAtMs);
   }, null);
   useEffect(() => {
     if (nowMs !== undefined || nextResetAtMs === null) return;

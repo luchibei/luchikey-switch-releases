@@ -35,6 +35,8 @@ interface ElsewhereSnippetsProps {
   allowImageGeneration?: boolean;
   /** Cherry Studio 页签顶部的一键导入横幅 */
   cherryBanner?: ReactNode;
+  /** 当前生效的中转站镜像域名 */
+  effectiveOrigin?: string | null;
 }
 
 export function ElsewhereSnippets({
@@ -45,6 +47,7 @@ export function ElsewhereSnippets({
   shownKey,
   allowImageGeneration,
   cherryBanner,
+  effectiveOrigin,
 }: ElsewhereSnippetsProps) {
   const { t } = useTranslation();
   const tabs = clientTabsForGroup(group);
@@ -85,7 +88,7 @@ export function ElsewhereSnippets({
           onClick={() => {
             const docsUrl = mapEditionUrlForHost(
               EDITION.docsUrl,
-              getPreferredRelayOrigin(),
+              effectiveOrigin ?? getPreferredRelayOrigin(),
             );
             void settingsApi.openExternal(docsUrl).catch((error) => {
               console.warn("[luchikey] Failed to open docs URL", error);
@@ -110,7 +113,38 @@ export function ElsewhereSnippets({
     shownKey,
     fullKey,
     shell,
-    { allowImageGeneration: resolvedAllowImage },
+    {
+      allowImageGeneration: resolvedAllowImage,
+      labels: {
+        envVars: t("luchikey.keyTools.elsewhere.blockLabels.envVars", {
+          defaultValue: "环境变量",
+        }),
+        codexAuthLegacy: t(
+          "luchikey.keyTools.elsewhere.blockLabels.codexAuthLegacy",
+          { defaultValue: "auth.json（旧版兼容）" },
+        ),
+        tempUseOnly: t("luchikey.keyTools.elsewhere.blockLabels.tempUseOnly", {
+          defaultValue: "只是临时用",
+        }),
+        geminiModelComment: t(
+          "luchikey.keyTools.elsewhere.blockLabels.geminiModelComment",
+          { defaultValue: "可换成其他 Gemini 模型" },
+        ),
+        curlListModels: t(
+          "luchikey.keyTools.elsewhere.blockLabels.curlListModels",
+          { defaultValue: "curl 测试（列出模型）" },
+        ),
+        curlChat: t("luchikey.keyTools.elsewhere.blockLabels.curlChat", {
+          defaultValue: "curl 对话",
+        }),
+        pythonSdk: t("luchikey.keyTools.elsewhere.blockLabels.pythonSdk", {
+          defaultValue: "Python（openai SDK）",
+        }),
+        nodeSdk: t("luchikey.keyTools.elsewhere.blockLabels.nodeSdk", {
+          defaultValue: "Node.js（openai SDK）",
+        }),
+      },
+    },
   );
   const usesShell = blocks.some((block) => block.usesShell);
 

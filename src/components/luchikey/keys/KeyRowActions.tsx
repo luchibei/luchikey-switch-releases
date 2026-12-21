@@ -36,6 +36,7 @@ import type { RelayAppId } from "@/config/edition";
 import { cn } from "@/lib/utils";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import type { KeyRowProps } from "./KeyRow";
+import { effectiveKeyStatus } from "./keyListModel";
 import { canResetQuota, canResetRateUsage } from "./keyRowModel";
 
 /** 卡包风格的下拉菜单：大圆角、弹层阴影 */
@@ -80,16 +81,19 @@ export interface KeyMenuActions {
 }
 
 /** 从 Key 行的参数里取出「⋯」菜单要的那组操作（Key 卡和紧凑行共用） */
-export function keyMenuActions(props: KeyRowProps): KeyMenuActions {
-  const { status } = props.apiKey;
+export function keyMenuActions(
+  props: KeyRowProps,
+  now = props.now ?? Date.now(),
+): KeyMenuActions {
+  const effectiveStatus = effectiveKeyStatus(props.apiKey, now);
   return {
     onDelete: props.onDelete,
     onEdit: props.onEdit,
     onShowUsage: props.onShowUsage,
     onShowPrices: props.onShowPrices,
     onToggleStatus: props.onToggleStatus,
-    active: status === "active",
-    toggleable: status === "active" || status === "inactive",
+    active: effectiveStatus === "active",
+    toggleable: effectiveStatus === "active" || effectiveStatus === "inactive",
     toggling: props.toggling ?? false,
     onTest: props.onTest,
     testing: props.testState?.phase === "running",

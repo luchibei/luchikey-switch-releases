@@ -1,8 +1,5 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import {
-  invoicesApi,
-  type InvoiceStatus,
-} from "@/lib/api/relayInvoices";
+import { invoicesApi, type InvoiceStatus } from "@/lib/api/relayInvoices";
 import { fetchShopBridgeOrders } from "@/lib/api/relayShopBridge";
 import { retryTransient, useRelaySignedIn } from "../account/queries";
 
@@ -14,8 +11,11 @@ export const invoiceQueryKeys = {
   list: (status: InvoiceStatus | "", page: number) =>
     ["luchikey-relay", "invoices", "list", status, page] as const,
   ordersAll: ["luchikey-relay", "invoices", "orders"] as const,
-  orders: (state: "" | "eligible" | "invoiced", page: number, pageSize: number) =>
-    ["luchikey-relay", "invoices", "orders", state, page, pageSize] as const,
+  orders: (
+    state: "" | "eligible" | "invoiced",
+    page: number,
+    pageSize: number,
+  ) => ["luchikey-relay", "invoices", "orders", state, page, pageSize] as const,
   gatewayOrderStatus: (ids: readonly number[]) =>
     [
       "luchikey-relay",

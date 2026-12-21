@@ -63,7 +63,7 @@ export function KeyCardFace({
         className="lk-guilloche pointer-events-none absolute -right-[90px] -top-[90px] h-[180px] w-[180px]"
       />
       <span className="relative flex items-center justify-between">
-        <span className="lk-keyface-ink flex items-center gap-1.5 text-[11px] font-extrabold leading-[14px] tracking-[0.02em]">
+        <span className="lk-keyface-ink flex items-center gap-1.5 text-badge font-extrabold leading-[14px] tracking-[0.02em]">
           <KeyRound
             aria-hidden="true"
             className="h-[13px] w-[13px]"
@@ -101,7 +101,7 @@ export function KeyCardFace({
             className={cn(
               "shrink-0 font-semibold",
               expiryTone === "danger"
-                ? "rounded-full bg-[var(--lk-danger)] px-1.5 py-0.5 text-[10.5px] leading-none text-white"
+                ? "rounded-full bg-[var(--lk-card-danger)] px-1.5 py-0.5 text-badge leading-none text-white ring-1 ring-white/20"
                 : "lk-keyface-ink",
             )}
           >

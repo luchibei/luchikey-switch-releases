@@ -249,4 +249,47 @@ describe("TopUp method fit", () => {
     await new Promise((r) => setTimeout(r, 400));
     expect(within(dialog).queryByText(/已换成/)).not.toBeInTheDocument();
   });
+
+  it("keeps browser/card submit enabled and clears allOverLimit when switching to stripe/binance_pay (W-P0-1, W-P0-2)", async () => {
+    paymentApi.checkoutInfo.mockResolvedValue({
+      ...BASE_CHECKOUT,
+      methods: {
+        ...BASE_CHECKOUT.methods,
+        stripe: method({ currency: "USD" }),
+        binance_pay: method({ currency: "USD" }),
+      },
+    });
+    const user = userEvent.setup();
+    renderTopUp();
+
+    const dialog = await screen.findByTestId("lk-topup-dialog");
+    const input = await within(dialog).findByPlaceholderText("¥10 – ¥5,000");
+    await user.type(input, "3000");
+
+    await waitFor(() =>
+      expect(
+        within(dialog).getByText(
+          "这个金额没有能用的付款方式，可付 ¥10 – ¥2,000",
+        ),
+      ).toBeInTheDocument(),
+    );
+    expect(
+      within(dialog).getByRole("button", { name: "去付款" }),
+    ).toBeDisabled();
+
+    // Switch to binance_pay (browser/card checkout): hides AmountField & error and enables submit
+    await user.click(
+      within(dialog).getByRole("radio", { name: /Binance Pay/ }),
+    );
+    expect(
+      within(dialog).queryByText(/这个金额没有能用的付款方式/),
+    ).not.toBeInTheDocument();
+    const browserPay = within(dialog).getByRole("button", {
+      name: "去网页付款",
+    });
+    expect(browserPay).toBeEnabled();
+
+    await user.click(browserPay);
+    expect(openConsole).toHaveBeenCalledWith("purchase");
+  });
 });

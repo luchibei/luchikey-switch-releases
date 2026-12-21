@@ -2,7 +2,9 @@
 //! semantic failure inside an HTTP 2xx can still fail over.
 
 use super::*;
-use crate::proxy::content_encoding::decompress_body_with_limit_async;
+use crate::proxy::content_encoding::{
+    decompress_body_with_limit_async, read_stream_decoded_prefix, PrefixDecompressResult,
+};
 use std::borrow::Cow;
 
 /// A semantic failure envelope extracted from an upstream body that arrived on
@@ -644,6 +646,28 @@ impl RequestForwarder {
     }
 }
 
+/// Diagnostic error bodies do not need a 128 MiB read budget; cap decoded output at 64 KiB so
+/// large HTML/error responses cannot bloat memory or waste CPU in error sanitization.
+const MAX_UPSTREAM_ERROR_BODY_BYTES: usize = 64 * 1024;
+/// Upper bound on compressed wire bytes read while streaming-decoding a diagnostic error body
+/// (protects against pathological zero-output compressed streams while allowing >64 KiB compressed
+/// error payloads to stream-decode cleanly to their 64 KiB plaintext prefix).
+const MAX_UPSTREAM_ERROR_COMPRESSED_BYTES: usize = 2 * 1024 * 1024;
+
+/// Convert a possibly prefix-truncated byte slice into UTF-8, trimming any trailing incomplete
+/// multi-byte UTF-8 sequence split across the 64 KiB boundary while still rejecting invalid binary.
+fn utf8_prefix_from_truncated(bytes: &[u8]) -> Option<String> {
+    match std::str::from_utf8(bytes) {
+        Ok(s) => Some(s.to_owned()),
+        Err(err) if err.error_len().is_none() && err.valid_up_to() > 0 => {
+            std::str::from_utf8(&bytes[..err.valid_up_to()])
+                .ok()
+                .map(str::to_owned)
+        }
+        Err(_) => None,
+    }
+}
+
 /// The `UpstreamError` for a non-2xx response, with its (decoded, size-capped)
 /// body kept when it is UTF-8.
 pub(super) async fn upstream_error(
@@ -652,48 +676,65 @@ pub(super) async fn upstream_error(
 ) -> Result<ProxyError, ProxyError> {
     let status_code = response.status().as_u16();
     // 错误响应同样可能被上游压缩（content-encoding）。reqwest 未启用任何
-    // 自动解压 feature，这里拿到的是原始字节；不解压的话，压缩过的错误体会
-    // 在 from_utf8 处变成非 UTF-8 而被丢弃，隐藏掉上游的限流/鉴权等详情。
+    // 自动解压 feature，这里拿到的是原始字节；对压缩体采用流式有界解压（产出满 64 KiB
+    // 明文即停），避免先截断压缩字节导致 gzip/zstd/br 解压失败而丢失上游限流/鉴权详情。
     let encoding = get_content_encoding(response.headers());
-    let read = response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES);
     // Headers already tell us whether to fail over. A stalled diagnostic
     // body must not keep the next provider waiting indefinitely.
     let limit = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
     let until = deadline.map_or(limit, |at| at.min(limit));
-    let raw = match tokio::time::timeout_at(until, read).await {
-        Ok(result) => result?,
-        Err(_) if deadline.is_some_and(|at| at <= limit) => {
-            return Err(ProxyError::Timeout(
-                "Copilot Auto request deadline elapsed".into(),
-            ));
-        }
-        Err(_) => {
-            return Ok(ProxyError::UpstreamError {
-                status: status_code,
-                body: None,
-            })
-        }
-    };
-    let decoded: Cow<'_, [u8]> = match encoding {
-        Some(encoding) => {
-            match decompress_body_with_limit_async(&encoding, raw.clone(), MAX_RESPONSE_BODY_BYTES)
-                .await
-            {
-                Ok(Some(decompressed)) => Cow::Owned(decompressed),
-                // 不支持的编码 / 解压失败 / 解压后超限：退回（已有上限的）
-                // 原始字节，尽量保留可读信息
-                _ => Cow::Borrowed(raw.as_ref()),
+    let decoded_bytes: Option<Vec<u8>> = if let Some(encoding) = encoding {
+        let read = read_stream_decoded_prefix(
+            &encoding,
+            response.bytes_stream(),
+            MAX_UPSTREAM_ERROR_BODY_BYTES,
+            MAX_UPSTREAM_ERROR_COMPRESSED_BYTES,
+        );
+        match tokio::time::timeout_at(until, read).await {
+            Ok(Ok(PrefixDecompressResult::Decoded(bytes)))
+            | Ok(Ok(PrefixDecompressResult::Unsupported(bytes))) => Some(bytes),
+            // 解压失败（损坏的压缩流）：不透传二进制乱码
+            Ok(Ok(PrefixDecompressResult::DecodeFailed)) => None,
+            Ok(Err(e)) => {
+                return Err(ProxyError::ForwardFailed(format!(
+                    "Failed to read response body: {e}"
+                )));
+            }
+            Err(_) if deadline.is_some_and(|at| at <= limit) => {
+                return Err(ProxyError::Timeout(
+                    "Copilot Auto request deadline elapsed".into(),
+                ));
+            }
+            Err(_) => {
+                return Ok(ProxyError::UpstreamError {
+                    status: status_code,
+                    body: None,
+                });
             }
         }
-        None => Cow::Borrowed(raw.as_ref()),
+    } else {
+        let read = response.bytes_truncated_to(MAX_UPSTREAM_ERROR_BODY_BYTES);
+        match tokio::time::timeout_at(until, read).await {
+            Ok(result) => Some(result?.to_vec()),
+            Err(_) if deadline.is_some_and(|at| at <= limit) => {
+                return Err(ProxyError::Timeout(
+                    "Copilot Auto request deadline elapsed".into(),
+                ));
+            }
+            Err(_) => {
+                return Ok(ProxyError::UpstreamError {
+                    status: status_code,
+                    body: None,
+                });
+            }
+        }
     };
-    let body_text = match decoded {
-        Cow::Owned(bytes) => String::from_utf8(bytes).ok(),
-        Cow::Borrowed(bytes) => std::str::from_utf8(bytes).ok().map(str::to_owned),
-    }
-    .map(|text| {
-        crate::proxy::error::rewrite_upload_stall_error_body(status_code, &text).unwrap_or(text)
-    });
+    let body_text = decoded_bytes
+        .as_deref()
+        .and_then(utf8_prefix_from_truncated)
+        .map(|text| {
+            crate::proxy::error::rewrite_upload_stall_error_body(status_code, &text).unwrap_or(text)
+        });
 
     Ok(ProxyError::UpstreamError {
         status: status_code,
@@ -837,6 +878,186 @@ mod tests {
         assert!(matches!(
             opaque_state_stream_start(failed, &req),
             StreamStart::Rejected(ProxyError::UpstreamError { status: 400, .. })
+        ));
+    }
+
+    #[tokio::test]
+    async fn upstream_error_caps_large_error_bodies_at_64kib() {
+        let mut huge_html = String::from("<html><head><title>502 Bad Gateway</title></head><body>");
+        huge_html.push_str(&"x".repeat(256 * 1024));
+        huge_html.push_str("</body></html>");
+
+        let response = ProxyResponse::buffered(
+            http::StatusCode::BAD_GATEWAY,
+            http::HeaderMap::new(),
+            bytes::Bytes::from(huge_html),
+        );
+        let err = upstream_error(response, None)
+            .await
+            .expect("capped error body must return UpstreamError rather than ResponseBodyTooLarge");
+        match err {
+            ProxyError::UpstreamError {
+                status,
+                body: Some(body),
+            } => {
+                assert_eq!(status, 502);
+                assert!(body.len() <= MAX_UPSTREAM_ERROR_BODY_BYTES);
+                assert!(body.contains("<title>502 Bad Gateway</title>"));
+            }
+            other => panic!("expected UpstreamError with capped body, got {other:?}"),
+        }
+    }
+
+    fn incompressible_ascii_payload(prefix: &str, total_len: usize) -> String {
+        // High-entropy printable ASCII payload so gzip/zstd/br output exceeds 64 KiB on the wire.
+        let mut out = String::with_capacity(total_len);
+        out.push_str(prefix);
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        while out.len() < total_len {
+            state = state
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            let ch = (b'!' + ((state >> 33) % 90) as u8) as char;
+            out.push(ch);
+        }
+        out
+    }
+
+    #[tokio::test]
+    async fn upstream_error_stream_decodes_over_64kib_compressed_gzip_zstd_br_and_deflate_bodies() {
+        use std::io::Write;
+
+        let prefix = r#"{"error":{"type":"rate_limit_error","message":"overloaded upstream "}}"#;
+        // 160 KiB high-entropy ASCII -> compressed size > 90 KiB (> 64 KiB BOTH compressed & decompressed!)
+        let large_text = incompressible_ascii_payload(prefix, 160 * 1024);
+
+        let gzip_bytes = {
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            enc.write_all(large_text.as_bytes()).unwrap();
+            enc.finish().unwrap()
+        };
+        assert!(
+            gzip_bytes.len() > MAX_UPSTREAM_ERROR_BODY_BYTES,
+            "compressed gzip payload must exceed 64 KiB to prove streaming decode avoids raw truncation: {}",
+            gzip_bytes.len()
+        );
+
+        let zstd_bytes =
+            zstd::stream::encode_all(std::io::Cursor::new(large_text.as_bytes()), 1).unwrap();
+        assert!(zstd_bytes.len() > MAX_UPSTREAM_ERROR_BODY_BYTES);
+
+        let br_bytes = {
+            let mut out = Vec::new();
+            {
+                let mut enc = brotli::CompressorWriter::new(&mut out, 4096, 1, 22);
+                enc.write_all(large_text.as_bytes()).unwrap();
+            }
+            out
+        };
+        assert!(br_bytes.len() > MAX_UPSTREAM_ERROR_BODY_BYTES);
+
+        let raw_deflate_bytes = {
+            let mut enc =
+                flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::fast());
+            enc.write_all(large_text.as_bytes()).unwrap();
+            enc.finish().unwrap()
+        };
+        assert!(raw_deflate_bytes.len() > MAX_UPSTREAM_ERROR_BODY_BYTES);
+
+        for (encoding, compressed) in [
+            ("gzip", gzip_bytes),
+            ("zstd", zstd_bytes),
+            ("br", br_bytes),
+            ("deflate", raw_deflate_bytes),
+        ] {
+            let mut headers = http::HeaderMap::new();
+            headers.insert(
+                http::header::CONTENT_ENCODING,
+                http::HeaderValue::from_str(encoding).unwrap(),
+            );
+            // Stream in 8 KiB chunks to exercise incremental streaming reads.
+            let chunks: Vec<Result<bytes::Bytes, std::io::Error>> = compressed
+                .chunks(8 * 1024)
+                .map(|c| Ok(bytes::Bytes::copy_from_slice(c)))
+                .collect();
+            let response = ProxyResponse::streamed(
+                http::StatusCode::TOO_MANY_REQUESTS,
+                headers,
+                futures::stream::iter(chunks),
+            );
+            let err = upstream_error(response, None)
+                .await
+                .expect("large compressed error must decode cleanly");
+            match err {
+                ProxyError::UpstreamError {
+                    status,
+                    body: Some(body),
+                } => {
+                    assert_eq!(status, 429, "encoding={encoding}");
+                    assert_eq!(
+                        body.len(),
+                        MAX_UPSTREAM_ERROR_BODY_BYTES,
+                        "encoding={encoding} must cap decoded output at exactly 64 KiB"
+                    );
+                    assert!(
+                        body.starts_with(prefix),
+                        "encoding={encoding} must preserve diagnostic error prefix"
+                    );
+                }
+                other => {
+                    panic!("encoding={encoding} expected UpstreamError with body, got {other:?}")
+                }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn upstream_error_trims_split_multibyte_utf8_at_64kib_decompressed_cap_and_rejects_corrupt(
+    ) {
+        use std::io::Write;
+
+        // Place a 3-byte UTF-8 char ('余') so it straddles byte 65536 (65535..65538).
+        let mut text = "a".repeat(MAX_UPSTREAM_ERROR_BODY_BYTES - 1);
+        text.push_str("余额不足-extra-tail");
+        let compressed = {
+            let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            enc.write_all(text.as_bytes()).unwrap();
+            enc.finish().unwrap()
+        };
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_ENCODING,
+            http::HeaderValue::from_static("gzip"),
+        );
+        let response = ProxyResponse::buffered(
+            http::StatusCode::BAD_GATEWAY,
+            headers.clone(),
+            bytes::Bytes::from(compressed),
+        );
+        let err = upstream_error(response, None).await.unwrap();
+        match err {
+            ProxyError::UpstreamError {
+                body: Some(body), ..
+            } => {
+                assert_eq!(body.len(), MAX_UPSTREAM_ERROR_BODY_BYTES - 1);
+                assert!(body.bytes().all(|b| b == b'a'));
+            }
+            other => panic!("expected UTF-8 trimmed prefix, got {other:?}"),
+        }
+
+        // Corrupt gzip stream must still return body: None instead of binary garbage.
+        let corrupt = ProxyResponse::buffered(
+            http::StatusCode::BAD_GATEWAY,
+            headers,
+            bytes::Bytes::from_static(b"\xff\xfe\xfd\xfc\x00\x01"),
+        );
+        let err = upstream_error(corrupt, None).await.unwrap();
+        assert!(matches!(
+            err,
+            ProxyError::UpstreamError {
+                status: 502,
+                body: None
+            }
         ));
     }
 }

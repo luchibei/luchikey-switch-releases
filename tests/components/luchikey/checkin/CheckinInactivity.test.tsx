@@ -18,11 +18,15 @@ import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
 const checkinApi = vi.hoisted(() => ({ status: vi.fn(), checkIn: vi.fn() }));
-const account = vi.hoisted(() => ({ reportError: vi.fn() }));
+const account = vi.hoisted(() => ({
+  reportError: vi.fn(),
+  watchRecharge: vi.fn(),
+}));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
   info: vi.fn(),
+  warning: vi.fn(),
 }));
 
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
@@ -32,6 +36,7 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
 vi.mock("@/lib/api/relayCheckin", () => ({ checkinApi }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useOptionalRelayAccount: () => account,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 
@@ -95,9 +100,11 @@ beforeEach(() => {
   checkinApi.status.mockReset().mockResolvedValue(BASE);
   checkinApi.checkIn.mockReset();
   account.reportError.mockReset();
+  account.watchRecharge.mockReset();
   toast.success.mockReset();
   toast.error.mockReset();
   toast.info.mockReset();
+  toast.warning.mockReset();
 });
 
 afterEach(() => {

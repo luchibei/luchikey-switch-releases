@@ -100,7 +100,8 @@ export function InvoiceEditDialog({
     const trimmedTitle = title.trim();
     const normalizedTax = normalizeTaxNo(taxNo);
     const trimmedItem = itemName.trim();
-    const nextErrors: { title?: string; taxNo?: string; itemName?: string } = {};
+    const nextErrors: { title?: string; taxNo?: string; itemName?: string } =
+      {};
 
     if (!trimmedTitle) {
       nextErrors.title = t("luchikey.invoices.apply.validationTitle", {
@@ -222,7 +223,8 @@ export function InvoiceEditDialog({
               <Label htmlFor={ids.title} className={FIELD_LABEL_CLASS}>
                 {t("luchikey.invoices.apply.headerTitle", {
                   defaultValue: "发票抬头",
-                })}
+                })}{" "}
+                *
               </Label>
               <Input
                 id={ids.title}
@@ -247,6 +249,7 @@ export function InvoiceEditDialog({
                 {t("luchikey.invoices.apply.taxNo", {
                   defaultValue: "纳税人识别号 / 统一社会信用代码",
                 })}
+                {invoice?.type === "special" ? " *" : ""}
               </Label>
               <Input
                 id={ids.taxNo}
@@ -279,7 +282,8 @@ export function InvoiceEditDialog({
               <Label htmlFor={ids.itemName} className={FIELD_LABEL_CLASS}>
                 {t("luchikey.invoices.apply.itemName", {
                   defaultValue: "开票类目",
-                })}
+                })}{" "}
+                *
               </Label>
               <Input
                 id={ids.itemName}
@@ -363,8 +367,12 @@ export function InvoiceEditDialog({
             </PillButton>
             <PillButton type="submit" loading={saving}>
               {saving
-                ? t("luchikey.invoices.edit.saving", { defaultValue: "保存中…" })
-                : t("luchikey.invoices.edit.save", { defaultValue: "保存修改" })}
+                ? t("luchikey.invoices.edit.saving", {
+                    defaultValue: "保存中…",
+                  })
+                : t("luchikey.invoices.edit.save", {
+                    defaultValue: "保存修改",
+                  })}
             </PillButton>
           </DialogActions>
         </form>

@@ -21,9 +21,10 @@ export function buildPrimaryLines(
   model: PricingModel,
   rates: EffectiveRates,
   t: TFunction,
+  formatSite: (amount: number) => string = formatSiteCnyAmount,
 ): PrimaryPriceLines {
   const pricing = model.pricing;
-  const fmt = (amount: number) => formatSiteCnyAmount(amount);
+  const fmt = formatSite;
   const noPrice = t("luchikey.pricing.noPrice");
 
   if (!pricing) {

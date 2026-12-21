@@ -140,25 +140,25 @@ export function HomeStatusRow({ onOpenStatus }: { onOpenStatus: () => void }) {
 
   const summary = status.data;
   const staleMsg =
-    summary && status.isError
-      ? staleText(t, status, i18n.language)
-      : undefined;
+    summary && status.isError ? staleText(t, status, i18n.language) : undefined;
   const loadFailedNoData = !summary && status.isError;
-  const label = loadFailedNoData
-    ? t("luchikey.status.refreshFailed")
-    : !summary
-      ? t("luchikey.status.unknownSummary")
-      : summary.overallHealth === "down"
-        ? t("luchikey.status.homeDown", { n: summary.downCount })
-        : summary.overallHealth === "degraded"
-          ? t("luchikey.status.homeDegraded", { n: summary.degradedCount })
-          : summary.overallHealth === "ok"
-            ? t("luchikey.status.homeOk")
-            : t("luchikey.status.unknownSummary");
+  const initialLoading = !summary && !status.isError;
+  const label = !summary
+    ? status.isError
+      ? t("luchikey.status.refreshFailed")
+      : t("luchikey.status.loading")
+    : summary.overallHealth === "down"
+      ? t("luchikey.status.homeDown", { n: summary.downCount })
+      : summary.overallHealth === "degraded"
+        ? t("luchikey.status.homeDegraded", { n: summary.degradedCount })
+        : summary.overallHealth === "ok"
+          ? t("luchikey.status.homeOk")
+          : t("luchikey.status.unknownSummary");
 
   return (
     <div
       data-testid="lk-home-status-row"
+      aria-busy={initialLoading || undefined}
       className="lk-row flex w-full flex-wrap items-center justify-between gap-2 rounded-[18px] px-4 py-2.5"
     >
       <button
@@ -176,6 +176,7 @@ export function HomeStatusRow({ onOpenStatus }: { onOpenStatus: () => void }) {
               {t("luchikey.status.homeLabel")}
             </span>
             <StatusPill
+              dot={!initialLoading}
               tone={
                 loadFailedNoData
                   ? "warn"

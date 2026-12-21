@@ -1,4 +1,4 @@
-import { useQuery } from "@tanstack/react-query";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import {
   TRAFFIC_PAGE_SIZE,
   trafficApi,
@@ -36,6 +36,7 @@ export function useTrafficSummary(params: {
     enabled: signedIn,
     staleTime: TRAFFIC_STALE_MS,
     refetchOnWindowFocus: false,
+    placeholderData: signedIn ? keepPreviousData : undefined,
     retry: retryTransient,
   });
 }
@@ -66,16 +67,17 @@ export function useTrafficDetails(params: {
     enabled: signedIn,
     staleTime: TRAFFIC_STALE_MS,
     refetchOnWindowFocus: false,
+    placeholderData: signedIn ? keepPreviousData : undefined,
     retry: retryTransient,
   });
 }
 
-export function useTrafficKeys(query: string) {
+export function useTrafficKeys(query: string, enabled = true) {
   const signedIn = useRelaySignedIn();
   return useQuery({
     queryKey: [...relayQueryKeys.accountUsage, "traffic-keys", query] as const,
     queryFn: () => trafficApi.keys(query),
-    enabled: signedIn,
+    enabled: enabled && signedIn,
     staleTime: TRAFFIC_STALE_MS,
     refetchOnWindowFocus: false,
     retry: retryTransient,

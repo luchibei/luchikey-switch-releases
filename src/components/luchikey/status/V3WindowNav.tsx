@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import {
@@ -8,6 +9,7 @@ import {
 import type { V3StatusData } from "@/lib/api/relayStatus";
 import { V3Legend } from "./V3Legend";
 import { formatDayClock } from "./statusFormat";
+import type { V3NavDirection } from "./useV3Window";
 import { normalizeV3Range } from "./v3Format";
 
 const P = "luchikey.status.v3";
@@ -30,6 +32,7 @@ export function V3WindowNav({
   latest,
   canPage,
   fetching,
+  fetchingDirection,
   locale,
   onOlder,
   onNewer,
@@ -40,16 +43,45 @@ export function V3WindowNav({
   latest: boolean;
   canPage: boolean;
   fetching: boolean;
+  /** 实际触发翻页的方向（避免点「更新」或顶部刷新时错误把转圈画在「更早」上） */
+  fetchingDirection?: V3NavDirection | null;
   locale: string;
   onOlder: () => void;
   onNewer: () => void;
   onBackToLatest: () => void;
 }) {
   const { t } = useTranslation();
+  const [localDir, setLocalDir] = useState<V3NavDirection | null>(null);
+  const [wasFetching, setWasFetching] = useState(fetching);
+  if (wasFetching !== fetching) {
+    setWasFetching(fetching);
+    if (!fetching && localDir !== null) {
+      setLocalDir(null);
+    }
+  }
+  const activeDir =
+    fetchingDirection !== undefined
+      ? fetchingDirection
+      : fetching
+        ? localDir
+        : null;
   const rangeName = t(
     `${P}.rangeName.${normalizeV3Range(shown.availabilityRange)}`,
   );
   const win = shown.window;
+
+  const handleOlder = () => {
+    setLocalDir("older");
+    onOlder();
+  };
+  const handleNewer = () => {
+    setLocalDir("newer");
+    onNewer();
+  };
+  const handleBackToLatest = () => {
+    setLocalDir(null);
+    onBackToLatest();
+  };
 
   return (
     <div className="flex flex-col gap-2">
@@ -64,9 +96,9 @@ export function V3WindowNav({
               variant="ghost"
               icon={ChevronLeft}
               aria-label={t(`${P}.older`)}
-              loading={fetching}
+              loading={fetching && activeDir === "older"}
               disabled={fetching || !win.hasOlder}
-              onClick={onOlder}
+              onClick={handleOlder}
             />
             <span
               aria-live="polite"
@@ -90,11 +122,12 @@ export function V3WindowNav({
               variant="ghost"
               icon={ChevronRight}
               aria-label={t(`${P}.newer`)}
+              loading={fetching && activeDir === "newer"}
               disabled={fetching || latest}
-              onClick={onNewer}
+              onClick={handleNewer}
             />
             {!latest && (
-              <PillButton size="sm" variant="link" onClick={onBackToLatest}>
+              <PillButton size="sm" variant="link" onClick={handleBackToLatest}>
                 {t(`${P}.backToLatest`)}
               </PillButton>
             )}

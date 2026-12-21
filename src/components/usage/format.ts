@@ -4,6 +4,7 @@ import {
   languageFromLocale,
   normalizeLanguageTag,
 } from "@/i18n/languages";
+import { getCachedNumberFormat } from "@/lib/luchikey/intlCache";
 import type { UsageDisplaySettings } from "@/types";
 export function parseFiniteNumber(value: unknown): number | null {
   if (typeof value === "number") {
@@ -25,7 +26,11 @@ export function fmtInt(
 ): string {
   const num = parseFiniteNumber(value);
   if (num == null) return fallback;
-  return new Intl.NumberFormat(locale).format(Math.trunc(num));
+  return getCachedNumberFormat(
+    locale,
+    undefined,
+    `${locale ?? ""}::int`,
+  ).format(Math.trunc(num));
 }
 
 /** 用量金额的显示币种。库里一律存美元，只在显示时按 `rate`（1 美元折多少）换算。 */
@@ -151,9 +156,11 @@ export function resolveSidebarToday(
   );
 }
 
-/** 命中率百分比：`98.6%`；四舍五入到 100.0 的写成 `100%` */
-export function formatHitRatePercent(rate: number): string {
-  const percent = Math.max(0, Math.min(100, rate * 100));
+/** 命中率百分比：`98.6%`；四舍五入到 100.0 的写成 `100%`；缺失或非有限值返回 `--` */
+export function formatHitRatePercent(rate: unknown): string {
+  const num = parseFiniteNumber(rate);
+  if (num == null) return "--";
+  const percent = Math.max(0, Math.min(100, num * 100));
   return `${percent.toFixed(percent >= 99.95 ? 0 : 1)}%`;
 }
 
@@ -465,7 +472,11 @@ export function formatTokensCompact(value: unknown, locale?: string): string {
   if (num == null) return "--";
   const abs = Math.abs(num);
   if (abs < 10_000) {
-    return new Intl.NumberFormat(locale).format(Math.round(num));
+    return getCachedNumberFormat(
+      locale,
+      undefined,
+      `${locale ?? ""}::int`,
+    ).format(Math.round(num));
   }
   const units: Array<[number, string]> = [
     [1e9, "B"],

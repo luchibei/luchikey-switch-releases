@@ -25,14 +25,18 @@ import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
+  useProfile,
 } from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 import { useAffiliate } from "../account/supportQueries";
 import {
   AffiliateHowTo,
   AffiliateInviteCard,
+  AffiliateInviteeRewards,
   AffiliateInvitees,
   AffiliateStats,
+  AffiliateUnlockProgress,
+  hasInviteeSignupRewards,
 } from "./affiliateSections";
 
 export interface AffiliateDialogProps {
@@ -156,6 +160,8 @@ function AffiliateBody({ onClose }: { onClose: () => void }) {
  */
 function AffiliateContent({ affiliate }: { affiliate: AffiliateQuery }) {
   const { t } = useTranslation();
+  const profile = useProfile();
+  const totalRecharged = profile.data?.totalRecharged;
   const detail = affiliate.data;
   const failed = affiliate.isError ? (
     <FormErrorAlert>
@@ -173,8 +179,13 @@ function AffiliateContent({ affiliate }: { affiliate: AffiliateQuery }) {
             {/* 刷新失败时照样显示上次的数字，说一声 */}
             {failed}
             <AffiliateInviteCard detail={detail} />
+            <AffiliateUnlockProgress
+              totalRecharged={totalRecharged}
+              hasInviteeRewards={hasInviteeSignupRewards(detail)}
+            />
+            <AffiliateInviteeRewards detail={detail} />
             <AffiliateStats detail={detail} />
-            <AffiliateHowTo detail={detail} />
+            <AffiliateHowTo detail={detail} totalRecharged={totalRecharged} />
             <AffiliateInvitees invitees={detail.invitees} />
           </>
         ) : (
@@ -206,6 +217,9 @@ function useAffiliateTransfer() {
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.affiliate });
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
+    void queryClient.invalidateQueries({
+      queryKey: ["luchikey-relay", "billing"],
+    });
   };
 
   const transfer = async (): Promise<boolean> => {

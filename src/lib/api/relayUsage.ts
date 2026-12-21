@@ -509,6 +509,7 @@ const PublicSettingsSchema = z
     wechat_oauth_enabled: bool(),
     wechat_oauth_open_enabled: bool(),
     wechat_oauth_mp_enabled: bool(),
+    qq_oauth_enabled: bool(),
     dingtalk_oauth_enabled: bool(),
     oidc_oauth_enabled: bool(),
     oidc_oauth_provider_name: str(),
@@ -599,11 +600,12 @@ const PublicSettingsSchema = z
     contactServiceHours: settings.contact_service_hours.trim(),
     /** 站点给用户看的 API 地址（「在其他软件里使用」用；空时用应用内置的网关地址） */
     apiBaseUrl: settings.api_base_url.trim(),
-    /** GitHub / Google / 其他第三方登录开关（仅 API 后端模式关闭时有效） */
+    /** GitHub / Google / QQ / 其他第三方登录开关（仅 API 后端模式关闭时有效） */
     githubOAuthEnabled:
       settings.github_oauth_enabled && !settings.backend_mode_enabled,
     googleOAuthEnabled:
       settings.google_oauth_enabled && !settings.backend_mode_enabled,
+    qqOAuthEnabled: settings.qq_oauth_enabled && !settings.backend_mode_enabled,
     otherOAuthProviders: (() => {
       if (settings.backend_mode_enabled) return [];
       const list: Array<"linuxdo" | "wechat" | "dingtalk" | "oidc"> = [];

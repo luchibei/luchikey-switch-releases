@@ -17,7 +17,27 @@ pub async fn open_relay_console(
     title: Option<String>,
 ) -> Result<(), String> {
     let sso_url = match relay_state.0.as_ref() {
-        Ok(account) => account.console_handoff_url(path.as_deref()).await,
+        Ok(account) => {
+            let app_for_clear = app.clone();
+            if let Err(e) = account
+                .run_pending_console_clear(|| async move {
+                    tauri::async_runtime::spawn_blocking(move || {
+                        crate::relay_console::clear_data(&app_for_clear, None)
+                    })
+                    .await
+                    .map_err(|err| format!("清理控制台数据任务失败: {err}"))?
+                })
+                .await
+            {
+                log::warn!("[relay_console] 切号后自动清理控制台数据失败: {e}");
+            }
+            let url = account.console_handoff_url(path.as_deref()).await;
+            if url.is_none() {
+                // 冷启动未登录或 SSO 不可用时，先探测最优镜像域再打开控制台，避免卡在死默认域。
+                account.ensure_preferred_origin().await;
+            }
+            url
+        }
         Err(_) => None,
     };
     tauri::async_runtime::spawn_blocking(move || match sso_url {
@@ -30,10 +50,23 @@ pub async fn open_relay_console(
 
 /// 清除控制台窗口的登录状态和缓存（应用里退出登录、换账号时用），不把窗口弹出来。
 #[tauri::command]
-pub async fn clear_relay_console_data(app: AppHandle, title: Option<String>) -> Result<(), String> {
+pub async fn clear_relay_console_data(
+    app: AppHandle,
+    relay_state: State<'_, RelayAccountState>,
+    title: Option<String>,
+) -> Result<(), String> {
+    let clear_target = relay_state
+        .0
+        .as_ref()
+        .ok()
+        .map(|account| account.current_console_clear_target());
     tauri::async_runtime::spawn_blocking(move || {
         crate::relay_console::clear_data(&app, title.as_deref())
     })
     .await
-    .map_err(|e| format!("清除控制台数据任务失败: {e}"))?
+    .map_err(|e| format!("清除控制台数据任务失败: {e}"))??;
+    if let (Ok(account), Some(target)) = (relay_state.0.as_ref(), clear_target) {
+        account.complete_console_clear(target);
+    }
+    Ok(())
 }

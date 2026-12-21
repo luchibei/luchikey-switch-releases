@@ -10,6 +10,7 @@ import { channel, contactSettings } from "./contactFixtures";
 
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const copyText = vi.hoisted(() => vi.fn());
+const settingsApi = vi.hoisted(() => ({ openExternal: vi.fn() }));
 const contact = vi.hoisted(() => ({ open: vi.fn(), hasChannels: true }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
@@ -22,6 +23,10 @@ vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   usageApi,
 }));
 vi.mock("@/lib/clipboard", () => ({ copyText }));
+vi.mock("@/lib/api/settings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/settings")>()),
+  settingsApi,
+}));
 vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@/components/luchikey/support/contact/ContactCenter", () => ({
   useContactSupport: () => contact,
@@ -45,6 +50,7 @@ beforeAll(() => {
 beforeEach(() => {
   usageApi.publicSettings.mockReset();
   copyText.mockReset().mockResolvedValue(undefined);
+  settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
   contact.open.mockReset();
   toast.success.mockReset();
 });
@@ -99,5 +105,44 @@ describe("ContactSupportCard with channels", () => {
       "客服邮箱 help@example.com",
     );
     expect(screen.queryByRole("button", { name: /查看全部/ })).toBeNull();
+  });
+
+  it("renders open-link and view-QR triggers for link-only and QR-only primary channels", async () => {
+    const user = userEvent.setup();
+    renderCard(
+      contactSettings({
+        contactChannels: [
+          channel({
+            id: "doc",
+            type: "link",
+            label: "在线客服",
+            value: "",
+            url: "https://help.example.com/chat",
+            primary: true,
+          }),
+          channel({
+            id: "wx-qr",
+            type: "wechat",
+            label: "微信二维码",
+            value: "",
+            qrUrl: "https://help.example.com/qr.png",
+            primary: true,
+          }),
+        ],
+      }),
+    );
+
+    const card = await screen.findByRole("region", { name: "联系客服" });
+    await user.click(
+      within(card).getByRole("button", { name: "打开在线客服" }),
+    );
+    expect(settingsApi.openExternal).toHaveBeenCalledWith(
+      "https://help.example.com/chat",
+    );
+
+    await user.click(
+      within(card).getByRole("button", { name: "显示微信二维码二维码" }),
+    );
+    expect(contact.open).toHaveBeenCalledTimes(1);
   });
 });

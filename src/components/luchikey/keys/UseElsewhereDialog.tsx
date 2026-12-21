@@ -18,7 +18,7 @@ import { codexImageGenerationInfo, maskKey } from "@/lib/luchikey/keyTools";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
-import { usePublicSettings } from "../account/queries";
+import { usePublicSettings, useRelayStatus } from "../account/queries";
 import { CopyValueButton } from "./CopyValueButton";
 import { ElsewhereSnippets } from "./ElsewhereSnippets";
 import { keyPlatformEntries } from "./keySnippetClients";
@@ -83,6 +83,8 @@ function ElsewhereBody({
 }) {
   const { t } = useTranslation();
   const settings = usePublicSettings();
+  const relayStatus = useRelayStatus();
+  const effectiveOrigin = relayStatus.data?.effectiveOrigin;
   const [revealed, setRevealed] = useState(false);
   const [importingCherry, setImportingCherry] = useState(false);
 
@@ -97,8 +99,9 @@ function ElsewhereBody({
   const activePlatform =
     activeEntry?.platform ?? apiKey.group?.platform.trim().toLowerCase() ?? "";
   const activeGroup = activeEntry?.group ?? apiKey.group;
-  const baseRoot = relayApiBase(settings.data?.apiBaseUrl);
+  const baseRoot = relayApiBase(settings.data?.apiBaseUrl, effectiveOrigin);
   const endpoints = keyEndpointsForPlatform(baseRoot, activePlatform);
+  const isOpenAiPlatform = activePlatform === "openai";
   const codexImageInfo = codexImageGenerationInfo(
     apiKey,
     groups,
@@ -110,7 +113,7 @@ function ElsewhereBody({
         }
       : undefined,
   );
-  const codexAllowImage = codexImageInfo.allowed;
+  const codexAllowImage = isOpenAiPlatform ? codexImageInfo.allowed : undefined;
   const showGeminiBase =
     activePlatform === "gemini" || activePlatform === "antigravity";
 
@@ -237,21 +240,24 @@ function ElsewhereBody({
           shownKey={revealed ? apiKey.key : maskKey(apiKey.key)}
           allowImageGeneration={codexAllowImage}
           cherryBanner={cherryBanner}
+          effectiveOrigin={effectiveOrigin}
         />
-        {codexImageInfo.viaFallback && codexImageInfo.fallbackGroupName && (
-          <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
-            {codexImageInfo.fallbackPrice && codexImageInfo.fallbackPrice > 0
-              ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
-                  group: codexImageInfo.fallbackGroupName,
-                  price: codexImageInfo.fallbackPrice,
-                  defaultValue: `跨分组生图：${codexImageInfo.fallbackGroupName}（$${codexImageInfo.fallbackPrice}/次）`,
-                })
-              : t("luchikey.tools.codexImageFallbackHint", {
-                  group: codexImageInfo.fallbackGroupName,
-                  defaultValue: `跨分组生图：${codexImageInfo.fallbackGroupName}`,
-                })}
-          </p>
-        )}
+        {isOpenAiPlatform &&
+          codexImageInfo.viaFallback &&
+          codexImageInfo.fallbackGroupName && (
+            <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+              {codexImageInfo.fallbackPrice && codexImageInfo.fallbackPrice > 0
+                ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
+                    group: codexImageInfo.fallbackGroupName,
+                    price: codexImageInfo.fallbackPrice,
+                    defaultValue: `跨分组生图：${codexImageInfo.fallbackGroupName}（$${codexImageInfo.fallbackPrice}/次）`,
+                  })
+                : t("luchikey.tools.codexImageFallbackHint", {
+                    group: codexImageInfo.fallbackGroupName,
+                    defaultValue: `跨分组生图：${codexImageInfo.fallbackGroupName}`,
+                  })}
+            </p>
+          )}
         <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
           {t("luchikey.keyTools.elsewhere.maskedHint")}
         </p>

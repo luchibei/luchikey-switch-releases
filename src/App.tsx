@@ -93,7 +93,6 @@ import {
   type SettingsSection,
   type View,
 } from "@/lib/navigation";
-import { Sidebar } from "@/components/shell/Sidebar";
 import { SHELL_HOTKEY_PAGES } from "@/components/luchikey/shell/NavPills";
 import { useUpdate } from "@/contexts/UpdateContext";
 import { AutoUpdatePrompt } from "@/components/AutoUpdatePrompt";
@@ -103,8 +102,6 @@ import {
 } from "@/components/shell/AppPageHeader";
 import { WindowControls } from "@/components/shell/WindowControls";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
-import { ProfileSwitcher } from "@/components/profiles/ProfileSwitcher";
-import { ProviderList } from "@/components/providers/ProviderList";
 import {
   hasOpencodeDefinition,
   isNativeOpencodeConfig,
@@ -112,16 +109,9 @@ import {
 import { AppTooltipProvider } from "@/components/ui/hover-tip";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { PageErrorBoundary } from "@/components/FrontendErrorBoundary";
-import { OpenTerminalDialog } from "@/components/providers/OpenTerminalDialog";
 import { discardUnsavedChanges, hasUnsavedChanges } from "@/lib/unsavedChanges";
-import { RefreshAllQuotaButton } from "@/components/settings/auth/RefreshAllQuotaButton";
-import { AuthSectionsControl } from "@/components/settings/auth/AuthSectionsControl";
-import {
-  checkToolUpdatesInBackground,
-  useToolUpdatesAvailable,
-} from "@/components/apps/useToolManagement";
+import { useToolUpdatesAvailable } from "@/components/apps/toolUpdatesStore";
 import { EnvWarningBanner } from "@/components/env/EnvWarningBanner";
-import { SwitchModePanel } from "@/components/providers/mode/SwitchModePanel";
 import { proxyApi } from "@/lib/api/proxy";
 import type { AppMode, StartupAttachFailure } from "@/types/proxy";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
@@ -144,12 +134,8 @@ import {
 } from "@/lib/query/omo";
 import { invalidatePiProviderCaches, usePiCurrentState } from "@/lib/query/pi";
 import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
-import OpenClawHealthBanner from "@/components/openclaw/OpenClawHealthBanner";
 import { DEFAULT_VISIBLE_APPS, orderAppIds } from "@/config/appConfig";
-import { EDITION, isRelayApp } from "@/config/edition";
-import { RelayQuickBar } from "@/components/luchikey/RelayQuickBar";
-// LuchiKey 版：登录页、外壳（标题条 + 钱包栏 + 白纸）
-import { LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
+import { EDITION, LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
 import { AfterLogin } from "@/components/luchikey/account/AfterLogin";
 import { McpDeepLinkDialog } from "@/components/luchikey/accountPage/mcp/McpDeepLinkDialog";
 import { NoticePopup } from "@/components/luchikey/notices/NoticePopup";
@@ -284,6 +270,36 @@ const HermesMemorySaveButton = lazy(() =>
     default: m.HermesMemorySaveButton,
   })),
 );
+const ProvidersWorkspace = lazy(() =>
+  import("@/components/providers/ProvidersWorkspace").then((m) => ({
+    default: m.ProvidersWorkspace,
+  })),
+);
+const ProfileSwitcher = lazy(() =>
+  import("@/components/profiles/ProfileSwitcher").then((m) => ({
+    default: m.ProfileSwitcher,
+  })),
+);
+const OpenClawHealthBanner = lazy(
+  () => import("@/components/openclaw/OpenClawHealthBanner"),
+);
+const OpenTerminalDialog = lazy(() =>
+  import("@/components/providers/OpenTerminalDialog").then((m) => ({
+    default: m.OpenTerminalDialog,
+  })),
+);
+const AuthHeaderActions = lazy(() =>
+  import("@/components/settings/auth/AuthHeaderActions").then((m) => ({
+    default: m.AuthHeaderActions,
+  })),
+);
+const Sidebar = !LUCHIKEY_SHELL_ENABLED
+  ? lazy(() =>
+      import("@/components/shell/Sidebar").then((m) => ({
+        default: m.Sidebar,
+      })),
+    )
+  : null;
 const NewLayoutDialog = EDITION.showUpstreamNotices
   ? lazy(() =>
       import("@/components/shell/NewLayoutDialog").then((m) => ({
@@ -440,19 +456,35 @@ function App() {
     }
   }, [visibleApps, activeApp]);
 
-  // 启动后把其他可见应用的供应商列表预取进缓存：第一次切过去直接有数据，不先画骨架
+  // 启动后在浏览器空闲时预取其他可见应用的供应商列表：不抢占首页冷启动 IPC 与数据库锁
   const providersPrefetchedRef = useRef(false);
   useEffect(() => {
     if (!settingsData || providersPrefetchedRef.current) return;
-    providersPrefetchedRef.current = true;
-    for (const app of APP_IDS) {
-      if (app !== activeApp && visibleApps[app]) {
-        void queryClient.prefetchQuery(providersQueryOptions(app));
+    const runPrefetch = () => {
+      if (providersPrefetchedRef.current) return;
+      providersPrefetchedRef.current = true;
+      for (const app of APP_IDS) {
+        if (app !== activeApp && visibleApps[app]) {
+          void queryClient.prefetchQuery(providersQueryOptions(app));
+        }
       }
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (
+        cb: () => void,
+        options?: { timeout?: number },
+      ) => number;
+      cancelIdleCallback?: (handle: number) => void;
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      const handle = win.requestIdleCallback(runPrefetch, { timeout: 1500 });
+      return () => win.cancelIdleCallback?.(handle);
     }
+    const handle = window.setTimeout(runPrefetch, 1500);
+    return () => window.clearTimeout(handle);
   }, [settingsData, visibleApps, activeApp, queryClient]);
 
-  // 「启动时检查应用更新」（默认关）：打开了才在后台查一次，查到新版本侧栏「应用」上出现圆点
+  // 「启动时检查应用更新」（默认关）：打开了才动态加载工具管理模块在后台查一次，查到新版本侧栏「应用」上出现圆点
   const checkToolUpdatesOnStartup =
     settingsData?.checkToolUpdatesOnStartup ?? false;
   const toolUpdatesAvailable = useToolUpdatesAvailable(
@@ -462,7 +494,9 @@ function App() {
   useEffect(() => {
     if (!checkToolUpdatesOnStartup || startupToolCheckDoneRef.current) return;
     startupToolCheckDoneRef.current = true;
-    void checkToolUpdatesInBackground();
+    void import("@/components/apps/useToolManagement")
+      .then((m) => m.checkToolUpdatesInBackground())
+      .catch(() => undefined);
   }, [checkToolUpdatesOnStartup]);
 
   // 启动时没能接上路由 / 聚合、已退回直连的应用：在对应的应用页提示一次并给「重试」
@@ -506,6 +540,10 @@ function App() {
   const [terminalProvider, setTerminalProvider] = useState<Provider | null>(
     null,
   );
+  const [terminalEverOpened, setTerminalEverOpened] = useState(false);
+  if (terminalProvider && !terminalEverOpened) {
+    setTerminalEverOpened(true);
+  }
   const [envConflicts, setEnvConflicts] = useState<EnvConflict[]>([]);
   const [showEnvBanner, setShowEnvBanner] = useState(false);
 
@@ -529,7 +567,7 @@ function App() {
     }
   }, [activeApp, currentView]);
 
-  const isProxyRunning = useProxyRunning();
+  const isProxyRunning = useProxyRunning({ poll: true });
   const { data: takeoverStatus } = useProxyTakeoverStatus(isProxyRunning);
   const modeAppId = appHas(activeApp, "routeMode") ? activeApp : null;
   // 换了应用、新面板还没报上来时为 undefined：表单按应用实际生效的模式
@@ -1810,7 +1848,9 @@ function App() {
             activeApp !== "workbuddy" &&
             !isQoder &&
             (settingsData?.showProfileSwitcher ?? false) && (
-              <ProfileSwitcher activeApp={activeApp} />
+              <Suspense fallback={null}>
+                <ProfileSwitcher activeApp={activeApp} />
+              </Suspense>
             )}
           {activeApp === "hermes" && (
             <Button
@@ -1930,89 +1970,55 @@ function App() {
   };
 
   const renderProviderList = () => {
-    if (modeAppId) {
-      const startupFailure = startupFailures.find(
-        (failure) => failure.appType === modeAppId,
-      );
-      return (
-        <SwitchModePanel
-          key={modeAppId}
-          app={modeAppId}
-          statusSlot={connectionStatusSlot}
-          providers={providers}
-          currentProviderId={currentProviderId}
-          isLoading={isLoading}
-          isError={isProvidersError}
-          error={providersError}
-          onRetry={() => void refetch()}
-          scrollRef={providerScrollContainerRef}
-          onSwitch={switchProvider}
-          onOpenRoutingSettings={() => openSettings("routing")}
-          needsRouteRequest={
-            trayNeedsRoute?.app === modeAppId ? trayNeedsRoute : undefined
-          }
-          onNeedsRouteHandled={() => setTrayNeedsRoute(null)}
-          onViewChange={handleProviderModeViewChange}
-          startupFailure={startupFailure}
-          onDismissStartupFailure={() =>
-            setStartupFailures((list) =>
-              list.filter((failure) => failure.appType !== modeAppId),
-            )
-          }
-          {...listCallbacks}
-        />
-      );
-    }
-
+    const startupFailure = modeAppId
+      ? startupFailures.find((failure) => failure.appType === modeAppId)
+      : undefined;
     return (
-      <div
-        ref={providerScrollContainerRef}
-        id="main-content"
-        className="min-h-0 flex-1 overflow-y-auto scroll-stable overflow-x-hidden px-6 pb-12 pt-4"
-      >
-        <div className="space-y-4">
-          <ProviderList
-            {...listCallbacks}
-            providers={providers}
-            currentProviderId={currentProviderId}
-            appId={activeApp}
-            isLoading={isLoading}
-            isError={isProvidersError}
-            error={providersError}
-            onRetry={() => void refetch()}
-            onSwitch={(provider) =>
-              void (appHas(activeApp, "piFamily")
-                ? handleEnablePiProvider(provider, activeApp)
-                : activeApp === "kimi" ||
-                    activeApp === "copilot" ||
-                    activeApp === "qoder"
-                  ? handleAddNativeProvider(provider, activeApp)
-                  : switchProvider(provider))
-            }
-            onRemoveFromConfig={
-              appHas(activeApp, "additive")
-                ? (provider) => setConfirmAction({ provider, action: "remove" })
-                : undefined
-            }
-            onDisableOmo={
-              activeApp === "opencode" ? handleDisableOmo : undefined
-            }
-            onDisableOmoSlim={
-              activeApp === "opencode" ? handleDisableOmoSlim : undefined
-            }
-            onSetAsDefault={
-              activeApp === "openclaw" ||
-              activeApp === "opencode" ||
-              activeApp === "qoder"
-                ? (provider, modelId) =>
-                    void setAsDefaultModel(provider, modelId)
-                : activeApp === "hermes" || activeApp === "kimi"
-                  ? (provider) => void switchProvider(provider)
-                  : undefined
-            }
-          />
-        </div>
-      </div>
+      <ProvidersWorkspace
+        activeApp={activeApp}
+        modeAppId={modeAppId}
+        connectionStatusSlot={connectionStatusSlot}
+        providers={providers}
+        currentProviderId={currentProviderId}
+        isLoading={isLoading}
+        isProvidersError={isProvidersError}
+        providersError={providersError}
+        onRetry={() => void refetch()}
+        scrollRef={providerScrollContainerRef}
+        onSwitch={switchProvider}
+        onEnablePiProvider={handleEnablePiProvider}
+        onAddNativeProvider={handleAddNativeProvider}
+        onOpenRoutingSettings={() => openSettings("routing")}
+        trayNeedsRoute={trayNeedsRoute}
+        onNeedsRouteHandled={() => setTrayNeedsRoute(null)}
+        onViewChange={handleProviderModeViewChange}
+        startupFailure={startupFailure}
+        onDismissStartupFailure={() => {
+          if (!modeAppId) return;
+          setStartupFailures((list) =>
+            list.filter((failure) => failure.appType !== modeAppId),
+          );
+        }}
+        {...listCallbacks}
+        onRemoveFromConfig={
+          appHas(activeApp, "additive")
+            ? (provider) => setConfirmAction({ provider, action: "remove" })
+            : undefined
+        }
+        onDisableOmo={activeApp === "opencode" ? handleDisableOmo : undefined}
+        onDisableOmoSlim={
+          activeApp === "opencode" ? handleDisableOmoSlim : undefined
+        }
+        onSetAsDefault={
+          activeApp === "openclaw" ||
+          activeApp === "opencode" ||
+          activeApp === "qoder"
+            ? (provider, modelId) => void setAsDefaultModel(provider, modelId)
+            : activeApp === "hermes" || activeApp === "kimi"
+              ? (provider) => void switchProvider(provider)
+              : undefined
+        }
+      />
     );
   };
 
@@ -2082,16 +2088,9 @@ function App() {
         {renderAppPageHeader()}
         {renderAppSegments()}
         {isOpenClawView && openclawHealthWarnings.length > 0 && (
-          <OpenClawHealthBanner warnings={openclawHealthWarnings} />
-        )}
-        {/* LuchiKey 版：中转站 / 官方账号的一键切换条 */}
-        {currentView === "providers" && isRelayApp(activeApp) && (
-          <RelayQuickBar
-            appId={activeApp}
-            providers={providers}
-            currentProviderId={currentProviderId}
-            onSwitch={switchProvider}
-          />
+          <Suspense fallback={null}>
+            <OpenClawHealthBanner warnings={openclawHealthWarnings} />
+          </Suspense>
         )}
         {body}
       </>
@@ -2139,18 +2138,15 @@ function App() {
                 </>
               }
               actions={
-                <div className="inline-flex items-center gap-1.5">
-                  <AuthSectionsControl
+                <Suspense fallback={null}>
+                  <AuthHeaderActions
                     onHideSection={(target) => {
                       setAuthScrollTarget((prev) =>
                         prev === target ? null : prev,
                       );
                     }}
                   />
-                  <span data-tour="auth-refresh" className="inline-flex">
-                    <RefreshAllQuotaButton />
-                  </span>
-                </div>
+                </Suspense>
               }
             />
             <div
@@ -2247,7 +2243,12 @@ function App() {
       case "lkAccount":
         return <AccountPage />;
       case "lkAll":
-        return <AllFeaturesPage onNavigate={openPageFromNav} />;
+        return (
+          <AllFeaturesPage
+            onNavigate={openPageFromNav}
+            onSelectApp={selectApp}
+          />
+        );
       case "lkLottery":
         return <LotteryPage onNavigate={openPageFromNav} />;
       case "lkPelican":
@@ -2338,11 +2339,43 @@ function App() {
     setSettingsSection(section);
   };
   const appsUpdateAvailable = checkToolUpdatesOnStartup && toolUpdatesAvailable;
+  const windowControls = useMemo(
+    () => (useAppWindowControls ? <WindowControls /> : null),
+    [useAppWindowControls],
+  );
+  const gatewayError = relayAccount?.gatewayError ?? null;
+  const retryGateway = relayAccount?.retryGateway;
+  const dismissGatewayError = relayAccount?.dismissGatewayError;
+  const gatewayBanner = useMemo(
+    () =>
+      gatewayError && retryGateway && dismissGatewayError
+        ? {
+            error: gatewayError,
+            onRetry: retryGateway,
+            onOpenProxy: () => openSettingsRef.current("network"),
+            onDismiss: dismissGatewayError,
+          }
+        : undefined,
+    [gatewayError, retryGateway, dismissGatewayError],
+  );
+  const sessionExpired = relayAccount?.sessionExpired ?? false;
+  const sessionError = relayAccount?.sessionError;
+  const openLogin = relayAccount?.openLogin;
+  const sessionExpiredBanner = useMemo(
+    () =>
+      sessionExpired && openLogin
+        ? {
+            error: sessionError,
+            onSignIn: openLogin,
+          }
+        : undefined,
+    [sessionExpired, sessionError, openLogin],
+  );
 
   return (
     <AppTooltipProvider>
       <WindowChromeProvider
-        controls={useAppWindowControls ? <WindowControls /> : null}
+        controls={windowControls}
         // LuchiKey 版：外壳里窗口按钮在顶上的标题条里，弹窗遮罩、抽屉照这个摆
         placement={LUCHIKEY_SHELL_ENABLED ? "strip" : "header"}
       >
@@ -2359,40 +2392,28 @@ function App() {
             onExitSettings={exitSettings}
             appsUpdateAvailable={appsUpdateAvailable}
             mainRef={mainScrollRef}
-            gatewayBanner={
-              relayAccount?.gatewayError
-                ? {
-                    error: relayAccount.gatewayError,
-                    onRetry: relayAccount.retryGateway,
-                    onOpenProxy: () => openSettings("network"),
-                    onDismiss: relayAccount.dismissGatewayError,
-                  }
-                : undefined
-            }
-            sessionExpiredBanner={
-              relayAccount?.sessionExpired
-                ? {
-                    error: relayAccount.sessionError,
-                    onSignIn: relayAccount.openLogin,
-                  }
-                : undefined
-            }
+            gatewayBanner={gatewayBanner}
+            sessionExpiredBanner={sessionExpiredBanner}
           >
             {mainContent}
           </LuchiKeyShell>
         ) : (
           <div className="flex h-screen overflow-hidden bg-app text-fg-1 selection:bg-action/25">
-            <Sidebar
-              activeApp={activeApp}
-              view={currentView}
-              visibleApps={visibleApps}
-              settingsSection={settingsSection}
-              onSelectApp={selectApp}
-              onSelectPage={openPageFromNav}
-              onSelectSettingsSection={selectSettingsSection}
-              onExitSettings={exitSettings}
-              appsUpdateAvailable={appsUpdateAvailable}
-            />
+            {Sidebar && (
+              <Suspense fallback={null}>
+                <Sidebar
+                  activeApp={activeApp}
+                  view={currentView}
+                  visibleApps={visibleApps}
+                  settingsSection={settingsSection}
+                  onSelectApp={selectApp}
+                  onSelectPage={openPageFromNav}
+                  onSelectSettingsSection={selectSettingsSection}
+                  onExitSettings={exitSettings}
+                  appsUpdateAvailable={appsUpdateAvailable}
+                />
+              </Suspense>
+            )}
             <main
               ref={mainScrollRef}
               id="content-area"
@@ -2439,11 +2460,15 @@ function App() {
           )}
         </Suspense>
 
-        <OpenTerminalDialog
-          provider={terminalProvider}
-          appId={activeApp}
-          onClose={() => setTerminalProvider(null)}
-        />
+        {(terminalProvider !== null || terminalEverOpened) && (
+          <Suspense fallback={null}>
+            <OpenTerminalDialog
+              provider={terminalProvider}
+              appId={activeApp}
+              onClose={() => setTerminalProvider(null)}
+            />
+          </Suspense>
+        )}
 
         <ConfirmDialog
           isOpen={Boolean(confirmAction)}
@@ -2501,17 +2526,18 @@ function App() {
         {LUCHIKEY_SHELL_ENABLED && (
           <LoginOverlay
             onOpenProxy={() => {
-              relayAccount?.skipLogin();
+              relayAccount?.closeLogin();
               openSettings("network");
             }}
           />
         )}
         {LUCHIKEY_SHELL_ENABLED && <McpDeepLinkDialog />}
         <DeepLinkImportDialog />
-        {/* LuchiKey 版：登录页开着时先不弹首次启动说明（会挡在登录页上面） */}
+        {/* LuchiKey 版：登录页开着或临时收起时先不弹首次启动说明（会挡在登录页上面） */}
         {LUCHIKEY_SHELL_ENABLED ? (
           <AfterLogin>
             <FirstRunNoticeDialog
+              deferAutoAcknowledge={currentView === "settings"}
               onBeforeOpen={() => {
                 // 教程要圈的元素都在供应商页上：从设置 → 关于重新打开时先回到这一页
                 closeProviderPanels();

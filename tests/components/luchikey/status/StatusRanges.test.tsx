@@ -9,13 +9,22 @@ beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
 });
 
-const { mockInvoke } = vi.hoisted(() => ({ mockInvoke: vi.fn() }));
+const { mockInvoke, account } = vi.hoisted(() => ({
+  mockInvoke: vi.fn(),
+  account: { userId: 1 },
+}));
 
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mockInvoke }));
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({
     signedIn: true,
+    loading: false,
+    status: {
+      signedIn: true,
+      host: "sub2api.luchikey.com",
+      user: { id: account.userId, email: "user@example.com", username: "" },
+    },
     openLogin: vi.fn(),
     reportError: vi.fn(),
   }),
@@ -248,10 +257,17 @@ describe("StatusPage time ranges (V2)", () => {
     ).toEqual([{ query: { range: "30d" } }]);
   });
 
-  it("lists Pelican works from the grouped gateway shape without loading HTML", async () => {
+  it("lists Pelican works from the grouped gateway shape without loading HTML or blocking hover titles (P2)", async () => {
     renderPage();
-    expect(await screen.findByText("鹈鹕分组")).toBeInTheDocument();
-    expect(screen.getByText(/gpt-5\.2 · 高推理/)).toBeInTheDocument();
+    const groupTitle = await screen.findByText("鹈鹕分组");
+    expect(groupTitle).toHaveAttribute("title", "鹈鹕分组");
+    const modelTitle = screen.getByText(/gpt-5\.2 · 高推理/);
+    expect(modelTitle).toHaveAttribute("title", "gpt-5.2 · 高推理");
+    // 按钮直接包住内容，不再使用覆盖层按钮遮挡悬停 title
+    const cardButton = groupTitle.closest("button");
+    expect(cardButton).not.toBeNull();
+    expect(cardButton).toContainElement(modelTitle);
+    expect(cardButton?.className).not.toContain("absolute inset-0");
     expect(screen.getByText(/共 1 个作品/)).toBeInTheDocument();
     expect(document.querySelector("iframe")).toBeNull();
   });
@@ -259,12 +275,20 @@ describe("StatusPage time ranges (V2)", () => {
 
 describe("StatusPage availability window (V1)", () => {
   beforeEach(() => {
+    account.userId = 1;
     mockInvoke.mockReset();
     mockInvoke.mockImplementation(gateway("v1"));
   });
 
-  it("reads the 30-day availability from the monitor detail", async () => {
-    renderPage();
+  it("reads the 30-day availability from the monitor detail and resets V1Monitors on account switch (P0-31)", async () => {
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <StatusPage />
+      </QueryClientProvider>,
+    );
     expect(await screen.findByText("可用率 99.1%")).toBeInTheDocument();
     expect(callsTo("monitor.v1Detail")).toHaveLength(0);
 
@@ -272,5 +296,24 @@ describe("StatusPage availability window (V1)", () => {
 
     expect(await screen.findByText("可用率 95.2%")).toBeInTheDocument();
     expect(callsTo("monitor.v1Detail")).toHaveLength(1);
+
+    // 展开 V1 明细后切号，V1Monitors 因 key={currentOwner} 重新挂载，窗口与展开状态均重置
+    fireEvent.click(screen.getByRole("button", { name: "Claude V1" }));
+    expect(screen.getByRole("button", { name: "Claude V1" })).toHaveAttribute(
+      "aria-expanded",
+      "true",
+    );
+
+    account.userId = 2;
+    rerender(
+      <QueryClientProvider client={client}>
+        <StatusPage />
+      </QueryClientProvider>,
+    );
+    expect(await screen.findByText("可用率 99.1%")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Claude V1" })).toHaveAttribute(
+      "aria-expanded",
+      "false",
+    );
   });
 });

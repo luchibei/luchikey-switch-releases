@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
@@ -6,7 +13,10 @@ import { mcpGatewayApi } from "@/lib/api/relayMcp";
 import { toast } from "@/lib/toast";
 import { relayQueryKeys } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
-import { McpConsentDialog } from "./McpConsentDialog";
+
+const McpConsentDialog = lazy(() =>
+  import("./McpConsentDialog").then((m) => ({ default: m.McpConsentDialog })),
+);
 
 /**
  * 监听 `luchikey://v1/mcp-authorize` 深链接事件，以及登录后取回启动阶段暂存的待授权链接，
@@ -24,6 +34,10 @@ export function McpDeepLinkDialog() {
     link: string | null;
     session: number;
   }>({ open: false, link: null, session: 0 });
+  const [everOpened, setEverOpened] = useState(false);
+  if (state.open && signedIn && !everOpened) {
+    setEverOpened(true);
+  }
 
   const pullPending = useCallback(async () => {
     if (!signedIn || loginOpen) return;
@@ -87,20 +101,27 @@ export function McpDeepLinkDialog() {
   });
 
   if (!signedIn) return null;
+  if (!state.open && !everOpened) return null;
 
   return (
-    <McpConsentDialog
-      key={state.session}
-      open={state.open}
-      initialLink={state.link}
-      onOpenChange={(open) =>
-        setState((prev) => ({ ...prev, open, link: open ? prev.link : null }))
-      }
-      onCompleted={() =>
-        void queryClient.invalidateQueries({
-          queryKey: relayQueryKeys.mcpGrants,
-        })
-      }
-    />
+    <Suspense fallback={null}>
+      <McpConsentDialog
+        key={state.session}
+        open={state.open}
+        initialLink={state.link}
+        onOpenChange={(open) =>
+          setState((prev) => ({
+            ...prev,
+            open,
+            link: open ? prev.link : null,
+          }))
+        }
+        onCompleted={() =>
+          void queryClient.invalidateQueries({
+            queryKey: relayQueryKeys.mcpGrants,
+          })
+        }
+      />
+    </Suspense>
   );
 }

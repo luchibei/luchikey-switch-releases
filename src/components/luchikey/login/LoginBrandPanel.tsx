@@ -45,7 +45,7 @@ import { LoginExploreLinks } from "./LoginExploreLinks";
 export function LoginBrandPanel({ disabled = false }: { disabled?: boolean }) {
   const { t } = useTranslation();
   return (
-    <section className="hidden min-w-0 flex-[0_1_400px] flex-col justify-center gap-8 px-6 py-6 md:flex">
+    <section className="sticky top-0 hidden min-h-[calc(100vh-68px)] max-h-[calc(100vh-68px)] min-w-0 flex-[0_1_400px] flex-col justify-center gap-6 self-start px-6 py-4 md:flex [@media(max-height:740px)]:gap-3.5 [@media(max-height:740px)]:py-2">
       <CardWithKeyEdges>
         <MemberCard
           variant="large"
@@ -54,7 +54,7 @@ export function LoginBrandPanel({ disabled = false }: { disabled?: boolean }) {
           signedOutText={t("luchikey.login.tagline")}
         />
       </CardWithKeyEdges>
-      <ul className="flex flex-col gap-3">
+      <ul className="flex flex-col gap-3 [@media(max-height:740px)]:gap-2">
         {SELLING_POINTS.map(({ textKey, icon, tone }) => (
           <li key={textKey} className="flex items-center gap-3">
             <RoundBadge tone={tone} size={36} icon={icon} />

@@ -170,14 +170,18 @@ describe("P1-15 runNetworkSelfCheck IPC and panel", () => {
 
     await user.click(screen.getByTestId("network-self-check-run"));
     await waitFor(() => {
-      expect(screen.getByTestId("network-self-check-result")).toBeInTheDocument();
+      expect(
+        screen.getByTestId("network-self-check-result"),
+      ).toBeInTheDocument();
     });
     expect(screen.getByTestId("network-self-check-summary")).toHaveTextContent(
       "镜像域 1/2 可达（推荐 https://sub2api.luchi.cc）；本地代理 :15721 正常；WS 握手正常",
     );
     expect(screen.getByText("https://sub2api.luchi.cc")).toBeInTheDocument();
     expect(
-      screen.queryByText(/luchikey\.networkSelfCheck\.pacOnlyHint|PAC 自动代理/),
+      screen.queryByText(
+        /luchikey\.networkSelfCheck\.pacOnlyHint|PAC 自动代理/,
+      ),
     ).not.toBeInTheDocument();
   });
 
@@ -205,14 +209,21 @@ describe("P1-15 runNetworkSelfCheck IPC and panel", () => {
     render(<NetworkSelfCheckPanel variant="card" />, { wrapper });
     await user.click(screen.getByTestId("network-self-check-run"));
     expect(
-      await screen.findByText(/luchikey\.networkSelfCheck\.pacOnlyHint|PAC 自动代理/),
+      await screen.findByText(
+        /luchikey\.networkSelfCheck\.pacOnlyHint|PAC 自动代理/,
+      ),
     ).toBeInTheDocument();
   });
 });
 
 describe("P2-3 relayAccountApi.createKey forwards allowedModels atomically", () => {
   it("includes allowedModels in relay_key_create payload when non-empty", async () => {
-    invokeMock.mockResolvedValue({ id: 9, name: "k", key: "sk-1", status: "active" });
+    invokeMock.mockResolvedValue({
+      id: 9,
+      name: "k",
+      key: "sk-1",
+      status: "active",
+    });
     await relayAccountApi.createKey({
       name: "restricted",
       groupId: 1,

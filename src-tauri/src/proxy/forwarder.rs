@@ -38,7 +38,8 @@ use super::{
         normalize_thinking_type, rectify_anthropic_request, should_rectify_thinking_signature,
     },
     types::{
-        CopilotOptimizerConfig, OptimizerConfig, PrivacyFilterConfig, ProxyStatus, RectifierConfig,
+        CopilotOptimizerConfig, OptimizerConfig, PrivacyFilterConfig, ProxyStatus,
+        ProxyStatusCounters, RectifierConfig,
     },
     upstream_stream_mode::{self, UpstreamStreamMode, UpstreamWire},
     ProxyError,
@@ -116,46 +117,22 @@ pub struct ForwardError {
 
 /// 活跃连接 RAII guard
 ///
-/// 构造时记录请求并把 `ProxyStatus.active_connections` +1；Drop 时优先直接 -1，
-/// 锁被占用才调度异步任务，从而支持把 guard move 进流式 body future（stream
-/// 自然结束时 guard 与 future 一起 drop）。
-///
-/// 设计动机：之前在 `forward_with_retry` 出口处同步 -1，但流式响应的 body 实际
-/// 在 `create_logged_passthrough_stream` 内还会继续 yield 字节流，导致 UI 的
-/// `active_connections` 计数过早归零。RAII guard 让"减量"由 Rust 类型系统驱动，
-/// 不需要每条出口路径都手动调用。
+/// 使用无锁 `ProxyStatusCounters` 在构造时把 `active_connections` / `total_requests` +1
+/// 并更新最近请求时间戳，Drop 时直接原子 -1（零 async 写锁、零 `tokio::spawn` 回退）。
 pub(crate) struct ActiveConnectionGuard {
-    status: Arc<RwLock<ProxyStatus>>,
+    counters: Arc<ProxyStatusCounters>,
 }
 
 impl ActiveConnectionGuard {
-    pub(crate) async fn acquire(status: Arc<RwLock<ProxyStatus>>) -> Self {
-        let last_request_at = chrono::Utc::now().to_rfc3339();
-        {
-            let mut s = status.write().await;
-            s.active_connections = s.active_connections.saturating_add(1);
-            s.total_requests = s.total_requests.saturating_add(1);
-            s.last_request_at = Some(last_request_at);
-        }
-        Self { status }
+    pub(crate) fn acquire(counters: Arc<ProxyStatusCounters>) -> Self {
+        counters.on_request_start();
+        Self { counters }
     }
 }
 
 impl Drop for ActiveConnectionGuard {
     fn drop(&mut self) {
-        if let Ok(mut status) = self.status.try_write() {
-            status.active_connections = status.active_connections.saturating_sub(1);
-            return;
-        }
-        // Drop 不能 await：把减量操作调度到 tokio runtime
-        let status = self.status.clone();
-        if let Ok(handle) = tokio::runtime::Handle::try_current() {
-            handle.spawn(async move {
-                let mut s = status.write().await;
-                s.active_connections = s.active_connections.saturating_sub(1);
-            });
-        }
-        // 没有 runtime 时静默丢失计数（仅 UI 展示用，可接受最终一致性）
+        self.counters.on_request_end();
     }
 }
 
@@ -176,6 +153,7 @@ pub struct RequestForwarder {
     /// 共享的 ProviderRouter（持有熔断器状态）
     router: Arc<ProviderRouter>,
     status: Arc<RwLock<ProxyStatus>>,
+    status_counters: Arc<ProxyStatusCounters>,
     current_providers: Arc<RwLock<std::collections::HashMap<String, (String, String)>>>,
     gemini_shadow: Arc<GeminiShadowStore>,
     codex_chat_history: Arc<CodexChatHistoryStore>,
@@ -360,6 +338,7 @@ impl RequestForwarder {
         Self {
             router,
             status,
+            status_counters: Arc::new(ProxyStatusCounters::default()),
             current_providers,
             gemini_shadow,
             codex_chat_history,
@@ -395,6 +374,18 @@ impl RequestForwarder {
     ) -> Self {
         self.copilot_auto_sessions = sessions;
         self
+    }
+
+    pub(crate) fn status_counters(mut self, counters: Arc<ProxyStatusCounters>) -> Self {
+        self.status_counters = counters;
+        self
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn snapshot_status(&self) -> ProxyStatus {
+        let mut status = self.status.read().await.clone();
+        self.status_counters.apply_to(&mut status);
+        status
     }
 
     fn copilot_auto_timeout_budget(&self, streaming: bool) -> std::time::Duration {
@@ -636,18 +627,26 @@ impl RequestForwarder {
     // 一次尝试和一个客户端请求的收尾记账（熔断器、「正在使用」、代理统计、故障转移切换）
     // 都经下面这几个方法，不在重试循环里直接写。
 
-    /// 开始尝试一家：界面上显示正在尝试哪家。
+    /// 开始尝试一家：界面上显示正在尝试哪家（稳态未变更时仅持读锁、零写锁、零 String 克隆）。
     async fn note_attempt(&self, provider: &Provider) {
         if !self.routing_state_enabled() {
             return;
+        }
+        {
+            let status = self.status.read().await;
+            if status.current_provider_id.as_deref() == Some(provider.id.as_str())
+                && status.current_provider.as_deref() == Some(provider.name.as_str())
+            {
+                return;
+            }
         }
         let mut status = self.status.write().await;
         status.current_provider = Some(provider.name.clone());
         status.current_provider_id = Some(provider.id.clone());
     }
 
-    /// 请求成功：记熔断器成功，更新「正在使用」和成功统计。实际用的不是请求开始时那家，
-    /// 就计一次故障转移，并异步把当前供应商切过去（同步 UI/托盘）。
+    /// 请求成功：记熔断器成功，原子递增成功/故障转移统计，稳态下跳过对 `ProxyStatus` 和
+    /// `current_providers` 的写锁获取。实际用的不是请求开始时那家，就异步把当前供应商切过去。
     async fn finish_success(
         &self,
         provider: &Provider,
@@ -677,40 +676,51 @@ impl RequestForwarder {
         self.record_success_result(&provider.id, app_type, used_half_open_permit)
             .await;
 
-        {
-            let mut current_providers = self.current_providers.write().await;
-            if self
-                .route_revision
-                .is_none_or(|revision| revision == self.router.route_revision(app_type))
-            {
-                current_providers.insert(
-                    app_type.to_string(),
-                    (provider.id.clone(), provider.name.clone()),
-                );
+        let route_current = self
+            .route_revision
+            .is_none_or(|revision| revision == self.router.route_revision(app_type));
+        if route_current {
+            let app_key = app_type.as_str();
+            let already_matches = {
+                let current_providers = self.current_providers.read().await;
+                current_providers
+                    .get(app_key)
+                    .is_some_and(|(id, name)| id == &provider.id && name == &provider.name)
+            };
+            if !already_matches {
+                let mut current_providers = self.current_providers.write().await;
+                if self
+                    .route_revision
+                    .is_none_or(|revision| revision == self.router.route_revision(app_type))
+                {
+                    current_providers.insert(
+                        app_key.to_string(),
+                        (provider.id.clone(), provider.name.clone()),
+                    );
+                }
             }
         }
 
-        {
-            let mut status = self.status.write().await;
-            status.success_requests += 1;
-            status.last_error = None;
-            if self.current_provider_id_at_start.as_str() != provider.id.as_str() {
-                status.failover_count += 1;
-
-                if let Some(revision) = self.route_revision.filter(|_| self.failover_chain) {
-                    let fm = self.failover_manager.clone();
-                    let ah = self.app_handle.clone();
-                    let pid = provider.id.clone();
-                    let pname = provider.name.clone();
-                    let at = app_type.to_string();
-                    tokio::spawn(async move {
-                        let _ = fm
-                            .try_switch(ah.as_ref(), &at, &pid, &pname, revision)
-                            .await;
-                    });
-                }
+        let is_failover = self.current_provider_id_at_start.as_str() != provider.id.as_str();
+        self.status_counters.record_success(is_failover);
+        if is_failover {
+            if let Some(revision) = self.route_revision.filter(|_| self.failover_chain) {
+                let fm = self.failover_manager.clone();
+                let ah = self.app_handle.clone();
+                let pid = provider.id.clone();
+                let pname = provider.name.clone();
+                let at = app_type.to_string();
+                tokio::spawn(async move {
+                    let _ = fm
+                        .try_switch(ah.as_ref(), &at, &pid, &pname, revision)
+                        .await;
+                });
             }
-            refresh_success_rate(&mut status);
+        }
+
+        let had_error = self.status.read().await.last_error.is_some();
+        if had_error {
+            self.status.write().await.last_error = None;
         }
 
         result
@@ -754,15 +764,13 @@ impl RequestForwarder {
         }
     }
 
-    /// 这个客户端请求最终失败：失败数加一，记下错误，重算成功率。
+    /// 这个客户端请求最终失败：原子递增失败数并记下最近错误。
     async fn record_failed_request(&self, last_error: String) {
         if !self.routing_state_enabled() {
             return;
         }
-        let mut status = self.status.write().await;
-        status.failed_requests += 1;
-        status.last_error = Some(last_error);
-        refresh_success_rate(&mut status);
+        self.status_counters.record_failure();
+        self.status.write().await.last_error = Some(last_error);
     }
 
     /// 转发请求（带故障转移）
@@ -789,7 +797,7 @@ impl RequestForwarder {
                 )
                 .await;
         }
-        let guard = ActiveConnectionGuard::acquire(self.status.clone()).await;
+        let guard = ActiveConnectionGuard::acquire(self.status_counters.clone());
         let result = self
             .forward_with_retry_inner(
                 app_type, method, endpoint, body, headers, extensions, providers,
@@ -2635,14 +2643,16 @@ impl RequestForwarder {
             .parse::<http::Uri>()
             .ok()
             .and_then(|u| u.authority().map(|a| a.to_string()));
-        let request_streaming_gzip = !needs_transform
-            && !codex_responses_to_chat
-            && !codex_responses_to_anthropic
-            && should_request_streaming_gzip(
-                upstream_host.as_deref(),
-                request_is_streaming,
-                headers,
-            );
+        let request_streaming_gzip = should_request_streaming_gzip_for_route(
+            needs_transform,
+            codex_responses_to_chat,
+            codex_responses_to_anthropic,
+            codex_responses_to_gemini_native,
+            stream_mode.is_some(),
+            upstream_host.as_deref(),
+            request_is_streaming,
+            headers,
+        );
 
         // OpenCode Go places two hard requirements on clients
         // (<https://opencode.ai/docs/go/>); satisfy both, only for its upstream.
@@ -3031,13 +3041,6 @@ fn is_bedrock_provider(provider: &Provider) -> bool {
         .unwrap_or(false)
 }
 
-fn refresh_success_rate(status: &mut ProxyStatus) {
-    if status.total_requests > 0 {
-        status.success_rate =
-            (status.success_requests as f32 / status.total_requests as f32) * 100.0;
-    }
-}
-
 /// Providers whose errors can come from an Anthropic Messages endpoint and therefore
 /// need the thinking signature / budget rectifiers. GitHub Copilot passes Anthropic
 /// models through to its native `/v1/messages`, where history replayed from another
@@ -3070,6 +3073,25 @@ fn log_prepared_request_body_debug(
     let hash = compute_hash();
     log::debug!("[{tag}] >>> 请求体已准备: bytes={byte_len}, hash={hash} (content omitted)");
     Some(hash)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn should_request_streaming_gzip_for_route(
+    needs_transform: bool,
+    codex_responses_to_chat: bool,
+    codex_responses_to_anthropic: bool,
+    codex_responses_to_gemini_native: bool,
+    has_stream_mode: bool,
+    upstream_host: Option<&str>,
+    request_is_streaming: bool,
+    headers: &http::HeaderMap,
+) -> bool {
+    !needs_transform
+        && !codex_responses_to_chat
+        && !codex_responses_to_anthropic
+        && !codex_responses_to_gemini_native
+        && !has_stream_mode
+        && should_request_streaming_gzip(upstream_host, request_is_streaming, headers)
 }
 
 #[cfg(test)]
@@ -3206,6 +3228,52 @@ mod hotpath_tests {
             String::from_utf8(seen[1].clone()).unwrap(),
             r#"{"a":2,"model":"gpt-5.4","z":1}"#,
             "private parameters must still be stripped and canonicalized"
+        );
+    }
+
+    #[test]
+    fn streaming_gzip_is_disabled_for_codex_gemini_native_and_stream_mode() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::ACCEPT_ENCODING,
+            http::HeaderValue::from_static("gzip, deflate"),
+        );
+
+        assert!(should_request_streaming_gzip_for_route(
+            false,
+            false,
+            false,
+            false,
+            false,
+            Some("sub2api.luchi.cc"),
+            true,
+            &headers,
+        ));
+        assert!(
+            !should_request_streaming_gzip_for_route(
+                false,
+                false,
+                false,
+                true,
+                false,
+                Some("sub2api.luchi.cc"),
+                true,
+                &headers,
+            ),
+            "codex_responses_to_gemini_native must not request streaming gzip"
+        );
+        assert!(
+            !should_request_streaming_gzip_for_route(
+                false,
+                false,
+                false,
+                false,
+                true,
+                Some("sub2api.luchi.cc"),
+                true,
+                &headers,
+            ),
+            "stream_mode override must not request streaming gzip"
         );
     }
 }

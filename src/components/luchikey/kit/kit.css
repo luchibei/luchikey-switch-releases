@@ -49,12 +49,13 @@
 }
 
 /* ── 面板、列表行、工具色块、横幅 ─────────────────────────────────── */
-.lk-panel {
+/* 使用零权重 :where() 声明基础底色与圆角，使 Tailwind 工具类（如 hover:bg-*、bg-[var(--lk-fill)]、rounded-[20px]）可正常覆盖 */
+:where(.lk-panel) {
   background: var(--lk-panel);
   border-radius: var(--lk-radius-panel);
 }
 
-.lk-row {
+:where(.lk-row) {
   background: var(--lk-panel-2);
   border-radius: var(--lk-radius-card);
   box-shadow: inset 0 0 0 1px var(--lk-line-soft);

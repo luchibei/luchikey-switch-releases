@@ -54,6 +54,34 @@ const zh: Messages = {
     inviteesEmpty: "还没有朋友用你的邀请链接注册，把链接发给朋友试试吧。",
     joinedOn: "{{date}} 注册",
     inviteeRebate: "返利 {{amount}}",
+    inviteeCapReached: "已达上限",
+    unlockTitle: "好友注册奖励解锁进度（需累计充值满 {{target}}）",
+    unlockMet: "已解锁",
+    unlockGap: "还差 {{gap}}",
+    unlockProgressAria: "已累计充值 {{paid}}，目标 {{target}}",
+    unlockSummary: "当前已累计充值 {{paid}} / {{target}}",
+    inviteeRewardsTitle: "好友注册专属奖励",
+    inviteeSignupBalanceUnlimited: "受邀好友注册即赠 {{amount}} 体验余额",
+    inviteeSignupBalanceLimited:
+      "前 {{limit}} 位受邀好友注册各赠 {{amount}}（剩余 {{remaining}} 个名额）",
+    inviteeSignupBalanceExhausted:
+      "前 {{limit}} 位受邀好友注册各赠 {{amount}}（名额已满）",
+    inviteeCouponFixed:
+      "受邀注册赠满 {{min}} 减 {{value}} 充值券（{{days}} 天有效）",
+    inviteeCouponPercent:
+      "受邀注册赠满 {{min}} 立减 {{percent}} 充值券（{{days}} 天有效）",
+    inviteeCouponPercentWithCap:
+      "受邀注册赠满 {{min}} 立减 {{percent}} 充值券（最多减 {{max}}，{{days}} 天有效）",
+    inviteeCouponBonus:
+      "受邀注册赠满 {{min}} 加赠 {{percent}} 充值券（{{days}} 天有效）",
+    howPerInviteeCap:
+      "每位受邀好友累计返利上限为 {{cap}}，达到上限后不再继续累计。",
+    howThresholdMet:
+      "你累计充值已满 {{target}}，新邀请的好友可领取注册奖励（你自己的充值返利无此门槛）。",
+    howThresholdGap:
+      "邀请人累计充值满 {{target}} 后，新邀请的好友才可领取注册奖励（当前已充 {{paid}}，还差 {{gap}}）；你自己的充值返利无此门槛。",
+    howThresholdGeneral:
+      "邀请人累计充值满 {{target}} 后，新邀请的好友才可领取注册奖励；你自己的充值返利无此门槛。",
     loadFailed: "邀请返利没加载出来：{{error}}",
   },
   redeemHistory: {
@@ -134,6 +162,34 @@ const zhTW: Messages = {
     inviteesEmpty: "還沒有朋友用你的邀請連結註冊，把連結傳給朋友試試吧。",
     joinedOn: "{{date}} 註冊",
     inviteeRebate: "返利 {{amount}}",
+    inviteeCapReached: "已達上限",
+    unlockTitle: "好友註冊獎勵解鎖進度（需累計儲值滿 {{target}}）",
+    unlockMet: "已解鎖",
+    unlockGap: "還差 {{gap}}",
+    unlockProgressAria: "已累計儲值 {{paid}}，目標 {{target}}",
+    unlockSummary: "目前已累計儲值 {{paid}} / {{target}}",
+    inviteeRewardsTitle: "好友註冊專屬獎勵",
+    inviteeSignupBalanceUnlimited: "受邀好友註冊即贈 {{amount}} 體驗餘額",
+    inviteeSignupBalanceLimited:
+      "前 {{limit}} 位受邀好友註冊各贈 {{amount}}（剩餘 {{remaining}} 個名額）",
+    inviteeSignupBalanceExhausted:
+      "前 {{limit}} 位受邀好友註冊各贈 {{amount}}（名額已滿）",
+    inviteeCouponFixed:
+      "受邀註冊贈滿 {{min}} 減 {{value}} 儲值券（{{days}} 天有效）",
+    inviteeCouponPercent:
+      "受邀註冊贈滿 {{min}} 現折 {{percent}} 儲值券（{{days}} 天有效）",
+    inviteeCouponPercentWithCap:
+      "受邀註冊贈滿 {{min}} 現折 {{percent}} 儲值券（最多折 {{max}}，{{days}} 天有效）",
+    inviteeCouponBonus:
+      "受邀註冊贈滿 {{min}} 加贈 {{percent}} 儲值券（{{days}} 天有效）",
+    howPerInviteeCap:
+      "每位受邀好友累計返利上限為 {{cap}}，達到上限後不再繼續累計。",
+    howThresholdMet:
+      "你累計儲值已滿 {{target}}，新邀請的好友可領取註冊獎勵（你自己的儲值返利無此門檻）。",
+    howThresholdGap:
+      "邀請人累計儲值滿 {{target}} 後，新邀請的好友才可領取註冊獎勵（目前已儲值 {{paid}}，還差 {{gap}}）；你自己的儲值返利無此門檻。",
+    howThresholdGeneral:
+      "邀請人累計儲值滿 {{target}} 後，新邀請的好友才可領取註冊獎勵；你自己的儲值返利無此門檻。",
     loadFailed: "邀請返利沒有載入：{{error}}",
   },
   redeemHistory: {
@@ -215,6 +271,34 @@ const en: Messages = {
       "No one has signed up with your link yet. Send it to a friend.",
     joinedOn: "Joined {{date}}",
     inviteeRebate: "Rebate {{amount}}",
+    inviteeCapReached: "Cap reached",
+    unlockTitle: "Friend sign-up bonus unlock ({{target}} total top-ups)",
+    unlockMet: "Unlocked",
+    unlockGap: "{{gap}} more to unlock",
+    unlockProgressAria: "{{paid}} topped up out of {{target}} goal",
+    unlockSummary: "Total topped up: {{paid}} / {{target}}",
+    inviteeRewardsTitle: "Sign-up perks for invited friends",
+    inviteeSignupBalanceUnlimited:
+      "Invited friends get {{amount}} welcome credit upon sign-up",
+    inviteeSignupBalanceLimited:
+      "First {{limit}} invited friends each get {{amount}} ({{remaining}} slots left)",
+    inviteeSignupBalanceExhausted:
+      "First {{limit}} invited friends each get {{amount}} (all slots claimed)",
+    inviteeCouponFixed:
+      "Welcome coupon: {{value}} off orders of {{min}}+ (valid {{days}}d)",
+    inviteeCouponPercent:
+      "Welcome coupon: {{percent}} off orders of {{min}}+ (valid {{days}}d)",
+    inviteeCouponPercentWithCap:
+      "Welcome coupon: {{percent}} off orders of {{min}}+ (up to {{max}}, valid {{days}}d)",
+    inviteeCouponBonus:
+      "Welcome coupon: +{{percent}} bonus on orders of {{min}}+ (valid {{days}}d)",
+    howPerInviteeCap: "Rebates are capped at {{cap}} per invited friend.",
+    howThresholdMet:
+      "You have reached {{target}} in total top-ups, so new invited friends can claim sign-up bonuses (your own referral rebates have no threshold).",
+    howThresholdGap:
+      "Once your total top-ups reach {{target}}, newly invited friends can claim sign-up bonuses ({{paid}} done, {{gap}} remaining). Your own referral rebates have no threshold.",
+    howThresholdGeneral:
+      "Once an inviter reaches {{target}} in total top-ups, newly invited friends can claim sign-up bonuses. Inviter rebates have no threshold.",
     loadFailed: "Referrals did not load: {{error}}",
   },
   redeemHistory: {

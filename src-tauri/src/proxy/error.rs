@@ -189,20 +189,22 @@ fn looks_like_html(text: &str) -> bool {
 }
 
 fn strip_html_block(input: &str, open_tag: &str, close_tag: &str) -> String {
+    // `to_ascii_lowercase` preserves UTF-8 byte lengths and indices 1:1, allowing a single
+    // O(N) lowercase pass instead of re-lowercasing the remaining slice on every tag match.
+    let lower = input.to_ascii_lowercase();
     let mut out = String::with_capacity(input.len());
-    let mut rest = input;
-    while !rest.is_empty() {
-        let lower = rest.to_ascii_lowercase();
-        let Some(start) = lower.find(open_tag) else {
-            out.push_str(rest);
+    let mut cursor = 0;
+    while cursor < input.len() {
+        let Some(rel_start) = lower[cursor..].find(open_tag) else {
+            out.push_str(&input[cursor..]);
             break;
         };
-        out.push_str(&rest[..start]);
-        let after_start = &rest[start + open_tag.len()..];
-        let after_lower = &lower[start + open_tag.len()..];
-        if let Some(end_offset) = after_lower.find(close_tag) {
+        let start = cursor + rel_start;
+        out.push_str(&input[cursor..start]);
+        let after_start = start + open_tag.len();
+        if let Some(rel_end) = lower[after_start..].find(close_tag) {
             out.push(' ');
-            rest = &after_start[end_offset + close_tag.len()..];
+            cursor = after_start + rel_end + close_tag.len();
         } else {
             break;
         }
@@ -1498,7 +1500,8 @@ mod tests {
     async fn upload_timeout_408_tells_the_user_to_change_network_in_every_envelope() {
         let openai = serde_json::json!({"error": {"type": "invalid_request_error", "message": GATEWAY_UPLOAD_TIMEOUT_TEXT}});
         let anthropic = serde_json::json!({"type": "error", "error": {"type": "invalid_request_error", "message": GATEWAY_UPLOAD_TIMEOUT_TEXT}});
-        let top_level = serde_json::json!({"code": "REQUEST_TIMEOUT", "message": GATEWAY_UPLOAD_TIMEOUT_TEXT});
+        let top_level =
+            serde_json::json!({"code": "REQUEST_TIMEOUT", "message": GATEWAY_UPLOAD_TIMEOUT_TEXT});
         for original in [openai, anthropic, top_level] {
             let rewritten = rewrite_upload_stall_error_body(408, &original.to_string())
                 .expect("the gateway's upload timeout is rewritten");
@@ -1545,10 +1548,15 @@ mod tests {
 
     #[test]
     fn other_errors_keep_their_own_text() {
-        let openai_timeout = serde_json::json!({"error": {"message": GATEWAY_UPLOAD_TIMEOUT_TEXT}}).to_string();
+        let openai_timeout =
+            serde_json::json!({"error": {"message": GATEWAY_UPLOAD_TIMEOUT_TEXT}}).to_string();
         // Same text on another status: not the gateway's body-read timeout.
         for status in [400, 413, 499, 502, 504] {
-            assert_eq!(rewrite_upload_stall_error_body(status, &openai_timeout), None, "{status}");
+            assert_eq!(
+                rewrite_upload_stall_error_body(status, &openai_timeout),
+                None,
+                "{status}"
+            );
         }
         // A 408 for any other reason keeps its own words.
         for body in [
@@ -1653,5 +1661,20 @@ mod tests {
             sanitized["response"]["error"]["message"],
             UPSTREAM_UNAVAILABLE_FALLBACK
         );
+    }
+
+    #[test]
+    fn strip_html_block_handles_mixed_case_unicode_and_repeated_blocks_linearly() {
+        let sample = "前文<SCRIPT>alert(1)</ScRiPt>中间<!--注释-->尾部<script>unclosed";
+        let no_scripts = strip_html_block(sample, "<script", "</script>");
+        assert_eq!(no_scripts, "前文 中间<!--注释-->尾部");
+
+        let no_comments = strip_html_block(&no_scripts, "<!--", "-->");
+        assert_eq!(no_comments, "前文 中间 尾部");
+
+        // Large repeated input finishes instantaneously in O(N).
+        let many = "a<script>x</script>".repeat(5_000);
+        let stripped = strip_html_block(&many, "<script", "</script>");
+        assert_eq!(stripped, "a ".repeat(5_000));
     }
 }

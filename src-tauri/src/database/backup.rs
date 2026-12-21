@@ -32,6 +32,13 @@ const SQL_IMPORT_PROGRESS_OPCODES: i32 = 10_000;
 const INSERT_BATCH_MAX_ROWS: usize = 200;
 const INSERT_BATCH_MAX_BYTES: usize = 1024 * 1024;
 
+/// 分批执行 `sqlite3_backup_step`，并在遇到瞬时 `SQLITE_BUSY` / `SQLITE_LOCKED` 时
+/// 做有界指数退避重试，避免并发 WAL 读事务导致备份或恢复直接失败。
+const BACKUP_PAGES_PER_STEP: i32 = 100;
+const BACKUP_RETRY_INITIAL_DELAY: Duration = Duration::from_millis(10);
+const BACKUP_RETRY_MAX_DELAY: Duration = Duration::from_millis(100);
+const BACKUP_RETRY_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Serialize every operation that observes or mutates the database-backup
 /// directory. Always acquire this guard before `Database.conn`.
 static BACKUP_FILE_OPERATION_LOCK: Mutex<()> = Mutex::new(());
@@ -268,8 +275,22 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "session_usage_dedup",
 ];
 
-/// Device-local `settings` keys skipped when exporting/importing cloud sync snapshots.
-const SYNC_SKIP_SETTINGS_KEYS: &[&str] = &["global_proxy_url"];
+const LOCAL_MODEL_PRICING_FILE_DIGEST_KEY: &str = "local_model_pricing_file_digest";
+
+/// Device-local `settings` keys omitted when exporting cloud sync snapshots.
+const SYNC_EXPORT_SKIP_SETTINGS_KEYS: &[&str] = &[
+    "global_proxy_url",
+    super::schema::MODEL_PRICING_SEED_DIGEST_KEY,
+    LOCAL_MODEL_PRICING_FILE_DIGEST_KEY,
+];
+
+/// Device-local `settings` keys preserved from the current live DB across cloud sync import.
+///
+/// Pricing digest keys (`model_pricing_seed_digest`, `local_model_pricing_file_digest`) are
+/// intentionally NOT preserved here: `model_pricing` is replaced by the imported snapshot, so
+/// preserving stale pre-sync digests would cause post-import / next-startup self-heal to skip
+/// re-seeding and re-applying local `model-pricing.json` overrides.
+const SYNC_PRESERVE_SETTINGS_KEYS: &[&str] = &["global_proxy_url"];
 
 /// A database backup entry for the UI
 #[derive(Debug, serde::Serialize)]
@@ -281,6 +302,26 @@ pub struct BackupEntry {
 }
 
 impl Database {
+    fn finalize_staged_schema_and_sanitize(conn: &Connection) -> Result<(), AppError> {
+        Self::create_tables_on_conn(conn)?;
+        Self::apply_schema_migrations_on_conn(conn)?;
+        // 导入、同步与二进制备份恢复均不经过保存表单校验：统一清除非法自定义图标，
+        // 并补齐默认模型定价种子，避免不同恢复路径状态漂移。
+        crate::services::provider::icon::strip_invalid_custom_icons(conn)?;
+        Self::ensure_model_pricing_seeded_on_conn(conn)?;
+        // 清理导入/恢复快照中的本地定价摘要缓存，确保 post-import 或下次启动自愈必会
+        // 重新校验内置定价种子与本地 model-pricing.json 覆盖/墓碑。
+        conn.execute(
+            "DELETE FROM settings WHERE key IN (?1, ?2)",
+            rusqlite::params![
+                super::schema::MODEL_PRICING_SEED_DIGEST_KEY,
+                LOCAL_MODEL_PRICING_FILE_DIGEST_KEY,
+            ],
+        )
+        .map_err(|e| AppError::Database(format!("清理导入库模型定价摘要失败: {e}")))?;
+        Ok(())
+    }
+
     fn replace_from_staging(
         &self,
         source: &Connection,
@@ -295,14 +336,36 @@ impl Database {
                 "PRAGMA journal_mode = DELETE; PRAGMA page_size = {page_size}; VACUUM;"
             ))?;
         }
+        // 锁序：BACKUP_FILE_OPERATION_LOCK -> self.conn -> read_cache.failover_reader。
+        // 替换及随后的 WAL 模式恢复期间全程持有只读 failover 连接锁，防止并发只读查询在
+        // DELETE 日志模式窗口持读锁导致 `PRAGMA journal_mode = WAL` 触发 SQLITE_BUSY；
+        // 完成后清空其队列缓存并递增全部 route_revisions。
+        let mut failover_reader = self
+            .read_cache
+            .failover_reader
+            .as_ref()
+            .map(super::lock_recovering)
+            .transpose()?;
         let result = {
             let backup =
                 Backup::new(source, destination).map_err(|e| AppError::Database(e.to_string()))?;
             Self::complete_backup(&backup, context)
         };
+        let config_result = if result.is_ok() {
+            Self::configure_connection(destination)
+        } else {
+            Ok(())
+        };
+        if let Some(reader) = failover_reader.as_mut() {
+            if let Err(err) = super::RecoverPoisoned::recover_poisoned(&mut **reader) {
+                log::warn!("替换主库后清理 failover 只读连接缓存失败: {err}");
+            }
+        }
+        drop(failover_reader);
         self.read_cache.invalidate_all();
+        self.advance_all_route_revisions();
         result?;
-        Self::configure_connection(destination)
+        config_result
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本（内存字符串，完整导出）
@@ -314,7 +377,11 @@ impl Database {
     /// Export SQL for sync (WebDAV), skipping local-only tables' data
     pub fn export_sql_string_for_sync(&self) -> Result<String, AppError> {
         let snapshot = self.snapshot_to_memory()?;
-        Self::dump_sql_with_settings_filter(&snapshot, SYNC_SKIP_TABLES, SYNC_SKIP_SETTINGS_KEYS)
+        Self::dump_sql_with_settings_filter(
+            &snapshot,
+            SYNC_SKIP_TABLES,
+            SYNC_EXPORT_SKIP_SETTINGS_KEYS,
+        )
     }
 
     /// 导出为 SQLite 兼容的 SQL 文本
@@ -353,7 +420,7 @@ impl Database {
         self.import_sql_string_inner_with_options(
             sql_raw,
             SYNC_PRESERVE_TABLES,
-            SYNC_SKIP_SETTINGS_KEYS,
+            SYNC_PRESERVE_SETTINGS_KEYS,
             SQL_IMPORT_EXECUTION_TIMEOUT,
             || Ok(()),
         )
@@ -460,21 +527,17 @@ impl Database {
         // can create missing tables and accidentally make a truncated file look valid.
         Self::validate_imported_schema(&temp_conn)?;
 
-        // 补齐缺失表/索引并执行迁移
-        Self::create_tables_on_conn(&temp_conn)?;
-        Self::apply_schema_migrations_on_conn(&temp_conn)?;
-        // 导入和同步不经过保存时的校验：坏的自定义图标在这里清掉，不带进主库
-        crate::services::provider::icon::strip_invalid_custom_icons(&temp_conn)?;
+        // 补齐缺失表/索引、执行迁移、清理非法自定义图标并确保模型定价种子存在
+        Self::finalize_staged_schema_and_sanitize(&temp_conn)?;
         on_staging_ready()?;
 
         let backup_file_guard = lock_backup_file_operations();
-        // Keep one main-DB guard across the safety snapshot, local-table read,
-        // and final replacement so neither the rollback point nor preserved
-        // device-local rows can miss writes that arrived during staging.
-        let backup_path = {
+        // 先只持 `self.conn` 完成快照并立即释放锁，再执行 `PRAGMA quick_check`、原子发布与清理；
+        // 随后单次持锁复原设备本地表/设置键并替换主库，确保保留行与最终替换一致。
+        let backup_path =
+            self.backup_database_file_locked_with_protected(&backup_file_guard, &[])?;
+        {
             let mut main_conn = lock_conn!(self.conn);
-            let backup_path =
-                Self::backup_database_file_from_conn(&backup_file_guard, &main_conn, &[])?;
             if !preserve_tables.is_empty() {
                 Self::restore_tables(&main_conn, &temp_conn, preserve_tables)?;
             }
@@ -483,8 +546,7 @@ impl Database {
             }
             self.replace_from_staging(&temp_conn, &mut main_conn, "替换主数据库")?;
             *lock_conn!(self.log_count_cache) = None;
-            backup_path
-        };
+        }
         drop(temp_conn);
         drop(temp_file);
 
@@ -511,17 +573,47 @@ impl Database {
     }
 
     fn complete_backup(backup: &Backup<'_, '_>, context: &str) -> Result<(), AppError> {
-        let result = backup
-            .step(-1)
-            .map_err(|e| AppError::Database(format!("{context}失败: {e}")))?;
-        match result {
-            StepResult::Done => Ok(()),
-            StepResult::More | StepResult::Busy | StepResult::Locked => Err(AppError::Database(
-                format!("{context}未完成: SQLite Backup 返回 {result:?}"),
-            )),
-            _ => Err(AppError::Database(format!(
-                "{context}未完成: SQLite Backup 返回未知状态"
-            ))),
+        Self::complete_backup_with_timeout(backup, context, BACKUP_RETRY_TIMEOUT)
+    }
+
+    fn complete_backup_with_timeout(
+        backup: &Backup<'_, '_>,
+        context: &str,
+        timeout: Duration,
+    ) -> Result<(), AppError> {
+        let deadline = Instant::now().checked_add(timeout);
+        let mut backoff = BACKUP_RETRY_INITIAL_DELAY;
+        loop {
+            let result = backup
+                .step(BACKUP_PAGES_PER_STEP)
+                .map_err(|e| AppError::Database(format!("{context}失败: {e}")))?;
+            match result {
+                StepResult::Done => return Ok(()),
+                StepResult::More => {
+                    backoff = BACKUP_RETRY_INITIAL_DELAY;
+                }
+                StepResult::Busy | StepResult::Locked => {
+                    if let Some(deadline) = deadline {
+                        let now = Instant::now();
+                        if now >= deadline {
+                            return Err(AppError::Database(format!(
+                                "{context}未完成: SQLite Backup 在 {}ms 内持续返回 {result:?}",
+                                timeout.as_millis()
+                            )));
+                        }
+                        let sleep_for = backoff.min(deadline.saturating_duration_since(now));
+                        std::thread::sleep(sleep_for);
+                    } else {
+                        std::thread::sleep(backoff);
+                    }
+                    backoff = backoff.saturating_mul(2).min(BACKUP_RETRY_MAX_DELAY);
+                }
+                _ => {
+                    return Err(AppError::Database(format!(
+                        "{context}未完成: SQLite Backup 返回未知状态"
+                    )));
+                }
+            }
         }
     }
 
@@ -780,6 +872,14 @@ impl Database {
         &self,
         backup_file_guard: &BackupFileOperationGuard,
     ) -> Result<Option<PathBuf>, AppError> {
+        self.backup_database_file_locked_with_protected(backup_file_guard, &[])
+    }
+
+    fn backup_database_file_locked_with_protected(
+        &self,
+        backup_file_guard: &BackupFileOperationGuard,
+        protected_paths: &[&Path],
+    ) -> Result<Option<PathBuf>, AppError> {
         let Some((backup_dir, temp_path, dest_conn)) = ({
             let conn = lock_conn!(self.conn);
             Self::prepare_backup_image(&conn)?
@@ -792,27 +892,13 @@ impl Database {
             &backup_dir,
             temp_path,
             dest_conn,
-            &[],
+            protected_paths,
             |_, _| Ok(()),
         )?;
         Ok(Some(path))
     }
 
-    /// Create a safety backup from a connection whose caller already owns both
-    /// the backup-file operation guard and the appropriate database guard.
-    fn backup_database_file_from_conn(
-        backup_file_guard: &BackupFileOperationGuard,
-        source_conn: &Connection,
-        protected_paths: &[&Path],
-    ) -> Result<Option<PathBuf>, AppError> {
-        Self::backup_database_file_from_conn_with_hook(
-            backup_file_guard,
-            source_conn,
-            protected_paths,
-            |_, _| Ok(()),
-        )
-    }
-
+    #[cfg(test)]
     fn backup_database_file_from_conn_with_hook<F>(
         backup_file_guard: &BackupFileOperationGuard,
         source_conn: &Connection,
@@ -1541,25 +1627,21 @@ impl Database {
         Self::validate_sqlite_integrity(&staging_conn)?;
         Self::validate_imported_schema(&staging_conn)?;
         Self::ensure_incremental_auto_vacuum_on_conn(&staging_conn)?;
-        Self::create_tables_on_conn(&staging_conn)?;
-        Self::apply_schema_migrations_on_conn(&staging_conn)?;
-        Self::ensure_model_pricing_seeded_on_conn(&staging_conn)?;
+        Self::finalize_staged_schema_and_sanitize(&staging_conn)?;
         Self::validate_sqlite_integrity(&staging_conn)?;
 
-        // Keep one main-DB guard across the safety snapshot and final apply so
-        // the safety file exactly represents the state being replaced.
-        let safety_backup = {
+        // 先持 `self.conn` 完成快照并释放数据库锁，再执行 `PRAGMA quick_check`、原子发布与清理；
+        // `backup_file_guard` 仍跨整个恢复流程持有，保证恢复源与安全备份不被并发删除。
+        let safety_backup = self.backup_database_file_locked_with_protected(
+            &backup_file_guard,
+            &[backup_path.as_path()],
+        )?;
+        before_replace(safety_backup.as_deref())?;
+        {
             let mut main_conn = lock_conn!(self.conn);
-            let safety_backup = Self::backup_database_file_from_conn(
-                &backup_file_guard,
-                &main_conn,
-                &[backup_path.as_path()],
-            )?;
-            before_replace(safety_backup.as_deref())?;
             self.replace_from_staging(&staging_conn, &mut main_conn, "恢复主数据库")?;
             *lock_conn!(self.log_count_cache) = None;
-            safety_backup
-        };
+        }
         drop(staging_conn);
         drop(temp_file);
         let safety_id = safety_backup
@@ -1646,3 +1728,292 @@ impl Database {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod reliability_tests {
+    use super::*;
+    use crate::app_config::AppType;
+    use serial_test::serial;
+
+    struct IsolatedHome {
+        _dir: tempfile::TempDir,
+        prev: Option<std::ffi::OsString>,
+    }
+
+    impl IsolatedHome {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("tempdir");
+            let prev = std::env::var_os("CC_SWITCH_TEST_HOME");
+            std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+            Self { _dir: dir, prev }
+        }
+    }
+
+    impl Drop for IsolatedHome {
+        fn drop(&mut self) {
+            match &self.prev {
+                Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    #[test]
+    fn complete_backup_retries_on_busy_destination_and_times_out_when_stuck() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let src_path = dir.path().join("src.db");
+        let dst_path = dir.path().join("dst.db");
+
+        let src = Connection::open(&src_path).expect("open src");
+        src.execute_batch(
+            "CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT);
+             INSERT INTO items (id, val) VALUES (1, 'hello');",
+        )
+        .expect("seed src");
+
+        // Initialize dst schema so both connections see a valid database file.
+        let blocker = Connection::open(&dst_path).expect("open blocker");
+        blocker
+            .execute_batch("CREATE TABLE items (id INTEGER PRIMARY KEY, val TEXT);")
+            .expect("init dst");
+        blocker
+            .execute_batch("BEGIN IMMEDIATE;")
+            .expect("hold write lock on dst");
+
+        let mut dst = Connection::open(&dst_path).expect("open dst");
+        dst.busy_timeout(Duration::ZERO).expect("zero busy timeout");
+
+        // 1. Stuck lock exceeds short timeout and returns a Busy error.
+        {
+            let backup = Backup::new(&src, &mut dst).expect("init backup");
+            let err = Database::complete_backup_with_timeout(
+                &backup,
+                "busy-timeout-test",
+                Duration::from_millis(60),
+            )
+            .expect_err("stuck lock must time out");
+            assert!(
+                err.to_string().contains("Busy"),
+                "expected Busy timeout error, got: {err}"
+            );
+        }
+
+        // 2. Transient lock released after 60ms succeeds via retry loop.
+        let releaser = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            let _ = blocker.execute_batch("COMMIT;");
+            drop(blocker);
+        });
+        {
+            let backup = Backup::new(&src, &mut dst).expect("init retry backup");
+            Database::complete_backup_with_timeout(
+                &backup,
+                "busy-retry-test",
+                Duration::from_secs(3),
+            )
+            .expect("backup must succeed once transient lock releases");
+        }
+        releaser.join().expect("join releaser");
+
+        let val: String = dst
+            .query_row("SELECT val FROM items WHERE id = 1", [], |r| r.get(0))
+            .expect("query restored row");
+        assert_eq!(val, "hello");
+    }
+
+    #[test]
+    #[serial]
+    fn replace_from_staging_invalidates_failover_reader_and_advances_route_revisions(
+    ) -> Result<(), AppError> {
+        let _home = IsolatedHome::new();
+        let db = Database::init()?;
+
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute("DELETE FROM providers", [])?;
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta, in_failover_queue)
+                 VALUES ('p1', 'claude', 'Provider 1', '{}', '{}', 1)",
+                [],
+            )?;
+        }
+        let sql_p1 = db.export_sql_string()?;
+        let initial_queue = db.get_failover_providers(&AppType::Claude)?;
+        assert_eq!(initial_queue.len(), 1);
+        assert_eq!(initial_queue[0].id, "p1");
+
+        // Switch live DB to p2 and warm the separate FailoverReader cache.
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute("DELETE FROM providers", [])?;
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta, in_failover_queue)
+                 VALUES ('p2', 'claude', 'Provider 2', '{}', '{}', 1)",
+                [],
+            )?;
+        }
+        let before_import = db.get_failover_providers(&AppType::Claude)?;
+        assert_eq!(before_import.len(), 1);
+        assert_eq!(before_import[0].id, "p2");
+
+        let claude_rev_before = db.route_revision(&AppType::Claude);
+        let codex_rev_before = db.route_revision(&AppType::Codex);
+
+        db.import_sql_string(&sql_p1)?;
+
+        assert!(
+            db.route_revision(&AppType::Claude) > claude_rev_before,
+            "Claude route_revision must advance after live DB replacement"
+        );
+        assert!(
+            db.route_revision(&AppType::Codex) > codex_rev_before,
+            "All route_revisions must advance after live DB replacement"
+        );
+
+        let after_import = db.get_failover_providers(&AppType::Claude)?;
+        assert_eq!(after_import.len(), 1);
+        assert_eq!(
+            after_import[0].id, "p1",
+            "FailoverReader cache must be cleared after live DB replacement"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn import_and_restore_staging_parity_strips_invalid_icons_and_seeds_pricing(
+    ) -> Result<(), AppError> {
+        let _home = IsolatedHome::new();
+        let db = Database::init()?;
+
+        // 1. Restore from binary backup containing an invalid custom icon must strip it.
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute("DELETE FROM providers", [])?;
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta, icon)
+                 VALUES ('bad-icon', 'claude', 'Bad Icon', '{}', '{}', 'data:image/svg+xml;base64,PHN2Zz4=')",
+                [],
+            )?;
+        }
+        let backup_path = db
+            .backup_database_file()?
+            .expect("file-backed db creates backup");
+        let backup_filename = backup_path
+            .file_name()
+            .expect("backup filename")
+            .to_string_lossy()
+            .into_owned();
+        db.restore_from_backup(&backup_filename)?;
+        let restored_icon: Option<String> = {
+            let conn = lock_conn!(db.conn);
+            conn.query_row(
+                "SELECT icon FROM providers WHERE id = 'bad-icon'",
+                [],
+                |row| row.get(0),
+            )?
+        };
+        assert_eq!(
+            restored_icon, None,
+            "restore_from_backup must strip invalid custom icons"
+        );
+
+        // 2. Import SQL with empty model_pricing must re-seed default model pricing.
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute("DELETE FROM model_pricing", [])?;
+        }
+        let empty_pricing_sql = db.export_sql_string()?;
+        db.import_sql_string(&empty_pricing_sql)?;
+        let pricing_count: i64 = {
+            let conn = lock_conn!(db.conn);
+            conn.query_row("SELECT COUNT(*) FROM model_pricing", [], |row| row.get(0))?
+        };
+        assert!(
+            pricing_count > 0,
+            "import_sql_string must ensure default model pricing is seeded"
+        );
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn replace_from_staging_restores_wal_under_failover_reader_lock_with_mismatched_page_size(
+    ) -> Result<(), AppError> {
+        let _home = IsolatedHome::new();
+        let db = Database::init()?;
+
+        // Warm the file-backed failover reader before replacing.
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute("DELETE FROM providers", [])?;
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta, in_failover_queue)
+                 VALUES ('p-wal-init', 'claude', 'Initial', '{}', '{}', 1)",
+                [],
+            )?;
+        }
+        assert_eq!(db.get_failover_providers(&AppType::Claude)?.len(), 1);
+
+        // Build a staging DB with a different page_size (8192 vs default 4096) so replace_from_staging
+        // takes the `PRAGMA journal_mode = DELETE; PRAGMA page_size = ...; VACUUM;` branch.
+        let staging_dir = tempfile::tempdir().expect("staging tempdir");
+        let staging_path = staging_dir.path().join("staging.db");
+        let staging = Connection::open(&staging_path)?;
+        staging.execute_batch("PRAGMA page_size = 8192;")?;
+        Database::create_tables_on_conn(&staging)?;
+        Database::apply_schema_migrations_on_conn(&staging)?;
+        staging.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta, in_failover_queue)
+             VALUES ('p-wal-after', 'claude', 'After', '{}', '{}', 1)",
+            [],
+        )?;
+
+        let live_page_size: i64 = {
+            let conn = lock_conn!(db.conn);
+            conn.query_row("PRAGMA page_size", [], |row| row.get(0))?
+        };
+        let staging_page_size: i64 = staging.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        assert_ne!(
+            live_page_size, staging_page_size,
+            "test requires mismatched page sizes to exercise DELETE->WAL re-enable path"
+        );
+
+        // Concurrently read from failover_reader while replace_from_staging runs; holding
+        // failover_reader across configure_connection prevents SQLITE_BUSY during WAL switch.
+        let db_arc = std::sync::Arc::new(db);
+        let reader_db = std::sync::Arc::clone(&db_arc);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_reader = std::sync::Arc::clone(&stop);
+        let reader_thread = std::thread::spawn(move || -> Result<usize, AppError> {
+            let mut reads = 0usize;
+            while !stop_reader.load(std::sync::atomic::Ordering::Acquire) {
+                let _ = reader_db.get_failover_providers(&AppType::Claude)?;
+                reads += 1;
+            }
+            Ok(reads)
+        });
+
+        {
+            let mut dest = lock_conn!(db_arc.conn);
+            db_arc.replace_from_staging(&staging, &mut dest, "test page-size WAL replacement")?;
+            let journal_mode: String =
+                dest.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+            assert_eq!(
+                journal_mode.to_ascii_lowercase(),
+                "wal",
+                "destination must be back in WAL mode before releasing locks"
+            );
+        }
+
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        let _reads = reader_thread
+            .join()
+            .expect("reader thread must not panic")?;
+
+        let after = db_arc.get_failover_providers(&AppType::Claude)?;
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].id, "p-wal-after");
+        Ok(())
+    }
+}

@@ -53,6 +53,13 @@ describe("splitLinks", () => {
       { kind: "link", url: "https://example.com/faq" },
       { kind: "text", text: "。" },
     ]);
+    expect(
+      splitLinks("参考 https://zh.wikipedia.org/wiki/人工智能_(术语)，谢谢"),
+    ).toEqual([
+      { kind: "text", text: "参考 " },
+      { kind: "link", url: "https://zh.wikipedia.org/wiki/人工智能_(术语)" },
+      { kind: "text", text: "，谢谢" },
+    ]);
   });
 
   it("never treats other schemes or markup or credential URLs as links", () => {
@@ -85,6 +92,19 @@ describe("ticketErrorMessage", () => {
         retryAfter: 30,
       }),
     ).toBe("发得太快了，请 30 秒 后再发");
+    // metadata 回退：冷启动缺少 maxOpen 或 429 仅在 metadata 中带 retry_after
+    expect(
+      ticketErrorMessage(t, {
+        ...relayError("SUPPORT_TICKET_TOO_MANY_OPEN"),
+        metadata: { max: "4" },
+      }),
+    ).toBe("未关闭的工单已达上限（最多 4 张），请先关闭已经解决的工单");
+    expect(
+      ticketErrorMessage(t, {
+        ...relayError("SUPPORT_TICKET_TOO_FAST", "rateLimited", 429),
+        metadata: { retry_after: "45" },
+      }),
+    ).toBe("发得太快了，请 45 秒 后再发");
     expect(ticketErrorMessage(t, relayError("SUPPORT_TICKET_CLOSED"))).toBe(
       "这张工单已关闭，重新打开后才能回复",
     );
@@ -230,6 +250,30 @@ describe("prefill texts", () => {
       true,
     );
     expect(draft.category).toBe("API 使用问题");
+
+    // 无模型名时回退到 endpoint 路径，两者都空才回退「—」
+    const noModel = draftFromFailedRequest(t, {
+      model: "   ",
+      statusCode: 400,
+      requestId: "req-2",
+      keyName: "",
+      endpoint: " /v1/models ",
+      createdAt: "2026-11-24T10:00:00Z",
+      message: "bad request",
+    });
+    expect(noModel.title).toBe("请求异常排查：/v1/models（400）");
+    expect(noModel.body).toContain("模型: /v1/models");
+
+    const noModelOrEndpoint = draftFromFailedRequest(t, {
+      model: "",
+      statusCode: 500,
+      requestId: "",
+      keyName: "",
+      endpoint: "",
+      createdAt: "2026-11-24T10:00:00Z",
+      message: "",
+    });
+    expect(noModelOrEndpoint.title).toBe("请求异常排查：—（500）");
   });
 
   it("fills an order ticket of the kind it is given", () => {

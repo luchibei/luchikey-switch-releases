@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
 /// 代理服务器配置
 #[derive(Debug, Clone)]
@@ -57,6 +58,75 @@ pub struct ProxyStatus {
     pub active_targets: Vec<ActiveTarget>,
 }
 
+/// 代理热路径无锁原子计数器，避免每次请求对 `ProxyStatus` 加 async 写锁和格式化 RFC3339 字符串。
+#[derive(Debug, Default)]
+pub(crate) struct ProxyStatusCounters {
+    pub(crate) active_connections: AtomicUsize,
+    pub(crate) total_requests: AtomicU64,
+    pub(crate) success_requests: AtomicU64,
+    pub(crate) failed_requests: AtomicU64,
+    pub(crate) failover_count: AtomicU64,
+    pub(crate) last_request_epoch_nanos: AtomicI64,
+}
+
+impl ProxyStatusCounters {
+    #[inline]
+    pub(crate) fn on_request_start(&self) {
+        self.active_connections.fetch_add(1, Ordering::AcqRel);
+        self.total_requests.fetch_add(1, Ordering::Release);
+        if let Some(nanos) = chrono::Utc::now().timestamp_nanos_opt() {
+            self.last_request_epoch_nanos
+                .store(nanos, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn on_request_end(&self) {
+        let _ =
+            self.active_connections
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                    Some(current.saturating_sub(1))
+                });
+    }
+
+    #[inline]
+    pub(crate) fn record_success(&self, is_failover: bool) {
+        self.success_requests.fetch_add(1, Ordering::Release);
+        if is_failover {
+            self.failover_count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    #[inline]
+    pub(crate) fn record_failure(&self) {
+        self.failed_requests.fetch_add(1, Ordering::Release);
+    }
+
+    pub(crate) fn apply_to(&self, status: &mut ProxyStatus) {
+        // 先以 Acquire 读子计数再以 Acquire 读总计数：因为每条请求总是先 Release 增加
+        // total_requests 再 Release 增加 success/failed_requests，这样可以保证 ARM64 等
+        // 弱内存序架构下不会观测到 success_requests > total_requests；同时显式 clamp 到 0..=100。
+        let success_requests = self.success_requests.load(Ordering::Acquire);
+        let failed_requests = self.failed_requests.load(Ordering::Acquire);
+        let total_requests = self.total_requests.load(Ordering::Acquire);
+        status.active_connections = self.active_connections.load(Ordering::Acquire);
+        status.total_requests = total_requests;
+        status.success_requests = success_requests;
+        status.failed_requests = failed_requests;
+        status.failover_count = self.failover_count.load(Ordering::Relaxed);
+        status.success_rate = if total_requests > 0 {
+            ((success_requests as f32 / total_requests as f32) * 100.0).clamp(0.0, 100.0)
+        } else {
+            0.0
+        };
+        let nanos = self.last_request_epoch_nanos.load(Ordering::Relaxed);
+        if nanos > 0 {
+            status.last_request_at =
+                Some(chrono::DateTime::from_timestamp_nanos(nanos).to_rfc3339());
+        }
+    }
+}
+
 /// 活跃的代理目标信息
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ActiveTarget {
@@ -84,6 +154,21 @@ pub struct ProxyTakeoverStatus {
     pub claude_desktop: bool,
     #[serde(default)]
     pub agy: bool,
+}
+
+impl ProxyTakeoverStatus {
+    /// 是否有任意应用处于本地代理接管状态（穷举解构，防止新增应用漏检）
+    pub fn any_active(&self) -> bool {
+        let Self {
+            claude,
+            codex,
+            gemini,
+            grokbuild,
+            claude_desktop,
+            agy,
+        } = *self;
+        claude || codex || gemini || grokbuild || claude_desktop || agy
+    }
 }
 
 /// Provider健康状态
@@ -502,5 +587,27 @@ mod tests {
         let parsed: LogConfig = serde_json::from_str(&json).unwrap();
         assert!(parsed.enabled);
         assert_eq!(parsed.level, "debug");
+    }
+
+    #[test]
+    fn proxy_status_counters_apply_to_clamps_success_rate_to_valid_range() {
+        let counters = ProxyStatusCounters::default();
+        let mut status = ProxyStatus::default();
+
+        // 0 requests -> 0.0%
+        counters.apply_to(&mut status);
+        assert_eq!(status.success_rate, 0.0);
+
+        // Simulated transient skew where success_requests exceeds total_requests must clamp to 100.0
+        counters.total_requests.store(2, Ordering::Release);
+        counters.success_requests.store(3, Ordering::Release);
+        counters.apply_to(&mut status);
+        assert_eq!(status.success_rate, 100.0);
+
+        // Normal ratio
+        counters.total_requests.store(4, Ordering::Release);
+        counters.success_requests.store(3, Ordering::Release);
+        counters.apply_to(&mut status);
+        assert_eq!(status.success_rate, 75.0);
     }
 }

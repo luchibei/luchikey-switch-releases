@@ -6,6 +6,10 @@ use tauri::Manager;
 static LIGHTWEIGHT_MODE: AtomicBool = AtomicBool::new(false);
 static LIGHTWEIGHT_OP_LOCK: Mutex<()> = Mutex::new(());
 
+/// 进入轻量模式：销毁主窗口并回收缓存与数据库冷页。
+///
+/// 内部包含最长 500ms 的窗口销毁等待、设置落盘与 `PRAGMA shrink_memory`，
+/// 调用方必须从后台阻塞线程（如 `spawn_blocking`）调用，不得在 UI 主线程或 Tokio 异步工作线程同步调用。
 pub fn enter_lightweight_mode(app: &tauri::AppHandle) -> Result<(), String> {
     let _op_guard = crate::sync_utils::lock_file_operation(&LIGHTWEIGHT_OP_LOCK);
     #[cfg(target_os = "windows")]

@@ -2,6 +2,19 @@
 
 import type { CodexApiFormat } from "@/types";
 import { relayCatalogUrl } from "@/config/relayOrigins";
+import {
+  CODEX_IMAGE_EXTENSION_HEADER,
+  CODEX_IMAGE_EXTENSION_HEADERS_LINE,
+  CODEX_IMAGE_EXTENSION_VALUE,
+  buildRelayCodexCatalogUrl,
+} from "@/utils/codexRelayCatalog";
+
+export {
+  CODEX_IMAGE_EXTENSION_HEADER,
+  CODEX_IMAGE_EXTENSION_HEADERS_LINE,
+  CODEX_IMAGE_EXTENSION_VALUE,
+  buildRelayCodexCatalogUrl,
+};
 import { normalizeTomlText } from "@/utils/textNormalization";
 import { parse as parseToml } from "smol-toml";
 
@@ -1081,19 +1094,9 @@ interface ModelCatalogUrlMatch {
 }
 
 /**
- * 为 LuchiKey 中转站 Codex 端点构造 `model_catalog_url`；
- * 有选定模型时附加 `?format=codex&model=<encoded>`，让多分组 + 限模型 Key 的目录刷新准确路由到目标分组。
+ * `buildRelayCodexCatalogUrl` 已拆至 `./codexRelayCatalog` 并在文件顶部重导出，
+ * 避免 `edition.ts` 把 TOML 解析器拉入启动与托盘共享分包。
  */
-export const buildRelayCodexCatalogUrl = (
-  endpoint: string,
-  model?: string | null,
-): string | undefined => {
-  const baseCatalog = relayCatalogUrl(endpoint);
-  if (!baseCatalog) return undefined;
-  const trimmedModel = model?.trim();
-  if (!trimmedModel) return baseCatalog;
-  return `${baseCatalog}?format=codex&model=${encodeURIComponent(trimmedModel)}`;
-};
 
 const parseManagedRelayCatalogUrl = (
   catalogUrl: string | undefined,
@@ -1774,11 +1777,7 @@ export const removeCodexTopLevelField = (
 };
 
 // ========== Codex image generation actor header ==========
-
-export const CODEX_IMAGE_EXTENSION_HEADER = "x-openai-actor-authorization";
-export const CODEX_IMAGE_EXTENSION_VALUE = "local-image-extension";
-export const CODEX_IMAGE_EXTENSION_HEADERS_LINE =
-  'http_headers = { "x-openai-actor-authorization" = "local-image-extension" }';
+// CODEX_IMAGE_EXTENSION_* 常量已在 `./codexRelayCatalog` 定义并在顶部重导出。
 
 const TOML_HTTP_HEADERS_INLINE_START = /^\s*http_headers\s*=\s*\{/;
 const TOML_HTTP_HEADERS_DOTTED_LINE =

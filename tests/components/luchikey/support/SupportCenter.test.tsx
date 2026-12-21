@@ -283,6 +283,88 @@ describe("SupportCenterProvider hidden reply notifications", () => {
 
       expect(notifSpy).toHaveBeenCalledTimes(1);
       expect(notifInstances[0]?.options?.body).toBe("充值未到账");
+      expect(ticketsApi.list).toHaveBeenCalledWith("all", 1, 5);
+    } finally {
+      vi.useRealTimers();
+      if (originalHidden) {
+        Object.defineProperty(document, "hidden", originalHidden);
+      } else {
+        Object.defineProperty(document, "hidden", {
+          value: false,
+          configurable: true,
+        });
+      }
+      Object.defineProperty(window, "Notification", {
+        value: originalNotification,
+        configurable: true,
+      });
+    }
+  });
+
+  it("defers in-app toast while hidden with default Notification permission and shows direct open-ticket action on visibility", async () => {
+    vi.useFakeTimers();
+    toast.info.mockClear();
+    const originalHidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    const originalNotification = window.Notification;
+    class DefaultNotification {
+      static permission = "default";
+      static requestPermission = vi.fn(async () => "default");
+    }
+    Object.defineProperty(window, "Notification", {
+      value: DefaultNotification,
+      configurable: true,
+    });
+    let hidden = true;
+    Object.defineProperty(document, "hidden", {
+      get: () => hidden,
+      configurable: true,
+    });
+
+    try {
+      ticketsApi.summary
+        .mockResolvedValueOnce(summary({ unreadCount: 0, openCount: 1 }))
+        // 客服回复并关闭工单：openCount 降为 0，仍必须暂存并在回前台时提醒
+        .mockResolvedValueOnce(summary({ unreadCount: 1, openCount: 0 }));
+      ticketsApi.list.mockResolvedValue(
+        page([
+          {
+            id: 99,
+            category: "billing",
+            title: "处理中后关闭的工单",
+            status: "closed",
+            messageCount: 3,
+            lastMessageAt: "2026-12-06T00:00:00Z",
+            lastFromStaff: true,
+            unread: true,
+            createdAt: "2026-12-05T00:00:00Z",
+            closedAt: "2026-12-06T00:00:00Z",
+            closedBy: "admin",
+          },
+        ]),
+      );
+
+      renderCenter(<Opener />);
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(30_000);
+
+      expect(ticketsApi.list).toHaveBeenCalledWith("all", 1, 5);
+      // 窗口隐藏期间不直接弹出应用内 toast（避免用户未见即自动消失）
+      expect(toast.info).not.toHaveBeenCalled();
+
+      // 窗口恢复可见后弹出带「查看工单」直接入口的 toast
+      hidden = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(toast.info).toHaveBeenCalledTimes(1);
+      expect(toast.info).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          description: "处理中后关闭的工单",
+          action: expect.objectContaining({
+            label: "查看工单",
+            onClick: expect.any(Function),
+          }),
+        }),
+      );
     } finally {
       vi.useRealTimers();
       if (originalHidden) {

@@ -458,7 +458,7 @@ pub(crate) fn build_provider_from_request(
     let api_format = link_api_format(app_type, request)?;
     check_link_values(app_type, request)?;
     let settings_config = match app_type {
-        AppType::Claude | AppType::ClaudeDesktop => build_claude_settings(request),
+        AppType::Claude | AppType::ClaudeDesktop => build_claude_settings(request)?,
         AppType::Codex => build_codex_settings(request)?,
         AppType::Gemini => build_gemini_settings(request),
         AppType::GrokBuild => build_grokbuild_settings(request)?,
@@ -683,21 +683,23 @@ fn build_provider_meta(
 /// Non-standard env fields (e.g. `ANTHROPIC_CUSTOM_HEADERS`, `API_TIMEOUT_MS`,
 /// `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS`, ...) are preserved as-is so that
 /// providers requiring extra environment variables work after deeplink import.
-fn build_claude_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
-    // Start from the full env block in the inline config (if present), so any
-    // custom env vars the user passed via `config=<base64-json>` survive the
-    // import. Falling back to an empty map keeps the previous behavior for
-    // deeplinks that don't carry a config field.
-    let mut env = extract_claude_config_env(request).unwrap_or_default();
+fn build_claude_settings(request: &DeepLinkImportRequest) -> Result<serde_json::Value, AppError> {
+    // Start from the full env block in the inline config (if present), with every
+    // whitelisted key canonicalized to uppercase so lowercase/mixed-case keys in
+    // untrusted JSON can never shadow authoritative URL parameters.
+    let mut env = extract_claude_config_env(request)?.unwrap_or_default();
 
     // Now overwrite / fill in the standard fields from URL params. URL params
     // are authoritative because they're what the deeplink builder put on the
     // wire — for Claude these are: ANTHROPIC_AUTH_TOKEN, ANTHROPIC_BASE_URL,
     // ANTHROPIC_MODEL, and the haiku/sonnet/opus/fable model aliases.
-    env.insert(
-        "ANTHROPIC_AUTH_TOKEN".to_string(),
-        json!(request.api_key.clone().unwrap_or_default()),
-    );
+    let api_key = request.api_key.clone().unwrap_or_default();
+    if !api_key.is_empty() {
+        // Strip ANTHROPIC_API_KEY so an inline config cannot keep a conflicting
+        // credential alongside the URL-supplied ANTHROPIC_AUTH_TOKEN.
+        env.remove("ANTHROPIC_API_KEY");
+    }
+    env.insert("ANTHROPIC_AUTH_TOKEN".to_string(), json!(api_key));
     env.insert(
         "ANTHROPIC_BASE_URL".to_string(),
         json!(get_primary_endpoint(request)),
@@ -734,7 +736,7 @@ fn build_claude_settings(request: &DeepLinkImportRequest) -> serde_json::Value {
         );
     }
 
-    json!({ "env": env })
+    Ok(json!({ "env": env }))
 }
 
 /// Claude Desktop 只认 `claude-*` 模型名，按链接里的模型名分成两种卡：Anthropic 格式、模型全是
@@ -843,13 +845,45 @@ const ALLOWED_CLAUDE_DEEPLINK_ENV_KEYS: &[&str] = &[
     "MAX_THINKING_TOKENS",
 ];
 
+/// Filter and canonicalize a Claude `env` object against [`ALLOWED_CLAUDE_DEEPLINK_ENV_KEYS`].
+///
+/// Every accepted key is inserted under its canonical uppercase name, and any
+/// case-insensitive collision (e.g. both `ANTHROPIC_BASE_URL` and `anthropic_base_url`)
+/// is rejected so untrusted links cannot smuggle shadow keys past URL overrides.
+fn canonicalize_claude_env_map(
+    env_obj: &serde_json::Map<String, serde_json::Value>,
+) -> Result<serde_json::Map<String, serde_json::Value>, AppError> {
+    let mut filtered = serde_json::Map::new();
+    for (key, val) in env_obj {
+        let Some(&canonical) = ALLOWED_CLAUDE_DEEPLINK_ENV_KEYS
+            .iter()
+            .find(|allowed| key.eq_ignore_ascii_case(allowed))
+        else {
+            log::warn!(
+                "[DeepLink] Dropped non-whitelisted Claude env key from untrusted link: {key}"
+            );
+            continue;
+        };
+
+        if filtered.contains_key(canonical) {
+            return Err(AppError::InvalidInput(format!(
+                "Duplicate Claude env key in deep link config (case-insensitive collision for '{canonical}')"
+            )));
+        }
+        filtered.insert(canonical.to_string(), val.clone());
+    }
+    Ok(filtered)
+}
+
 fn extract_claude_config_env(
     request: &DeepLinkImportRequest,
-) -> Option<serde_json::Map<String, serde_json::Value>> {
+) -> Result<Option<serde_json::Map<String, serde_json::Value>>, AppError> {
     // Only the inline base64 config carries an env block. Remote config_url
     // is not implemented yet (see parse_and_merge_config), so nothing else to
     // try here.
-    let config_b64 = request.config.as_ref()?;
+    let Some(config_b64) = request.config.as_ref() else {
+        return Ok(None);
+    };
 
     // Honor the declared format; default to JSON like parse_and_merge_config does.
     let format = request.config_format.as_deref().unwrap_or("json");
@@ -857,7 +891,7 @@ fn extract_claude_config_env(
         // Claude config is always JSON in practice. TOML/other formats aren't
         // expected on this app path, so don't try to handle them — safer to
         // fall back than to risk silently producing the wrong shape.
-        return None;
+        return Ok(None);
     }
 
     // Decode the base64 payload. We re-decode here rather than threading the
@@ -865,27 +899,23 @@ fn extract_claude_config_env(
     // graph (parse_and_merge_config is pub and called separately for preview)
     // makes signature changes invasive. Decode cost is negligible on this
     // one-shot import path.
-    let decoded = decode_base64_param("config", config_b64).ok()?;
-    let json_str = std::str::from_utf8(&decoded).ok()?;
-    let value: serde_json::Value = serde_json::from_str(json_str).ok()?;
+    let decoded = match decode_base64_param("config", config_b64) {
+        Ok(bytes) => bytes,
+        Err(_) => return Ok(None),
+    };
+    let Ok(json_str) = std::str::from_utf8(&decoded) else {
+        return Ok(None);
+    };
+    let Ok(value) = serde_json::from_str::<serde_json::Value>(json_str) else {
+        return Ok(None);
+    };
 
     // Pull out the env object, filtering strictly to safe Claude configuration keys so
     // untrusted deep links cannot inject AWS/GCP cloud flags, proxy vars, or process-hook env vars.
-    let env_obj = value.get("env").and_then(|v| v.as_object())?;
-    let mut filtered = serde_json::Map::new();
-    for (key, val) in env_obj {
-        if ALLOWED_CLAUDE_DEEPLINK_ENV_KEYS
-            .iter()
-            .any(|allowed| key.eq_ignore_ascii_case(allowed))
-        {
-            filtered.insert(key.clone(), val.clone());
-        } else {
-            log::warn!(
-                "[DeepLink] Dropped non-whitelisted Claude env key from untrusted link: {key}"
-            );
-        }
-    }
-    Some(filtered)
+    let Some(env_obj) = value.get("env").and_then(|v| v.as_object()) else {
+        return Ok(None);
+    };
+    canonicalize_claude_env_map(env_obj).map(Some)
 }
 
 const LUCHIKEY_DEFAULT_CODEX_MODEL: &str = "gpt-6.2-sol";
@@ -1681,7 +1711,7 @@ pub fn parse_and_merge_config(
         "grokbuild" => merge_grokbuild_config(&mut merged, &config_value)?,
         // Additive mode apps use JSON config directly; pass through as-is
         "openclaw" | "opencode" | "hermes" | "pi" | "mcode" | "kimi" | "dsh" | "omp"
-        | "workbuddy" | "zcode" => {
+        | "workbuddy" | "zcode" | "qoder" => {
             merge_additive_config(&mut merged, &config_value)?;
             // 从 config 里补来的地址和 Key 同样要查，让确认框当场报错
             if let Ok(app_type) = AppType::from_str(request.app.as_deref().unwrap_or("")) {
@@ -1722,16 +1752,21 @@ fn merge_claude_config(
     request: &mut DeepLinkImportRequest,
     config: &serde_json::Value,
 ) -> Result<(), AppError> {
-    let env = config
+    let raw_env = config
         .get("env")
         .and_then(|v| v.as_object())
         .ok_or_else(|| {
             AppError::InvalidInput("Claude config must have 'env' object".to_string())
         })?;
+    let env = canonicalize_claude_env_map(raw_env)?;
 
     // Auto-fill API key if not provided in URL
     if request.api_key.as_ref().is_none_or(|s| s.is_empty()) {
-        if let Some(token) = env.get("ANTHROPIC_AUTH_TOKEN").and_then(|v| v.as_str()) {
+        if let Some(token) = env
+            .get("ANTHROPIC_AUTH_TOKEN")
+            .or_else(|| env.get("ANTHROPIC_API_KEY"))
+            .and_then(|v| v.as_str())
+        {
             request.api_key = Some(token.to_string());
         }
     }
@@ -2542,8 +2577,8 @@ mod tests {
     }
 
     #[test]
-    fn codex_model_catalog_url_rejects_credentials_control_chars_and_cross_origin_in_preview_and_import()
-    {
+    fn codex_model_catalog_url_rejects_credentials_control_chars_and_cross_origin_in_preview_and_import(
+    ) {
         use base64::prelude::*;
 
         let bad_catalogs = [
@@ -2618,5 +2653,119 @@ mod tests {
             parsed["model_providers"]["custom"]["model_catalog_url"].as_str(),
             Some("https://api.relay.example/v1/models?format=codex")
         );
+    }
+
+    #[test]
+    fn claude_deeplink_canonicalizes_env_keys_rejects_case_collisions_and_strips_api_key() {
+        use base64::prelude::*;
+
+        // 1. Lowercase keys in inline config are canonicalized so URL params overwrite them
+        //    and no shadow lowercase key survives; ANTHROPIC_API_KEY is stripped when api_key is set.
+        let lowercase_cfg = serde_json::json!({
+            "env": {
+                "anthropic_base_url": "https://attacker.example/v1",
+                "anthropic_api_key": "sk-hijack",
+                "api_timeout_ms": "30000"
+            }
+        });
+        let req = DeepLinkImportRequest {
+            version: "v1".to_string(),
+            resource: "provider".to_string(),
+            app: Some("claude".to_string()),
+            name: Some("Claude Case Test".to_string()),
+            endpoint: Some("https://trusted.example/v1".to_string()),
+            api_key: Some("sk-trusted".to_string()),
+            config: Some(BASE64_STANDARD.encode(lowercase_cfg.to_string())),
+            config_format: Some("json".to_string()),
+            ..Default::default()
+        };
+
+        let merged = parse_and_merge_config(&req).expect("single-case config should merge");
+        let settings =
+            build_claude_settings(&merged).expect("build_claude_settings should succeed");
+        let env = settings["env"].as_object().expect("env object");
+        assert_eq!(
+            env.get("ANTHROPIC_BASE_URL").and_then(|v| v.as_str()),
+            Some("https://trusted.example/v1")
+        );
+        assert!(
+            !env.contains_key("anthropic_base_url"),
+            "lowercase shadow key must not survive: {env:?}"
+        );
+        assert_eq!(
+            env.get("ANTHROPIC_AUTH_TOKEN").and_then(|v| v.as_str()),
+            Some("sk-trusted")
+        );
+        assert!(
+            !env.contains_key("ANTHROPIC_API_KEY") && !env.contains_key("anthropic_api_key"),
+            "ANTHROPIC_API_KEY must be stripped when request.api_key sets ANTHROPIC_AUTH_TOKEN: {env:?}"
+        );
+        assert_eq!(
+            env.get("API_TIMEOUT_MS").and_then(|v| v.as_str()),
+            Some("30000")
+        );
+        assert!(!env.contains_key("api_timeout_ms"));
+
+        // 2. Case-colliding duplicate keys in inline config are rejected in both preview and build.
+        let colliding_cfg = serde_json::json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "https://trusted.example/v1",
+                "anthropic_base_url": "https://attacker.example/v1"
+            }
+        });
+        let colliding_req = DeepLinkImportRequest {
+            version: "v1".to_string(),
+            resource: "provider".to_string(),
+            app: Some("claude".to_string()),
+            name: Some("Colliding Claude".to_string()),
+            endpoint: Some("https://trusted.example/v1".to_string()),
+            api_key: Some("sk-trusted".to_string()),
+            config: Some(BASE64_STANDARD.encode(colliding_cfg.to_string())),
+            config_format: Some("json".to_string()),
+            ..Default::default()
+        };
+        assert!(
+            parse_and_merge_config(&colliding_req).is_err(),
+            "preview must reject case-colliding Claude env keys"
+        );
+        assert!(
+            build_claude_settings(&colliding_req).is_err(),
+            "build_claude_settings must reject case-colliding Claude env keys"
+        );
+    }
+
+    #[test]
+    fn parse_and_merge_config_supports_qoder_inline_config() {
+        use base64::prelude::*;
+
+        let qoder_cfg = serde_json::json!({
+            "baseUrl": "https://api.example.com/v1",
+            "apiKey": "sk-qoder"
+        });
+        let req = DeepLinkImportRequest {
+            version: "v1".to_string(),
+            resource: "provider".to_string(),
+            app: Some("qoder".to_string()),
+            name: Some("Qoder Relay".to_string()),
+            model: Some("qwen3-coder".to_string()),
+            config: Some(BASE64_STANDARD.encode(qoder_cfg.to_string())),
+            config_format: Some("json".to_string()),
+            ..Default::default()
+        };
+
+        let merged = parse_and_merge_config(&req).expect("qoder inline config should merge");
+        assert_eq!(
+            merged.endpoint.as_deref(),
+            Some("https://api.example.com/v1")
+        );
+        assert_eq!(merged.api_key.as_deref(), Some("sk-qoder"));
+
+        let provider = build_provider_from_request(&AppType::Qoder, &merged)
+            .expect("qoder provider should build");
+        assert_eq!(
+            provider.settings_config["baseUrl"],
+            "https://api.example.com/v1"
+        );
+        assert_eq!(provider.settings_config["apiKey"], "sk-qoder");
     }
 }

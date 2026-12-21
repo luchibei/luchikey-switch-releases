@@ -23,6 +23,9 @@ import { InvoiceStatusPill } from "./InvoiceStatusPill";
 
 const POLL_INTERVAL_MS = 5_000;
 const COUNTDOWN_TICK_MS = 1_000;
+const FIVE_MIN_MS = 5 * 60 * 1_000;
+const ONE_MIN_MS = 60 * 1_000;
+const PAY_LINK_REFRESH_AGE_MS = 2 * 60 * 1_000;
 
 interface InvoiceFeePayDialogProps {
   invoice: Invoice | null;
@@ -32,8 +35,9 @@ interface InvoiceFeePayDialogProps {
 
 /**
  * 官方代充开票手续费支付弹窗：
- * 1 秒实时倒计时、金额明细、可选二维码、支付宝外跳（必要时懒调 POST /invoices/:id/pay-fee）、
- * 每 5 秒轮询 GET /invoices/:id + 手动检查，离开 awaiting_fee_payment 自动关闭并回调。
+ * 1 秒实时倒计时（独立叶子组件 + 隐藏标签页暂停 + 仅里程碑读屏播报）、金额明细、可选二维码、
+ * 打开时若缺 payUrl/qrCode 自动幂等拉取 POST /invoices/:id/pay-fee、
+ * 每 5 秒稳定轮询 GET /invoices/:id + activeIdRef 防串单，离开 awaiting_fee_payment 自动关闭并回调。
  */
 export function InvoiceFeePayDialog({
   invoice,
@@ -48,12 +52,17 @@ export function InvoiceFeePayDialog({
   const open = invoice !== null;
 
   const [current, setCurrent] = useState<Invoice | null>(invoice);
-  const [now, setNow] = useState(() => Date.now());
+  const [expiredByTimer, setExpiredByTimer] = useState(false);
+  const [loadingPayFee, setLoadingPayFee] = useState(false);
   const [openingPay, setOpeningPay] = useState(false);
   const [checking, setChecking] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const paidHandledRef = useRef(false);
+  const activeIdRef = useRef<number | null>(invoice?.id ?? null);
+  const autoPayFeeIdRef = useRef<number | null>(null);
+  const payLinkFetchedAtRef = useRef<number>(Date.now());
+  const forcePayFeeRefreshRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -62,41 +71,60 @@ export function InvoiceFeePayDialog({
     };
   }, []);
 
+  const active = current ?? invoice;
+  const activeRef = useRef<Invoice | null>(active);
+  activeRef.current = active;
+  activeIdRef.current = invoice?.id ?? null;
+
   useEffect(() => {
     setCurrent(invoice);
     setError(null);
-    setNow(Date.now());
+    const dl = invoice?.feeExpiresAt ? Date.parse(invoice.feeExpiresAt) : NaN;
+    setExpiredByTimer(Number.isFinite(dl) && Date.now() >= dl);
     paidHandledRef.current = false;
+    autoPayFeeIdRef.current = null;
+    payLinkFetchedAtRef.current = Date.now();
+    forcePayFeeRefreshRef.current = false;
+    setLoadingPayFee(false);
   }, [invoice]);
 
-  const active = current ?? invoice;
+  const activeId = active?.id ?? null;
+  const awaitingFee = active?.status === "awaiting_fee_payment";
   const deadline = active?.feeExpiresAt ? Date.parse(active.feeExpiresAt) : NaN;
-  const remainingMs = Number.isFinite(deadline)
-    ? Math.max(0, deadline - now)
-    : null;
   const expired =
     active?.status === "cancelled" ||
-    (remainingMs !== null && remainingMs <= 0 && active?.status === "awaiting_fee_payment");
-
-  // 1 秒倒计时
-  useEffect(() => {
-    if (!open || !Number.isFinite(deadline) || Date.now() >= deadline) return;
-    const timer = window.setInterval(() => {
-      const ts = Date.now();
-      setNow(ts);
-      if (ts >= deadline) window.clearInterval(timer);
-    }, COUNTDOWN_TICK_MS);
-    return () => window.clearInterval(timer);
-  }, [open, deadline]);
+    (awaitingFee &&
+      (expiredByTimer ||
+        (Number.isFinite(deadline) && Date.now() >= deadline)));
 
   const handleStatusUpdate = useCallback(
     (latest: Invoice) => {
-      if (!mountedRef.current) return;
-      setCurrent((prev) => ({
-        ...latest,
-        payUrl: latest.payUrl ?? prev?.payUrl ?? null,
-        qrCode: latest.qrCode ?? prev?.qrCode ?? null,
-      }));
+      if (!mountedRef.current || activeIdRef.current !== latest.id) return;
+      setCurrent((prev) => {
+        const keepPrevLink =
+          latest.status === "awaiting_fee_payment" &&
+          (!latest.feePaymentOrderNo ||
+            !prev?.feePaymentOrderNo ||
+            latest.feePaymentOrderNo === prev.feePaymentOrderNo);
+        const nextPayUrl =
+          latest.payUrl ?? (keepPrevLink ? (prev?.payUrl ?? null) : null);
+        const nextQrCode =
+          latest.qrCode ?? (keepPrevLink ? (prev?.qrCode ?? null) : null);
+        if (latest.payUrl || latest.qrCode) {
+          payLinkFetchedAtRef.current = Date.now();
+        }
+        return {
+          ...latest,
+          payUrl: nextPayUrl,
+          qrCode: nextQrCode,
+        };
+      });
+      if (latest.feeExpiresAt) {
+        const nextDeadline = Date.parse(latest.feeExpiresAt);
+        if (Number.isFinite(nextDeadline)) {
+          setExpiredByTimer(Date.now() >= nextDeadline);
+        }
+      }
       if (latest.status !== "awaiting_fee_payment" && !paidHandledRef.current) {
         paidHandledRef.current = true;
         void queryClient.invalidateQueries({ queryKey: invoiceQueryKeys.all });
@@ -117,52 +145,110 @@ export function InvoiceFeePayDialog({
     [onPaid, queryClient, t],
   );
 
+  // 打开弹窗恢复支付时，若列表/详情未携带 payUrl/qrCode，自动幂等调一次 payFee 获取二维码与支付链接
+  useEffect(() => {
+    if (
+      !open ||
+      activeId === null ||
+      !awaitingFee ||
+      expired ||
+      active?.payUrl ||
+      active?.qrCode ||
+      autoPayFeeIdRef.current === activeId
+    ) {
+      return;
+    }
+    autoPayFeeIdRef.current = activeId;
+    const reqId = activeId;
+    setLoadingPayFee(true);
+    void invoicesApi
+      .payFee(reqId)
+      .then((refreshed) => {
+        if (!mountedRef.current || activeIdRef.current !== reqId) return;
+        payLinkFetchedAtRef.current = Date.now();
+        handleStatusUpdate(refreshed);
+      })
+      .catch((err) => {
+        if (!mountedRef.current || activeIdRef.current !== reqId) return;
+        setError(relayErrorMessage(t, err));
+        reportError(err);
+      })
+      .finally(() => {
+        if (mountedRef.current && activeIdRef.current === reqId) {
+          setLoadingPayFee(false);
+        }
+      });
+  }, [
+    open,
+    activeId,
+    awaitingFee,
+    expired,
+    active?.payUrl,
+    active?.qrCode,
+    handleStatusUpdate,
+    reportError,
+    t,
+  ]);
+
   const checkStatus = useCallback(
     async (manual = false) => {
-      if (!active) return;
+      const target = activeRef.current;
+      if (!target) return;
+      const reqId = target.id;
       if (manual) {
         setChecking(true);
         setError(null);
       }
       try {
-        const latest = await invoicesApi.get(active.id);
+        const latest = await invoicesApi.get(reqId);
         handleStatusUpdate(latest);
       } catch (err) {
-        if (manual && mountedRef.current) {
+        if (manual && mountedRef.current && activeIdRef.current === reqId) {
           setError(relayErrorMessage(t, err));
           reportError(err);
         }
       } finally {
-        if (manual && mountedRef.current) setChecking(false);
+        if (manual && mountedRef.current && activeIdRef.current === reqId) {
+          setChecking(false);
+        }
       }
     },
-    [active, handleStatusUpdate, reportError, t],
+    [handleStatusUpdate, reportError, t],
   );
 
-  // 5 秒轮询
+  // 5 秒稳定轮询（不依赖 active 对象引用，避免每次轮询重建 interval）
   useEffect(() => {
-    if (!open || !active || active.status !== "awaiting_fee_payment" || expired) {
+    if (!open || activeId === null || !awaitingFee || expired) {
       return;
     }
     const timer = window.setInterval(() => {
       void checkStatus(false);
     }, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
-  }, [open, active, expired, checkStatus]);
+  }, [open, activeId, awaitingFee, expired, checkStatus]);
 
   const openCheckout = async () => {
-    if (!active || openingPay) return;
+    const target = activeRef.current;
+    if (!target || openingPay) return;
+    const reqId = target.id;
     setOpeningPay(true);
     setError(null);
     try {
-      let targetUrl = safePaymentUrl(active.payUrl, relayOrigin);
-      if (!targetUrl) {
-        const refreshed = await invoicesApi.payFee(active.id);
-        if (!mountedRef.current) return;
-        setCurrent(refreshed);
+      let targetUrl = safePaymentUrl(target.payUrl, relayOrigin);
+      const linkStale =
+        forcePayFeeRefreshRef.current ||
+        Date.now() - payLinkFetchedAtRef.current >= PAY_LINK_REFRESH_AGE_MS;
+      if (!targetUrl || linkStale) {
+        const refreshed = await invoicesApi.payFee(reqId);
+        if (!mountedRef.current || activeIdRef.current !== reqId) return;
+        forcePayFeeRefreshRef.current = false;
+        payLinkFetchedAtRef.current = Date.now();
+        handleStatusUpdate(refreshed);
+        if (refreshed.status !== "awaiting_fee_payment") return;
         targetUrl = safePaymentUrl(refreshed.payUrl, relayOrigin);
       }
       if (!targetUrl) {
+        forcePayFeeRefreshRef.current = true;
         setError(
           t("luchikey.invoices.feePay.openFailed", {
             defaultValue: "打不开支付页面，请稍后重试",
@@ -172,12 +258,15 @@ export function InvoiceFeePayDialog({
       }
       await settingsApi.openExternal(targetUrl);
     } catch (err) {
-      if (mountedRef.current) {
+      forcePayFeeRefreshRef.current = true;
+      if (mountedRef.current && activeIdRef.current === reqId) {
         setError(relayErrorMessage(t, err));
         reportError(err);
       }
     } finally {
-      if (mountedRef.current) setOpeningPay(false);
+      if (mountedRef.current && activeIdRef.current === reqId) {
+        setOpeningPay(false);
+      }
     }
   };
 
@@ -250,27 +339,32 @@ export function InvoiceFeePayDialog({
               </div>
             ) : (
               <>
-                {remainingMs !== null && (
-                  <p
-                    role="status"
-                    aria-live="polite"
-                    className="lk-num m-0 text-[13px] font-semibold text-[var(--lk-status-warn-fg)]"
-                  >
-                    {t("luchikey.invoices.feePay.countdown", {
-                      time: formatInvoiceCountdown(remainingMs),
-                      defaultValue: `支付剩余时间 ${formatInvoiceCountdown(remainingMs)}`,
-                    })}
-                  </p>
+                {Number.isFinite(deadline) && (
+                  <FeePayCountdown
+                    deadline={deadline}
+                    active={open && awaitingFee && !expired}
+                    onExpire={() => {
+                      setExpiredByTimer(true);
+                      void checkStatus(false);
+                    }}
+                  />
                 )}
 
-                {active.qrCode && (
-                  <QrCode
-                    text={active.qrCode}
-                    size={196}
-                    label={t("luchikey.invoices.feePay.qrLabel", {
-                      defaultValue: "支付宝手续费付款码",
-                    })}
+                {loadingPayFee && !active.qrCode ? (
+                  <div
+                    aria-hidden="true"
+                    className="h-[196px] w-[196px] rounded-[16px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
                   />
+                ) : (
+                  active.qrCode && (
+                    <QrCode
+                      text={active.qrCode}
+                      size={196}
+                      label={t("luchikey.invoices.feePay.qrLabel", {
+                        defaultValue: "支付宝手续费付款码",
+                      })}
+                    />
+                  )
                 )}
 
                 <PillButton
@@ -288,7 +382,8 @@ export function InvoiceFeePayDialog({
 
                 <p className="m-0 text-center text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
                   {t("luchikey.invoices.feePay.pollingHint", {
-                    defaultValue: "每 5 秒自动同步付款状态，支付完成后自动关闭窗口",
+                    defaultValue:
+                      "每 5 秒自动同步付款状态，支付完成后自动关闭窗口",
                   })}
                 </p>
               </>
@@ -306,7 +401,7 @@ export function InvoiceFeePayDialog({
           <PillButton variant="muted" onClick={onClose}>
             {t("common.close")}
           </PillButton>
-          {active && !expired && active.status === "awaiting_fee_payment" && (
+          {active && active.status === "awaiting_fee_payment" && (
             <PillButton
               variant="outline"
               icon={RefreshCw}
@@ -325,5 +420,128 @@ export function InvoiceFeePayDialog({
         </DialogActions>
       </DialogContent>
     </Dialog>
+  );
+}
+
+/** 独立倒计时叶子组件：窗口隐藏时暂停 tick，仅在 5m / 1m / 超时里程碑通过 sr-only 播报 */
+function FeePayCountdown({
+  deadline,
+  active,
+  onExpire,
+}: {
+  deadline: number;
+  active: boolean;
+  onExpire: () => void;
+}) {
+  const { t } = useTranslation();
+  const [now, setNow] = useState(() => Date.now());
+  const announcedBucketRef = useRef<"5m" | "1m" | "expired" | null>(null);
+  const [announcement, setAnnouncement] = useState("");
+  const onExpireRef = useRef(onExpire);
+  onExpireRef.current = onExpire;
+
+  useEffect(() => {
+    setNow(Date.now());
+    announcedBucketRef.current = null;
+    setAnnouncement("");
+  }, [deadline]);
+
+  useEffect(() => {
+    if (!active || !Number.isFinite(deadline)) return;
+    let timer: number | null = null;
+
+    const tick = () => {
+      const ts = Date.now();
+      setNow(ts);
+      if (ts >= deadline) {
+        if (timer !== null) {
+          window.clearInterval(timer);
+          timer = null;
+        }
+        onExpireRef.current();
+      }
+    };
+
+    const start = () => {
+      if (timer !== null || document.hidden || Date.now() >= deadline) return;
+      timer = window.setInterval(tick, COUNTDOWN_TICK_MS);
+    };
+
+    const stop = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+
+    const handleVisibility = () => {
+      if (document.hidden) {
+        stop();
+      } else {
+        tick();
+        start();
+      }
+    };
+
+    tick();
+    start();
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [active, deadline]);
+
+  const remainingMs = Math.max(0, deadline - now);
+
+  useEffect(() => {
+    if (!active) return;
+    if (remainingMs <= 0 && announcedBucketRef.current !== "expired") {
+      announcedBucketRef.current = "expired";
+      setAnnouncement(
+        t("luchikey.invoices.feePay.expired", {
+          defaultValue: "手续费支付已超时关闭，请重新提交开票申请。",
+        }),
+      );
+    } else if (
+      remainingMs > 0 &&
+      remainingMs <= ONE_MIN_MS &&
+      announcedBucketRef.current !== "1m" &&
+      announcedBucketRef.current !== "expired"
+    ) {
+      announcedBucketRef.current = "1m";
+      setAnnouncement(
+        t("luchikey.invoices.feePay.countdown", {
+          time: formatInvoiceCountdown(remainingMs),
+          defaultValue: `支付剩余时间 ${formatInvoiceCountdown(remainingMs)}`,
+        }),
+      );
+    } else if (
+      remainingMs > ONE_MIN_MS &&
+      remainingMs <= FIVE_MIN_MS &&
+      announcedBucketRef.current === null
+    ) {
+      announcedBucketRef.current = "5m";
+      setAnnouncement(
+        t("luchikey.invoices.feePay.countdown", {
+          time: formatInvoiceCountdown(remainingMs),
+          defaultValue: `支付剩余时间 ${formatInvoiceCountdown(remainingMs)}`,
+        }),
+      );
+    }
+  }, [active, remainingMs, t]);
+
+  return (
+    <>
+      <p className="lk-num m-0 text-[13px] font-semibold text-[var(--lk-status-warn-fg)]">
+        {t("luchikey.invoices.feePay.countdown", {
+          time: formatInvoiceCountdown(remainingMs),
+          defaultValue: `支付剩余时间 ${formatInvoiceCountdown(remainingMs)}`,
+        })}
+      </p>
+      <span className="sr-only" role="status" aria-live="polite">
+        {announcement}
+      </span>
+    </>
   );
 }

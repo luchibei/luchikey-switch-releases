@@ -198,7 +198,7 @@ function GlanceCell({ item }: { item: GlanceItem }) {
         <span className="truncate text-[12px] leading-4 text-[var(--lk-ink-3)]">
           {item.label}
         </span>
-        <span className="flex min-w-0 items-baseline gap-1.5">
+        <span className="flex min-w-0 flex-wrap items-baseline gap-x-1.5 gap-y-0.5">
           <span
             title={item.value}
             className={cn(
@@ -214,7 +214,7 @@ function GlanceCell({ item }: { item: GlanceItem }) {
               className={cn(
                 "text-[11.5px] font-semibold leading-4",
                 mutedHint
-                  ? "min-w-0 truncate text-[var(--lk-ink-3)]"
+                  ? "whitespace-nowrap text-[var(--lk-ink-3)]"
                   : "shrink-0 text-[var(--lk-status-exhausted-fg)]",
               )}
             >

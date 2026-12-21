@@ -67,11 +67,19 @@ export function errorDiagnosisKey(
   >,
 ): string {
   const { category, statusCode } = detail;
-  const msg = `${detail.message} ${detail.errorBody}`.toLowerCase();
 
   if (category === "transport_error") {
     return "luchikey.usageErrors.diagnosis.upstream";
   }
+  if (
+    category !== "auth" &&
+    (looksLikeSupplierLeak(detail.message, category) ||
+      looksLikeSupplierLeak(detail.errorBody, category))
+  ) {
+    return "luchikey.usageErrors.diagnosis.upstream";
+  }
+
+  const msg = `${detail.message} ${detail.errorBody}`.toLowerCase();
   if (
     statusCode === 400 &&
     (msg.includes("thinking") ||

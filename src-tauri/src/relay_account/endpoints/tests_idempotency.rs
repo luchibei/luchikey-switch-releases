@@ -48,6 +48,7 @@ fn only_ordering_and_drawing_take_an_idempotency_key() {
             ("lottery.draw", Idempotency::Required),
             ("payment.createOrder", Idempotency::Optional),
             ("tickets.create", Idempotency::Optional),
+            ("tickets.reply", Idempotency::Optional),
         ]
     );
 }
@@ -87,6 +88,29 @@ fn idempotency_keys_go_only_where_the_endpoint_takes_one() {
         build(
             "tickets.create",
             keyed(args(&[], &[], Some(json!({}))), "not-a-uuid"),
+        ),
+        "IDEMPOTENCY_KEY_INVALID",
+    );
+    // 工单回复：可选幂等键（同一次重试不重复回复）
+    let reply_plain = build(
+        "tickets.reply",
+        args(&[("id", "7")], &[], Some(json!({"body": "follow up"}))),
+    )
+    .unwrap();
+    assert_eq!(reply_plain.idempotency_key, None);
+    let reply_keyed = build(
+        "tickets.reply",
+        keyed(
+            args(&[("id", "7")], &[], Some(json!({"body": "follow up"}))),
+            KEY,
+        ),
+    )
+    .unwrap();
+    assert_eq!(reply_keyed.idempotency_key.as_deref(), Some(KEY_LOWERCASE));
+    refused_for(
+        build(
+            "tickets.reply",
+            keyed(args(&[("id", "7")], &[], Some(json!({}))), "not-a-uuid"),
         ),
         "IDEMPOTENCY_KEY_INVALID",
     );

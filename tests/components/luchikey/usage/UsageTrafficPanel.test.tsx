@@ -73,6 +73,7 @@ const sampleReport = (patch: Record<string, unknown> = {}) => ({
 });
 
 beforeAll(async () => {
+  Element.prototype.scrollIntoView = vi.fn();
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
   await i18n.changeLanguage("zh");
 });
@@ -117,5 +118,125 @@ describe("UsageTrafficPanel", () => {
     expect(
       await screen.findByText(/每柱为该月上传与下载流量之和/),
     ).toBeInTheDocument();
+  });
+
+  it("keeps table key names and selected key label across remote search, and resets page on refreshNonce", async () => {
+    trafficApi.keys.mockImplementation(async (q: string) => {
+      if (q === "prod") {
+        return [{ id: 7, name: "prod-key", deleted: false }];
+      }
+      return [{ id: 5, name: "主密钥", deleted: false }];
+    });
+    trafficApi.report.mockImplementation(async (q) => {
+      if (q.cursor === "cur-2") {
+        return sampleReport({ hasMore: false, nextCursor: null });
+      }
+      return sampleReport();
+    });
+
+    const user = userEvent.setup();
+    const qc = createTestQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <UsageTrafficPanel refreshNonce={0} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("主密钥")).toBeInTheDocument();
+
+    // Open remote key combobox and search for "prod"
+    const keyTrigger = screen.getByRole("combobox", { name: "API Key" });
+    await user.click(keyTrigger);
+    await user.type(screen.getByPlaceholderText("搜索 Key"), "prod");
+    const prodOption = await screen.findByRole("option", { name: "prod-key" });
+    // Table row for key #5 must NOT degrade to "#5" during remote search
+    expect(screen.getByText("主密钥")).toBeInTheDocument();
+
+    // Select prod-key (#7); after >300ms debounce resets search to "", trigger label must stay "prod-key"
+    await user.click(prodOption);
+    expect(keyTrigger).toHaveTextContent("prod-key");
+    await new Promise((resolve) => setTimeout(resolve, 380));
+    expect(keyTrigger).toHaveTextContent("prod-key");
+
+    // Advance to page 2, then bump refreshNonce -> must reset back to page 1
+    await user.click(screen.getByRole("button", { name: "下一页" }));
+    expect(await screen.findByText("第 2 页")).toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <UsageTrafficPanel refreshNonce={1} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(screen.getByText("第 1 页")).toBeInTheDocument();
+    });
+  });
+
+  it("caps future-period stepping by server timezone and keeps table/pager on paging error", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      // 2026-12-20T22:00:00Z is 2026-12-20 in UTC but 2026-12-21 in Asia/Shanghai (UTC+8)
+      vi.setSystemTime(new Date("2026-12-20T22:00:00.000Z"));
+      trafficApi.report.mockImplementation(async (q) => {
+        if (q.view === "summary") {
+          return q.date?.startsWith("2026-11")
+            ? sampleReport({
+                start: "2026-10-31T16:00:00Z",
+                end: "2026-11-30T16:00:00Z",
+              })
+            : sampleReport();
+        }
+        if (q.cursor === "cur-2") {
+          throw new Error("temporary 503");
+        }
+        return q.date?.startsWith("2026-11")
+          ? sampleReport({
+              start: "2026-10-31T16:00:00Z",
+              end: "2026-11-30T16:00:00Z",
+            })
+          : sampleReport();
+      });
+
+      const user = userEvent.setup();
+      const qc = createTestQueryClient();
+      render(
+        <QueryClientProvider client={qc}>
+          <UsageTrafficPanel />
+        </QueryClientProvider>,
+      );
+
+      expect(
+        await screen.findByText(/2026-12-01 — 2026-12-31 · Asia\/Shanghai/),
+      ).toBeInTheDocument();
+
+      // Date input max uses server timezone (Asia/Shanghai -> 2026-12-21), not UTC (2026-12-20)
+      expect(screen.getByLabelText("周期内日期")).toHaveAttribute(
+        "max",
+        "2026-12-21",
+      );
+
+      const nextPeriodBtn = screen.getByRole("button", { name: "下一周期" });
+      expect(nextPeriodBtn).toBeDisabled();
+
+      // Clicking next page errors with 503: inline error appears, existing table row & Previous button remain mounted
+      await user.click(screen.getByRole("button", { name: "下一页" }));
+      expect(await screen.findByText(/请求明细没加载出来/)).toBeInTheDocument();
+      expect(screen.getByText("POST /v1/messages")).toBeInTheDocument();
+      const prevPageBtn = screen.getByRole("button", { name: "上一页" });
+      expect(prevPageBtn).toBeEnabled();
+      await user.click(prevPageBtn);
+      await waitFor(() => {
+        expect(screen.getByText("第 1 页")).toBeInTheDocument();
+      });
+
+      // Step to previous period (Nov 2026) -> nextPeriodBtn becomes enabled
+      await user.click(screen.getByRole("button", { name: "上一周期" }));
+      expect(
+        await screen.findByText(/2026-11-01 — 2026-11-30 · Asia\/Shanghai/),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "下一周期" })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

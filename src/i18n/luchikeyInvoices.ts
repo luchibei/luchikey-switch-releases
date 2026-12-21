@@ -9,13 +9,14 @@ const zh: Messages = {
     title: "自助开票",
     subtitle: "合并开具中转站充值或官方代充发票，支持管理常用抬头与本地下载",
     signedOutHint: "登录后可申请开具电子发票、查看开票记录与下载历史发票。",
-    closedNotice: "当前暂不开放新的开票申请，历史发票仍可查看、下载、编辑或取消。",
+    closedNotice:
+      "当前暂不开放新的开票申请，历史发票仍可查看、下载、编辑或取消。",
     applyNew: "申请开票",
     manageProfiles: "常用抬头",
     refresh: "刷新",
     sourceLabel: "订单来源",
     sources: {
-      gateway: "中转站充值（普票免费 / 专票 5%）",
+      gateway: "中转站充值（普票免费 / 专票 {{rate}}%）",
       shop: "官方代充（普票 7% / 专票 10%）",
       gatewayShort: "中转站",
       shopShort: "官方代充",
@@ -60,7 +61,8 @@ const zh: Messages = {
       nextPage: "下一页",
       pageInfo: "第 {{page}} / {{pages}} 页",
       cancelTitle: "确认取消开票申请？",
-      cancelMessage: "取消后所选订单将立即释放，可重新选择合并开票。已支付的手续费将按规则退回。",
+      cancelMessage:
+        "取消后所选订单将立即释放，可重新选择合并开票。已支付的手续费将按规则退回。",
       cancelConfirm: "确认取消",
       keepInvoice: "暂不取消",
       cancelledToast: "开票申请已取消",
@@ -91,7 +93,12 @@ const zh: Messages = {
       clearSelection: "清空",
       mergeApply: "合并开票",
       deepLinkIneligible: "跳转的订单 {{order}} 暂不满足开票条件或已关联发票。",
-      deepLinkDisabled: "当前暂不开放新的开票申请，无法为订单 {{order}} 发起开票。",
+      deepLinkDisabled:
+        "当前暂不开放新的开票申请，无法为订单 {{order}} 发起开票。",
+      submitTicket: "提交工单",
+      preCutoffTicketTitle: "历史订单开票咨询：{{order}}",
+      preCutoffTicketBody:
+        "该订单支付时间早于自助开票起始日期，请协助人工核实并开具发票。",
     },
     blocked: {
       invoiced: "已开票或申请中",
@@ -109,6 +116,10 @@ const zh: Messages = {
       refunded: "订单已退款，不可开票",
       order_not_found: "未找到该订单",
       child_order: "子订单请随主订单一起开票",
+      order_ownership: "该订单不属于当前账号",
+      shop_user_disabled: "官方代充商店账号已被停用，暂不可开票",
+      invalid_order_no: "订单号格式无效",
+      invalid_amount: "订单金额无效，不可开票",
       unknown: "该订单暂不可开票",
     },
     apply: {
@@ -119,16 +130,20 @@ const zh: Messages = {
       hidePicker: "收起订单列表",
       selectAllEligible: "全选可开票",
       noEligibleOrders: "当前来源下暂无可开票订单",
-      belowMinHint: "当前合计 {{current}}，低于最低开票门槛 {{min}}，还差 {{diff}}，建议合并更多订单。",
-      feeBelowMinHint: "官方代充手续费需满 ¥1.00，当前预计 {{fee}}，请合并更多订单。",
+      belowMinHint:
+        "当前合计 {{current}}，低于最低开票门槛 {{min}}，还差 {{diff}}，建议合并更多订单。",
+      feeBelowMinHint:
+        "官方代充手续费需满 ¥1.00，当前预计 {{fee}}，请合并更多订单。",
       invoiceType: "发票类型",
       entity: "开票主体",
       taxTier: "税率与计费方式",
       includeFeeLabel: "票面金额方式（官方代充）",
       excludeFeeTitle: "不含手续费",
-      excludeFeeDesc: "票面金额 = 订单合计 {{order}}，另付 {{rate}}% 手续费 {{fee}}",
+      excludeFeeDesc:
+        "票面金额 = 订单合计 {{order}}，另付 {{rate}}% 手续费 {{fee}}",
       includeFeeTitle: "包含手续费",
-      includeFeeDesc: "票面金额 = {{amount}}（含 {{rate}}% 手续费 {{fee}}），订单与手续费一并开具",
+      includeFeeDesc:
+        "票面金额 = {{amount}}（含 {{rate}}% 手续费 {{fee}}），订单与手续费一并开具",
       savedProfiles: "常用抬头快速填充",
       saveAsProfile: "保存为常用抬头",
       saveAsDefault: "并设为默认",
@@ -139,6 +154,8 @@ const zh: Messages = {
       taxNoOptionalHint: "普票选填，企业报销建议填写",
       taxNoInvalid: "税号需为 15–20 位数字或大写字母",
       itemName: "开票类目",
+      defaultItemName: "技术服务费",
+      removeOrder: "移除订单 {{order}}",
       itemNamePlaceholder: "如：技术服务费",
       optionalToggle: "更多选填信息（规格型号、单位、备注）",
       spec: "规格型号",
@@ -153,7 +170,8 @@ const zh: Messages = {
       feeLabel: "开票手续费（{{rate}}%）",
       freeLabel: "免费",
       balanceAfterLabel: "中转站余额变动",
-      balanceInsufficient: "余额不足（需 {{fee}}，当前可用 {{balance}}），请先充值。",
+      balanceInsufficient:
+        "余额不足（需 {{fee}}，当前可用 {{balance}}），请先充值。",
       goTopUp: "去充值",
       shopDirectFeeNote: "单独通过支付宝支付手续费，不扣减中转站余额。",
       cycleLabel: "预计开票周期",
@@ -212,9 +230,18 @@ const zh: Messages = {
       feePaidAt: "手续费支付时间",
       feeRefundTitle: "手续费退款进度",
       feeRefundRef: "退款单号",
+      feeRefundRefLine: "退款单号：{{ref}}",
       feeRefundNote: "退款说明",
+      feeRefundNoteLine: "退款说明：{{note}}",
+      refundNoteBalance: "手续费已退回账户余额",
+      refundNoteAuto: "手续费已自动原路退回",
+      refundNoteManual: "自动退款失败，已转人工处理",
+      refundNoteCancelled: "开票申请已取消",
+      refundNoteRejected: "开票申请已驳回",
+      refundNoteVoided: "发票已作废",
       reasonTitle: "驳回 / 作废原因",
       linkedOrders: "关联订单（{{count}} 笔）",
+      copyField: "复制{{label}}",
       copied: "已复制到剪贴板",
       copyFailed: "复制失败",
     },
@@ -249,13 +276,18 @@ const zh: Messages = {
       INVOICE_NO_ORDERS: "请至少选择一笔可开票订单",
       INVOICE_TOO_MANY_ORDERS: "单次合并开票超出最大订单数量限制",
       INVOICE_ORDER_UNAVAILABLE: "所选订单暂不可开票，请刷新列表后重试",
-      INVOICE_ORDER_UNAVAILABLE_ORDER: "订单 {{order}} 暂不可开票，请刷新列表后重试",
+      INVOICE_ORDER_UNAVAILABLE_ORDER:
+        "订单 {{order}} 暂不可开票，请刷新列表后重试",
+      INVOICE_ORDER_UNAVAILABLE_ORDER_REASON:
+        "订单 {{order}} 暂不可开票（{{reason}}）",
       INVOICE_ORDER_NOT_FOUND: "未找到所选订单，请刷新后重试",
       INVOICE_BELOW_MINIMUM: "所选订单合计金额未达到最低开票门槛",
       INVOICE_QUOTE_CHANGED: "开票金额或手续费已变动，请刷新后重新确认",
-      INVOICE_QUOTE_CHANGED_DETAIL: "开票报价已更新（票面 ¥{{amount}}，手续费 ¥{{fee}}），请确认后重试",
+      INVOICE_QUOTE_CHANGED_DETAIL:
+        "开票报价已更新（票面 ¥{{amount}}，手续费 ¥{{fee}}），请确认后重试",
       INVOICE_BALANCE_NOT_ENOUGH: "可用余额不足以支付开票手续费，请先充值",
-      INVOICE_BALANCE_NOT_ENOUGH_FEE: "可用余额不足以支付 ¥{{fee}} 开票手续费，请先充值",
+      INVOICE_BALANCE_NOT_ENOUGH_FEE:
+        "可用余额不足以支付 ${{fee}} 开票手续费，请先充值",
       INVOICE_INVALID_TYPE: "当前不支持所选发票类型",
       INVOICE_INVALID_ENTITY: "所选开票主体不可用，请重新选择",
       INVOICE_INVALID_TAX_OPTION: "所选税率档位不可用，请重新选择",
@@ -263,31 +295,38 @@ const zh: Messages = {
       INVOICE_TITLE_REQUIRED: "请填写发票抬头",
       INVOICE_ITEM_REQUIRED: "请填写开票类目",
       INVOICE_TAX_NO_REQUIRED: "专用发票必须填写纳税人识别号",
-      INVOICE_TAX_NO_INVALID: "纳税人识别号格式不正确（应为 15–20 位数字或大写字母）",
+      INVOICE_TAX_NO_INVALID:
+        "纳税人识别号格式不正确（应为 15–20 位数字或大写字母）",
       INVOICE_TEXT_TOO_LONG: "填写的内容超出字数限制，请精简后重试",
-      INVOICE_TEXT_TOO_LONG_FIELD: "字段「{{field}}」超出字数上限，请精简后重试",
+      INVOICE_TEXT_TOO_LONG_FIELD:
+        "字段「{{field}}」超出字数上限，请精简后重试",
       INVOICE_INVALID_STATUS: "当前发票状态不支持此操作",
       INVOICE_INVALID_STATUS_DETAIL: "当前发票状态（{{status}}）不支持此操作",
-      INVOICE_HEADER_EDIT_DISALLOWED: "仅待支付手续费或待审核状态的发票可修改抬头",
+      INVOICE_HEADER_EDIT_DISALLOWED:
+        "仅待支付手续费或待审核状态的发票可修改抬头",
       INVOICE_CROSS_SOURCE_MIXED: "中转站充值订单与官方代充订单不能合并开票",
       INVOICE_INVALID_SOURCE_TYPE: "不支持的订单来源类型",
       INVOICE_FEE_EXPIRED: "手续费支付已超时，申请已自动关闭，请重新提交",
       INVOICE_FEE_PAYMENT_UNAVAILABLE: "手续费支付通道暂不可用，请稍后重试",
-      INVOICE_FEE_BELOW_MINIMUM: "单次开票手续费低于最低支付门槛（¥1.00），请合并更多订单",
-      INVOICE_FEE_ORDER_MANAGED_BY_INVOICE: "开票服务费订单由发票流程统一管理，请在自助开票页面处理",
+      INVOICE_FEE_BELOW_MINIMUM:
+        "单次开票手续费低于最低支付门槛（¥1.00），请合并更多订单",
+      INVOICE_FEE_ORDER_MANAGED_BY_INVOICE:
+        "开票服务费订单由发票流程统一管理，请在自助开票页面处理",
       INVOICE_SETTINGS_UNAVAILABLE: "开票配置暂不可用，请稍后再试",
       INVOICE_INVALID_FILTER: "筛选条件无效，请刷新页面重试",
       INVOICE_PROFILE_NOT_FOUND: "未找到该常用抬头",
       INVOICE_PROFILE_LIMIT: "常用抬头数量已达上限（最多 20 条）",
       INVOICE_PROFILE_UNAVAILABLE: "常用抬头服务暂不可用，请稍后再试",
       SHOP_BRIDGE_UNAVAILABLE: "官方代充商店服务暂时不可用，请稍后再试",
+      SHOP_BRIDGE_NOT_CONFIGURED: "当前站点尚未配置官方代充商店服务",
       SHOP_BRIDGE_FORBIDDEN: "暂无权限访问官方代充商店订单",
       ORDER_INVOICED: "该订单已开具或正在申请发票，暂不可退款",
       ORDER_INVOICED_NO: "该订单已关联发票 {{invoiceNo}}，不可直接退款",
       INVALID_AMOUNT_RANGE: "金额需在 {{min}} 至 {{max}} 之间",
       INVALID_AMOUNT_MIN: "金额不能低于 {{min}}",
       INVALID_AMOUNT_MAX: "金额不能高于 {{max}}",
-      TOO_MANY_PENDING_MAX: "待支付订单已达上限（最多 {{max}} 笔），请先支付或取消后再试",
+      TOO_MANY_PENDING_MAX:
+        "待支付订单已达上限（最多 {{max}} 笔），请先支付或取消后再试",
     },
   },
 };
@@ -297,13 +336,14 @@ const zhTW: Messages = {
     title: "自助開票",
     subtitle: "合併開具中轉站儲值或官方代儲發票，支援管理常用抬頭與本機下載",
     signedOutHint: "登入後可申請開具電子發票、檢視開票紀錄與下載歷史發票。",
-    closedNotice: "目前暫不開放新的開票申請，歷史發票仍可檢視、下載、編輯或取消。",
+    closedNotice:
+      "目前暫不開放新的開票申請，歷史發票仍可檢視、下載、編輯或取消。",
     applyNew: "申請開票",
     manageProfiles: "常用抬頭",
     refresh: "重新整理",
     sourceLabel: "訂單來源",
     sources: {
-      gateway: "中轉站儲值（普票免費 / 專票 5%）",
+      gateway: "中轉站儲值（普票免費 / 專票 {{rate}}%）",
       shop: "官方代儲（普票 7% / 專票 10%）",
       gatewayShort: "中轉站",
       shopShort: "官方代儲",
@@ -348,7 +388,8 @@ const zhTW: Messages = {
       nextPage: "下一頁",
       pageInfo: "第 {{page}} / {{pages}} 頁",
       cancelTitle: "確認取消開票申請？",
-      cancelMessage: "取消後所選訂單將立即釋放，可重新選擇合併開票。已支付的手續費將依規則退回。",
+      cancelMessage:
+        "取消後所選訂單將立即釋放，可重新選擇合併開票。已支付的手續費將依規則退回。",
       cancelConfirm: "確認取消",
       keepInvoice: "暫不取消",
       cancelledToast: "開票申請已取消",
@@ -379,7 +420,12 @@ const zhTW: Messages = {
       clearSelection: "清空",
       mergeApply: "合併開票",
       deepLinkIneligible: "跳轉的訂單 {{order}} 暫不滿足開票條件或已關聯發票。",
-      deepLinkDisabled: "目前暫不開放新的開票申請，無法為訂單 {{order}} 發起開票。",
+      deepLinkDisabled:
+        "目前暫不開放新的開票申請，無法為訂單 {{order}} 發起開票。",
+      submitTicket: "提交工單",
+      preCutoffTicketTitle: "歷史訂單開票諮詢：{{order}}",
+      preCutoffTicketBody:
+        "該訂單付款時間早於自助開票起始日期，請協助人工核實並開立發票。",
     },
     blocked: {
       invoiced: "已開票或申請中",
@@ -397,6 +443,10 @@ const zhTW: Messages = {
       refunded: "訂單已退款，不可開票",
       order_not_found: "未找到該訂單",
       child_order: "子訂單請隨主訂單一起開票",
+      order_ownership: "該訂單不屬於目前帳號",
+      shop_user_disabled: "官方代儲商店帳號已被停用，暫不可開票",
+      invalid_order_no: "訂單編號格式無效",
+      invalid_amount: "訂單金額無效，不可開票",
       unknown: "該訂單暫不可開票",
     },
     apply: {
@@ -407,16 +457,20 @@ const zhTW: Messages = {
       hidePicker: "收起訂單列表",
       selectAllEligible: "全選可開票",
       noEligibleOrders: "目前來源下暫無可開票訂單",
-      belowMinHint: "目前合計 {{current}}，低於最低開票門檻 {{min}}，還差 {{diff}}，建議合併更多訂單。",
-      feeBelowMinHint: "官方代儲手續費需滿 ¥1.00，目前預計 {{fee}}，請合併更多訂單。",
+      belowMinHint:
+        "目前合計 {{current}}，低於最低開票門檻 {{min}}，還差 {{diff}}，建議合併更多訂單。",
+      feeBelowMinHint:
+        "官方代儲手續費需滿 ¥1.00，目前預計 {{fee}}，請合併更多訂單。",
       invoiceType: "發票類型",
       entity: "開票主體",
       taxTier: "稅率與計費方式",
       includeFeeLabel: "票面金額方式（官方代儲）",
       excludeFeeTitle: "不含手續費",
-      excludeFeeDesc: "票面金額 = 訂單合計 {{order}}，另付 {{rate}}% 手續費 {{fee}}",
+      excludeFeeDesc:
+        "票面金額 = 訂單合計 {{order}}，另付 {{rate}}% 手續費 {{fee}}",
       includeFeeTitle: "包含手續費",
-      includeFeeDesc: "票面金額 = {{amount}}（含 {{rate}}% 手續費 {{fee}}），訂單與手續費一併開具",
+      includeFeeDesc:
+        "票面金額 = {{amount}}（含 {{rate}}% 手續費 {{fee}}），訂單與手續費一併開具",
       savedProfiles: "常用抬頭快速填入",
       saveAsProfile: "儲存為常用抬頭",
       saveAsDefault: "並設為預設",
@@ -427,6 +481,8 @@ const zhTW: Messages = {
       taxNoOptionalHint: "普票選填，企業報銷建議填寫",
       taxNoInvalid: "稅號需為 15–20 位數字或大寫字母",
       itemName: "開票類目",
+      defaultItemName: "技術服務費",
+      removeOrder: "移除訂單 {{order}}",
       itemNamePlaceholder: "如：技術服務費",
       optionalToggle: "更多選填資訊（規格型號、單位、備註）",
       spec: "規格型號",
@@ -441,7 +497,8 @@ const zhTW: Messages = {
       feeLabel: "開票手續費（{{rate}}%）",
       freeLabel: "免費",
       balanceAfterLabel: "中轉站餘額變動",
-      balanceInsufficient: "餘額不足（需 {{fee}}，目前可用 {{balance}}），請先儲值。",
+      balanceInsufficient:
+        "餘額不足（需 {{fee}}，目前可用 {{balance}}），請先儲值。",
       goTopUp: "去儲值",
       shopDirectFeeNote: "單獨透過支付寶支付手續費，不扣減中轉站餘額。",
       cycleLabel: "預計開票週期",
@@ -500,9 +557,18 @@ const zhTW: Messages = {
       feePaidAt: "手續費支付時間",
       feeRefundTitle: "手續費退款進度",
       feeRefundRef: "退款單號",
+      feeRefundRefLine: "退款單號：{{ref}}",
       feeRefundNote: "退款說明",
+      feeRefundNoteLine: "退款說明：{{note}}",
+      refundNoteBalance: "手續費已退回帳戶餘額",
+      refundNoteAuto: "手續費已自動原路退回",
+      refundNoteManual: "自動退款失敗，已轉人工處理",
+      refundNoteCancelled: "開票申請已取消",
+      refundNoteRejected: "開票申請已駁回",
+      refundNoteVoided: "發票已作廢",
       reasonTitle: "駁回 / 作廢原因",
       linkedOrders: "關聯訂單（{{count}} 筆）",
+      copyField: "複製{{label}}",
       copied: "已複製到剪貼簿",
       copyFailed: "複製失敗",
     },
@@ -537,13 +603,18 @@ const zhTW: Messages = {
       INVOICE_NO_ORDERS: "請至少選擇一筆可開票訂單",
       INVOICE_TOO_MANY_ORDERS: "單次合併開票超出最大訂單數量限制",
       INVOICE_ORDER_UNAVAILABLE: "所選訂單暫不可開票，請重新整理列表後重試",
-      INVOICE_ORDER_UNAVAILABLE_ORDER: "訂單 {{order}} 暫不可開票，請重新整理列表後重試",
+      INVOICE_ORDER_UNAVAILABLE_ORDER:
+        "訂單 {{order}} 暫不可開票，請重新整理列表後重試",
+      INVOICE_ORDER_UNAVAILABLE_ORDER_REASON:
+        "訂單 {{order}} 暫不可開票（{{reason}}）",
       INVOICE_ORDER_NOT_FOUND: "未找到所選訂單，請重新整理後重試",
       INVOICE_BELOW_MINIMUM: "所選訂單合計金額未達到最低開票門檻",
       INVOICE_QUOTE_CHANGED: "開票金額或手續費已變動，請重新整理後重新確認",
-      INVOICE_QUOTE_CHANGED_DETAIL: "開票報價已更新（票面 ¥{{amount}}，手續費 ¥{{fee}}），請確認後重試",
+      INVOICE_QUOTE_CHANGED_DETAIL:
+        "開票報價已更新（票面 ¥{{amount}}，手續費 ¥{{fee}}），請確認後重試",
       INVOICE_BALANCE_NOT_ENOUGH: "可用餘額不足以支付開票手續費，請先儲值",
-      INVOICE_BALANCE_NOT_ENOUGH_FEE: "可用餘額不足以支付 ¥{{fee}} 開票手續費，請先儲值",
+      INVOICE_BALANCE_NOT_ENOUGH_FEE:
+        "可用餘額不足以支付 ${{fee}} 開票手續費，請先儲值",
       INVOICE_INVALID_TYPE: "目前不支援所選發票類型",
       INVOICE_INVALID_ENTITY: "所選開票主體不可用，請重新選擇",
       INVOICE_INVALID_TAX_OPTION: "所選稅率檔位不可用，請重新選擇",
@@ -551,31 +622,38 @@ const zhTW: Messages = {
       INVOICE_TITLE_REQUIRED: "請填寫發票抬頭",
       INVOICE_ITEM_REQUIRED: "請填寫開票類目",
       INVOICE_TAX_NO_REQUIRED: "專用發票必須填寫納稅人識別號",
-      INVOICE_TAX_NO_INVALID: "納稅人識別號格式不正確（應為 15–20 位數字或大寫字母）",
+      INVOICE_TAX_NO_INVALID:
+        "納稅人識別號格式不正確（應為 15–20 位數字或大寫字母）",
       INVOICE_TEXT_TOO_LONG: "填寫的內容超出字數限制，請精簡後重試",
-      INVOICE_TEXT_TOO_LONG_FIELD: "欄位「{{field}}」超出字數上限，請精簡後重試",
+      INVOICE_TEXT_TOO_LONG_FIELD:
+        "欄位「{{field}}」超出字數上限，請精簡後重試",
       INVOICE_INVALID_STATUS: "目前發票狀態不支援此操作",
       INVOICE_INVALID_STATUS_DETAIL: "目前發票狀態（{{status}}）不支援此操作",
-      INVOICE_HEADER_EDIT_DISALLOWED: "僅待支付手續費或待審核狀態的發票可修改抬頭",
+      INVOICE_HEADER_EDIT_DISALLOWED:
+        "僅待支付手續費或待審核狀態的發票可修改抬頭",
       INVOICE_CROSS_SOURCE_MIXED: "中轉站儲值訂單與官方代儲訂單不能合併開票",
       INVOICE_INVALID_SOURCE_TYPE: "不支援的訂單來源類型",
       INVOICE_FEE_EXPIRED: "手續費支付已逾時，申請已自動關閉，請重新提交",
       INVOICE_FEE_PAYMENT_UNAVAILABLE: "手續費支付通道暫不可用，請稍後重試",
-      INVOICE_FEE_BELOW_MINIMUM: "單次開票手續費低於最低支付門檻（¥1.00），請合併更多訂單",
-      INVOICE_FEE_ORDER_MANAGED_BY_INVOICE: "開票服務費訂單由發票流程統一管理，請在自助開票頁面處理",
+      INVOICE_FEE_BELOW_MINIMUM:
+        "單次開票手續費低於最低支付門檻（¥1.00），請合併更多訂單",
+      INVOICE_FEE_ORDER_MANAGED_BY_INVOICE:
+        "開票服務費訂單由發票流程統一管理，請在自助開票頁面處理",
       INVOICE_SETTINGS_UNAVAILABLE: "開票設定暫不可用，請稍後再試",
       INVOICE_INVALID_FILTER: "篩選條件無效，請重新整理頁面重試",
       INVOICE_PROFILE_NOT_FOUND: "未找到該常用抬頭",
       INVOICE_PROFILE_LIMIT: "常用抬頭數量已達上限（最多 20 條）",
       INVOICE_PROFILE_UNAVAILABLE: "常用抬頭服務暫不可用，請稍後再試",
       SHOP_BRIDGE_UNAVAILABLE: "官方代儲商店服務暫時不可用，請稍後再試",
+      SHOP_BRIDGE_NOT_CONFIGURED: "目前站點尚未設定官方代儲商店服務",
       SHOP_BRIDGE_FORBIDDEN: "暫無權限存取官方代儲商店訂單",
       ORDER_INVOICED: "該訂單已開具或正在申請發票，暫不可退款",
       ORDER_INVOICED_NO: "該訂單已關聯發票 {{invoiceNo}}，不可直接退款",
       INVALID_AMOUNT_RANGE: "金額需在 {{min}} 至 {{max}} 之間",
       INVALID_AMOUNT_MIN: "金額不能低於 {{min}}",
       INVALID_AMOUNT_MAX: "金額不能高於 {{max}}",
-      TOO_MANY_PENDING_MAX: "待支付訂單已達上限（最多 {{max}} 筆），請先支付或取消後再試",
+      TOO_MANY_PENDING_MAX:
+        "待支付訂單已達上限（最多 {{max}} 筆），請先支付或取消後再試",
     },
   },
 };
@@ -583,17 +661,20 @@ const zhTW: Messages = {
 const en: Messages = {
   invoices: {
     title: "Self-service invoices",
-    subtitle: "Merge gateway or official shop orders, manage headers, and download files",
-    signedOutHint: "Sign in to request e-invoices, view records, and download issued files.",
-    closedNotice: "New invoice applications are paused. Existing invoices remain readable and downloadable.",
+    subtitle:
+      "Merge relay or official shop orders, manage headers, and download files",
+    signedOutHint:
+      "Sign in to request e-invoices, view records, and download issued files.",
+    closedNotice:
+      "New invoice applications are paused. Existing invoices remain readable and downloadable.",
     applyNew: "Request invoice",
     manageProfiles: "Saved headers",
     refresh: "Refresh",
     sourceLabel: "Order source",
     sources: {
-      gateway: "Gateway top-ups (Normal free / VAT 5%)",
+      gateway: "Relay top-ups (Normal free / VAT {{rate}}%)",
       shop: "Official shop (Normal 7% / VAT 10%)",
-      gatewayShort: "Gateway",
+      gatewayShort: "Relay",
       shopShort: "Shop",
     },
     status: {
@@ -636,7 +717,8 @@ const en: Messages = {
       nextPage: "Next",
       pageInfo: "Page {{page}} / {{pages}}",
       cancelTitle: "Cancel this invoice request?",
-      cancelMessage: "Selected orders will be released immediately for future invoicing. Paid fees will be refunded per policy.",
+      cancelMessage:
+        "Selected orders will be released immediately for future invoicing. Paid fees will be refunded per policy.",
       cancelConfirm: "Cancel request",
       keepInvoice: "Keep request",
       cancelledToast: "Invoice request cancelled",
@@ -659,15 +741,22 @@ const en: Messages = {
       eligibleBadge: "Eligible",
       invoicedBadge: "Invoiced",
       empty: "No orders to display",
-      shopUnavailable: "Official shop service is temporarily unavailable. Please try again later.",
+      shopUnavailable:
+        "Official shop service is temporarily unavailable. Please try again later.",
       maxSelectedHint: "Up to {{max}} orders per invoice",
       moreProducts: "+{{count}} more items",
       orderPrefix: "Order #{{id}}",
       selectedBar: "{{count}} selected · Total {{amount}}",
       clearSelection: "Clear",
       mergeApply: "Merge & invoice",
-      deepLinkIneligible: "Order {{order}} is not eligible or is already linked to an invoice.",
-      deepLinkDisabled: "New invoice applications are closed; cannot request an invoice for order {{order}}.",
+      deepLinkIneligible:
+        "Order {{order}} is not eligible or is already linked to an invoice.",
+      deepLinkDisabled:
+        "New invoice applications are closed; cannot request an invoice for order {{order}}.",
+      submitTicket: "Submit ticket",
+      preCutoffTicketTitle: "Manual invoice inquiry: {{order}}",
+      preCutoffTicketBody:
+        "This order was paid before the self-service invoice cutoff date. Please help verify and issue an invoice manually.",
     },
     blocked: {
       invoiced: "Already invoiced or pending",
@@ -685,24 +774,32 @@ const en: Messages = {
       refunded: "Order was refunded",
       order_not_found: "Order not found",
       child_order: "Invoice via parent order",
+      order_ownership: "Order does not belong to this account",
+      shop_user_disabled: "Official shop account is disabled",
+      invalid_order_no: "Invalid order number",
+      invalid_amount: "Invalid order amount",
       unknown: "Not eligible for invoicing",
     },
     apply: {
       title: "Request invoice",
-      subtitle: "Review selected orders, tax tier, and header before submitting",
+      subtitle:
+        "Review selected orders, tax tier, and header before submitting",
       selectedOrders: "Selected orders ({{count}})",
       togglePicker: "Edit orders",
       hidePicker: "Hide order picker",
       selectAllEligible: "Select all eligible",
       noEligibleOrders: "No eligible orders found for this source",
-      belowMinHint: "Current total {{current}} is below minimum {{min}} (need {{diff}} more). Merge additional orders to qualify.",
-      feeBelowMinHint: "Direct fee must be at least ¥1.00 (currently {{fee}}). Please add more orders.",
+      belowMinHint:
+        "Current total {{current}} is below minimum {{min}} (need {{diff}} more). Merge additional orders to qualify.",
+      feeBelowMinHint:
+        "Direct fee must be at least ¥1.00 (currently {{fee}}). Please add more orders.",
       invoiceType: "Invoice type",
       entity: "Issuing entity",
       taxTier: "Tax tier & fee",
       includeFeeLabel: "Face amount option (Shop)",
       excludeFeeTitle: "Exclude fee",
-      excludeFeeDesc: "Invoice face = order total {{order}}, plus {{rate}}% fee {{fee}}",
+      excludeFeeDesc:
+        "Invoice face = order total {{order}}, plus {{rate}}% fee {{fee}}",
       includeFeeTitle: "Include fee",
       includeFeeDesc: "Invoice face = {{amount}} (incl. {{rate}}% fee {{fee}})",
       savedProfiles: "Quick-fill saved header",
@@ -711,10 +808,13 @@ const en: Messages = {
       headerTitle: "Invoice title",
       headerTitlePlaceholder: "Personal name or full company name",
       taxNo: "Tax ID / Unified Social Credit Code",
-      taxNoRequiredHint: "Required for VAT invoice (15–20 uppercase alphanumerics)",
+      taxNoRequiredHint:
+        "Required for VAT invoice (15–20 uppercase alphanumerics)",
       taxNoOptionalHint: "Optional for normal invoice",
       taxNoInvalid: "Tax ID must be 15–20 digits or uppercase letters",
       itemName: "Line item",
+      defaultItemName: "Technical Service Fee",
+      removeOrder: "Remove order {{order}}",
       itemNamePlaceholder: "e.g. Technical service fee",
       optionalToggle: "Optional fields (spec, unit, remark)",
       spec: "Specification",
@@ -728,17 +828,20 @@ const en: Messages = {
       invoiceAmountLabel: "Invoice face amount",
       feeLabel: "Service fee ({{rate}}%)",
       freeLabel: "Free",
-      balanceAfterLabel: "Gateway balance change",
-      balanceInsufficient: "Insufficient balance (need {{fee}}, available {{balance}}). Please top up first.",
+      balanceAfterLabel: "Relay balance change",
+      balanceInsufficient:
+        "Insufficient balance (need {{fee}}, available {{balance}}). Please top up first.",
       goTopUp: "Top up",
-      shopDirectFeeNote: "Fee is paid separately via Alipay; gateway balance is never deducted.",
+      shopDirectFeeNote:
+        "Fee is paid separately via Alipay; relay balance is never deducted.",
       cycleLabel: "Estimated processing time",
       submitFree: "Submit for review",
       submitBalance: "Deduct {{fee}} & submit",
       submitDirect: "Submit & pay fee {{fee}}",
       submitting: "Submitting…",
       submittedToast: "Invoice request submitted",
-      quoteUpdatedBanner: "Quote updated by server. Please review the latest amount and submit again.",
+      quoteUpdatedBanner:
+        "Quote updated by server. Please review the latest amount and submit again.",
       validationTitle: "Please enter an invoice title",
       validationItem: "Please enter a line item",
       validationTaxRequired: "Tax ID is required for special VAT invoices",
@@ -747,9 +850,11 @@ const en: Messages = {
     },
     feePay: {
       title: "Pay invoice service fee",
-      subtitle: "Your request enters review automatically once Alipay payment completes",
+      subtitle:
+        "Your request enters review automatically once Alipay payment completes",
       countdown: "Time remaining {{time}}",
-      expired: "Fee payment expired and request was closed. Please submit a new request.",
+      expired:
+        "Fee payment expired and request was closed. Please submit a new request.",
       orderAmount: "Order subtotal",
       invoiceAmount: "Invoice amount",
       feeAmount: "Fee due",
@@ -788,9 +893,18 @@ const en: Messages = {
       feePaidAt: "Fee paid",
       feeRefundTitle: "Fee refund status",
       feeRefundRef: "Refund ref",
+      feeRefundRefLine: "Refund ref: {{ref}}",
       feeRefundNote: "Refund note",
+      feeRefundNoteLine: "Refund note: {{note}}",
+      refundNoteBalance: "Invoice fee refunded to account balance",
+      refundNoteAuto: "Invoice fee refunded automatically",
+      refundNoteManual: "Automatic refund failed; queued for manual refund",
+      refundNoteCancelled: "Invoice request cancelled",
+      refundNoteRejected: "Invoice request rejected",
+      refundNoteVoided: "Invoice voided",
       reasonTitle: "Rejection / void reason",
       linkedOrders: "Linked orders ({{count}})",
+      copyField: "Copy {{label}}",
       copied: "Copied to clipboard",
       copyFailed: "Copy failed",
     },
@@ -812,26 +926,38 @@ const en: Messages = {
       edit: "Edit",
       delete: "Delete",
       deleteTitle: "Delete saved header?",
-      deleteMessage: "Delete header “{{title}}”? Existing invoice requests are unaffected.",
+      deleteMessage:
+        "Delete header “{{title}}”? Existing invoice requests are unaffected.",
       deleteConfirm: "Delete",
       limitReached: "Maximum of {{max}} saved headers reached",
       savedToast: "Header saved",
       deletedToast: "Header deleted",
     },
     errors: {
-      INVOICE_DISABLED: "Self-service invoicing is paused; past invoices remain downloadable",
+      INVOICE_DISABLED:
+        "Self-service invoicing is paused; past invoices remain downloadable",
       INVOICE_NOT_FOUND: "Invoice record not found",
-      INVOICE_FILE_NOT_FOUND: "Invoice file unavailable (only issued invoices can be downloaded)",
+      INVOICE_FILE_NOT_FOUND:
+        "Invoice file unavailable (only issued invoices can be downloaded)",
       INVOICE_NO_ORDERS: "Please select at least one eligible order",
       INVOICE_TOO_MANY_ORDERS: "Too many orders selected for one invoice",
-      INVOICE_ORDER_UNAVAILABLE: "Selected order is not eligible; please refresh and try again",
-      INVOICE_ORDER_UNAVAILABLE_ORDER: "Order {{order}} is not eligible; please refresh and try again",
+      INVOICE_ORDER_UNAVAILABLE:
+        "Selected order is not eligible; please refresh and try again",
+      INVOICE_ORDER_UNAVAILABLE_ORDER:
+        "Order {{order}} is not eligible; please refresh and try again",
+      INVOICE_ORDER_UNAVAILABLE_ORDER_REASON:
+        "Order {{order}} is not eligible ({{reason}})",
       INVOICE_ORDER_NOT_FOUND: "Selected order was not found",
-      INVOICE_BELOW_MINIMUM: "Selected order total is below the minimum invoice amount",
-      INVOICE_QUOTE_CHANGED: "Invoice quote changed; please review and submit again",
-      INVOICE_QUOTE_CHANGED_DETAIL: "Quote updated (face ¥{{amount}}, fee ¥{{fee}}); please confirm and retry",
-      INVOICE_BALANCE_NOT_ENOUGH: "Insufficient balance to cover the invoice service fee",
-      INVOICE_BALANCE_NOT_ENOUGH_FEE: "Insufficient balance to cover the ¥{{fee}} service fee",
+      INVOICE_BELOW_MINIMUM:
+        "Selected order total is below the minimum invoice amount",
+      INVOICE_QUOTE_CHANGED:
+        "Invoice quote changed; please review and submit again",
+      INVOICE_QUOTE_CHANGED_DETAIL:
+        "Quote updated (face ¥{{amount}}, fee ¥{{fee}}); please confirm and retry",
+      INVOICE_BALANCE_NOT_ENOUGH:
+        "Insufficient balance to cover the invoice service fee",
+      INVOICE_BALANCE_NOT_ENOUGH_FEE:
+        "Insufficient balance to cover the ${{fee}} service fee",
       INVOICE_INVALID_TYPE: "Unsupported invoice type",
       INVOICE_INVALID_ENTITY: "Selected issuing entity is unavailable",
       INVOICE_INVALID_TAX_OPTION: "Selected tax tier is unavailable",
@@ -839,31 +965,48 @@ const en: Messages = {
       INVOICE_TITLE_REQUIRED: "Invoice title is required",
       INVOICE_ITEM_REQUIRED: "Invoice line item is required",
       INVOICE_TAX_NO_REQUIRED: "Tax ID is required for special VAT invoices",
-      INVOICE_TAX_NO_INVALID: "Invalid tax ID (must be 15–20 digits or uppercase letters)",
+      INVOICE_TAX_NO_INVALID:
+        "Invalid tax ID (must be 15–20 digits or uppercase letters)",
       INVOICE_TEXT_TOO_LONG: "One or more fields exceed the length limit",
       INVOICE_TEXT_TOO_LONG_FIELD: "Field “{{field}}” exceeds the length limit",
-      INVOICE_INVALID_STATUS: "Action is not allowed in the current invoice status",
-      INVOICE_INVALID_STATUS_DETAIL: "Action is not allowed while invoice is {{status}}",
-      INVOICE_HEADER_EDIT_DISALLOWED: "Header can only be edited while awaiting fee or pending review",
-      INVOICE_CROSS_SOURCE_MIXED: "Gateway orders and official shop orders cannot be merged",
+      INVOICE_INVALID_STATUS:
+        "Action is not allowed in the current invoice status",
+      INVOICE_INVALID_STATUS_DETAIL:
+        "Action is not allowed while invoice is {{status}}",
+      INVOICE_HEADER_EDIT_DISALLOWED:
+        "Header can only be edited while awaiting fee or pending review",
+      INVOICE_CROSS_SOURCE_MIXED:
+        "Relay orders and official shop orders cannot be merged",
       INVOICE_INVALID_SOURCE_TYPE: "Unsupported order source type",
-      INVOICE_FEE_EXPIRED: "Fee payment window expired; please create a new request",
-      INVOICE_FEE_PAYMENT_UNAVAILABLE: "Fee payment channel is temporarily unavailable",
-      INVOICE_FEE_BELOW_MINIMUM: "Service fee is below the ¥1.00 minimum; merge more orders",
-      INVOICE_FEE_ORDER_MANAGED_BY_INVOICE: "Invoice fee orders are managed through the invoicing page",
-      INVOICE_SETTINGS_UNAVAILABLE: "Invoicing settings are temporarily unavailable",
+      INVOICE_FEE_EXPIRED:
+        "Fee payment window expired; please create a new request",
+      INVOICE_FEE_PAYMENT_UNAVAILABLE:
+        "Fee payment channel is temporarily unavailable",
+      INVOICE_FEE_BELOW_MINIMUM:
+        "Service fee is below the ¥1.00 minimum; merge more orders",
+      INVOICE_FEE_ORDER_MANAGED_BY_INVOICE:
+        "Invoice fee orders are managed through the invoicing page",
+      INVOICE_SETTINGS_UNAVAILABLE:
+        "Invoicing settings are temporarily unavailable",
       INVOICE_INVALID_FILTER: "Invalid filter parameter",
       INVOICE_PROFILE_NOT_FOUND: "Saved header not found",
       INVOICE_PROFILE_LIMIT: "Maximum of 20 saved headers reached",
-      INVOICE_PROFILE_UNAVAILABLE: "Saved headers service is temporarily unavailable",
-      SHOP_BRIDGE_UNAVAILABLE: "Official shop service is temporarily unavailable",
+      INVOICE_PROFILE_UNAVAILABLE:
+        "Saved headers service is temporarily unavailable",
+      SHOP_BRIDGE_UNAVAILABLE:
+        "Official shop service is temporarily unavailable",
+      SHOP_BRIDGE_NOT_CONFIGURED:
+        "Official shop order service is not configured on this relay",
       SHOP_BRIDGE_FORBIDDEN: "Not authorized to access official shop orders",
-      ORDER_INVOICED: "This order is linked to an invoice and cannot be refunded directly",
-      ORDER_INVOICED_NO: "This order is linked to invoice {{invoiceNo}} and cannot be refunded directly",
+      ORDER_INVOICED:
+        "This order is linked to an invoice and cannot be refunded directly",
+      ORDER_INVOICED_NO:
+        "This order is linked to invoice {{invoiceNo}} and cannot be refunded directly",
       INVALID_AMOUNT_RANGE: "Amount must be between {{min}} and {{max}}",
       INVALID_AMOUNT_MIN: "Amount must be at least {{min}}",
       INVALID_AMOUNT_MAX: "Amount must be at most {{max}}",
-      TOO_MANY_PENDING_MAX: "Too many unpaid orders (max {{max}}). Pay or cancel some first",
+      TOO_MANY_PENDING_MAX:
+        "Too many unpaid orders (max {{max}}). Pay or cancel some first",
     },
   },
 };

@@ -31,7 +31,9 @@ const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
   info: vi.fn(),
+  warning: vi.fn(),
 }));
+const createKeyMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api/providers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/providers")>()),
@@ -51,6 +53,17 @@ vi.mock("@/lib/api/model-fetch", async (importOriginal) => ({
   fetchModelsForConfig,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import("@/lib/api/relayAccount")>();
+  return {
+    ...actual,
+    relayAccountApi: {
+      ...actual.relayAccountApi,
+      createKey: createKeyMock,
+    },
+  };
+});
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({ reportError: vi.fn() }),
 }));
@@ -142,6 +155,8 @@ beforeEach(() => {
   toast.success.mockReset();
   toast.error.mockReset();
   toast.info.mockReset();
+  toast.warning.mockReset();
+  createKeyMock.mockReset();
 });
 
 describe("HomeQuickSetupDialog Codex model_catalog_url integration", () => {
@@ -233,5 +248,133 @@ describe("HomeQuickSetupDialog Codex model_catalog_url integration", () => {
     expect(parsed.model_providers.custom.http_headers).toBeUndefined();
     expect(parsed.model_providers.custom.supports_websockets).toBe(true);
     expect(parsed.features.image_generation).toBe(true);
+  });
+
+  it("shows loading and error states independently when groups are cached but keys are loading or errored", async () => {
+    const groups = [makeGroup(2, "openai", true)];
+    const onRetry = vi.fn();
+    const { rerender } = render(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <HomeQuickSetupDialog
+          appId="codex"
+          keys={[]}
+          groups={groups}
+          loading={false}
+          keysLoading
+          groupsLoading={false}
+          loadError={null}
+          keysError={null}
+          groupsError={null}
+          onRetry={onRetry}
+          onOpenKeysPage={vi.fn()}
+          onOpenChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    // 缓存里有分组但 keys 仍在加载：不能误闪“当前没有可用 Key”
+    expect(screen.queryByRole("button", { name: "新建并启用" })).toBeNull();
+
+    rerender(
+      <QueryClientProvider
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
+      >
+        <HomeQuickSetupDialog
+          appId="codex"
+          keys={[]}
+          groups={groups}
+          loading={false}
+          keysLoading={false}
+          groupsLoading={false}
+          loadError={null}
+          keysError={{ kind: "network", message: "keys failed" }}
+          groupsError={null}
+          onRetry={onRetry}
+          onOpenKeysPage={vi.fn()}
+          onOpenChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("defaults to create tab when preferImageKey is true, existing keys are text-only, and an image group exists", () => {
+    const groups = [
+      makeGroup(1, "openai", false),
+      makeGroup(2, "openai", true),
+    ];
+    const textOnlyKey = makeKey({
+      id: 12,
+      key: "sk-text-only-1234567890",
+      name: "Text Only Key",
+      groupId: 1,
+      groupIds: [1],
+    });
+    renderDialog({
+      keys: [textOnlyKey],
+      groups,
+      preferImageKey: true,
+    });
+    expect(
+      screen.getByRole("button", { name: "建 Key 并配置到 Codex" }),
+    ).toBeInTheDocument();
+  });
+
+  it("separates apply errors from create errors and resets createdKeyRef on tab change", async () => {
+    const groups = [makeGroup(2, "openai", true)];
+    const existingKey = makeKey({
+      id: 21,
+      key: "sk-existing-1234567890",
+      name: "Existing Key",
+      groupId: 2,
+      groupIds: [2],
+    });
+    createKeyMock.mockResolvedValueOnce(
+      makeKey({
+        id: 22,
+        key: "sk-created-first-12345",
+        name: "Created First",
+        groupId: 2,
+        groupIds: [2],
+      }),
+    );
+    providersApi.add.mockRejectedValueOnce(new Error("config write denied"));
+    const user = userEvent.setup();
+    renderDialog({ keys: [existingKey], groups });
+
+    await user.click(screen.getByRole("button", { name: "新建一把 Key" }));
+    await user.click(
+      screen.getByRole("button", { name: "建 Key 并配置到 Codex" }),
+    );
+
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("config write denied");
+    expect(createKeyMock).toHaveBeenCalledTimes(1);
+
+    // 切到“选已有 Key”再切回“新建一把 Key”后，createdKeyRef 已清空，不会把上一次建好的 Key 错误复用
+    await user.click(screen.getByRole("button", { name: "选已有 Key" }));
+    await user.click(screen.getByRole("button", { name: "新建一把 Key" }));
+    createKeyMock.mockResolvedValueOnce(
+      makeKey({
+        id: 23,
+        key: "sk-created-second-67890",
+        name: "Created Second",
+        groupId: 2,
+        groupIds: [2],
+      }),
+    );
+    providersApi.add.mockResolvedValueOnce(true);
+    await user.click(
+      screen.getByRole("button", { name: "建 Key 并配置到 Codex" }),
+    );
+
+    await waitFor(() => expect(createKeyMock).toHaveBeenCalledTimes(2));
   });
 });

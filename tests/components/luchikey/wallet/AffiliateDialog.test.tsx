@@ -11,6 +11,7 @@ import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 const affiliateApi = vi.hoisted(() => ({ detail: vi.fn(), transfer: vi.fn() }));
 const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
+const profileApi = vi.hoisted(() => ({ get: vi.fn() }));
 const qrApi = vi.hoisted(() => ({ matrix: vi.fn() }));
 const copyText = vi.hoisted(() => vi.fn());
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
@@ -27,6 +28,10 @@ vi.mock("@/lib/api/relayAffiliate", async (importOriginal) => ({
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
+}));
+vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
+  profileApi,
 }));
 vi.mock("@/lib/api/relayQr", () => ({ qrApi }));
 vi.mock("@/lib/clipboard", () => ({ copyText }));
@@ -118,6 +123,32 @@ beforeEach(() => {
     user: { id: 1, email: "user@example.com", username: "" },
   });
   affiliateApi.detail.mockReset().mockResolvedValue(DETAIL);
+  profileApi.get.mockReset().mockResolvedValue({
+    id: 1,
+    email: "user@example.com",
+    username: "",
+    role: "user",
+    status: "active",
+    balance: 50,
+    frozenBalance: 0,
+    concurrency: 5,
+    createdAt: null,
+    avatarUrl: null,
+    balanceNotify: {
+      enabled: true,
+      thresholdType: "fixed",
+      threshold: null,
+      extraEmails: [],
+    },
+    totalRecharged: 60,
+    emailBound: true,
+    thirdParty: {
+      linuxdo: false,
+      oidc: false,
+      wechat: false,
+      dingtalk: false,
+    },
+  });
   affiliateApi.transfer
     .mockReset()
     .mockResolvedValue({ transferred: 3.2, balance: 53.2 });
@@ -233,6 +264,9 @@ describe("AffiliateDialog", () => {
     });
     expect(invalidate).toHaveBeenCalledWith({
       queryKey: relayQueryKeys.dashboard,
+    });
+    expect(invalidate).toHaveBeenCalledWith({
+      queryKey: ["luchikey-relay", "billing"],
     });
     // 确认框关掉；没有可转的了，按钮变灰
     await waitFor(() =>
@@ -412,5 +446,105 @@ describe("AffiliateDialog", () => {
     await user.click(within(dialog).getByRole("button", { name: "重试" }));
     expect(await within(dialog).findByText("ABCDEFGHJKLM")).toBeInTheDocument();
     expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("shows $50 unlock progress bar, $200/invitee cap badge, and invitee signup rewards (W-P1-1)", async () => {
+    profileApi.get.mockResolvedValue({
+      id: 1,
+      email: "user@example.com",
+      username: "",
+      role: "user",
+      status: "active",
+      balance: 20,
+      frozenBalance: 0,
+      concurrency: 5,
+      createdAt: null,
+      avatarUrl: null,
+      balanceNotify: {
+        enabled: true,
+        thresholdType: "fixed",
+        threshold: null,
+        extraEmails: [],
+      },
+      totalRecharged: 20,
+      emailBound: true,
+      thirdParty: {
+        linuxdo: false,
+        oidc: false,
+        wechat: false,
+        dingtalk: false,
+      },
+    });
+    affiliateApi.detail.mockResolvedValue({
+      ...DETAIL,
+      inviteeSignupBalance: 2,
+      inviteeSignupBalanceLimit: 10,
+      inviteeSignupBalanceGranted: 3,
+      inviteeSignupBalanceRemaining: 7,
+      inviteeCoupon: {
+        templateId: 5,
+        name: "新人券",
+        kind: "fixed",
+        currency: "CNY",
+        minAmount: 100,
+        value: 15,
+        maxDiscount: 0,
+        validDays: 30,
+        stackable: true,
+      },
+      invitees: [
+        {
+          userId: 7,
+          email: "capped@g***.com",
+          username: "whale",
+          joinedAt: JOINED,
+          totalRebate: 200,
+        },
+        {
+          userId: 8,
+          email: "normal@q***.com",
+          username: "bob",
+          joinedAt: null,
+          totalRebate: 12,
+        },
+      ],
+    });
+    renderDialog();
+    const dialog = await findLoadedDialog();
+
+    const progress = await within(dialog).findByTestId(
+      "lk-affiliate-unlock-progress",
+    );
+    expect(progress).toHaveTextContent("好友注册奖励解锁进度");
+    expect(progress).not.toHaveTextContent("返利解锁进度");
+    expect(progress).toHaveTextContent("还差 $30.00");
+    expect(progress).toHaveTextContent("$20.00 / $50.00");
+    expect(within(progress).getByRole("progressbar")).toHaveAttribute(
+      "aria-valuenow",
+      "20",
+    );
+    expect(dialog).toHaveTextContent("你自己的充值返利无此门槛");
+
+    const rewards = within(dialog).getByTestId("lk-affiliate-invitee-rewards");
+    expect(rewards).toHaveTextContent("$2.00");
+    expect(rewards).toHaveTextContent("剩余 7 个名额");
+    expect(rewards).toHaveTextContent("¥100");
+    expect(rewards).toHaveTextContent("¥15");
+
+    // $200/invitee cap rule & badge
+    expect(dialog).toHaveTextContent("$200.00");
+    const cappedRow = within(dialog).getByText("capped@g***.com").closest("li");
+    expect(cappedRow).toHaveTextContent("已达上限");
+    const normalRow = within(dialog).getByText("normal@q***.com").closest("li");
+    expect(normalRow).not.toHaveTextContent("已达上限");
+  });
+
+  it("hides $50 invitee-bonus unlock bar when no invitee signup rewards are configured (P1-3)", async () => {
+    renderDialog();
+    const dialog = await findLoadedDialog();
+    expect(
+      within(dialog).queryByTestId("lk-affiliate-unlock-progress"),
+    ).toBeNull();
+    expect(dialog).not.toHaveTextContent("才能获得返利");
   });
 });
