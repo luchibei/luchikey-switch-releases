@@ -815,6 +815,7 @@ export function ProviderList({
   // 卡片列表铺满主区域，和页头同宽
   return (
     <div className="space-y-4">
+      {providersErrorNotice}
       {piStateErrorNotice}
       {liveConfigErrorNotice}
       {unreadableNotice}

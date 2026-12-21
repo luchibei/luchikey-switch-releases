@@ -97,7 +97,8 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
   const { startProxyServer, stopProxyServer, stopWithRestore, isPending } =
     useProxyStatus();
   const { data: config } = useGlobalProxyConfig();
-  const updateConfig = useUpdateGlobalProxyConfig();
+  const saveListenMutation = useUpdateGlobalProxyConfig();
+  const toggleLoggingMutation = useUpdateGlobalProxyConfig();
   const { data: savedClientHost } = useProxyClientHost();
   const saveClientHostMutation = useSetProxyClientHost();
   const [address, setAddress] = useState("127.0.0.1");
@@ -110,12 +111,17 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
   const [failoverApp, setFailoverApp] =
     useState<AppIdWith<"localProxy">>("claude");
 
+  const configListenAddress = config?.listenAddress;
+  const configListenPort = config?.listenPort;
+
   useEffect(() => {
-    if (config) {
-      setAddress(config.listenAddress);
-      setPort(String(config.listenPort));
+    if (configListenAddress !== undefined) {
+      setAddress(configListenAddress);
     }
-  }, [config]);
+    if (configListenPort !== undefined) {
+      setPort(String(configListenPort));
+    }
+  }, [configListenAddress, configListenPort]);
 
   useEffect(() => {
     if (savedClientHost !== undefined) setClientHost(savedClientHost);
@@ -158,12 +164,15 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
     setAddressError(addressOk ? null : t("proxy.settings.invalidAddress"));
     setPortError(portOk ? null : t("proxy.settings.invalidPort"));
     if (!addressOk || !portOk) return;
+    const normalizedAddress = trimmed === "localhost" ? "127.0.0.1" : trimmed;
     try {
-      await updateConfig.mutateAsync({
+      await saveListenMutation.mutateAsync({
         ...config,
-        listenAddress: trimmed === "localhost" ? "127.0.0.1" : trimmed,
+        listenAddress: normalizedAddress,
         listenPort: portValue,
       });
+      setAddress(normalizedAddress);
+      setPort(String(portValue));
     } catch {
       // useUpdateGlobalProxyConfig 的 onSuccess / onError 已经弹过 toast
     }
@@ -189,7 +198,10 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
   const toggleLogging = async (enabled: boolean) => {
     if (!config) return;
     try {
-      await updateConfig.mutateAsync({ ...config, enableLogging: enabled });
+      await toggleLoggingMutation.mutateAsync({
+        ...config,
+        enableLogging: enabled,
+      });
     } catch {
       // useUpdateGlobalProxyConfig 的 onError 已统一弹出错误提示
     }
@@ -334,10 +346,10 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
                   size="regular"
                   // 和输入框顶边对齐：上面的小标题 18 + 间距 4
                   className="mt-[22px]"
-                  disabled={!listenDirty || updateConfig.isPending}
+                  disabled={!listenDirty || saveListenMutation.isPending}
                   onClick={() => void saveListen()}
                 >
-                  {updateConfig.isPending && (
+                  {saveListenMutation.isPending && (
                     <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
                   )}
                   {t("routingSettings.saveAndRestart")}
@@ -399,7 +411,7 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
               body: t("routingSettings.loggingHelp"),
             }}
             checked={config?.enableLogging ?? false}
-            disabled={!config}
+            disabled={!config || toggleLoggingMutation.isPending}
             onCheckedChange={(value) => void toggleLogging(value)}
           />
         </SettingsCard>
