@@ -76,10 +76,7 @@ describe("statusFormat Intl caching (HV-P1-6)", () => {
       // 超过 64 个不同条目时触发 FIFO 淘汰（不会无限增长，且最早条目会被重新创建）
       for (let i = 0; i < 70; i += 1) {
         formatClock("2026-12-03T10:05:00Z", `en-US-u-ca-gregory`);
-        formatMonthDay(
-          "2026-12-03T10:05:00Z",
-          i % 2 === 0 ? "zh-CN" : "zh-TW",
-        );
+        formatMonthDay("2026-12-03T10:05:00Z", i % 2 === 0 ? "zh-CN" : "zh-TW");
       }
       expect(dateSpy.mock.calls.length).toBeLessThanOrEqual(3);
     } finally {

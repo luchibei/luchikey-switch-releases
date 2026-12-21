@@ -319,7 +319,9 @@ describe("V2 platform / group / model filters", () => {
     await screen.findByText("实时分组");
     const popover = await openFilter(/^分组：全部$/);
     fireEvent.click(
-      within(popover).getByRole("checkbox", { name: "Anthropic / Claude 默认" }),
+      within(popover).getByRole("checkbox", {
+        name: "Anthropic / Claude 默认",
+      }),
     );
     await closeFilter();
 

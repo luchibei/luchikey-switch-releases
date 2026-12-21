@@ -160,8 +160,8 @@ fn is_failover_models_http(
                     || m.eq_ignore_ascii_case("application/xhtml+xml")
             })
         });
-        let looks_like_html_body =
-            body.trim_ascii_start().first() == Some(&b'<') && serde_json::from_slice::<Value>(body).is_err();
+        let looks_like_html_body = body.trim_ascii_start().first() == Some(&b'<')
+            && serde_json::from_slice::<Value>(body).is_err();
         if is_html_ct || looks_like_html_body {
             return true;
         }
@@ -226,18 +226,19 @@ impl GatewayClient {
                             "[KeyTest] Local proxy connection refused for {}, falling back to direct connection",
                             crate::url_for_log(&url)
                         );
-                        let direct = resolve_direct_no_redirect_client_async()
-                            .await
-                            .map_err(|e| {
-                                (
-                                    RelayError::with_reason(
-                                        RelayErrorKind::Local,
-                                        "HTTP_CLIENT_INIT_FAILED",
-                                        e,
-                                    ),
-                                    false,
-                                )
-                            })?;
+                        let direct =
+                            resolve_direct_no_redirect_client_async()
+                                .await
+                                .map_err(|e| {
+                                    (
+                                        RelayError::with_reason(
+                                            RelayErrorKind::Local,
+                                            "HTTP_CLIENT_INIT_FAILED",
+                                            e,
+                                        ),
+                                        false,
+                                    )
+                                })?;
                         send_with(&direct)
                             .await
                             .map_err(|e| (transport_error(e), true))
@@ -249,7 +250,9 @@ impl GatewayClient {
 
         let response = match tokio::time::timeout(PROBE_HEADER_TIMEOUT, send_fut).await {
             Ok(Ok(resp)) => resp,
-            Ok(Err((err, true))) => return ProbeOriginOutcome::TransportErr(err, elapsed_ms(started)),
+            Ok(Err((err, true))) => {
+                return ProbeOriginOutcome::TransportErr(err, elapsed_ms(started))
+            }
             Ok(Err((err, false))) => return ProbeOriginOutcome::LocalErr(err, elapsed_ms(started)),
             Err(_) => {
                 return ProbeOriginOutcome::TransportErr(

@@ -3,7 +3,11 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
-import { MemberCard, MemberCardMeter, maskEmail } from "@/components/luchikey/kit";
+import {
+  MemberCard,
+  MemberCardMeter,
+  maskEmail,
+} from "@/components/luchikey/kit";
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
@@ -117,7 +121,9 @@ describe("MemberCard", () => {
         signedIn
         balance="$12.00"
         alert={{ label: "余额不足", tone: "warn" }}
-        meter={<MemberCardMeter percent={42} label="Claude 月度订阅" hint="剩 42%" />}
+        meter={
+          <MemberCardMeter percent={42} label="Claude 月度订阅" hint="剩 42%" />
+        }
       />,
     );
     const chip = container.querySelector('[data-lk-card-alert="warn"]');

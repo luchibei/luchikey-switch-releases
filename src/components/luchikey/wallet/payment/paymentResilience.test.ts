@@ -68,7 +68,9 @@ describe("computeOrderPollInterval retryAfter floor", () => {
         fetchFailureCount: 1,
       });
       expect(interval).not.toBe(false);
-      expect(interval as number).toBeGreaterThanOrEqual(ORDER_MIN_RETRY_AFTER_MS);
+      expect(interval as number).toBeGreaterThanOrEqual(
+        ORDER_MIN_RETRY_AFTER_MS,
+      );
     }
 
     expect(

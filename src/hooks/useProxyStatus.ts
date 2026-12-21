@@ -22,8 +22,9 @@ export function useProxyStatus({ poll = false }: { poll?: boolean } = {}) {
   const { t } = useTranslation();
 
   // 查询状态（默认复用根组件 App 的 2s 轮询缓存，避免设置页/模式面板叠加多份 IPC 轮询）
-  const { data: status, isPending: isProxyStatusPending } =
-    useProxyStatusQuery({ poll });
+  const { data: status, isPending: isProxyStatusPending } = useProxyStatusQuery(
+    { poll },
+  );
 
   // 查询各应用接管状态
   const { data: takeoverStatus, isPending: isTakeoverStatusPending } =

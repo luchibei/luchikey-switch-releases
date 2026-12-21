@@ -29,7 +29,10 @@ export function useV2Filters(
 
   useEffect(() => {
     if (sameFilters(settled, filters)) return;
-    const timer = window.setTimeout(() => setSettled(filters), FILTER_DEBOUNCE_MS);
+    const timer = window.setTimeout(
+      () => setSettled(filters),
+      FILTER_DEBOUNCE_MS,
+    );
     return () => window.clearTimeout(timer);
   }, [filters, settled]);
 

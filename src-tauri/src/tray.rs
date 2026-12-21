@@ -3832,10 +3832,7 @@ fn compute_indicator_diff(
             },
         ),
     };
-    if applied.is_some()
-        && prev_dot == has_dot
-        && prev_light == light_theme
-        && prev_tip == tooltip
+    if applied.is_some() && prev_dot == has_dot && prev_light == light_theme && prev_tip == tooltip
     {
         return (false, false);
     }
@@ -4163,7 +4160,10 @@ fn prepare_tray_update(
     let native = crate::tray_panel::uses_native_menu();
     if native {
         match build_tray_menu_payload(app, state.inner()) {
-            Ok(built) => Some((generation, PreparedTrayUpdate::Native { built, force_style })),
+            Ok(built) => Some((
+                generation,
+                PreparedTrayUpdate::Native { built, force_style },
+            )),
             Err(e) => {
                 log::error!("创建托盘菜单失败: {e}");
                 None
@@ -4236,8 +4236,7 @@ fn commit_tray_update_on_main_thread(
                 }
                 // 菜单没了，旧句柄不再更新标题。
                 TRAY_SECTION_SUBMENUS.lock_recover().clear();
-                if let Err(e) = tray.set_show_menu_on_left_click(native_menu_on_left_click(false))
-                {
+                if let Err(e) = tray.set_show_menu_on_left_click(native_menu_on_left_click(false)) {
                     log::warn!("设置托盘左键行为失败: {e}");
                 }
                 *APPLIED_NATIVE_STYLE.lock_recover() = Some(false);
@@ -4265,11 +4264,10 @@ fn dispatch_tray_update(app: &tauri::AppHandle, force_style: bool) {
 
 pub(crate) async fn refresh_tray_menu_async(app: &tauri::AppHandle) -> Result<bool, String> {
     let app_for_build = app.clone();
-    let prepared = tauri::async_runtime::spawn_blocking(move || {
-        prepare_tray_update(&app_for_build, false)
-    })
-    .await
-    .map_err(|e| format!("刷新托盘菜单任务失败: {e}"))?;
+    let prepared =
+        tauri::async_runtime::spawn_blocking(move || prepare_tray_update(&app_for_build, false))
+            .await
+            .map_err(|e| format!("刷新托盘菜单任务失败: {e}"))?;
 
     let Some((generation, update)) = prepared else {
         crate::tray_panel::notify_changed(app);
@@ -5066,11 +5064,11 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
                         Err(e) => Err(e),
                     }
                 }
-                TrayUsageSource::Subscription => crate::commands::get_subscription_quota(
-                    app_clone, state, app_str, None, None,
-                )
-                .await
-                .map(|_| ()),
+                TrayUsageSource::Subscription => {
+                    crate::commands::get_subscription_quota(app_clone, state, app_str, None, None)
+                        .await
+                        .map(|_| ())
+                }
                 TrayUsageSource::Script => crate::commands::queryProviderUsage(
                     app_clone,
                     state,
@@ -5170,18 +5168,14 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
                     .and_then(|script| script.auto_query_interval)
                     // Copilot 反代卡没有用量查询配置（入口已隐藏）：照卡片额度的 5 分钟间隔补查
                     .or_else(|| {
-                        is_copilot_proxy(&app_type, provider)
-                            .then_some(COPILOT_PANEL_QUERY_MINUTES)
+                        is_copilot_proxy(&app_type, provider).then_some(COPILOT_PANEL_QUERY_MINUTES)
                     })
                     .unwrap_or(0);
                 if interval_minutes == 0 {
                     continue;
                 }
-                let interval =
-                    std::time::Duration::from_secs(interval_minutes.saturating_mul(60));
-                let cached = usage_cache
-                    .with_script(&app_type, id, |_, _| ())
-                    .is_some();
+                let interval = std::time::Duration::from_secs(interval_minutes.saturating_mul(60));
+                let cached = usage_cache.with_script(&app_type, id, |_, _| ()).is_some();
                 let key = (app_type.clone(), id.clone());
                 let mut queried = PANEL_SCRIPT_QUERIES.lock_recover();
                 let is_due = match queried.get(&key) {
@@ -5322,10 +5316,7 @@ mod luchikey_summary_tests {
             true,
             true,
         );
-        assert_eq!(
-            applied,
-            Some((false, false, "LuchiKey · Err".to_string()))
-        );
+        assert_eq!(applied, Some((false, false, "LuchiKey · Err".to_string())));
         let (retry_icon, retry_tooltip) =
             compute_indicator_diff(&applied, true, true, "LuchiKey · Err", true);
         assert_eq!((retry_icon, retry_tooltip), (true, false));
@@ -5342,10 +5333,7 @@ mod luchikey_summary_tests {
             retry_tooltip,
             true,
         );
-        assert_eq!(
-            applied,
-            Some((true, true, "LuchiKey · Err".to_string()))
-        );
+        assert_eq!(applied, Some((true, true, "LuchiKey · Err".to_string())));
         assert_eq!(
             compute_indicator_diff(&applied, true, true, "LuchiKey · Err", true),
             (false, false)

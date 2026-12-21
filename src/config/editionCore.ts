@@ -376,10 +376,9 @@ export function filterEditionPresetEntries<T extends { preset: unknown }>(
 }
 
 /** 过滤跨应用统一供应商预设（在 LuchiKey 版本中隐藏第三方中转如 NewAPI）。 */
-export function filterEditionUniversalPresets<T extends { websiteUrl?: string }>(
-  presets: readonly T[],
-  enabled: boolean = FILTER_PRESETS_BY_DEFAULT,
-): T[] {
+export function filterEditionUniversalPresets<
+  T extends { websiteUrl?: string },
+>(presets: readonly T[], enabled: boolean = FILTER_PRESETS_BY_DEFAULT): T[] {
   if (!enabled) return [...presets];
   return presets.filter((preset) =>
     isRelayPreset({ websiteUrl: preset.websiteUrl }),

@@ -454,305 +454,314 @@ export function RelaySetupDialog({
 
   return (
     <>
-    <Dialog open={open} onOpenChange={(next) => !saving && onOpenChange(next)}>
-      <DialogContent className="max-w-md" data-testid="relay-setup-dialog">
-        <DialogHeader className="flex-row items-center gap-3.5">
-          <RoundBadge tone="blue" size={44} icon={KeyRound} />
-          <div className="min-w-0 space-y-0.5">
-            <DialogTitle className="text-[18px] font-extrabold leading-6 tracking-[-0.01em] text-[var(--lk-ink-1)]">
-              {t("luchikey.setup.title")}
-            </DialogTitle>
-            <DialogDescription className="text-[13px] leading-[19px] text-[var(--lk-ink-2)]">
-              {t("luchikey.setup.description")}
-            </DialogDescription>
-          </div>
-        </DialogHeader>
+      <Dialog
+        open={open}
+        onOpenChange={(next) => !saving && onOpenChange(next)}
+      >
+        <DialogContent className="max-w-md" data-testid="relay-setup-dialog">
+          <DialogHeader className="flex-row items-center gap-3.5">
+            <RoundBadge tone="blue" size={44} icon={KeyRound} />
+            <div className="min-w-0 space-y-0.5">
+              <DialogTitle className="text-[18px] font-extrabold leading-6 tracking-[-0.01em] text-[var(--lk-ink-1)]">
+                {t("luchikey.setup.title")}
+              </DialogTitle>
+              <DialogDescription className="text-[13px] leading-[19px] text-[var(--lk-ink-2)]">
+                {t("luchikey.setup.description")}
+              </DialogDescription>
+            </div>
+          </DialogHeader>
 
-        <form
-          onSubmit={(event) => {
-            event.preventDefault();
-            void handleSave();
-          }}
-        >
-          <div className="max-h-[min(62vh,520px)] space-y-4 overflow-y-auto px-6 py-2">
-            {signedIn && (
-              <div
-                className="space-y-2 rounded-xl border border-[var(--lk-line)] bg-[var(--lk-fill)] p-3"
-                data-testid="relay-setup-account-keys"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12.5px] font-bold text-[var(--lk-ink-1)]">
-                    {t("luchikey.relayFlows.accountKeysTitle", {
-                      defaultValue: "从当前账号快速选择",
-                    })}
-                  </span>
-                  <PillButton
-                    type="button"
-                    variant="soft"
-                    size="sm"
-                    icon={Plus}
-                    disabled={saving}
-                    data-testid="relay-setup-create-key-btn"
-                    onClick={() => {
-                      if (relayAccount) {
-                        setCreateKeyOpen(true);
-                      } else {
-                        void openConsole("keys");
-                      }
-                    }}
-                  >
-                    {t("luchikey.relayFlows.createKeyQuick", {
-                      defaultValue: "一键新建 Key",
-                    })}
-                  </PillButton>
-                </div>
-                {accountKeysQuery.isLoading ? (
-                  <p className="m-0 flex items-center gap-1.5 text-[12px] text-[var(--lk-ink-3)]">
-                    <Loader2 className="h-3 w-3 motion-safe:animate-spin" />
-                    {t("luchikey.relayFlows.loadingAccountKeys", {
-                      defaultValue: "正在读取账号已有 Key…",
-                    })}
-                  </p>
-                ) : accountKeysQuery.isError ? (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--lk-danger-fg)]">
-                    <span className="min-w-0 flex-1">
-                      {relayErrorMessage(t, accountKeysQuery.error)}
+          <form
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleSave();
+            }}
+          >
+            <div className="max-h-[min(62vh,520px)] space-y-4 overflow-y-auto px-6 py-2">
+              {signedIn && (
+                <div
+                  className="space-y-2 rounded-xl border border-[var(--lk-line)] bg-[var(--lk-fill)] p-3"
+                  data-testid="relay-setup-account-keys"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[12.5px] font-bold text-[var(--lk-ink-1)]">
+                      {t("luchikey.relayFlows.accountKeysTitle", {
+                        defaultValue: "从当前账号快速选择",
+                      })}
                     </span>
                     <PillButton
                       type="button"
-                      variant="outline"
+                      variant="soft"
                       size="sm"
-                      icon={RotateCw}
+                      icon={Plus}
                       disabled={saving}
-                      onClick={() => void accountKeysQuery.refetch()}
+                      data-testid="relay-setup-create-key-btn"
+                      onClick={() => {
+                        if (relayAccount) {
+                          setCreateKeyOpen(true);
+                        } else {
+                          void openConsole("keys");
+                        }
+                      }}
                     >
-                      {t("luchikey.home.retry")}
+                      {t("luchikey.relayFlows.createKeyQuick", {
+                        defaultValue: "一键新建 Key",
+                      })}
                     </PillButton>
                   </div>
-                ) : usableAccountKeys.length > 0 ? (
-                  <div className="flex max-h-32 flex-col gap-1.5 overflow-y-auto">
-                    {usableAccountKeys.map(
-                      ({ key: item, tools, matchesInitial, codexImage }) => {
-                        const active = trimmedKey === item.key;
-                        return (
-                          <button
-                            key={item.id}
-                            type="button"
-                            disabled={saving}
-                            onClick={() =>
-                              handlePickAccountKey(item.key, tools)
-                            }
-                            className={cn(
-                              "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-[12.5px] transition-colors",
-                              active
-                                ? "border-[var(--lk-link)] bg-[var(--lk-selected)] text-[var(--lk-ink-1)]"
-                                : "border-[var(--lk-line)] bg-[var(--lk-page)] text-[var(--lk-ink-1)] hover:border-[var(--lk-line-strong)]",
-                            )}
-                          >
-                            <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                              <span className="truncate font-semibold">
-                                {item.name}
+                  {accountKeysQuery.isLoading ? (
+                    <p className="m-0 flex items-center gap-1.5 text-[12px] text-[var(--lk-ink-3)]">
+                      <Loader2 className="h-3 w-3 motion-safe:animate-spin" />
+                      {t("luchikey.relayFlows.loadingAccountKeys", {
+                        defaultValue: "正在读取账号已有 Key…",
+                      })}
+                    </p>
+                  ) : accountKeysQuery.isError ? (
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--lk-danger-fg)]">
+                      <span className="min-w-0 flex-1">
+                        {relayErrorMessage(t, accountKeysQuery.error)}
+                      </span>
+                      <PillButton
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        icon={RotateCw}
+                        disabled={saving}
+                        onClick={() => void accountKeysQuery.refetch()}
+                      >
+                        {t("luchikey.home.retry")}
+                      </PillButton>
+                    </div>
+                  ) : usableAccountKeys.length > 0 ? (
+                    <div className="flex max-h-32 flex-col gap-1.5 overflow-y-auto">
+                      {usableAccountKeys.map(
+                        ({ key: item, tools, matchesInitial, codexImage }) => {
+                          const active = trimmedKey === item.key;
+                          return (
+                            <button
+                              key={item.id}
+                              type="button"
+                              disabled={saving}
+                              onClick={() =>
+                                handlePickAccountKey(item.key, tools)
+                              }
+                              className={cn(
+                                "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-[12.5px] transition-colors",
+                                active
+                                  ? "border-[var(--lk-link)] bg-[var(--lk-selected)] text-[var(--lk-ink-1)]"
+                                  : "border-[var(--lk-line)] bg-[var(--lk-page)] text-[var(--lk-ink-1)] hover:border-[var(--lk-line-strong)]",
+                              )}
+                            >
+                              <span className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                                <span className="truncate font-semibold">
+                                  {item.name}
+                                </span>
+                                {!matchesInitial && (
+                                  <StatusPill tone="warn" size="sm">
+                                    {t("luchikey.setup.notForApp", {
+                                      app: APP_DISPLAY_NAME[initialApp],
+                                    })}
+                                  </StatusPill>
+                                )}
+                                {codexImage === true && (
+                                  <StatusPill tone="ok" size="sm">
+                                    {t("luchikey.tools.codexImageBadge")}
+                                  </StatusPill>
+                                )}
+                                {codexImage === false && (
+                                  <StatusPill tone="off" size="sm">
+                                    {t(
+                                      "luchikey.tools.codexImageTextOnlyBadge",
+                                    )}
+                                  </StatusPill>
+                                )}
                               </span>
-                              {!matchesInitial && (
-                                <StatusPill tone="warn" size="sm">
-                                  {t("luchikey.setup.notForApp", {
-                                    app: APP_DISPLAY_NAME[initialApp],
-                                  })}
-                                </StatusPill>
-                              )}
-                              {codexImage === true && (
-                                <StatusPill tone="ok" size="sm">
-                                  {t("luchikey.tools.codexImageBadge")}
-                                </StatusPill>
-                              )}
-                              {codexImage === false && (
-                                <StatusPill tone="off" size="sm">
-                                  {t("luchikey.tools.codexImageTextOnlyBadge")}
-                                </StatusPill>
-                              )}
-                            </span>
-                            <span className="shrink-0 font-mono text-[11.5px] text-[var(--lk-ink-3)]">
-                              {maskKey(item.key)}
-                            </span>
-                          </button>
-                        );
-                      },
-                    )}
-                  </div>
-                ) : (
-                  <p className="m-0 text-[12px] text-[var(--lk-ink-2)]">
-                    {t("luchikey.relayFlows.noAccountKeysHint", {
-                      defaultValue:
-                        "账号里暂无可用 Key，可点击右上角「一键新建 Key」直接创建。",
-                    })}
-                  </p>
-                )}
-              </div>
-            )}
+                              <span className="shrink-0 font-mono text-[11.5px] text-[var(--lk-ink-3)]">
+                                {maskKey(item.key)}
+                              </span>
+                            </button>
+                          );
+                        },
+                      )}
+                    </div>
+                  ) : (
+                    <p className="m-0 text-[12px] text-[var(--lk-ink-2)]">
+                      {t("luchikey.relayFlows.noAccountKeysHint", {
+                        defaultValue:
+                          "账号里暂无可用 Key，可点击右上角「一键新建 Key」直接创建。",
+                      })}
+                    </p>
+                  )}
+                </div>
+              )}
 
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between gap-3">
-                <Label htmlFor={keyInputId} className={FIELD_LABEL_CLASS}>
-                  {t("luchikey.setup.apiKeyLabel")}
-                </Label>
-                <PillButton
-                  variant="link"
-                  // 文字和下面输入框的右边对齐，悬停底往外伸
-                  className="-me-4"
-                  trailingIcon={AppWindow}
-                  disabled={saving}
-                  // LuchiKey 版：控制台在应用自己的窗口里打开
-                  onClick={() => void openConsole("keys")}
-                >
-                  {t("luchikey.setup.getKey")}
-                </PillButton>
-              </div>
-              <div className="relative">
-                <Input
-                  id={keyInputId}
-                  type={showKey ? "text" : "password"}
-                  value={apiKey}
-                  placeholder={t("luchikey.setup.apiKeyPlaceholder")}
-                  aria-invalid={
-                    check.status === "invalid" || check.status === "rejected"
-                  }
-                  className={cn(FIELD_CLASS, "h-11 pe-12 font-mono")}
-                  disabled={saving}
-                  autoFocus
-                  onChange={(event) => {
-                    preserveInitialAppKeyRef.current = null;
-                    setFormError(null);
-                    setApiKey(event.target.value);
-                  }}
-                />
-                <IconCircleButton
-                  variant="ghost"
-                  size={36}
-                  // 输入框本身是浅灰底：悬停底再深一档才看得出来
-                  className="absolute end-1 top-1/2 -translate-y-1/2 hover:bg-[var(--lk-fill-hover)]"
-                  icon={showKey ? EyeOff : Eye}
-                  disabled={saving}
-                  aria-label={
-                    showKey
-                      ? t("luchikey.setup.hideKey")
-                      : t("luchikey.setup.showKey")
-                  }
-                  onClick={() => setShowKey((value) => !value)}
-                />
-              </div>
-              <KeyCheckLine check={check} />
-            </div>
-
-            <fieldset className="space-y-2">
-              <legend className={cn(FIELD_LABEL_CLASS, "mb-2")}>
-                {t("luchikey.setup.appsLabel")}
-              </legend>
-              {RELAY_APPS.map((app) => (
-                <AppOption
-                  key={app}
-                  app={app}
-                  checked={selected.includes(app)}
-                  disabled={saving}
-                  notInKey={
-                    detectedApps !== null &&
-                    detectedApps.length > 0 &&
-                    !detectedApps.includes(app)
-                  }
-                  onCheckedChange={(checked) => toggleApp(app, checked)}
-                />
-              ))}
-            </fieldset>
-
-            {selected.includes("codex") && (
-              <div className="space-y-1">
-                <div className="flex min-h-9 items-center justify-between gap-3">
-                  <Label
-                    htmlFor={codexImageId}
-                    className="text-[13.5px] font-medium leading-5 text-[var(--lk-ink-2)]"
-                  >
-                    {t("luchikey.setup.codexImage")}
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between gap-3">
+                  <Label htmlFor={keyInputId} className={FIELD_LABEL_CLASS}>
+                    {t("luchikey.setup.apiKeyLabel")}
                   </Label>
-                  <Switch
-                    id={codexImageId}
-                    checked={codexImageEnabled}
+                  <PillButton
+                    variant="link"
+                    // 文字和下面输入框的右边对齐，悬停底往外伸
+                    className="-me-4"
+                    trailingIcon={AppWindow}
                     disabled={saving}
-                    onCheckedChange={(checked) => {
-                      manualCodexImageRef.current = true;
-                      setCodexImageEnabled(checked);
+                    // LuchiKey 版：控制台在应用自己的窗口里打开
+                    onClick={() => void openConsole("keys")}
+                  >
+                    {t("luchikey.setup.getKey")}
+                  </PillButton>
+                </div>
+                <div className="relative">
+                  <Input
+                    id={keyInputId}
+                    type={showKey ? "text" : "password"}
+                    value={apiKey}
+                    placeholder={t("luchikey.setup.apiKeyPlaceholder")}
+                    aria-invalid={
+                      check.status === "invalid" || check.status === "rejected"
+                    }
+                    className={cn(FIELD_CLASS, "h-11 pe-12 font-mono")}
+                    disabled={saving}
+                    autoFocus
+                    onChange={(event) => {
+                      preserveInitialAppKeyRef.current = null;
+                      setFormError(null);
+                      setApiKey(event.target.value);
                     }}
                   />
+                  <IconCircleButton
+                    variant="ghost"
+                    size={36}
+                    // 输入框本身是浅灰底：悬停底再深一档才看得出来
+                    className="absolute end-1 top-1/2 -translate-y-1/2 hover:bg-[var(--lk-fill-hover)]"
+                    icon={showKey ? EyeOff : Eye}
+                    disabled={saving}
+                    aria-label={
+                      showKey
+                        ? t("luchikey.setup.hideKey")
+                        : t("luchikey.setup.showKey")
+                    }
+                    onClick={() => setShowKey((value) => !value)}
+                  />
                 </div>
-                {accountKeyInfo.codexAllowImageGeneration === false &&
-                  codexImageEnabled && (
-                    <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-status-warn-fg)]">
-                      {t("luchikey.setup.codexImageTextOnlyWarn")}
-                    </p>
-                  )}
-                {accountKeyInfo.codexImageFallbackVia &&
-                  accountKeyInfo.codexImageFallbackGroupName &&
-                  codexImageEnabled && (
-                    <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
-                      {accountKeyInfo.codexImageFallbackPrice &&
-                      accountKeyInfo.codexImageFallbackPrice > 0
-                        ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
-                            group: accountKeyInfo.codexImageFallbackGroupName,
-                            price: accountKeyInfo.codexImageFallbackPrice,
-                            defaultValue: `跨分组生图：${accountKeyInfo.codexImageFallbackGroupName}（$${accountKeyInfo.codexImageFallbackPrice}/次）`,
-                          })
-                        : t("luchikey.tools.codexImageFallbackHint", {
-                            group: accountKeyInfo.codexImageFallbackGroupName,
-                            defaultValue: `跨分组生图：${accountKeyInfo.codexImageFallbackGroupName}`,
-                          })}
-                    </p>
-                  )}
+                <KeyCheckLine check={check} />
               </div>
-            )}
 
-            <div className="flex min-h-9 items-center justify-between gap-3">
-              <Label
-                htmlFor={activateId}
-                className="text-[13.5px] font-medium leading-5 text-[var(--lk-ink-2)]"
-              >
-                {t("luchikey.setup.activate")}
-              </Label>
-              <Switch
-                id={activateId}
-                checked={activate}
-                disabled={saving}
-                onCheckedChange={setActivate}
-              />
+              <fieldset className="space-y-2">
+                <legend className={cn(FIELD_LABEL_CLASS, "mb-2")}>
+                  {t("luchikey.setup.appsLabel")}
+                </legend>
+                {RELAY_APPS.map((app) => (
+                  <AppOption
+                    key={app}
+                    app={app}
+                    checked={selected.includes(app)}
+                    disabled={saving}
+                    notInKey={
+                      detectedApps !== null &&
+                      detectedApps.length > 0 &&
+                      !detectedApps.includes(app)
+                    }
+                    onCheckedChange={(checked) => toggleApp(app, checked)}
+                  />
+                ))}
+              </fieldset>
+
+              {selected.includes("codex") && (
+                <div className="space-y-1">
+                  <div className="flex min-h-9 items-center justify-between gap-3">
+                    <Label
+                      htmlFor={codexImageId}
+                      className="text-[13.5px] font-medium leading-5 text-[var(--lk-ink-2)]"
+                    >
+                      {t("luchikey.setup.codexImage")}
+                    </Label>
+                    <Switch
+                      id={codexImageId}
+                      checked={codexImageEnabled}
+                      disabled={saving}
+                      onCheckedChange={(checked) => {
+                        manualCodexImageRef.current = true;
+                        setCodexImageEnabled(checked);
+                      }}
+                    />
+                  </div>
+                  {accountKeyInfo.codexAllowImageGeneration === false &&
+                    codexImageEnabled && (
+                      <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-status-warn-fg)]">
+                        {t("luchikey.setup.codexImageTextOnlyWarn")}
+                      </p>
+                    )}
+                  {accountKeyInfo.codexImageFallbackVia &&
+                    accountKeyInfo.codexImageFallbackGroupName &&
+                    codexImageEnabled && (
+                      <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+                        {accountKeyInfo.codexImageFallbackPrice &&
+                        accountKeyInfo.codexImageFallbackPrice > 0
+                          ? t(
+                              "luchikey.tools.codexImageFallbackHintWithPrice",
+                              {
+                                group:
+                                  accountKeyInfo.codexImageFallbackGroupName,
+                                price: accountKeyInfo.codexImageFallbackPrice,
+                                defaultValue: `跨分组生图：${accountKeyInfo.codexImageFallbackGroupName}（$${accountKeyInfo.codexImageFallbackPrice}/次）`,
+                              },
+                            )
+                          : t("luchikey.tools.codexImageFallbackHint", {
+                              group: accountKeyInfo.codexImageFallbackGroupName,
+                              defaultValue: `跨分组生图：${accountKeyInfo.codexImageFallbackGroupName}`,
+                            })}
+                      </p>
+                    )}
+                </div>
+              )}
+
+              <div className="flex min-h-9 items-center justify-between gap-3">
+                <Label
+                  htmlFor={activateId}
+                  className="text-[13.5px] font-medium leading-5 text-[var(--lk-ink-2)]"
+                >
+                  {t("luchikey.setup.activate")}
+                </Label>
+                <Switch
+                  id={activateId}
+                  checked={activate}
+                  disabled={saving}
+                  onCheckedChange={setActivate}
+                />
+              </div>
+
+              {formError && (
+                <p
+                  role="alert"
+                  className="text-[12.5px] font-semibold leading-[18px] text-[var(--lk-danger-fg)]"
+                >
+                  {formError}
+                </p>
+              )}
             </div>
 
-            {formError && (
-              <p
-                role="alert"
-                className="text-[12.5px] font-semibold leading-[18px] text-[var(--lk-danger-fg)]"
+            <DialogFooter>
+              <PillButton
+                type="button"
+                variant="outline"
+                disabled={saving}
+                onClick={() => onOpenChange(false)}
               >
-                {formError}
-              </p>
-            )}
-          </div>
-
-          <DialogFooter>
-            <PillButton
-              type="button"
-              variant="outline"
-              disabled={saving}
-              onClick={() => onOpenChange(false)}
-            >
-              {t("luchikey.setup.cancel")}
-            </PillButton>
-            <PillButton type="submit" variant="primary" loading={saving}>
-              {saving
-                ? t("luchikey.setup.saving")
-                : activate
-                  ? t("luchikey.setup.save")
-                  : t("luchikey.setup.saveOnly")}
-            </PillButton>
-          </DialogFooter>
-        </form>
-      </DialogContent>
-    </Dialog>
+                {t("luchikey.setup.cancel")}
+              </PillButton>
+              <PillButton type="submit" variant="primary" loading={saving}>
+                {saving
+                  ? t("luchikey.setup.saving")
+                  : activate
+                    ? t("luchikey.setup.save")
+                    : t("luchikey.setup.saveOnly")}
+              </PillButton>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
       {signedIn && relayAccount && (
         <CreateKeyDialog
           open={createKeyOpen}

@@ -384,7 +384,9 @@ describe("LoginScreen views", () => {
     try {
       innerBtn.focus();
       await user.keyboard("{Escape}");
-      expect(screen.getByRole("heading", { name: "注册账号" })).toBeInTheDocument();
+      expect(
+        screen.getByRole("heading", { name: "注册账号" }),
+      ).toBeInTheDocument();
       expect(screen.getByLabelText("邮箱")).toHaveValue("keep@example.com");
     } finally {
       portalDialog.remove();

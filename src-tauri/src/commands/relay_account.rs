@@ -78,7 +78,13 @@ fn sync_auto_probe_winner(
     let expected_epoch = health
         .plan_order_at(&winner_family, configured_idx, now)
         .start_epoch;
-    health.commit_healthy_at(&winner_family, configured_idx, expected_epoch, winner_idx, now);
+    health.commit_healthy_at(
+        &winner_family,
+        configured_idx,
+        expected_epoch,
+        winner_idx,
+        now,
+    );
 }
 
 /// 手动切换或重置中转站网关域名端点（`origin = None` 恢复自动选优）
@@ -149,9 +155,11 @@ async fn clear_console_if_needed(app: &tauri::AppHandle, account: &RelayAccount)
     let app = app.clone();
     if let Err(err) = account
         .run_pending_console_clear(|| async move {
-            tauri::async_runtime::spawn_blocking(move || crate::relay_console::clear_data(&app, None))
-                .await
-                .map_err(|e| format!("join error: {e}"))?
+            tauri::async_runtime::spawn_blocking(move || {
+                crate::relay_console::clear_data(&app, None)
+            })
+            .await
+            .map_err(|e| format!("join error: {e}"))?
         })
         .await
     {
@@ -843,7 +851,12 @@ fn starts_with_allowed_invoice_xml_root(after_prolog: &str) -> bool {
     let raw_name = &rest[..name_len];
     let local_name = match raw_name.split_once(':') {
         None => {
-            if !raw_name.as_bytes().first().copied().is_some_and(is_xml_name_start) {
+            if !raw_name
+                .as_bytes()
+                .first()
+                .copied()
+                .is_some_and(is_xml_name_start)
+            {
                 return false;
             }
             raw_name
@@ -852,8 +865,16 @@ fn starts_with_allowed_invoice_xml_root(after_prolog: &str) -> bool {
             if prefix.is_empty()
                 || local.is_empty()
                 || local.contains(':')
-                || !prefix.as_bytes().first().copied().is_some_and(is_xml_name_start)
-                || !local.as_bytes().first().copied().is_some_and(is_xml_name_start)
+                || !prefix
+                    .as_bytes()
+                    .first()
+                    .copied()
+                    .is_some_and(is_xml_name_start)
+                || !local
+                    .as_bytes()
+                    .first()
+                    .copied()
+                    .is_some_and(is_xml_name_start)
             {
                 return false;
             }
@@ -969,8 +990,7 @@ fn is_csv_formula_trigger(cell: &str) -> bool {
 
 fn push_csv_field(out: &mut String, field: &str, was_quoted: bool) {
     let triggered = is_csv_formula_trigger(field);
-    let needs_quotes = was_quoted
-        || field.contains([',', '"', '\r', '\n']);
+    let needs_quotes = was_quoted || field.contains([',', '"', '\r', '\n']);
     if needs_quotes {
         out.push('"');
         if triggered {
@@ -1196,8 +1216,7 @@ fn sanitize_download_filename(raw: Option<&str>, extension: &str, fallback_stem:
     let cleaned: String = base
         .chars()
         .filter(|&c| {
-            !c.is_control()
-                && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+            !c.is_control() && !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
         })
         .collect();
     let trimmed = cleaned.trim().trim_matches('.');
@@ -1349,7 +1368,8 @@ pub async fn relay_download_invoice_file<R: tauri::Runtime>(
     };
     let filename = sanitize_download_filename(resp.filename.as_deref(), ext, &fallback_stem);
 
-    let result = save_bytes_with_dialog(app, filename, filter_label, filter_exts, resp.bytes).await?;
+    let result =
+        save_bytes_with_dialog(app, filename, filter_label, filter_exts, resp.bytes).await?;
     if result.saved {
         if let Some(ref saved_path) = result.path {
             if account.current_session_id().await.ok() == Some(session_id) {
@@ -1611,8 +1631,12 @@ mod tests {
             InvoiceFileFormat::Pdf
         );
         assert_eq!(
-            verify_invoice_magic("original", b"PK\x03\x04ofd", Some("application/octet-stream"))
-                .unwrap(),
+            verify_invoice_magic(
+                "original",
+                b"PK\x03\x04ofd",
+                Some("application/octet-stream")
+            )
+            .unwrap(),
             InvoiceFileFormat::OfdOrZip
         );
         assert_eq!(
@@ -1814,9 +1838,12 @@ mod tests {
             RelayErrorKind::UnexpectedResponse
         );
         assert_eq!(
-            validate_and_sanitize_usage_csv(b"{\"code\":500,\"message\":\"err\"}", Some("text/plain"))
-                .unwrap_err()
-                .kind,
+            validate_and_sanitize_usage_csv(
+                b"{\"code\":500,\"message\":\"err\"}",
+                Some("text/plain")
+            )
+            .unwrap_err()
+            .kind,
             RelayErrorKind::UnexpectedResponse
         );
         assert_eq!(
@@ -1834,8 +1861,9 @@ mod tests {
 
         // Preserve UTF-8 BOM and neutralize RFC 4180 formula-injection cells
         let input = "\u{FEFF}Time,API Key Name,Model,Notes\r\n2026-12-20,=CMD|' /C calc'!A0,gpt-5,\"+1+1, \"\"quoted\"\"\"\r\n2026-12-20,-2+3,@SUM(A1),\"\tsecret\"\r\n2026-12-20,\"\rlead\",normal,\"  =1+1\"\r\n";
-        let out = validate_and_sanitize_usage_csv(input.as_bytes(), Some("text/csv; charset=utf-8"))
-            .unwrap();
+        let out =
+            validate_and_sanitize_usage_csv(input.as_bytes(), Some("text/csv; charset=utf-8"))
+                .unwrap();
         assert!(out.starts_with(&[0xEF, 0xBB, 0xBF]));
         let text = std::str::from_utf8(&out[3..]).unwrap();
         assert_eq!(
@@ -1987,13 +2015,23 @@ mod tests {
 
         // Different session MUST be rejected (prevents cross-account leak)
         assert!(
-            resolve_saved_invoice_path_in(&store, 11, allowed_file.to_string_lossy().as_ref(), false)
-                .is_err(),
+            resolve_saved_invoice_path_in(
+                &store,
+                11,
+                allowed_file.to_string_lossy().as_ref(),
+                false
+            )
+            .is_err(),
             "different session must not open another session's invoice"
         );
         assert!(
-            resolve_saved_invoice_path_in(&store, 11, allowed_file.to_string_lossy().as_ref(), true)
-                .is_err(),
+            resolve_saved_invoice_path_in(
+                &store,
+                11,
+                allowed_file.to_string_lossy().as_ref(),
+                true
+            )
+            .is_err(),
             "different session must not reveal another session's invoice"
         );
 

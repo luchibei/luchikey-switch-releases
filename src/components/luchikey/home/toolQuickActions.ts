@@ -108,12 +108,7 @@ export function useQuickModelOptions(
   const effectiveOrigin =
     useOptionalRelayAccount()?.status?.effectiveOrigin ?? undefined;
   const query = useQuery({
-    queryKey: [
-      "luchikey-relay",
-      "quick-models",
-      apiKey,
-      effectiveOrigin ?? "",
-    ],
+    queryKey: ["luchikey-relay", "quick-models", apiKey, effectiveOrigin ?? ""],
     queryFn: async () => {
       const key = apiKey ?? "";
       const check = effectiveOrigin

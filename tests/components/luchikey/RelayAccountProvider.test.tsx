@@ -44,8 +44,11 @@ import {
   takeLotteryIntent,
 } from "@/components/luchikey/lottery/lotteryIntent";
 import { lotteryQueryKeys } from "@/components/luchikey/lottery/lotteryQueries";
-import { savePendingDraw } from "@/lib/luchikey/lotteryDrawStore";
-import { markShopVisit, takeShopReturn } from "@/components/luchikey/wallet/shopReturn";
+import { savePendingDrawBatch } from "@/lib/luchikey/lotteryDrawStore";
+import {
+  markShopVisit,
+  takeShopReturn,
+} from "@/components/luchikey/wallet/shopReturn";
 
 const account = (id: number, email: string) => ({
   signedIn: true,
@@ -315,7 +318,7 @@ describe("RelayAccountProvider and the lucky draw", () => {
       expect(screen.getByTestId("state")).toHaveTextContent("a@x.io"),
     );
     openLotteryPage(3);
-    savePendingDraw(1, 3, [KEY]);
+    savePendingDrawBatch(1, 3, [KEY]);
 
     act(() => context.completeLogin(account(2, "b@x.io")));
 

@@ -277,10 +277,7 @@ fn last_sse_event_delimiter_end(bytes: &[u8]) -> Option<usize> {
             if bytes[i - 2] == b'\n' {
                 return Some(i);
             }
-            if i >= 3
-                && bytes[i - 2] == b'\r'
-                && (bytes[i - 3] == b'\n' || bytes[i - 3] == b'\r')
-            {
+            if i >= 3 && bytes[i - 2] == b'\r' && (bytes[i - 3] == b'\n' || bytes[i - 3] == b'\r') {
                 return Some(i);
             }
         } else if bytes[i - 1] == b'\r' {
@@ -431,7 +428,9 @@ fn sanitize_sse_error_chunk(bytes: Bytes) -> Bytes {
     let mut changed = false;
     let mut block_lines: Vec<(&[u8], &[u8])> = Vec::new();
 
-    let flush_block = |block_lines: &mut Vec<(&[u8], &[u8])>, out: &mut Vec<u8>, changed: &mut bool| {
+    let flush_block = |block_lines: &mut Vec<(&[u8], &[u8])>,
+                       out: &mut Vec<u8>,
+                       changed: &mut bool| {
         if block_lines.is_empty() {
             return;
         }
@@ -594,8 +593,12 @@ pub(crate) async fn read_decoded_body(
 
     if let Some(encoding) = get_content_encoding(&headers) {
         log::debug!("[{tag}] 解压非流式响应: content-encoding={encoding}");
-        match decompress_body_with_limit_async(&encoding, raw_bytes.clone(), MAX_RESPONSE_BODY_BYTES)
-            .await
+        match decompress_body_with_limit_async(
+            &encoding,
+            raw_bytes.clone(),
+            MAX_RESPONSE_BODY_BYTES,
+        )
+        .await
         {
             Ok(Some(decompressed)) => {
                 // 解码器在预算耗尽处即截停，此处必然 ≤ MAX_RESPONSE_BODY_BYTES
@@ -4250,10 +4253,10 @@ mod tests {
         // Split 2: right in the middle of the 3-byte UTF-8 sequence for `余`
         let utf8_pos = full_error.find('余').unwrap();
         let chunks = vec![
-            Ok(Bytes::copy_from_slice(&raw[..7])),             // "event: "
-            Ok(Bytes::copy_from_slice(&raw[7..13])),           // "error\n"
+            Ok(Bytes::copy_from_slice(&raw[..7])),              // "event: "
+            Ok(Bytes::copy_from_slice(&raw[7..13])),            // "error\n"
             Ok(Bytes::copy_from_slice(&raw[13..utf8_pos + 1])), // mid-UTF-8 byte 1 of '余'
-            Ok(Bytes::copy_from_slice(&raw[utf8_pos + 1..])),  // remaining bytes + "\n\n"
+            Ok(Bytes::copy_from_slice(&raw[utf8_pos + 1..])),   // remaining bytes + "\n\n"
         ];
         let stream = create_logged_passthrough_stream_with_model_rewrite(
             futures::stream::iter(chunks),
@@ -4276,8 +4279,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn passthrough_stream_sanitizes_error_event_during_rewrite_active_and_keeps_normal_zero_copy()
-    {
+    async fn passthrough_stream_sanitizes_error_event_during_rewrite_active_and_keeps_normal_zero_copy(
+    ) {
         // 1. Immediate HTTP 200 `event: error` arriving before `message_start` while `rewrite_active == true`.
         let err_chunks = vec![
             Ok(Bytes::from_static(b"event: error\n")),
@@ -4404,8 +4407,8 @@ mod tests {
     }
 
     #[test]
-    fn inspect_sse_event_block_fast_skips_anthropic_and_responses_deltas_without_missing_usage_or_errors()
-    {
+    fn inspect_sse_event_block_fast_skips_anthropic_and_responses_deltas_without_missing_usage_or_errors(
+    ) {
         use crate::proxy::handler_config::{
             claude_stream_usage_event_filter, codex_stream_usage_event_filter,
         };

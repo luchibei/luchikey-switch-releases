@@ -2468,8 +2468,10 @@ impl Database {
                     "SELECT {columns} FROM proxy_request_logs WHERE rowid IN ({placeholders})"
                 );
                 let mut stmt = conn.prepare(&sql)?;
-                let rows =
-                    stmt.query_map(rusqlite::params_from_iter(chunk.iter()), row_to_request_log_detail)?;
+                let rows = stmt.query_map(
+                    rusqlite::params_from_iter(chunk.iter()),
+                    row_to_request_log_detail,
+                )?;
                 for item in rows {
                     selected.push(item?);
                 }

@@ -133,7 +133,10 @@ describe("lotteryDrawStore & useLotteryDraw split recovery", () => {
     const uuids = [k1, k2, k3];
     const uuidSpy = vi
       .spyOn(crypto, "randomUUID")
-      .mockImplementation(() => uuids.shift() as `${string}-${string}-${string}-${string}-${string}`);
+      .mockImplementation(
+        () =>
+          uuids.shift() as `${string}-${string}-${string}-${string}-${string}`,
+      );
 
     // First draw succeeds, second draw times out, third draw is never sent
     drawMock

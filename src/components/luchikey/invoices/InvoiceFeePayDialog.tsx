@@ -94,7 +94,8 @@ export function InvoiceFeePayDialog({
   const expired =
     active?.status === "cancelled" ||
     (awaitingFee &&
-      (expiredByTimer || (Number.isFinite(deadline) && Date.now() >= deadline)));
+      (expiredByTimer ||
+        (Number.isFinite(deadline) && Date.now() >= deadline)));
 
   const handleStatusUpdate = useCallback(
     (latest: Invoice) => {
@@ -105,8 +106,10 @@ export function InvoiceFeePayDialog({
           (!latest.feePaymentOrderNo ||
             !prev?.feePaymentOrderNo ||
             latest.feePaymentOrderNo === prev.feePaymentOrderNo);
-        const nextPayUrl = latest.payUrl ?? (keepPrevLink ? prev?.payUrl ?? null : null);
-        const nextQrCode = latest.qrCode ?? (keepPrevLink ? prev?.qrCode ?? null : null);
+        const nextPayUrl =
+          latest.payUrl ?? (keepPrevLink ? (prev?.payUrl ?? null) : null);
+        const nextQrCode =
+          latest.qrCode ?? (keepPrevLink ? (prev?.qrCode ?? null) : null);
         if (latest.payUrl || latest.qrCode) {
           payLinkFetchedAtRef.current = Date.now();
         }
@@ -379,7 +382,8 @@ export function InvoiceFeePayDialog({
 
                 <p className="m-0 text-center text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
                   {t("luchikey.invoices.feePay.pollingHint", {
-                    defaultValue: "每 5 秒自动同步付款状态，支付完成后自动关闭窗口",
+                    defaultValue:
+                      "每 5 秒自动同步付款状态，支付完成后自动关闭窗口",
                   })}
                 </p>
               </>

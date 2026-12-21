@@ -119,9 +119,7 @@ describe("UsageTrend", () => {
     );
 
     expect(screen.queryByText("这段时间没有用量")).toBeNull();
-    expect(
-      screen.getByText(/实际花费为 \$0/),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/实际花费为 \$0/)).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "查看Tokens" }));
     expect(

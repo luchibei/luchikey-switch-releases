@@ -382,7 +382,10 @@ pub(crate) async fn inspect_remote_encryption_async(
         .is_none()
         || local_key.trim().is_empty()
     {
-        return Ok(inspect_remote_encryption(remote_manifest.as_ref(), &local_key));
+        return Ok(inspect_remote_encryption(
+            remote_manifest.as_ref(),
+            &local_key,
+        ));
     }
     tokio::task::spawn_blocking(move || {
         inspect_remote_encryption(remote_manifest.as_ref(), &local_key)

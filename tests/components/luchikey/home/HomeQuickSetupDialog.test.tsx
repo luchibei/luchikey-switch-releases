@@ -255,7 +255,9 @@ describe("HomeQuickSetupDialog Codex model_catalog_url integration", () => {
     const onRetry = vi.fn();
     const { rerender } = render(
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
       >
         <HomeQuickSetupDialog
           appId="codex"
@@ -278,7 +280,9 @@ describe("HomeQuickSetupDialog Codex model_catalog_url integration", () => {
 
     rerender(
       <QueryClientProvider
-        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+        client={
+          new QueryClient({ defaultOptions: { queries: { retry: false } } })
+        }
       >
         <HomeQuickSetupDialog
           appId="codex"

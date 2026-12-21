@@ -414,15 +414,13 @@ impl LuchiKeyDomainHealth {
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = map
-            .entry(family_key)
-            .or_insert_with(|| DomainRouteState {
-                active_index: normalized_idx,
-                pinned_index: Some(normalized_idx),
-                epoch: 0,
-                switched_at: None,
-                primary_probe_inflight: false,
-            });
+        let entry = map.entry(family_key).or_insert_with(|| DomainRouteState {
+            active_index: normalized_idx,
+            pinned_index: Some(normalized_idx),
+            epoch: 0,
+            switched_at: None,
+            primary_probe_inflight: false,
+        });
         entry.active_index = normalized_idx;
         entry.pinned_index = Some(normalized_idx);
         entry.epoch = entry.epoch.saturating_add(1);
@@ -1193,8 +1191,7 @@ impl RequestForwarder {
                                 })
                         } else {
                             crate::proxy::request_compression::rollback_compressed_request_for_415(
-                                headers,
-                                &body,
+                                headers, &body,
                             )
                             .map(|restored| {
                                 let restored = bytes::Bytes::from(restored);
@@ -1369,18 +1366,14 @@ impl RequestForwarder {
         let pool = crate::proxy::http_client::UploadPool::for_body_len(body.len());
         let uri_host = uri.host().map(str::to_string);
         let (effective_proxy_url, pooled_client) =
-            crate::proxy::http_client::forwarder_route_for_url_async(
-                url,
-                pool,
-                move |proxy_url| {
-                    let is_socks = proxy_url.map(is_socks_proxy_url).unwrap_or(false);
-                    should_use_pooled_reqwest_client(
-                        is_socks,
-                        preserve_exact_header_case,
-                        uri_host.as_deref(),
-                    )
-                },
-            )
+            crate::proxy::http_client::forwarder_route_for_url_async(url, pool, move |proxy_url| {
+                let is_socks = proxy_url.map(is_socks_proxy_url).unwrap_or(false);
+                should_use_pooled_reqwest_client(
+                    is_socks,
+                    preserve_exact_header_case,
+                    uri_host.as_deref(),
+                )
+            })
             .await
             .map_err(ProxyError::ConfigError)?;
         let is_socks_proxy = effective_proxy_url
@@ -1434,8 +1427,8 @@ impl RequestForwarder {
                     }
                     Err(SendError::Transport(error)) => {
                         // 截止时间已过就不再重试，保留原始连接错误
-                        let deadline_passed = effective_deadline
-                            .is_some_and(|at| at <= tokio::time::Instant::now());
+                        let deadline_passed =
+                            effective_deadline.is_some_and(|at| at <= tokio::time::Instant::now());
                         let candidate = if candidate_generation.is_none()
                             && !deadline_passed
                             && is_stale_system_proxy_refusal(&error, url)
@@ -1505,8 +1498,9 @@ impl RequestForwarder {
                 send.await
             };
             sent.map_err(|error| SendFailure {
-                may_have_reached_upstream:
-                    !crate::proxy::hyper_client::is_upstream_connect_failure(&error),
+                may_have_reached_upstream: !crate::proxy::hyper_client::is_upstream_connect_failure(
+                    &error,
+                ),
                 error,
             })?
         })
@@ -3129,13 +3123,17 @@ mod tests {
         let health = LuchiKeyDomainHealth::new();
         health.apply_preferred_origin(Some("https://app.luchikey.org"));
         assert_eq!(
-            health.preferred_host_for_host("sub2api.luchi.cc").as_deref(),
+            health
+                .preferred_host_for_host("sub2api.luchi.cc")
+                .as_deref(),
             Some("app.luchikey.org")
         );
 
         health.apply_preferred_origin(Some("https://sub2api.luchikey.cn"));
         assert_eq!(
-            health.preferred_host_for_host("sub2api.luchi.cc").as_deref(),
+            health
+                .preferred_host_for_host("sub2api.luchi.cc")
+                .as_deref(),
             Some("sub2api.luchikey.cn")
         );
 
@@ -3159,11 +3157,20 @@ mod tests {
         drop(plan1);
 
         // Well past LUCHIKEY_FAILOVER_TTL (300s), traffic must remain on pinned idx 1 and never probe idx 0.
-        let plan2 = health.plan_order_at("sub2api", 0, t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(60));
-        assert!(!plan2.probe_primary, "pinned domain must not probe idx 0 after TTL");
+        let plan2 = health.plan_order_at(
+            "sub2api",
+            0,
+            t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(60),
+        );
+        assert!(
+            !plan2.probe_primary,
+            "pinned domain must not probe idx 0 after TTL"
+        );
         assert_eq!(plan2.order[0], 1);
         assert_eq!(
-            health.preferred_host_for_host("sub2api.luchi.cc").as_deref(),
+            health
+                .preferred_host_for_host("sub2api.luchi.cc")
+                .as_deref(),
             Some("luchikeyai.com")
         );
     }
@@ -3226,7 +3233,9 @@ mod tests {
         // Pinned family returns to pinned idx 2 and keeps its pin across TTL; unpinned family is cleared.
         assert_eq!(health.active_index_for("sub2api"), Some(2));
         assert_eq!(
-            health.preferred_host_for_host("sub2api.luchi.cc").as_deref(),
+            health
+                .preferred_host_for_host("sub2api.luchi.cc")
+                .as_deref(),
             Some("app.luchikey.org")
         );
         assert_eq!(health.active_index_for("other"), None);
@@ -3264,7 +3273,11 @@ mod tests {
         }
 
         // At t0 + 301s, TTL must have expired and primary idx 0 must be re-probed.
-        let probe = health.plan_order_at("sub2api", 0, t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(1));
+        let probe = health.plan_order_at(
+            "sub2api",
+            0,
+            t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(1),
+        );
         assert!(
             probe.probe_primary,
             "active backup traffic must not keep failover permanently stuck past LUCHIKEY_FAILOVER_TTL"
@@ -3312,7 +3325,8 @@ mod tests {
         assert_eq!(cc_hits.load(Ordering::SeqCst), 0);
 
         // 6 seconds later (total 301s since original switch), primary must be re-probed.
-        let plan_after = health.plan_order_at("reprobe-http", 0, Instant::now() + Duration::from_secs(6));
+        let plan_after =
+            health.plan_order_at("reprobe-http", 0, Instant::now() + Duration::from_secs(6));
         assert!(
             plan_after.probe_primary,
             "HTTP 200 on backup mirror must not reset switched_at"

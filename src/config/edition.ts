@@ -38,8 +38,6 @@ export {
   isRelayApp,
   isRelayPreset,
   mapEditionUrlForHost,
-  resolveLuchiKeyDomain,
-  type LuchiKeyDomain,
   type RelayAppId,
   type RelayConsolePage,
 } from "./editionCore";

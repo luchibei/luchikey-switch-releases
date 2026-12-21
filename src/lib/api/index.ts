@@ -10,13 +10,8 @@ export { usageApi } from "./usage";
 export { vscodeApi } from "./vscode";
 export { openclawApi } from "./openclaw";
 export { sessionsApi } from "./sessions";
-// LuchiKey 版：中转站控制台窗口与网络自检
+// LuchiKey 版：中转站控制台窗口
 export { relayConsoleApi } from "./relayConsole";
-export {
-  runNetworkSelfCheck,
-  type NetworkSelfCheckOriginResult,
-  type NetworkSelfCheckReport,
-} from "./networkSelfCheck";
 export * as authApi from "./auth";
 export * as copilotApi from "./copilot";
 export type { ProviderSwitchEvent } from "./providers";

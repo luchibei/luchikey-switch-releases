@@ -1,4 +1,11 @@
-import { useEffect, useId, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -504,7 +511,9 @@ export function InvoiceApplyDialog({
 
       if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       void queryClient.invalidateQueries({ queryKey: invoiceQueryKeys.all });
-      void queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.dashboard,
+      });
 
       if (created.status !== "awaiting_fee_payment") {
         toast.success(
@@ -602,10 +611,7 @@ export function InvoiceApplyDialog({
           <div className="flex max-h-[min(64vh,560px)] flex-col gap-4 overflow-y-auto px-7 py-2">
             {config.notice && (
               <div className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-status-info-bg)] px-3.5 py-2.5 text-[12.5px] leading-5 text-[var(--lk-status-info-fg)]">
-                <Info
-                  aria-hidden="true"
-                  className="mt-0.5 h-4 w-4 shrink-0"
-                />
+                <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
                 <span className="min-w-0 whitespace-pre-wrap">
                   {config.notice}
                 </span>
@@ -693,9 +699,11 @@ export function InvoiceApplyDialog({
                       </PillButton>
                     )}
                   </div>
-                  {(source === "gateway"
-                    ? eligibleGatewayQuery.isError
-                    : eligibleShopQuery.isError) ? (
+                  {(
+                    source === "gateway"
+                      ? eligibleGatewayQuery.isError
+                      : eligibleShopQuery.isError
+                  ) ? (
                     <div className="flex flex-col gap-2">
                       <FormErrorAlert>
                         {relayErrorMessage(
@@ -723,9 +731,11 @@ export function InvoiceApplyDialog({
                         {t("common.retry")}
                       </PillButton>
                     </div>
-                  ) : (source === "gateway"
-                    ? eligibleGatewayQuery.isLoading
-                    : eligibleShopQuery.isLoading) ? (
+                  ) : (
+                      source === "gateway"
+                        ? eligibleGatewayQuery.isLoading
+                        : eligibleShopQuery.isLoading
+                    ) ? (
                     <div className="h-[72px] rounded-[12px] bg-[var(--lk-fill)] motion-safe:animate-pulse" />
                   ) : pickerCandidates.length === 0 ? (
                     <p className="m-0 py-2 text-center text-[12.5px] text-[var(--lk-ink-3)]">
@@ -999,7 +1009,9 @@ export function InvoiceApplyDialog({
                   maxLength={100}
                   disabled={submitting}
                   aria-invalid={fieldErrors.title ? true : undefined}
-                  aria-describedby={fieldErrors.title ? ids.titleErr : undefined}
+                  aria-describedby={
+                    fieldErrors.title ? ids.titleErr : undefined
+                  }
                   placeholder={t(
                     "luchikey.invoices.apply.headerTitlePlaceholder",
                     { defaultValue: "个人姓名或企业全称" },
@@ -1028,7 +1040,9 @@ export function InvoiceApplyDialog({
                   maxLength={24}
                   disabled={submitting}
                   aria-invalid={fieldErrors.taxNo ? true : undefined}
-                  aria-describedby={fieldErrors.taxNo ? ids.taxNoErr : undefined}
+                  aria-describedby={
+                    fieldErrors.taxNo ? ids.taxNoErr : undefined
+                  }
                   placeholder={
                     type === "special"
                       ? t("luchikey.invoices.apply.taxNoRequiredHint", {
@@ -1109,9 +1123,12 @@ export function InvoiceApplyDialog({
                   aria-describedby={
                     fieldErrors.itemName ? ids.itemNameErr : undefined
                   }
-                  placeholder={t("luchikey.invoices.apply.itemNamePlaceholder", {
-                    defaultValue: "如：技术服务费",
-                  })}
+                  placeholder={t(
+                    "luchikey.invoices.apply.itemNamePlaceholder",
+                    {
+                      defaultValue: "如：技术服务费",
+                    },
+                  )}
                   onChange={(e) => {
                     setItemName(e.target.value);
                     setFieldErrors((p) => ({ ...p, itemName: undefined }));
@@ -1293,7 +1310,8 @@ export function InvoiceApplyDialog({
               {source === "shop" && (
                 <p className="m-0 border-t border-[var(--lk-line)] pt-2 text-[12px] text-[var(--lk-ink-3)]">
                   {t("luchikey.invoices.apply.shopDirectFeeNote", {
-                    defaultValue: "单独通过支付宝支付手续费，不扣减中转站余额。",
+                    defaultValue:
+                      "单独通过支付宝支付手续费，不扣减中转站余额。",
                   })}
                 </p>
               )}

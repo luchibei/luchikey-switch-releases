@@ -40,7 +40,8 @@ const accountMock = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api/relayAccount")>();
+  const actual =
+    await importOriginal<typeof import("@/lib/api/relayAccount")>();
   return {
     ...actual,
     openShopSso: openShopSsoMock,
@@ -70,7 +71,8 @@ vi.mock("@/lib/api/settings", async (importOriginal) => {
   };
 });
 vi.mock("@/lib/api/relayGateway", async (importOriginal) => {
-  const actual = await importOriginal<typeof import("@/lib/api/relayGateway")>();
+  const actual =
+    await importOriginal<typeof import("@/lib/api/relayGateway")>();
   return { ...actual, relayCall: relayCallMock };
 });
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
@@ -128,7 +130,11 @@ describe("checkinBoard milestone claimed & policy parity (#497 P0-2)", () => {
       nextMilestoneDays: 26,
     });
     expect(states[0]).toMatchObject({ days: 7, claimed: true, reached: true });
-    expect(states[1]).toMatchObject({ days: 15, claimed: false, reached: true });
+    expect(states[1]).toMatchObject({
+      days: 15,
+      claimed: false,
+      reached: true,
+    });
     expect(states[2]).toMatchObject({
       days: 26,
       claimed: false,

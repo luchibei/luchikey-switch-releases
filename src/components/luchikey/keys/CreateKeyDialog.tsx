@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, KeyRound } from "lucide-react";
@@ -421,7 +428,10 @@ function FormStep({
       setMoreOpen(true);
     }
     // 勾着的其他分组在这期间停用了（分组列表刷新过）：先去掉并自动展开面板让用户可移除
-    if (multiGroupEnabled && unavailableGroupIds(extraGroupIds, groups).length > 0) {
+    if (
+      multiGroupEnabled &&
+      unavailableGroupIds(extraGroupIds, groups).length > 0
+    ) {
       setMoreOpen(true);
       return setError(t("luchikey.extraGroups.unavailableHint"));
     }
@@ -637,9 +647,7 @@ function FormStep({
               onClick={() => setMoreOpen((open) => !open)}
               className="flex w-full items-center justify-between gap-2 rounded-[14px] px-3 py-2 text-start text-[13px] font-bold text-[var(--lk-ink-1)] hover:bg-[var(--lk-fill)]"
             >
-              <span className="shrink-0">
-                {t("luchikey.keys.moreOptions")}
-              </span>
+              <span className="shrink-0">{t("luchikey.keys.moreOptions")}</span>
               <span className="flex min-w-0 flex-1 flex-wrap items-center justify-end gap-1.5">
                 {!moreOpen &&
                   advancedBadges.map((badge) => (

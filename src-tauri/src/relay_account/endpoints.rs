@@ -1780,20 +1780,14 @@ mod tests {
             args(&[], &[("user_id", "7")], None),
         ));
 
-        let auto_credit = build(
-            "user.autoCredit",
-            args(&[], &[("before_id", "99")], None),
-        )
-        .unwrap();
+        let auto_credit =
+            build("user.autoCredit", args(&[], &[("before_id", "99")], None)).unwrap();
         assert_eq!(
             (auto_credit.method, auto_credit.path.as_str()),
             (Method::GET, "/user/auto-credit")
         );
         assert_eq!(find("user.autoCredit").unwrap().access, Access::User);
-        refused(build(
-            "user.autoCredit",
-            args(&[], &[("page", "1")], None),
-        ));
+        refused(build("user.autoCredit", args(&[], &[("page", "1")], None)));
 
         let perf = build(
             "pricing.performance",

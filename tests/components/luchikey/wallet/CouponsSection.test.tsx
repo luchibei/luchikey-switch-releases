@@ -478,7 +478,9 @@ describe("CouponsSection", () => {
     expect(await screen.findByText("券 1")).toBeInTheDocument();
     // Trigger background refetch failure on single-page list (hasNextPage === false)
     await act(async () => {
-      await client.invalidateQueries({ queryKey: ["luchikey-relay", "coupons"] });
+      await client.invalidateQueries({
+        queryKey: ["luchikey-relay", "coupons"],
+      });
     });
 
     expect(await screen.findByRole("alert")).toBeInTheDocument();

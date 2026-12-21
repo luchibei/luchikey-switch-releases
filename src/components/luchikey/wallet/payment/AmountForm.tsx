@@ -313,7 +313,16 @@ export function AmountForm(props: AmountFormProps) {
     return rangeText
       ? t("luchikey.pay.noMethodForAmount", { range: rangeText })
       : null;
-  }, [allOverLimit, names, methods, currency, info.globalMin, info.globalMax, locale, t]);
+  }, [
+    allOverLimit,
+    names,
+    methods,
+    currency,
+    info.globalMin,
+    info.globalMax,
+    locale,
+    t,
+  ]);
   const cardOnly = useMemo(
     () => cardOnlyCurrencies(names, methods),
     [names, methods],

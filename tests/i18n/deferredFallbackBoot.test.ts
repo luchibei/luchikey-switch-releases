@@ -49,14 +49,18 @@ describe("P1-1 deferred en fallback boot & P1-3 sequenced language switches", ()
     let idleCallback: IdleCb | null = null;
     (
       window as Window & {
-        requestIdleCallback?: (cb: IdleCb, options?: { timeout?: number }) => number;
+        requestIdleCallback?: (
+          cb: IdleCb,
+          options?: { timeout?: number },
+        ) => number;
       }
     ).requestIdleCallback = vi.fn((cb: IdleCb) => {
       idleCallback = cb;
       return 1;
     });
 
-    const i18nextActual = await vi.importActual<typeof import("i18next")>("i18next");
+    const i18nextActual =
+      await vi.importActual<typeof import("i18next")>("i18next");
     vi.doMock("i18next", () => ({
       ...i18nextActual,
       default: i18nextActual.createInstance(),
@@ -112,14 +116,18 @@ describe("P1-1 deferred en fallback boot & P1-3 sequenced language switches", ()
     let idleCallback: IdleCb | null = null;
     (
       window as Window & {
-        requestIdleCallback?: (cb: IdleCb, options?: { timeout?: number }) => number;
+        requestIdleCallback?: (
+          cb: IdleCb,
+          options?: { timeout?: number },
+        ) => number;
       }
     ).requestIdleCallback = vi.fn((cb: IdleCb) => {
       idleCallback = cb;
       return 1;
     });
 
-    const i18nextActual = await vi.importActual<typeof import("i18next")>("i18next");
+    const i18nextActual =
+      await vi.importActual<typeof import("i18next")>("i18next");
     vi.doMock("i18next", () => ({
       ...i18nextActual,
       default: i18nextActual.createInstance(),
@@ -157,7 +165,8 @@ describe("P1-1 deferred en fallback boot & P1-3 sequenced language switches", ()
   it("keeps eager en fallback when booting in a non-self-contained language (ja)", async () => {
     window.localStorage.setItem("language", "ja");
 
-    const i18nextActual = await vi.importActual<typeof import("i18next")>("i18next");
+    const i18nextActual =
+      await vi.importActual<typeof import("i18next")>("i18next");
     vi.doMock("i18next", () => ({
       ...i18nextActual,
       default: i18nextActual.createInstance(),
@@ -184,11 +193,15 @@ describe("P1-1 deferred en fallback boot & P1-3 sequenced language switches", ()
 
     (
       window as Window & {
-        requestIdleCallback?: (cb: IdleCb, options?: { timeout?: number }) => number;
+        requestIdleCallback?: (
+          cb: IdleCb,
+          options?: { timeout?: number },
+        ) => number;
       }
     ).requestIdleCallback = vi.fn(() => 1);
 
-    const i18nextActual = await vi.importActual<typeof import("i18next")>("i18next");
+    const i18nextActual =
+      await vi.importActual<typeof import("i18next")>("i18next");
     vi.doMock("i18next", () => ({
       ...i18nextActual,
       default: i18nextActual.createInstance(),

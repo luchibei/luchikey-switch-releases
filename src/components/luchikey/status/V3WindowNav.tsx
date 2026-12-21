@@ -127,11 +127,7 @@ export function V3WindowNav({
               onClick={handleNewer}
             />
             {!latest && (
-              <PillButton
-                size="sm"
-                variant="link"
-                onClick={handleBackToLatest}
-              >
+              <PillButton size="sm" variant="link" onClick={handleBackToLatest}>
                 {t(`${P}.backToLatest`)}
               </PillButton>
             )}

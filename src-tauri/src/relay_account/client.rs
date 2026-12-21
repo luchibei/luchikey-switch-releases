@@ -179,11 +179,7 @@ struct SendOnceError {
     http_status: Option<StatusCode>,
 }
 
-fn should_rotate_http_error(
-    status: StatusCode,
-    is_gateway_answer: bool,
-    err: &RelayError,
-) -> bool {
+fn should_rotate_http_error(status: StatusCode, is_gateway_answer: bool, err: &RelayError) -> bool {
     if err.reason.as_deref() == Some("ANSWERED_BY_WEB_PAGE") {
         return true;
     }
@@ -244,9 +240,7 @@ pub(crate) async fn wait_http_client_startup_ready() {
 
 /// 在阻塞线程池上解析目标 URL 对应的不跟随重定向 HTTP 客户端，
 /// 避免冷启动或系统代理变更重建客户端时在 Tokio 异步工作线程上同步加载系统根证书/注册表。
-pub(super) async fn resolve_no_redirect_client_async(
-    url: &str,
-) -> Result<reqwest::Client, String> {
+pub(super) async fn resolve_no_redirect_client_async(url: &str) -> Result<reqwest::Client, String> {
     wait_http_client_startup_ready().await;
     let url = url.to_string();
     tokio::task::spawn_blocking(move || crate::proxy::http_client::no_redirect_for_url(&url))
@@ -1178,7 +1172,9 @@ impl GatewayClient {
                 for &alt_idx in candidates.iter().filter(|&&c| c != winner_idx) {
                     let alt_origin = self.origins[alt_idx].as_str();
                     match self
-                        .send_binary_once(alt_origin, method, path, query, bearer, max_bytes, timeout)
+                        .send_binary_once(
+                            alt_origin, method, path, query, bearer, max_bytes, timeout,
+                        )
                         .await
                     {
                         Ok(bin) => {
@@ -1186,10 +1182,7 @@ impl GatewayClient {
                             return Ok(bin);
                         }
                         Err(alt_err) if !alt_err.is_failover => {
-                            if alt_err
-                                .http_status
-                                .is_some_and(Self::is_sticky_http_status)
-                            {
+                            if alt_err.http_status.is_some_and(Self::is_sticky_http_status) {
                                 commit_on_success(alt_idx);
                             }
                             return Err(alt_err.err);
@@ -1282,7 +1275,15 @@ impl GatewayClient {
 
         let primary_origin = self.origins[primary_idx].as_str();
         match self
-            .send_binary_once(primary_origin, &method, path, query, token, max_bytes, timeout)
+            .send_binary_once(
+                primary_origin,
+                &method,
+                path,
+                query,
+                token,
+                max_bytes,
+                timeout,
+            )
             .await
         {
             Ok(resp) => {
@@ -1334,9 +1335,7 @@ impl GatewayClient {
                                     return Ok(resp);
                                 }
                                 Err(alt_err) if !alt_err.is_failover => {
-                                    if alt_err
-                                        .http_status
-                                        .is_some_and(Self::is_sticky_http_status)
+                                    if alt_err.http_status.is_some_and(Self::is_sticky_http_status)
                                     {
                                         self.commit_sticky_route(start_epoch, alt_idx);
                                     }
@@ -1474,7 +1473,8 @@ impl GatewayClient {
         })??;
 
         let status = response.status();
-        let is_gateway_answer = crate::proxy::forwarder::is_luchikey_gateway_answer(response.headers());
+        let is_gateway_answer =
+            crate::proxy::forwarder::is_luchikey_gateway_answer(response.headers());
         let retry_after = parse_retry_after(response.headers());
         let content_encoding = response
             .headers()
@@ -1592,7 +1592,8 @@ impl GatewayClient {
             })
             .await?;
         let status = response.status();
-        let is_gateway_answer = crate::proxy::forwarder::is_luchikey_gateway_answer(response.headers());
+        let is_gateway_answer =
+            crate::proxy::forwarder::is_luchikey_gateway_answer(response.headers());
         let retry_after = parse_retry_after(response.headers());
         let content_encoding = response
             .headers()
@@ -2000,11 +2001,7 @@ fn decode<T: DeserializeOwned>(
         .map_err(|e| unexpected(format!("unexpected data ({:?})", e.classify())))
 }
 
-fn decode_gateway_error(
-    status: StatusCode,
-    retry_after: Option<u64>,
-    body: &[u8],
-) -> RelayError {
+fn decode_gateway_error(status: StatusCode, retry_after: Option<u64>, body: &[u8]) -> RelayError {
     let parsed: Option<Value> = serde_json::from_slice(body).ok();
     let (reason, message) = error_fields(parsed.as_ref(), status);
     let metadata = error_metadata(parsed.as_ref());

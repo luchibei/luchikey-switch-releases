@@ -57,8 +57,7 @@ export function InvitePanel({ pool }: { pool: LotteryPool }) {
         {summary && (
           <dl className="m-0 flex items-center gap-3">
             {METRICS.map((metric) => {
-              const highlight =
-                metric === "qualified" && summary.qualified > 0;
+              const highlight = metric === "qualified" && summary.qualified > 0;
               return (
                 // 数字在上、名称在下（读屏按 dt、dd 的顺序读）
                 <div

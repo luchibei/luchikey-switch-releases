@@ -757,12 +757,17 @@ mod tests {
 
         let mut client = TcpStream::connect(addr).await.unwrap();
         client
-            .write_all(b"GET /auth/callback?code=handoff_code_1234567890&state=state-ok HTTP/1.1\r\n")
+            .write_all(
+                b"GET /auth/callback?code=handoff_code_1234567890&state=state-ok HTTP/1.1\r\n",
+            )
             .await
             .unwrap();
         // Wait briefly: handler must NOT reply until header terminator (\r\n\r\n) arrives
         tokio::time::sleep(Duration::from_millis(30)).await;
-        assert!(cb_rx.try_recv().is_err(), "handler replied before headers finished");
+        assert!(
+            cb_rx.try_recv().is_err(),
+            "handler replied before headers finished"
+        );
 
         let padding = "X-Pad: ".to_string() + &"a".repeat(2048) + "\r\n";
         client

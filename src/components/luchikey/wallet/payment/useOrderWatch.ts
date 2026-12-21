@@ -17,7 +17,7 @@ import { useRelayAccount } from "../../account/RelayAccountProvider";
 /** 付款中每隔多久查一次订单（和网页控制台一样） */
 export const ORDER_POLL_MS = 3000;
 /** 限流（429）时 retryAfter 的最小下限（防止服务端返回 0 或过小值导致高频空转） */
-export const ORDER_MIN_RETRY_AFTER_MS = ORDER_POLL_MS;
+export const ORDER_MIN_RETRY_AFTER_MS = 3000;
 /** 支付宝、微信：每隔多久让网关去渠道主动查一次，最多几次（和网页控制台一样） */
 const VERIFY_MS = 15_000;
 const MAX_VERIFIES = 6;
@@ -53,8 +53,7 @@ export function computeOrderPollInterval(params: {
     if (isTerminalWatchError(params.error)) return false;
     const expBackoff = Math.min(
       ORDER_MAX_BACKOFF_MS,
-      ORDER_POLL_MS *
-        2 ** Math.min(3, Math.max(1, params.fetchFailureCount)),
+      ORDER_POLL_MS * 2 ** Math.min(3, Math.max(1, params.fetchFailureCount)),
     );
     if (isRelayError(params.error) && params.error.kind === "rateLimited") {
       const retryAfter = params.error.retryAfter;

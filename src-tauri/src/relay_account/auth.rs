@@ -175,9 +175,7 @@ pub enum LoginWithCodeOutcome {
         created_account: bool,
     },
     #[serde(rename_all = "camelCase")]
-    TwoFactorRequired {
-        email_masked: String,
-    },
+    TwoFactorRequired { email_masked: String },
     #[serde(rename_all = "camelCase")]
     NeedsCreateConfirmation {
         email: String,
@@ -696,11 +694,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = super::super::session::SessionStore::new(
             Some(dir.path().join("relay-account.json")),
-            Some(Box::new(super::super::secrets::memory::MemoryStore::default())),
+            Some(Box::new(
+                super::super::secrets::memory::MemoryStore::default(),
+            )),
             "127.0.0.1".to_string(),
         );
-        let client = super::super::client::GatewayClient::new(&format!("http://127.0.0.1:{port}"))
-            .unwrap();
+        let client =
+            super::super::client::GatewayClient::new(&format!("http://127.0.0.1:{port}")).unwrap();
         let account = RelayAccount::new(client, store);
 
         // 1) NeedsCreateConfirmation + suggestedEmail

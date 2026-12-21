@@ -100,7 +100,8 @@ export function InvoiceEditDialog({
     const trimmedTitle = title.trim();
     const normalizedTax = normalizeTaxNo(taxNo);
     const trimmedItem = itemName.trim();
-    const nextErrors: { title?: string; taxNo?: string; itemName?: string } = {};
+    const nextErrors: { title?: string; taxNo?: string; itemName?: string } =
+      {};
 
     if (!trimmedTitle) {
       nextErrors.title = t("luchikey.invoices.apply.validationTitle", {
@@ -366,8 +367,12 @@ export function InvoiceEditDialog({
             </PillButton>
             <PillButton type="submit" loading={saving}>
               {saving
-                ? t("luchikey.invoices.edit.saving", { defaultValue: "保存中…" })
-                : t("luchikey.invoices.edit.save", { defaultValue: "保存修改" })}
+                ? t("luchikey.invoices.edit.saving", {
+                    defaultValue: "保存中…",
+                  })
+                : t("luchikey.invoices.edit.save", {
+                    defaultValue: "保存修改",
+                  })}
             </PillButton>
           </DialogActions>
         </form>

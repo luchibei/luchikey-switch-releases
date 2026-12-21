@@ -172,7 +172,9 @@ describe("FirstRunNoticeDialog", () => {
 
   it("records the tour as seen when skipped", async () => {
     render(withClient(<FirstRunNoticeDialog />));
-    fireEvent.click(await screen.findByRole("button", { name: "tutorial.skip" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "tutorial.skip" }),
+    );
     await waitFor(() =>
       expect(mocks.save).toHaveBeenCalledWith(
         expect.objectContaining({ onboardingTourSeen: true }),
@@ -188,7 +190,9 @@ describe("FirstRunNoticeDialog", () => {
       whatsNewSeenVersion: "4.0.20",
     };
     render(withClient(<FirstRunNoticeDialog />));
-    fireEvent.click(await screen.findByRole("button", { name: "tutorial.skip" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "tutorial.skip" }),
+    );
     await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1));
     expect(mocks.save).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -201,7 +205,9 @@ describe("FirstRunNoticeDialog", () => {
   it("records the update summary as seen for 3.x upgraders", async () => {
     mocks.settings = { firstRunNoticeConfirmed: true };
     render(withClient(<FirstRunNoticeDialog />));
-    fireEvent.click(await screen.findByRole("button", { name: "tutorial.skip" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "tutorial.skip" }),
+    );
     await waitFor(() =>
       expect(mocks.save).toHaveBeenCalledWith(
         expect.objectContaining({

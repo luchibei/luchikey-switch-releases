@@ -605,8 +605,7 @@ const PublicSettingsSchema = z
       settings.github_oauth_enabled && !settings.backend_mode_enabled,
     googleOAuthEnabled:
       settings.google_oauth_enabled && !settings.backend_mode_enabled,
-    qqOAuthEnabled:
-      settings.qq_oauth_enabled && !settings.backend_mode_enabled,
+    qqOAuthEnabled: settings.qq_oauth_enabled && !settings.backend_mode_enabled,
     otherOAuthProviders: (() => {
       if (settings.backend_mode_enabled) return [];
       const list: Array<"linuxdo" | "wechat" | "dingtalk" | "oidc"> = [];

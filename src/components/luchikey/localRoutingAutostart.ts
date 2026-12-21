@@ -28,7 +28,9 @@ export function shouldPromptAutostartForLocalRouting(
 
 async function persistAutostartPromptState(
   queryClient: QueryClient,
-  patch: Partial<Pick<Settings, "launchOnStartup" | "localRoutingAutostartPrompted">>,
+  patch: Partial<
+    Pick<Settings, "launchOnStartup" | "localRoutingAutostartPrompted">
+  >,
 ): Promise<void> {
   const latest = await settingsApi
     .get()

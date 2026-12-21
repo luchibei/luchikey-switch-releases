@@ -1691,8 +1691,8 @@ fn sync_export_and_import_exclude_and_preserve_global_proxy_url() -> Result<(), 
 
 #[test]
 #[serial]
-fn sync_export_skips_pricing_digests_and_import_does_not_preserve_stale_digests()
--> Result<(), AppError> {
+fn sync_export_skips_pricing_digests_and_import_does_not_preserve_stale_digests(
+) -> Result<(), AppError> {
     let _test_home = TestHomeGuard::new();
     let expected_seed_digest = Database::embedded_model_pricing_digest().to_string();
 

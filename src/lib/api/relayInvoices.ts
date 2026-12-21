@@ -59,8 +59,6 @@ export const InvoiceTaxOptionSchema = z
     feeRate: opt.fee_rate,
   }));
 
-export type InvoiceTaxOption = z.output<typeof InvoiceTaxOptionSchema>;
-
 export const InvoiceConfigSchema = z
   .object({
     start_at: str(),
@@ -167,10 +165,6 @@ export const InvoiceLinkedGatewayOrderSchema = z
     paidAt: o.paid_at,
   }));
 
-export type InvoiceLinkedGatewayOrder = z.output<
-  typeof InvoiceLinkedGatewayOrderSchema
->;
-
 export const InvoiceLinkedExternalOrderSchema = z
   .object({
     order_no: optionalStr(),
@@ -193,10 +187,6 @@ export const InvoiceLinkedExternalOrderSchema = z
     createdAt: o.created_at,
     summary: o.order_title ?? o.product_summary ?? o.title ?? null,
   }));
-
-export type InvoiceLinkedExternalOrder = z.output<
-  typeof InvoiceLinkedExternalOrderSchema
->;
 
 function normalizeSourceType(raw: string): InvoiceSourceType {
   return raw === "shop" ? "shop" : "gateway";
@@ -496,7 +486,8 @@ export const invoicesApi = {
         ...(input.sourceType === "shop"
           ? { external_order_nos: input.externalOrderNos ?? [] }
           : { order_ids: input.orderIds ?? [] }),
-        include_fee: input.sourceType === "shop" ? Boolean(input.includeFee) : false,
+        include_fee:
+          input.sourceType === "shop" ? Boolean(input.includeFee) : false,
         type: input.type,
         entity: input.entity,
         tax_label: input.taxLabel,
@@ -565,7 +556,9 @@ export const invoicesApi = {
   deleteProfile: (id: number): Promise<{ deleted: boolean }> =>
     relayCall(
       "invoices.profiles.delete",
-      z.object({ deleted: bool(true) }).transform((r) => ({ deleted: r.deleted })),
+      z
+        .object({ deleted: bool(true) })
+        .transform((r) => ({ deleted: r.deleted })),
       { path: { id: String(id) } },
     ),
 };

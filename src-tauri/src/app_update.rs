@@ -1619,7 +1619,8 @@ mod tests {
 
     #[test]
     fn clear_last_check_hit_origin_resets_cached_mirror() {
-        let hit = url::Url::parse("https://static.luchikey.cn/luchikey-switch/latest.json").unwrap();
+        let hit =
+            url::Url::parse("https://static.luchikey.cn/luchikey-switch/latest.json").unwrap();
         record_last_check_hit_url(&hit);
         assert_eq!(
             last_check_hit_origin().as_deref(),

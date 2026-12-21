@@ -228,7 +228,9 @@ describe("multi draws", () => {
       KEYS[1],
       KEYS[2],
     ]);
-    expect(within(finalDialog).getByText("已确认 3 项奖品")).toBeInTheDocument();
+    expect(
+      within(finalDialog).getByText("已确认 3 项奖品"),
+    ).toBeInTheDocument();
     await waitFor(() => expect(stored()).toBeNull());
   });
 
@@ -294,7 +296,9 @@ describe("multi draws", () => {
     lotteryApi.pools.mockResolvedValue([pool({ available: 1 })]);
     renderPage();
     const poolCard = await card();
-    const cont = within(poolCard).getByRole("button", { name: "继续剩余 2 次" });
+    const cont = within(poolCard).getByRole("button", {
+      name: "继续剩余 2 次",
+    });
     expect(cont).toBeDisabled();
     expect(within(poolCard).getByText("可抽次数不足 2 次")).toBeInTheDocument();
   });

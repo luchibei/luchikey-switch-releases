@@ -1052,7 +1052,13 @@ describe("PricesPage", () => {
 
     it("hides Available Channels tab when available_channels_enabled is absent and loads V2 performance on expanded group", async () => {
       mockInvoke.mockImplementation(
-        async (cmd: string, args?: { endpoint?: string; args?: { query?: Record<string, string> } }) => {
+        async (
+          cmd: string,
+          args?: {
+            endpoint?: string;
+            args?: { query?: Record<string, string> };
+          },
+        ) => {
           if (cmd === "relay_account_status") {
             return {
               signedIn: true,
@@ -1096,7 +1102,10 @@ describe("PricesPage", () => {
               ],
             };
           }
-          if (cmd === "relay_call" && args?.endpoint === "pricing.performance") {
+          if (
+            cmd === "relay_call" &&
+            args?.endpoint === "pricing.performance"
+          ) {
             return {
               start: "2026-12-20T00:00:00Z",
               bucket_seconds: 3600,
@@ -1197,7 +1206,10 @@ describe("PricesPage", () => {
               ],
             };
           }
-          if (cmd === "relay_call" && args?.endpoint === "pricing.performance") {
+          if (
+            cmd === "relay_call" &&
+            args?.endpoint === "pricing.performance"
+          ) {
             return {
               start: "2026-12-20T00:00:00Z",
               bucket_seconds: 3600,

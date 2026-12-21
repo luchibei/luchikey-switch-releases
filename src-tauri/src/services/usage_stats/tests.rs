@@ -5548,8 +5548,8 @@ fn preset_gateway_model_ids_resolve_to_seeded_pricing() -> Result<(), AppError> 
 }
 
 #[test]
-fn backfill_missing_usage_costs_uses_partial_zero_cost_index_and_handles_model_aliases()
--> Result<(), AppError> {
+fn backfill_missing_usage_costs_uses_partial_zero_cost_index_and_handles_model_aliases(
+) -> Result<(), AppError> {
     let db = Database::memory()?;
     {
         let conn = lock_conn!(db.conn);

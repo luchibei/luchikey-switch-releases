@@ -1004,14 +1004,16 @@ mod tests {
                         "encoding={encoding} must preserve diagnostic error prefix"
                     );
                 }
-                other => panic!("encoding={encoding} expected UpstreamError with body, got {other:?}"),
+                other => {
+                    panic!("encoding={encoding} expected UpstreamError with body, got {other:?}")
+                }
             }
         }
     }
 
     #[tokio::test]
-    async fn upstream_error_trims_split_multibyte_utf8_at_64kib_decompressed_cap_and_rejects_corrupt()
-    {
+    async fn upstream_error_trims_split_multibyte_utf8_at_64kib_decompressed_cap_and_rejects_corrupt(
+    ) {
         use std::io::Write;
 
         // Place a 3-byte UTF-8 char ('余') so it straddles byte 65536 (65535..65538).

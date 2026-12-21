@@ -6290,7 +6290,8 @@ mod bookkeeping {
     }
 
     #[tokio::test]
-    async fn steady_state_requests_acquire_zero_write_locks_on_proxy_status_and_current_providers() {
+    async fn steady_state_requests_acquire_zero_write_locks_on_proxy_status_and_current_providers()
+    {
         let up = upstream(vec![ok(), ok()]).await;
         let fwd = forwarder(1, "p1");
         let p1 = provider("p1", &up);
@@ -6309,14 +6310,11 @@ mod bookkeeping {
         let status_read = fwd.status.read().await;
         let providers_read = fwd.current_providers.read().await;
 
-        let r2 = tokio::time::timeout(
-            Duration::from_secs(2),
-            send(&fwd, vec![p1], plain_body()),
-        )
-        .await
-        .expect("steady-state request must not acquire status/current_providers write locks")
-        .map_err(|e| e.error)
-        .expect("steady-state request succeeds");
+        let r2 = tokio::time::timeout(Duration::from_secs(2), send(&fwd, vec![p1], plain_body()))
+            .await
+            .expect("steady-state request must not acquire status/current_providers write locks")
+            .map_err(|e| e.error)
+            .expect("steady-state request succeeds");
         assert_eq!(
             fwd.status_counters
                 .active_connections

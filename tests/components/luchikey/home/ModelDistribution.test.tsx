@@ -1,4 +1,12 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
@@ -144,13 +152,17 @@ describe("ModelDistribution", () => {
     // 切到 30d 返回非 404 错误：卡片与区间切换器不能卸载，内联显示重试按钮
     await user.click(screen.getByRole("button", { name: "近 30 天" }));
     const retryBtn = await screen.findByRole("button", { name: "重试" });
-    expect(screen.getByTestId("lk-home-model-distribution")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("lk-home-model-distribution"),
+    ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "近 7 天" })).toBeInTheDocument();
 
     // 点重试返回空数组：同样保留头部与切换器，允许切回 7d
     await user.click(retryBtn);
     await waitFor(() => expect(dashboardModels).toHaveBeenCalledTimes(3));
-    expect(screen.getByTestId("lk-home-model-distribution")).toBeInTheDocument();
+    expect(
+      screen.getByTestId("lk-home-model-distribution"),
+    ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
 
     await user.click(screen.getByRole("button", { name: "近 7 天" }));

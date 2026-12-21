@@ -2,13 +2,10 @@ import type { TFunction } from "i18next";
 import type { StatusTone } from "@/components/luchikey/kit";
 import { isRelayError } from "@/lib/api/relayAccount";
 import {
-  calcInvoiceQuote,
   type InvoiceFeeRefundStatus,
   type InvoiceStatus,
 } from "@/lib/api/relayInvoices";
 import { formatPayAmount } from "@/lib/luchikey/payment";
-
-export { calcInvoiceQuote };
 
 export const TAX_NO_REGEX = /^[0-9A-Z]{15,20}$/;
 
@@ -70,7 +67,9 @@ const REFUND_DEFAULTS: Record<InvoiceFeeRefundStatus, string> = {
   refunded_manual: "手续费已人工退回",
 };
 
-export function feeRefundStatusTone(status: InvoiceFeeRefundStatus): StatusTone {
+export function feeRefundStatusTone(
+  status: InvoiceFeeRefundStatus,
+): StatusTone {
   return REFUND_TONES[status] ?? "off";
 }
 
@@ -157,10 +156,7 @@ const KNOWN_REFUND_NOTES: readonly {
 ];
 
 /** 剥离内部 `[lock_release_pending:...]` 标记，并把后端默认英文退款说明映射为本地化文案 */
-export function formatFeeRefundNote(
-  t: TFunction,
-  raw?: string | null,
-): string {
+export function formatFeeRefundNote(t: TFunction, raw?: string | null): string {
   if (!raw) return "";
   const cleaned = raw
     .replace(LOCK_RELEASE_MARKER_RE, " ")

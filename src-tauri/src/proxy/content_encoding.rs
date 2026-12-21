@@ -482,7 +482,9 @@ impl StreamingPrefixDecoder for brotli::DecompressorWriter<Box<dyn StreamingPref
     }
 }
 
-impl StreamingPrefixDecoder for zstd::stream::write::Decoder<'static, Box<dyn StreamingPrefixDecoder>> {
+impl StreamingPrefixDecoder
+    for zstd::stream::write::Decoder<'static, Box<dyn StreamingPrefixDecoder>>
+{
     fn finish_decode(mut self: Box<Self>) -> std::io::Result<()> {
         self.flush()?;
         let inner = (*self).into_inner();

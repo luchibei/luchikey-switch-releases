@@ -102,9 +102,7 @@ export function pruneFilters(
     platforms.length === filters.platforms.length &&
     groupIds.length === filters.groupIds.length &&
     modelValues.length === filters.models.length;
-  return unchanged
-    ? filters
-    : { platforms, groupIds, models: modelValues };
+  return unchanged ? filters : { platforms, groupIds, models: modelValues };
 }
 
 function platformPrefix(t: Translate, platform: string | null): string {

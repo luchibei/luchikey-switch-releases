@@ -257,7 +257,12 @@ describe("NoticePopup", () => {
       },
       totalRecharged: 0,
       emailBound: true,
-      thirdParty: { linuxdo: false, oidc: false, wechat: false, dingtalk: false },
+      thirdParty: {
+        linuxdo: false,
+        oidc: false,
+        wechat: false,
+        dingtalk: false,
+      },
     });
     noticesApi.list.mockResolvedValue([
       notice(61, {

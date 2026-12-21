@@ -336,11 +336,15 @@ export function effectiveMethodLimits(
   globalLimits?: GlobalAmountLimits,
 ): { min: number; max: number } {
   const gMin =
-    globalLimits?.globalMin && Number.isFinite(globalLimits.globalMin) && globalLimits.globalMin > 0
+    globalLimits?.globalMin &&
+    Number.isFinite(globalLimits.globalMin) &&
+    globalLimits.globalMin > 0
       ? globalLimits.globalMin
       : 0;
   const gMax =
-    globalLimits?.globalMax && Number.isFinite(globalLimits.globalMax) && globalLimits.globalMax > 0
+    globalLimits?.globalMax &&
+    Number.isFinite(globalLimits.globalMax) &&
+    globalLimits.globalMax > 0
       ? globalLimits.globalMax
       : 0;
   const mMin =

@@ -1286,7 +1286,10 @@ mod unit_tests {
             Some(RelayError::CREDENTIAL_STORE_TRANSIENT_REASON)
         );
 
-        let err2 = account.begin_mcp_consent_decision("any-handle").await.unwrap_err();
+        let err2 = account
+            .begin_mcp_consent_decision("any-handle")
+            .await
+            .unwrap_err();
         assert_eq!(err2.kind, RelayErrorKind::Local);
         assert_eq!(
             err2.reason.as_deref(),

@@ -82,11 +82,11 @@ impl ProxyStatusCounters {
 
     #[inline]
     pub(crate) fn on_request_end(&self) {
-        let _ = self
-            .active_connections
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
-                Some(current.saturating_sub(1))
-            });
+        let _ =
+            self.active_connections
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                    Some(current.saturating_sub(1))
+                });
     }
 
     #[inline]
@@ -121,7 +121,8 @@ impl ProxyStatusCounters {
         };
         let nanos = self.last_request_epoch_nanos.load(Ordering::Relaxed);
         if nanos > 0 {
-            status.last_request_at = Some(chrono::DateTime::from_timestamp_nanos(nanos).to_rfc3339());
+            status.last_request_at =
+                Some(chrono::DateTime::from_timestamp_nanos(nanos).to_rfc3339());
         }
     }
 }

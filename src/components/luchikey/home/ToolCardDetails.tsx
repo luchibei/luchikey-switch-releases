@@ -582,9 +582,12 @@ export function ToolCardDetails({
                             <span className="truncate">{optionLabel}</span>
                             {option.isDefault && (
                               <span className="shrink-0 rounded bg-[var(--lk-fill)] px-1 py-0.5 text-badge leading-none text-[var(--lk-ink-3)]">
-                                {t("luchikey.tools.codexImageGroupDefaultBadge", {
-                                  defaultValue: "默认",
-                                })}
+                                {t(
+                                  "luchikey.tools.codexImageGroupDefaultBadge",
+                                  {
+                                    defaultValue: "默认",
+                                  },
+                                )}
                               </span>
                             )}
                           </span>
@@ -609,19 +612,19 @@ export function ToolCardDetails({
               );
             })()
           : codexImageFallbackGroupName && (
-            <p className="m-0 truncate text-[11.5px] leading-[16px] text-[var(--lk-ink-3)]">
-              {codexImageFallbackPrice && codexImageFallbackPrice > 0
-                ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
-                    group: codexImageFallbackGroupName,
-                    price: codexImageFallbackPrice,
-                    defaultValue: `跨分组生图：${codexImageFallbackGroupName}（$${codexImageFallbackPrice}/次）`,
-                  })
-                : t("luchikey.tools.codexImageFallbackHint", {
-                    group: codexImageFallbackGroupName,
-                    defaultValue: `跨分组生图：${codexImageFallbackGroupName}`,
-                  })}
-            </p>
-          ))}
+              <p className="m-0 truncate text-[11.5px] leading-[16px] text-[var(--lk-ink-3)]">
+                {codexImageFallbackPrice && codexImageFallbackPrice > 0
+                  ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
+                      group: codexImageFallbackGroupName,
+                      price: codexImageFallbackPrice,
+                      defaultValue: `跨分组生图：${codexImageFallbackGroupName}（$${codexImageFallbackPrice}/次）`,
+                    })
+                  : t("luchikey.tools.codexImageFallbackHint", {
+                      group: codexImageFallbackGroupName,
+                      defaultValue: `跨分组生图：${codexImageFallbackGroupName}`,
+                    })}
+              </p>
+            ))}
       {canTestConnection && (
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
           <PillButton

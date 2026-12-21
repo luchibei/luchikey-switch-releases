@@ -32,8 +32,6 @@ export const ShopBridgeProductSchema = z
     skuName: p.sku_name,
   }));
 
-export type ShopBridgeProduct = z.output<typeof ShopBridgeProductSchema>;
-
 export const ShopBridgeOrderSchema = z
   .object({
     order_no: str(),

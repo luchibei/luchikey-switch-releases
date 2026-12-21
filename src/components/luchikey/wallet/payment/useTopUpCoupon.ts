@@ -104,7 +104,8 @@ export function useTopUpCoupon({
   }, [enabled, initialRefetchSettled, usable]);
 
   const coupons = useMemo(() => sortByExpiry(usable.data ?? []), [usable.data]);
-  const settled = initialRefetchSettled && !usable.isFetching && !usable.isError;
+  const settled =
+    initialRefetchSettled && !usable.isFetching && !usable.isError;
   useResetWhenGone(
     usable.data,
     usable.dataUpdatedAt,
@@ -134,8 +135,7 @@ export function useTopUpCoupon({
   return {
     coupons,
     loading:
-      enabled &&
-      ((!usable.data && !usable.isError) || !initialRefetchSettled),
+      enabled && ((!usable.data && !usable.isError) || !initialRefetchSettled),
     loadFailed: usable.isError && !usable.data,
     reload: () => void usable.refetch(),
     selectedId,

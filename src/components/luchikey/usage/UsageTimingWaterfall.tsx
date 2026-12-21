@@ -41,7 +41,9 @@ export function buildWaterfallSegments(
       cursor = Math.max(cursor, start + dur);
       const norm = stage.name.toLowerCase();
       const color =
-        norm.includes("queue") || norm.includes("sched") || norm.includes("auth")
+        norm.includes("queue") ||
+        norm.includes("sched") ||
+        norm.includes("auth")
           ? STAGE_COLORS.queue
           : norm.includes("stream") || norm.includes("downstream")
             ? STAGE_COLORS.stream

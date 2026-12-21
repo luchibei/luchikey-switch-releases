@@ -161,10 +161,7 @@ mod tests {
             (Method::GET, "/invoices")
         );
         assert_eq!(list.query, pairs(&list_query));
-        refused(build(
-            "invoices.list",
-            args(&[], &[("user_id", "1")], None),
-        ));
+        refused(build("invoices.list", args(&[], &[("user_id", "1")], None)));
 
         let detail = build("invoices.get", args(&[("id", "42")], &[], None)).unwrap();
         assert_eq!(
@@ -353,7 +350,11 @@ mod tests {
             args(&[("id", "9")], &[], Some(json!({}))),
         ));
 
-        let shop_query = [("invoicable_only", "true"), ("page", "1"), ("page_size", "20")];
+        let shop_query = [
+            ("invoicable_only", "true"),
+            ("page", "1"),
+            ("page_size", "20"),
+        ];
         let shop = build("shopBridge.orders", args(&[], &shop_query, None)).unwrap();
         assert_eq!(
             (shop.method, shop.path.as_str()),

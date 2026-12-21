@@ -88,7 +88,9 @@ describe("UsageApiGuideDialog", () => {
     );
 
     expect(
-      await screen.findByText("GET https://sub2api.luchikey.cn/v1/usage/records"),
+      await screen.findByText(
+        "GET https://sub2api.luchikey.cn/v1/usage/records",
+      ),
     ).toBeInTheDocument();
     expect(screen.getByText(/curl\.exe/)).toBeInTheDocument();
 

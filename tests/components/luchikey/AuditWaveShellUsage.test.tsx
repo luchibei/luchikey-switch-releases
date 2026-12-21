@@ -100,6 +100,17 @@ vi.mock("@/lib/api/relaySubscriptions", async (importOriginal) => ({
   },
 }));
 
+vi.mock("@/tray-panel/api", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/tray-panel/api")>();
+  return {
+    ...actual,
+    trayPanelApi: {
+      ...actual.trayPanelApi,
+      relaySubscriptionsSummary: mocks.subscriptionsList,
+    },
+  };
+});
+
 vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
   profileApi: { get: mocks.profileGet },

@@ -70,8 +70,6 @@ const PolicyMilestoneSchema = z
     capLimited: m.cap_limited,
   }));
 
-export type CheckinPolicyMilestone = z.output<typeof PolicyMilestoneSchema>;
-
 const PolicySchema = z
   .object({
     enforced: bool(),

@@ -61,11 +61,7 @@ import {
 } from "./KeysPageStates";
 import { useApplyKeyTo } from "./useApplyKeyTo";
 import { useCompactRows } from "./useCompactRows";
-import {
-  toolsUsingKey,
-  unreadyToolApps,
-  useToolKeys,
-} from "./useToolKeys";
+import { toolsUsingKey, unreadyToolApps, useToolKeys } from "./useToolKeys";
 import { useToggleKeyStatus } from "./useToggleKeyStatus";
 
 interface KeysPageProps {
@@ -712,9 +708,12 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
               apps: formatAppList(inUseApps, i18n.language),
             });
             return unreadyAppNames.length > 0
-              ? `${base} ${t("luchikey.keyTools.bulk.disableSingleUnknownExtra", {
-                  apps: formatAppList(unreadyAppNames, i18n.language),
-                })}`
+              ? `${base} ${t(
+                  "luchikey.keyTools.bulk.disableSingleUnknownExtra",
+                  {
+                    apps: formatAppList(unreadyAppNames, i18n.language),
+                  },
+                )}`
               : base;
           }
           return t("luchikey.keyTools.bulk.disableSingleUnknown", {

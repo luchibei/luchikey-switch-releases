@@ -10,7 +10,7 @@ import type { LotteryDraw } from "@/lib/api/relayLottery";
  * - 逐项记录状态：`unsent`（未发出）→ `sent`（发请求前标记）→ `confirmed`（已拿到结果并缓存）。
  * - 最多 50 条，新的在前；超过 30 天的、格式不对的（被手动改坏）读的时候丢掉。
  * - 兼容旧版 v1 格式（只有 keys 数组）：读出时保守视为全部 `sent`。
- * - localStorage 不可用、写进去读回来不一样时 savePendingDraw 返回 false：这时不发请求。
+ * - localStorage 不可用、写进去读回来不一样时 savePendingDrawBatch 返回 false：这时不发请求。
  */
 
 const STORAGE_KEY = "luchikey-lottery-pending-draws";
@@ -177,9 +177,7 @@ export function readPendingDrawBatch(
   poolId: number,
 ): PendingDrawBatch | null {
   if (!isPositiveInt(userId) || !isPositiveInt(poolId)) return null;
-  return (
-    readAll().find((entry) => sameSlot(entry, userId, poolId)) ?? null
-  );
+  return readAll().find((entry) => sameSlot(entry, userId, poolId)) ?? null;
 }
 
 /** 这个账号在这个奖池上还没确认的那一批键；没有时 null */
@@ -221,8 +219,6 @@ export function savePendingDrawBatch(
   notify();
   return ok;
 }
-
-export const savePendingDraw = savePendingDrawBatch;
 
 /** 发请求前把该键标为 `sent`：断网/崩掉后只重放 `sent`，绝不重放 `unsent`；写入或回读失败返回 false */
 export function markPendingDrawSent(

@@ -46,7 +46,13 @@ beforeAll(() => {
 
 describe("calcInvoiceQuote", () => {
   it("computes all 4 source × type combos accurately in integer cents", () => {
-    const gwNormal = calcInvoiceQuote("gateway", "normal", 100, false, DEFAULT_CONFIG);
+    const gwNormal = calcInvoiceQuote(
+      "gateway",
+      "normal",
+      100,
+      false,
+      DEFAULT_CONFIG,
+    );
     expect(gwNormal).toMatchObject({
       orderAmount: 100,
       amount: 100,
@@ -57,7 +63,13 @@ describe("calcInvoiceQuote", () => {
     });
 
     // gateway ignores includeFee=true
-    const gwSpecial = calcInvoiceQuote("gateway", "special", 100, true, DEFAULT_CONFIG);
+    const gwSpecial = calcInvoiceQuote(
+      "gateway",
+      "special",
+      100,
+      true,
+      DEFAULT_CONFIG,
+    );
     expect(gwSpecial).toMatchObject({
       orderAmount: 100,
       amount: 100,
@@ -67,7 +79,13 @@ describe("calcInvoiceQuote", () => {
       feePaymentMode: "balance",
     });
 
-    const shopNormalExcl = calcInvoiceQuote("shop", "normal", 100, false, DEFAULT_CONFIG);
+    const shopNormalExcl = calcInvoiceQuote(
+      "shop",
+      "normal",
+      100,
+      false,
+      DEFAULT_CONFIG,
+    );
     expect(shopNormalExcl).toMatchObject({
       orderAmount: 100,
       amount: 100,
@@ -77,7 +95,13 @@ describe("calcInvoiceQuote", () => {
       feePaymentMode: "direct",
     });
 
-    const shopSpecialExcl = calcInvoiceQuote("shop", "special", 100, false, DEFAULT_CONFIG);
+    const shopSpecialExcl = calcInvoiceQuote(
+      "shop",
+      "special",
+      100,
+      false,
+      DEFAULT_CONFIG,
+    );
     expect(shopSpecialExcl).toMatchObject({
       orderAmount: 100,
       amount: 100,
@@ -90,22 +114,34 @@ describe("calcInvoiceQuote", () => {
 
   it("matches Go integer-cent gross-up rounding for shop include_fee=true", () => {
     // 10000 / 0.93 = 10752.688... -> 10753 cents = 107.53, fee = 7.53
-    const shopNormalIncl = calcInvoiceQuote("shop", "normal", 100, true, DEFAULT_CONFIG);
+    const shopNormalIncl = calcInvoiceQuote(
+      "shop",
+      "normal",
+      100,
+      true,
+      DEFAULT_CONFIG,
+    );
     expect(shopNormalIncl.orderAmount).toBe(100);
     expect(shopNormalIncl.amount).toBe(107.53);
     expect(shopNormalIncl.fee).toBe(7.53);
     expect(shopNormalIncl.includeFee).toBe(true);
-    expect(Math.round((shopNormalIncl.orderAmount + shopNormalIncl.fee) * 100)).toBe(
-      Math.round(shopNormalIncl.amount * 100),
-    );
+    expect(
+      Math.round((shopNormalIncl.orderAmount + shopNormalIncl.fee) * 100),
+    ).toBe(Math.round(shopNormalIncl.amount * 100));
 
     // 10000 / 0.90 = 11111.111... -> 11111 cents = 111.11, fee = 11.11
-    const shopSpecialIncl = calcInvoiceQuote("shop", "special", 100, true, DEFAULT_CONFIG);
+    const shopSpecialIncl = calcInvoiceQuote(
+      "shop",
+      "special",
+      100,
+      true,
+      DEFAULT_CONFIG,
+    );
     expect(shopSpecialIncl.amount).toBe(111.11);
     expect(shopSpecialIncl.fee).toBe(11.11);
-    expect(Math.round((shopSpecialIncl.orderAmount + shopSpecialIncl.fee) * 100)).toBe(
-      Math.round(shopSpecialIncl.amount * 100),
-    );
+    expect(
+      Math.round((shopSpecialIncl.orderAmount + shopSpecialIncl.fee) * 100),
+    ).toBe(Math.round(shopSpecialIncl.amount * 100));
 
     // Property check across tricky penny values: DB invariant amount === orderAmount + fee
     for (const amount of [19.99, 20, 33.33, 49.95, 123.45, 999.99]) {
@@ -149,12 +185,12 @@ describe("invoice idempotency & error metadata interpolation", () => {
     const makeKey = () => `uuid-${++seq}`;
     const first = resolveInvoiceIdempotencyAttempt(null, '{"a":1}', makeKey);
     expect(first.key).toBe("uuid-1");
-    expect(resolveInvoiceIdempotencyAttempt(first, '{"a":1}', makeKey).key).toBe(
-      "uuid-1",
-    );
-    expect(resolveInvoiceIdempotencyAttempt(first, '{"a":2}', makeKey).key).toBe(
-      "uuid-2",
-    );
+    expect(
+      resolveInvoiceIdempotencyAttempt(first, '{"a":1}', makeKey).key,
+    ).toBe("uuid-1");
+    expect(
+      resolveInvoiceIdempotencyAttempt(first, '{"a":2}', makeKey).key,
+    ).toBe("uuid-2");
     expect(
       isInvoiceBusinessRefusal({
         kind: "conflict",

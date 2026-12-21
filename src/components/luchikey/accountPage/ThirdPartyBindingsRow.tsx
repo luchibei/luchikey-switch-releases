@@ -100,7 +100,11 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
   const cannotUnbindLast = !profile.emailBound && boundCount <= 1;
 
   const startBind = async (provider: ThirdPartyProvider) => {
-    if (inFlightRef.current || busyProvider || !BINDABLE_PROVIDERS.has(provider))
+    if (
+      inFlightRef.current ||
+      busyProvider ||
+      !BINDABLE_PROVIDERS.has(provider)
+    )
       return;
     inFlightRef.current = true;
     setBusyProvider(provider);

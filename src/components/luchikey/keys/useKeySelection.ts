@@ -44,8 +44,7 @@ export function useKeySelection(visibleIds: readonly number[]) {
 
   const toggleAllVisible = useCallback((ids: readonly number[]) => {
     setSelectedIds((current) => {
-      const allSelected =
-        ids.length > 0 && ids.every((id) => current.has(id));
+      const allSelected = ids.length > 0 && ids.every((id) => current.has(id));
       return allSelected ? new Set() : new Set(ids);
     });
   }, []);

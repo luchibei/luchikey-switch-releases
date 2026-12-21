@@ -956,10 +956,6 @@ pub async fn set_log_config(
         .run_blocking(move |db| db.set_log_config(&config))
         .await?;
     log::set_max_level(level_filter);
-    log::info!(
-        "日志配置已更新: enabled={}, level={}",
-        enabled,
-        level
-    );
+    log::info!("日志配置已更新: enabled={}, level={}", enabled, level);
     Ok(true)
 }

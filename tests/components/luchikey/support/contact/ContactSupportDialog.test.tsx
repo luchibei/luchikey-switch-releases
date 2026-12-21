@@ -15,9 +15,7 @@ const copyText = vi.hoisted(() => vi.fn());
 const settingsApi = vi.hoisted(() => ({ openExternal: vi.fn() }));
 const account = vi.hoisted(() => ({
   signedIn: false,
-  status: undefined as
-    | { effectiveOrigin?: string; host?: string }
-    | undefined,
+  status: undefined as { effectiveOrigin?: string; host?: string } | undefined,
 }));
 const support = vi.hoisted(() => ({ openTickets: vi.fn(), enabled: true }));
 const toast = vi.hoisted(() => ({

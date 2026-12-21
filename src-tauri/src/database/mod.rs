@@ -371,11 +371,11 @@ impl Database {
     pub fn init() -> Result<Self, AppError> {
         match Self::init_checked()? {
             DatabaseInitOutcome::Ready(db) => Ok(db),
-            DatabaseInitOutcome::VersionTooNew { version, supported } => Err(AppError::Database(
-                format!(
+            DatabaseInitOutcome::VersionTooNew { version, supported } => {
+                Err(AppError::Database(format!(
                     "数据库版本过新（{version}），当前应用仅支持 {supported}，请升级应用后再尝试。"
-                ),
-            )),
+                )))
+            }
         }
     }
 

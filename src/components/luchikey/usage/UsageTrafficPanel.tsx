@@ -236,12 +236,7 @@ export function UsageTrafficPanel({
   };
 
   const nextPeriodDate = activeReport
-    ? shiftPeriodDate(
-        activeReport.start,
-        activeReport.timezone,
-        period,
-        1,
-      )
+    ? shiftPeriodDate(activeReport.start, activeReport.timezone, period, 1)
     : null;
   const canStepNext =
     Boolean(activeReport) &&
@@ -344,9 +339,7 @@ export function UsageTrafficPanel({
                 selectedLabel={
                   apiKeyId !== null ? (keyNameById.get(apiKeyId) ?? null) : null
                 }
-                onChange={(v) =>
-                  handleKeyChange(v === null ? null : Number(v))
-                }
+                onChange={(v) => handleKeyChange(v === null ? null : Number(v))}
                 options={keyOptions}
                 allLabel={t("luchikey.usageTraffic.allKeys")}
                 searchPlaceholder={t("luchikey.usage.filter.searchKey")}

@@ -533,7 +533,12 @@ export function formatSiteAmount(
     ? normalizePriceCurrency(currencyMeta.walletCurrency)
     : "CNY";
   const scaled = amount * walletUnit;
-  return formatModelAmount(scaled, displayCurrency, usdToCnyRate, sourceCurrency);
+  return formatModelAmount(
+    scaled,
+    displayCurrency,
+    usdToCnyRate,
+    sourceCurrency,
+  );
 }
 
 export function officialDiscountLabel(

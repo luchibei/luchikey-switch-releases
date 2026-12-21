@@ -15,7 +15,11 @@ import { createTestQueryClient } from "../../../utils/testQueryClient";
 const account = vi.hoisted(() => ({
   signedIn: false,
   status: undefined as
-    | { user: { email: string } | null; host?: string; effectiveOrigin?: string }
+    | {
+        user: { email: string } | null;
+        host?: string;
+        effectiveOrigin?: string;
+      }
     | undefined,
   openLogin: vi.fn(),
   signOut: vi.fn(),

@@ -5,7 +5,7 @@ import {
   markPendingDrawSent,
   readPendingDraw,
   readPendingDrawBatch,
-  savePendingDraw,
+  savePendingDrawBatch,
   subscribePendingDraws,
   usePendingDrawKeys,
 } from "@/lib/luchikey/lotteryDrawStore";
@@ -35,7 +35,7 @@ afterEach(() => {
 
 describe("lotteryDrawStore", () => {
   it("saves, reads back and drops a batch", () => {
-    expect(savePendingDraw(42, 3, [K1, K2, K3])).toBe(true);
+    expect(savePendingDrawBatch(42, 3, [K1, K2, K3])).toBe(true);
     expect(readPendingDraw(42, 3)).toEqual([K1, K2, K3]);
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
     expect(stored[0]).toMatchObject({ v: 2, userId: 42, poolId: 3 });
@@ -50,15 +50,17 @@ describe("lotteryDrawStore", () => {
   });
 
   it("migrates legacy v1 entries conservatively as sent", () => {
-    writeRaw([{ v: 1, userId: 42, poolId: 3, keys: [K1, K2, K3], savedAt: Date.now() }]);
+    writeRaw([
+      { v: 1, userId: 42, poolId: 3, keys: [K1, K2, K3], savedAt: Date.now() },
+    ]);
     expect(readPendingDraw(42, 3)).toEqual([K1, K2, K3]);
   });
 
   it("keeps one entry per user and pool, and accounts cannot see each other", () => {
-    savePendingDraw(42, 3, [K1]);
-    savePendingDraw(42, 3, [K2]);
-    savePendingDraw(7, 3, [K3]);
-    savePendingDraw(42, 4, [K3]);
+    savePendingDrawBatch(42, 3, [K1]);
+    savePendingDrawBatch(42, 3, [K2]);
+    savePendingDrawBatch(7, 3, [K3]);
+    savePendingDrawBatch(42, 4, [K3]);
     expect(readPendingDraw(42, 3)).toEqual([K2]);
     expect(readPendingDraw(7, 3)).toEqual([K3]);
     expect(readPendingDraw(7, 4)).toBeNull();
@@ -96,15 +98,15 @@ describe("lotteryDrawStore", () => {
   });
 
   it("refuses keys it could never replay", () => {
-    expect(savePendingDraw(42, 3, [K1, K2])).toBe(false);
-    expect(savePendingDraw(42, 3, ["abc"])).toBe(false);
-    expect(savePendingDraw(0, 3, [K1])).toBe(false);
+    expect(savePendingDrawBatch(42, 3, [K1, K2])).toBe(false);
+    expect(savePendingDrawBatch(42, 3, ["abc"])).toBe(false);
+    expect(savePendingDrawBatch(0, 3, [K1])).toBe(false);
     expect(localStorage.getItem(STORAGE_KEY)).toBeNull();
   });
 
   it("keeps the newest 50 entries", () => {
     for (let poolId = 1; poolId <= 55; poolId += 1) {
-      expect(savePendingDraw(42, poolId, [key(poolId)])).toBe(true);
+      expect(savePendingDrawBatch(42, poolId, [key(poolId)])).toBe(true);
     }
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? "[]");
     expect(stored).toHaveLength(50);
@@ -117,17 +119,17 @@ describe("lotteryDrawStore", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {
       throw new DOMException("full", "QuotaExceededError");
     });
-    expect(savePendingDraw(42, 3, [K1])).toBe(false);
+    expect(savePendingDrawBatch(42, 3, [K1])).toBe(false);
     expect(readPendingDraw(42, 3)).toBeNull();
   });
 
   it("returns false when the value does not read back", () => {
     vi.spyOn(Storage.prototype, "setItem").mockImplementation(() => {});
-    expect(savePendingDraw(42, 3, [K1])).toBe(false);
+    expect(savePendingDrawBatch(42, 3, [K1])).toBe(false);
   });
 
   it("markPendingDrawSent returns false on storage write failure and leaves key unsent", () => {
-    expect(savePendingDraw(42, 3, [K1, K2, K3])).toBe(true);
+    expect(savePendingDrawBatch(42, 3, [K1, K2, K3])).toBe(true);
     const setItem = vi
       .spyOn(Storage.prototype, "setItem")
       .mockImplementation(() => {
@@ -146,13 +148,15 @@ describe("lotteryDrawStore", () => {
     expect(readPendingDrawBatch(42, 3)?.items[0]?.state).toBe("sent");
     // 已经标记过的幂等调用返回 true；不存在的键返回 false
     expect(markPendingDrawSent(42, 3, K1)).toBe(true);
-    expect(markPendingDrawSent(42, 3, "00000000-0000-4000-8000-000000000000")).toBe(false);
+    expect(
+      markPendingDrawSent(42, 3, "00000000-0000-4000-8000-000000000000"),
+    ).toBe(false);
   });
 
   it("notifies subscribers on save, drop and storage events", () => {
     const listener = vi.fn();
     const unsubscribe = subscribePendingDraws(listener);
-    savePendingDraw(42, 3, [K1]);
+    savePendingDrawBatch(42, 3, [K1]);
     expect(listener).toHaveBeenCalledTimes(1);
     dropPendingDraw(42, 3);
     expect(listener).toHaveBeenCalledTimes(2);
@@ -161,7 +165,7 @@ describe("lotteryDrawStore", () => {
     window.dispatchEvent(new StorageEvent("storage", { key: "other" }));
     expect(listener).toHaveBeenCalledTimes(3);
     unsubscribe();
-    savePendingDraw(42, 3, [K1]);
+    savePendingDrawBatch(42, 3, [K1]);
     expect(listener).toHaveBeenCalledTimes(3);
   });
 
@@ -170,7 +174,7 @@ describe("lotteryDrawStore", () => {
     const anonymous = renderHook(() => usePendingDrawKeys(null, 3));
     expect(result.current).toBeNull();
     act(() => {
-      savePendingDraw(42, 3, [K1, K2, K3]);
+      savePendingDrawBatch(42, 3, [K1, K2, K3]);
     });
     expect(result.current).toEqual([K1, K2, K3]);
     expect(anonymous.result.current).toBeNull();

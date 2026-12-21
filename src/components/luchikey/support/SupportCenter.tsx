@@ -283,7 +283,10 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
           isRelayError(error) &&
           (error.status === 429 || error.kind === "rateLimited")
             ? Math.min(
-                Math.max(TICKET_THREAD_POLL_MS, (error.retryAfter ?? 60) * 1000),
+                Math.max(
+                  TICKET_THREAD_POLL_MS,
+                  (error.retryAfter ?? 60) * 1000,
+                ),
                 MAX_HIDDEN_POLL_BACKOFF_MS,
               )
             : Math.min(

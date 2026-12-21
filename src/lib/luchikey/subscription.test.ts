@@ -5,7 +5,9 @@ import {
   subscriptionWindowProgress,
 } from "./subscription";
 
-function makeSub(overrides: Partial<RelaySubscription> = {}): RelaySubscription {
+function makeSub(
+  overrides: Partial<RelaySubscription> = {},
+): RelaySubscription {
   return {
     id: 1,
     groupId: 10,

@@ -2767,10 +2767,7 @@ impl WsUpstreamEventKind {
     fn is_terminal(self) -> bool {
         matches!(
             self,
-            Self::ResponseCompleted
-                | Self::ResponseIncomplete
-                | Self::ResponseFailed
-                | Self::Error
+            Self::ResponseCompleted | Self::ResponseIncomplete | Self::ResponseFailed | Self::Error
         )
     }
 
@@ -3094,7 +3091,10 @@ impl<'de> Deserialize<'de> for LenientChoicesStartsOutput {
                         struct Kv;
                         impl<'de> serde::de::Visitor<'de> for Kv {
                             type Value = DeltaKey;
-                            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                            fn expecting(
+                                &self,
+                                f: &mut std::fmt::Formatter<'_>,
+                            ) -> std::fmt::Result {
                                 f.write_str("delta key")
                             }
                             fn visit_str<E: serde::de::Error>(
@@ -3102,13 +3102,10 @@ impl<'de> Deserialize<'de> for LenientChoicesStartsOutput {
                                 v: &str,
                             ) -> Result<Self::Value, E> {
                                 Ok(match v {
-                                    "role"
-                                    | "content"
-                                    | "refusal"
-                                    | "reasoning_content"
-                                    | "reasoning"
-                                    | "tool_calls"
-                                    | "function_call" => DeltaKey::Output,
+                                    "role" | "content" | "refusal" | "reasoning_content"
+                                    | "reasoning" | "tool_calls" | "function_call" => {
+                                        DeltaKey::Output
+                                    }
                                     _ => DeltaKey::Ignore,
                                 })
                             }
@@ -3186,7 +3183,10 @@ impl<'de> Deserialize<'de> for LenientChoicesStartsOutput {
                         struct Kv;
                         impl<'de> serde::de::Visitor<'de> for Kv {
                             type Value = ChoiceKey;
-                            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                            fn expecting(
+                                &self,
+                                f: &mut std::fmt::Formatter<'_>,
+                            ) -> std::fmt::Result {
                                 f.write_str("choice key")
                             }
                             fn visit_str<E: serde::de::Error>(
@@ -6281,7 +6281,8 @@ mod tests {
                         )
                         .await
                         .unwrap();
-                        let conn_guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
+                        let conn_guard =
+                            ActiveConnectionGuard::acquire(state.status_counters.clone());
                         let ctx = WsRelayContext {
                             state,
                             provider_id: "p1".into(),
@@ -6875,8 +6876,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ws_over_2mib_response_completed_bills_exact_tokens_and_ignores_non_terminal_substrings()
-    {
+    async fn ws_over_2mib_response_completed_bills_exact_tokens_and_ignores_non_terminal_substrings(
+    ) {
         let db = Arc::new(Database::memory().unwrap());
         let state = ProxyState::for_test(db.clone());
         state.config.write().await.enable_logging = true;
@@ -6942,7 +6943,10 @@ mod tests {
         assert!(!completed_frame.is_error_event());
         let action = tracker.on_upstream_frame(completed_frame, Instant::now());
         assert!(!tracker.turn_in_flight && tracker.active_turn.is_none());
-        assert!(matches!(action, UpstreamObserveAction::Push { finish: true, .. }));
+        assert!(matches!(
+            action,
+            UpstreamObserveAction::Push { finish: true, .. }
+        ));
         run_observe_action(action).await;
 
         // Wait briefly for the spawned async DB usage insert to complete.
@@ -6976,14 +6980,20 @@ mod tests {
             .unwrap()
             .query_row("SELECT COUNT(*) FROM proxy_request_logs", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(total_rows, 1, "must log exactly one turn with no double-log");
+        assert_eq!(
+            total_rows, 1,
+            "must log exactly one turn with no double-log"
+        );
         let (input_t, output_t, cached_t, model, first_token_ms, status_code) =
             row.expect("usage row must be written");
         assert_eq!(input_t, 12345);
         assert_eq!(output_t, 678);
         assert_eq!(cached_t, 9000);
         assert_eq!(model, "gpt-6.2-sol");
-        assert!(first_token_ms.is_some(), "TTFT from delta frame must be preserved");
+        assert!(
+            first_token_ms.is_some(),
+            "TTFT from delta frame must be preserved"
+        );
         assert_eq!(status_code, 200);
     }
 
@@ -7059,8 +7069,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ws_u2c_delta_fast_path_skips_pure_deltas_and_preserves_lifecycle_usage_error_and_multiturn_ttft()
-    {
+    async fn ws_u2c_delta_fast_path_skips_pure_deltas_and_preserves_lifecycle_usage_error_and_multiturn_ttft(
+    ) {
         // 1. Positive pure delta frames hit the zero-parse fast path.
         for delta_frame in [
             r#"{"type":"response.output_text.delta","item_id":"msg_1","output_index":0,"delta":"Hello "}"#,
@@ -7116,8 +7126,8 @@ mod tests {
         let mut tracker = WsTurnTracker::with_fast_delta_flag(&ctx, Arc::clone(&flag));
         assert!(!flag.load(Ordering::Acquire), "idle starts false");
 
-        let turn1 = parse_ws_client_turn(r#"{"type":"response.create","model":"gpt-5.4"}"#)
-            .expect("turn1");
+        let turn1 =
+            parse_ws_client_turn(r#"{"type":"response.create","model":"gpt-5.4"}"#).expect("turn1");
         assert!(tracker.on_client_turn(turn1).is_none());
         assert!(
             !flag.load(Ordering::Acquire),
@@ -7134,10 +7144,9 @@ mod tests {
             "response.created is metadata, not output"
         );
 
-        let first_delta = parse_ws_upstream_frame(
-            r#"{"type":"response.output_text.delta","delta":"Hi"}"#,
-        )
-        .unwrap();
+        let first_delta =
+            parse_ws_upstream_frame(r#"{"type":"response.output_text.delta","delta":"Hi"}"#)
+                .unwrap();
         let _ = tracker.on_upstream_frame(first_delta, Instant::now());
         assert!(
             flag.load(Ordering::Acquire),

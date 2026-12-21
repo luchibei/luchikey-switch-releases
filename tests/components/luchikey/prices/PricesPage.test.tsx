@@ -642,9 +642,7 @@ describe("PricesPage & subcomponents regression tests", () => {
 
       // Zero React duplicate-key warnings even though both live channels have id=0
       const dupKeyWarnings = errorSpy.mock.calls.filter((args) =>
-        args.some(
-          (arg) => typeof arg === "string" && arg.includes("same key"),
-        ),
+        args.some((arg) => typeof arg === "string" && arg.includes("same key")),
       );
       expect(dupKeyWarnings).toHaveLength(0);
 
@@ -664,7 +662,10 @@ describe("PricesPage & subcomponents regression tests", () => {
     const user = userEvent.setup();
     mockAccountState.signedIn = false;
     mockAccountState.status = { signedIn: false, user: null } as never;
-    mockRelayAccountApi.status.mockResolvedValue({ signedIn: false, user: null });
+    mockRelayAccountApi.status.mockResolvedValue({
+      signedIn: false,
+      user: null,
+    });
 
     requestPriceView({ section: "channels" });
     const qc = createClient();

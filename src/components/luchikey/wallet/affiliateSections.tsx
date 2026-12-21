@@ -241,7 +241,9 @@ export function AffiliateStats({ detail }: { detail: AffiliateDetail }) {
 
 /** 站点是否配置了受邀好友注册奖励（体验余额或注册充值券） */
 export function hasInviteeSignupRewards(detail: AffiliateDetail): boolean {
-  return (detail.inviteeSignupBalance ?? 0) > 0 || Boolean(detail.inviteeCoupon);
+  return (
+    (detail.inviteeSignupBalance ?? 0) > 0 || Boolean(detail.inviteeCoupon)
+  );
 }
 
 /** 邀请人 $50 累计充值解锁「受邀好友注册奖励」进度条（邀请人自身返利无此门槛） */

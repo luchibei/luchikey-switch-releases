@@ -326,7 +326,9 @@ impl SessionStore {
         // 先确保配置目录已存在，避免 Windows/macOS 首次写凭据时 `canonicalize` 失败导致作用域哈希漂移。
         if let Some(parent) = self.index_path().parent() {
             if let Err(e) = std::fs::create_dir_all(parent) {
-                log::warn!("relay account: cannot create config dir before saving credentials: {e}");
+                log::warn!(
+                    "relay account: cannot create config dir before saving credentials: {e}"
+                );
                 self.forget();
                 return false;
             }
@@ -1341,11 +1343,13 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let store = SessionStore::new(
             Some(dir.path().join("relay-account.json")),
-            Some(Box::new(super::super::secrets::memory::MemoryStore::default())),
+            Some(Box::new(
+                super::super::secrets::memory::MemoryStore::default(),
+            )),
             "127.0.0.1".to_string(),
         );
-        let client = crate::relay_account::GatewayClient::new(&format!("http://127.0.0.1:{port}"))
-            .unwrap();
+        let client =
+            crate::relay_account::GatewayClient::new(&format!("http://127.0.0.1:{port}")).unwrap();
         let account = RelayAccount::new(client, store);
         account
             .establish_async(
@@ -1388,7 +1392,9 @@ mod tests {
         let index_path = dir.path().join("relay-account.json");
         let store1 = SessionStore::new(
             Some(index_path.clone()),
-            Some(Box::new(super::super::secrets::memory::MemoryStore::default())),
+            Some(Box::new(
+                super::super::secrets::memory::MemoryStore::default(),
+            )),
             "sub2api.luchikey.com".to_string(),
         );
         let id1 = store1.load_or_create_device_id();
@@ -1397,7 +1403,9 @@ mod tests {
         store1.forget();
         let store2 = SessionStore::new(
             Some(index_path.clone()),
-            Some(Box::new(super::super::secrets::memory::MemoryStore::default())),
+            Some(Box::new(
+                super::super::secrets::memory::MemoryStore::default(),
+            )),
             "sub2api.luchikey.com".to_string(),
         );
         assert_eq!(store2.load_or_create_device_id(), id1);

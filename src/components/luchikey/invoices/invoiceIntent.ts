@@ -30,4 +30,3 @@ export function openInvoicesPage(payload?: InvoiceDeepLink): boolean {
 
 export const takeInvoiceIntent = invoiceIntent.take;
 export const subscribeInvoiceIntent = invoiceIntent.subscribe;
-export const clearInvoiceIntent = invoiceIntent.clear;

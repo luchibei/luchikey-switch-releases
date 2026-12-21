@@ -28,9 +28,7 @@ mod tests_parity;
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::sync::{Mutex, OnceCell};
 
-pub use auth::{
-    LoginInput, LoginOutcome, LoginWithCodeInput, LoginWithCodeOutcome, LogoutOutcome,
-};
+pub use auth::{LoginInput, LoginOutcome, LoginWithCodeInput, LoginWithCodeOutcome, LogoutOutcome};
 pub(crate) use browser_auth::deliver_browser_auth_deeplink;
 pub use browser_auth::{cancel_browser_auth, BrowserAuthMode};
 pub(crate) use client::{begin_http_client_startup_init, wait_http_client_startup_ready};
@@ -215,7 +213,10 @@ impl RelayAccount {
 
     /// 若存在待清理代数，先执行 `clear_fn`，仅在返回 `Ok(())` 后标记该代数已完成；
     /// 失败或任务中止时保留待清理状态，确保下次切号/打开控制台时自动重试。
-    pub(crate) async fn run_pending_console_clear<F, Fut>(&self, clear_fn: F) -> Result<bool, String>
+    pub(crate) async fn run_pending_console_clear<F, Fut>(
+        &self,
+        clear_fn: F,
+    ) -> Result<bool, String>
     where
         F: FnOnce() -> Fut,
         Fut: std::future::Future<Output = Result<(), String>>,

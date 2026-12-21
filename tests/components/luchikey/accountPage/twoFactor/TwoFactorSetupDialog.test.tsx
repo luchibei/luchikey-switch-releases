@@ -268,7 +268,9 @@ describe("TwoFactorSetupDialog", () => {
 
     await user.click(within(dialog).getByRole("button", { name: "复制密钥" }));
     await waitFor(() => expect(copyText).toHaveBeenCalledWith(SECRET));
-    expect(toast.success).not.toHaveBeenCalledWith(expect.stringContaining("60 秒后清除"));
+    expect(toast.success).not.toHaveBeenCalledWith(
+      expect.stringContaining("60 秒后清除"),
+    );
     expect(toast.warning).toHaveBeenCalledWith(
       expect.stringContaining("不会自动清除"),
     );
@@ -286,7 +288,9 @@ describe("TwoFactorSetupDialog", () => {
     await waitFor(() =>
       expect(copyText).toHaveBeenCalledWith(CODES.join("\n")),
     );
-    expect(toast.success).not.toHaveBeenCalledWith(expect.stringContaining("60 秒后清除"));
+    expect(toast.success).not.toHaveBeenCalledWith(
+      expect.stringContaining("60 秒后清除"),
+    );
     expect(toast.warning).toHaveBeenCalledWith(
       expect.stringContaining("不会自动清除"),
     );

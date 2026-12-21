@@ -64,10 +64,7 @@ const zhFeatures: FeatureTexts = {
     "切换 Claude Code 中转 / 官方",
     "在中转站与官方账号之间一键切换",
   ],
-  switchCodexMode: [
-    "切换 Codex 中转 / 官方",
-    "在中转站与官方账号之间一键切换",
-  ],
+  switchCodexMode: ["切换 Codex 中转 / 官方", "在中转站与官方账号之间一键切换"],
   switchGeminiMode: [
     "切换 Gemini CLI 中转 / 官方",
     "在中转站与官方账号之间一键切换",
@@ -142,10 +139,7 @@ const zhTWFeatures: FeatureTexts = {
     "切換 Claude Code 中轉 / 官方",
     "在中轉站與官方帳號之間一鍵切換",
   ],
-  switchCodexMode: [
-    "切換 Codex 中轉 / 官方",
-    "在中轉站與官方帳號之間一鍵切換",
-  ],
+  switchCodexMode: ["切換 Codex 中轉 / 官方", "在中轉站與官方帳號之間一鍵切換"],
   switchGeminiMode: [
     "切換 Gemini CLI 中轉 / 官方",
     "在中轉站與官方帳號之間一鍵切換",
@@ -180,8 +174,14 @@ const enFeatures: FeatureTexts = {
   mcpAccess: ["MCP access", "Authorized MCP clients and how to connect"],
   topUp: ["Top up", "Pay by QR code; we tell you when it arrives"],
   orders: ["My orders", "Top-up and plan orders, resume a payment"],
-  invoices: ["Self-service invoices", "Merge relay or shop orders and download invoices"],
-  billingLedger: ["Billing ledger", "Balance events and auto-credit settlement history"],
+  invoices: [
+    "Self-service invoices",
+    "Merge relay or shop orders and download invoices",
+  ],
+  billingLedger: [
+    "Billing ledger",
+    "Balance events and auto-credit settlement history",
+  ],
   redeem: ["Redeem code", "Redeem a code for balance or a plan"],
   coupons: ["Coupons", "Available coupons and their use"],
   wallet: ["Wallet", "Balance, top-ups, codes and plans"],

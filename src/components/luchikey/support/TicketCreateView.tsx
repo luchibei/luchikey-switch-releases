@@ -288,12 +288,12 @@ export function TicketCreateView({
           {t("luchikey.tickets.close")}
         </PillButton>
         {!disabled && (
-            <PillButton
-              icon={Send}
-              loading={sending}
-              disabled={sending || atLimit || summaryMissing}
-              onClick={() => void submit()}
-            >
+          <PillButton
+            icon={Send}
+            loading={sending}
+            disabled={sending || atLimit || summaryMissing}
+            onClick={() => void submit()}
+          >
             {t("luchikey.tickets.create.submit")}
           </PillButton>
         )}

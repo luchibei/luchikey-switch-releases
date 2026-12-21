@@ -240,10 +240,7 @@ const UsageTimingAttemptSchema = z.object({
   start_ms: num(),
   end_ms: optionalNum(),
   status: optionalNum(),
-  events: z
-    .record(z.string(), num())
-    .nullish()
-    .catch(null),
+  events: z.record(z.string(), num()).nullish().catch(null),
 });
 
 const UsageTimingTraceSchema = z.object({
@@ -251,10 +248,7 @@ const UsageTimingTraceSchema = z.object({
   total_ms: optionalNum(),
   body_read_ms: optionalNum(),
   downstream_write_ms: optionalNum(),
-  events: z
-    .record(z.string(), num())
-    .nullish()
-    .catch(null),
+  events: z.record(z.string(), num()).nullish().catch(null),
   spans: list(UsageTimingSpanSchema),
   attempts: list(UsageTimingAttemptSchema),
 });

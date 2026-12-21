@@ -272,9 +272,7 @@ describe("InvoicesPage", () => {
     expect(mergeBar).toHaveTextContent("已选 1 笔");
 
     // 切到官方代充来源：必须清空已选站内订单，避免跨源混选
-    await user.click(
-      screen.getByRole("button", { name: /官方代充（普票 7%/ }),
-    );
+    await user.click(screen.getByRole("button", { name: /官方代充（普票 7%/ }));
     await waitFor(() =>
       expect(screen.queryByTestId("lk-invoice-merge-bar")).toBeNull(),
     );
@@ -410,13 +408,16 @@ describe("InvoicesPage", () => {
       id: 99,
       invoiceNo: "INV202612209999",
       feeRefundStatus: "manual_required",
-      feeRefundNote: "[lock_release_pending:invoice_cancelled] auto refund failed",
+      feeRefundNote:
+        "[lock_release_pending:invoice_cancelled] auto refund failed",
     });
     openInvoicesPage({ invoiceId: 99, invoiceNo: "INV202612209999" });
     renderPage();
 
     const detail = await screen.findByTestId("lk-invoice-detail-dialog");
-    expect(within(detail).getAllByText("INV202612209999").length).toBeGreaterThan(0);
+    expect(
+      within(detail).getAllByText("INV202612209999").length,
+    ).toBeGreaterThan(0);
     expect(
       within(detail).getByText(/自动退款失败，已转人工处理/),
     ).toBeInTheDocument();
@@ -453,9 +454,7 @@ describe("InvoicesPage", () => {
 
     renderPage();
     await user.click(await screen.findByRole("button", { name: "下一页" }));
-    await waitFor(() =>
-      expect(screen.getByText("INV-P2")).toBeInTheDocument(),
-    );
+    await waitFor(() => expect(screen.getByText("INV-P2")).toBeInTheDocument());
 
     // Refresh now returns only 1 total page -> invoicePage clamps from 2 to 1
     await user.click(screen.getByRole("button", { name: "刷新" }));
@@ -478,9 +477,13 @@ describe("InvoicesPage", () => {
     await user.type(within(dialog1).getByLabelText(/发票抬头/), "临时抬头");
     // Switch to special invoice -> balance change should render in USD ($)
     await user.click(within(dialog1).getByRole("button", { name: /专用发票/ }));
-    expect(within(dialog1).getByText(/\$200\.00 → \$195\.00/)).toBeInTheDocument();
+    expect(
+      within(dialog1).getByText(/\$200\.00 → \$195\.00/),
+    ).toBeInTheDocument();
     // Close and reopen: title must be reset
-    await user.click(within(dialog1).getByRole("button", { name: /取消|cancel/i }));
+    await user.click(
+      within(dialog1).getByRole("button", { name: /取消|cancel/i }),
+    );
     await user.click(screen.getByRole("button", { name: "合并开票" }));
     const dialog2 = await screen.findByTestId("lk-invoice-apply-dialog");
     expect(within(dialog2).getByLabelText(/发票抬头/)).toHaveValue("");
@@ -559,7 +562,11 @@ describe("InvoicesPage", () => {
     const client = createTestQueryClient();
     const { rerender } = render(
       <QueryClientProvider client={client}>
-        <InvoiceFeePayDialog invoice={invoiceA} onClose={vi.fn()} onPaid={onPaid} />
+        <InvoiceFeePayDialog
+          invoice={invoiceA}
+          onClose={vi.fn()}
+          onPaid={onPaid}
+        />
       </QueryClientProvider>,
     );
 
@@ -572,7 +579,11 @@ describe("InvoicesPage", () => {
     // Switch dialog to invoice B while poll for A is still in flight
     rerender(
       <QueryClientProvider client={client}>
-        <InvoiceFeePayDialog invoice={invoiceB} onClose={vi.fn()} onPaid={onPaid} />
+        <InvoiceFeePayDialog
+          invoice={invoiceB}
+          onClose={vi.fn()}
+          onPaid={onPaid}
+        />
       </QueryClientProvider>,
     );
     resolveSlowPoll({ ...invoiceA, status: "pending" });

@@ -94,7 +94,9 @@ export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
         ch.name.toLowerCase().includes(queryLower) ||
         ch.platform.toLowerCase().includes(queryLower) ||
         (ch.platform &&
-          formatPlatformName(ch.platform, t).toLowerCase().includes(queryLower)) ||
+          formatPlatformName(ch.platform, t)
+            .toLowerCase()
+            .includes(queryLower)) ||
         ch.description.toLowerCase().includes(queryLower) ||
         ch.groupNames.some((g) => g.toLowerCase().includes(queryLower)) ||
         ch.models.some((m) => m.toLowerCase().includes(queryLower))

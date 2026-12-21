@@ -44,7 +44,9 @@ describe("ExpiryField", () => {
     );
     expect(result.error).toBeUndefined();
     expect(result.days).toBeNull();
-    expect(result.expiresAt).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/);
+    expect(result.expiresAt).toMatch(
+      /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:00\.000Z$/,
+    );
     expect(result.previewIso).toBe(result.expiresAt);
   });
 

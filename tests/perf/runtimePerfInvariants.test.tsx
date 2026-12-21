@@ -8,9 +8,7 @@ import {
   useUpdate,
   useUpdateDownloadProgress,
 } from "@/contexts/UpdateContext";
-import {
-  RelayAccountProvider,
-} from "@/components/luchikey/account/RelayAccountProvider";
+import { RelayAccountProvider } from "@/components/luchikey/account/RelayAccountProvider";
 import {
   relayQueryKeys,
   useRelayDashboard,
@@ -44,7 +42,10 @@ const autoUpdateStatusMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(
-    async (eventName: string, handler: (event: { payload: unknown }) => void) => {
+    async (
+      eventName: string,
+      handler: (event: { payload: unknown }) => void,
+    ) => {
       listeners.set(eventName, handler);
       return () => {
         if (listeners.get(eventName) === handler) {
@@ -97,7 +98,11 @@ describe("R3 UpdateContext download progress isolation", () => {
       const update = useUpdate();
       shellRenders += 1;
       seenInfos.push(update.updateInfo);
-      return <span data-testid="ver">{update.updateInfo?.availableVersion ?? ""}</span>;
+      return (
+        <span data-testid="ver">
+          {update.updateInfo?.availableVersion ?? ""}
+        </span>
+      );
     }
 
     function ProgressConsumer() {
@@ -199,16 +204,40 @@ describe("R4 RelayAccountProvider visibilitychange cooldown", () => {
 
 describe("R4 intlCache bounded LRU & B4 icon core split invariants", () => {
   it("reuses identical Intl formatter instances and stays bounded at 64 entries", () => {
-    const dt1 = getCachedDateTimeFormat("zh-CN", { month: "short", day: "numeric" }, "test::dt");
-    const dt2 = getCachedDateTimeFormat("zh-CN", { month: "short", day: "numeric" }, "test::dt");
+    const dt1 = getCachedDateTimeFormat(
+      "zh-CN",
+      { month: "short", day: "numeric" },
+      "test::dt",
+    );
+    const dt2 = getCachedDateTimeFormat(
+      "zh-CN",
+      { month: "short", day: "numeric" },
+      "test::dt",
+    );
     expect(dt1).toBe(dt2);
 
-    const num1 = getCachedNumberFormat("en-US", { maximumFractionDigits: 2 }, "test::num");
-    const num2 = getCachedNumberFormat("en-US", { maximumFractionDigits: 2 }, "test::num");
+    const num1 = getCachedNumberFormat(
+      "en-US",
+      { maximumFractionDigits: 2 },
+      "test::num",
+    );
+    const num2 = getCachedNumberFormat(
+      "en-US",
+      { maximumFractionDigits: 2 },
+      "test::num",
+    );
     expect(num1).toBe(num2);
 
-    const rel1 = getCachedRelativeTimeFormat("zh-CN", { numeric: "auto" }, "test::rel");
-    const rel2 = getCachedRelativeTimeFormat("zh-CN", { numeric: "auto" }, "test::rel");
+    const rel1 = getCachedRelativeTimeFormat(
+      "zh-CN",
+      { numeric: "auto" },
+      "test::rel",
+    );
+    const rel2 = getCachedRelativeTimeFormat(
+      "zh-CN",
+      { numeric: "auto" },
+      "test::rel",
+    );
     expect(rel1).toBe(rel2);
 
     // 超过 64 条上限时淘汰最旧项而不无限增长
@@ -301,7 +330,9 @@ describe("R1 opt-in polling invariants", () => {
       expect(query, `${label} query should exist`).toBeDefined();
       const intervals = query!.observers.map((o) => o.options.refetchInterval);
       expect(intervals, `${label} should have 2 observers`).toHaveLength(2);
-      expect(intervals[0], `${label} default observer must not poll`).toBe(false);
+      expect(intervals[0], `${label} default observer must not poll`).toBe(
+        false,
+      );
       expect(
         Boolean(intervals[1]),
         `${label} poll:true observer must enable polling`,

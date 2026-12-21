@@ -707,11 +707,10 @@ pub(crate) async fn forwarder_route_for_url_async(
         }
         // Proxy state is warm, only the requested pool slot (e.g. UploadPool::Large) needs building.
         let url_owned = url.to_string();
-        let client = tokio::task::spawn_blocking(move || {
-            forwarder_no_redirect_for_url(&url_owned, pool)
-        })
-        .await
-        .map_err(|e| format!("Failed to build forwarder HTTP client: {e}"))??;
+        let client =
+            tokio::task::spawn_blocking(move || forwarder_no_redirect_for_url(&url_owned, pool))
+                .await
+                .map_err(|e| format!("Failed to build forwarder HTTP client: {e}"))??;
         return Ok((effective_proxy, Some(client)));
     }
 
@@ -3448,7 +3447,10 @@ mod tests {
             "https://sub2api.luchi.cc/health".to_string(),
             "https://api.openai.com/health".to_string(),
         ]);
-        assert_eq!(resolved, vec!["https://app.luchikey.org/health".to_string()]);
+        assert_eq!(
+            resolved,
+            vec!["https://app.luchikey.org/health".to_string()]
+        );
 
         health.clear_preferred_origin();
     }

@@ -604,9 +604,7 @@ pub fn clear_data(app: &AppHandle, _title: Option<&str>) -> Result<(), String> {
                 );
                 tokio::time::sleep(Duration::from_millis(800)).await;
                 if let Err(retry_err) = app_for_rm.remove_data_store(prev_store_id).await {
-                    log::debug!(
-                        "[relay_console] delayed remove_data_store failed: {retry_err}"
-                    );
+                    log::debug!("[relay_console] delayed remove_data_store failed: {retry_err}");
                 }
             }
         });
@@ -1130,8 +1128,14 @@ mod tests {
         let g1_b = console_data_store_identifier(base_b, 1);
 
         assert_eq!(g1_a, g1_a_again);
-        assert_ne!(g1_a, g2_a, "generation bump must produce a fresh store UUID");
-        assert_ne!(g1_a, g1_b, "distinct config dirs must produce distinct store UUIDs");
+        assert_ne!(
+            g1_a, g2_a,
+            "generation bump must produce a fresh store UUID"
+        );
+        assert_ne!(
+            g1_a, g1_b,
+            "distinct config dirs must produce distinct store UUIDs"
+        );
         // RFC 4122 version 5 + variant 10xx
         assert_eq!(g1_a[6] & 0xf0, 0x50);
         assert_eq!(g1_a[8] & 0xc0, 0x80);

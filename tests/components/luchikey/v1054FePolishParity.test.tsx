@@ -235,11 +235,13 @@ describe("v1.0.54 V2MatrixView linear O(N) groupByPlatform", () => {
       makeItem("", 5),
     ];
     const grouped = groupByPlatform(sample);
-    expect(grouped.map(([p, rows]) => [p, rows.map((r) => r.groupId)])).toEqual([
-      ["openai", [1, 4]],
-      ["other", [2, 5]],
-      ["anthropic", [3]],
-    ]);
+    expect(grouped.map(([p, rows]) => [p, rows.map((r) => r.groupId)])).toEqual(
+      [
+        ["openai", [1, 4]],
+        ["other", [2, 5]],
+        ["anthropic", [3]],
+      ],
+    );
 
     const platforms = ["anthropic", "openai", "gemini", "deepseek", "qwen"];
     const large = Array.from({ length: 2000 }, (_, idx) =>
@@ -295,9 +297,7 @@ describe("v1.0.54 RelaySetupDialog stale state & cancellation guard (M6)", () =>
       resolveCtxA({ codexAllowImageGeneration: false });
       await Promise.resolve();
     });
-    expect(
-      screen.queryByText(/当前分组仅支持文字|不支持直接生图/),
-    ).toBeNull();
+    expect(screen.queryByText(/当前分组仅支持文字|不支持直接生图/)).toBeNull();
 
     // Now test resolved warning on KEY_A disappears immediately when switching to KEY_B (which fails check)
     hoisted.accountKeyContext.mockResolvedValue({
@@ -328,7 +328,11 @@ describe("v1.0.54 RelaySetupDialog stale state & cancellation guard (M6)", () =>
     // Closing dialog clears in-flight state
     rerender(
       <QueryClientProvider client={qc}>
-        <RelaySetupDialog open={false} onOpenChange={vi.fn()} initialApp="codex" />
+        <RelaySetupDialog
+          open={false}
+          onOpenChange={vi.fn()}
+          initialApp="codex"
+        />
       </QueryClientProvider>,
     );
   });
@@ -547,18 +551,20 @@ describe("v1.0.54 ExportUsageButton server-side CSV & fallback", () => {
     // 404 notFound falls back cleanly to client export
     hoisted.invoke.mockReset();
     hoisted.toast.info.mockReset();
-    hoisted.invoke.mockImplementation(async (cmd: string, args?: { endpoint?: string }) => {
-      if (cmd === "relay_export_usage_csv") {
-        throw { kind: "notFound", status: 404, message: "not found" };
-      }
-      if (cmd === "relay_call" && args?.endpoint === "settings.public") {
-        return {};
-      }
-      if (cmd === "relay_call" && args?.endpoint === "usage.list") {
-        return { items: [], total: 0, page: 1, page_size: 100, pages: 1 };
-      }
-      return null;
-    });
+    hoisted.invoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_export_usage_csv") {
+          throw { kind: "notFound", status: 404, message: "not found" };
+        }
+        if (cmd === "relay_call" && args?.endpoint === "settings.public") {
+          return {};
+        }
+        if (cmd === "relay_call" && args?.endpoint === "usage.list") {
+          return { items: [], total: 0, page: 1, page_size: 100, pages: 1 };
+        }
+        return null;
+      },
+    );
 
     rerender(
       <QueryClientProvider client={qc}>
@@ -667,20 +673,29 @@ describe("v1.0.54 i18n polish: ToolCardDetails English price & NetworkSelfCheckP
           error: "timeout",
         },
       ],
-      summary: "镜像域 1/2 可达（推荐 https://luchikeyai.com）；本地代理 :15721 正常",
+      summary:
+        "镜像域 1/2 可达（推荐 https://luchikeyai.com）；本地代理 :15721 正常",
     };
     hoisted.runNetworkSelfCheck.mockResolvedValueOnce(report);
-    hoisted.invoke.mockImplementationOnce(async (cmd: string, args?: { endpoint?: string }) => {
-      if (cmd === "relay_call" && args?.endpoint === "network.preferredEndpoint") {
-        return {
-          region: "shanghai",
-          preferred_endpoint: "https://luchikeyai.com",
-        };
-      }
-      return null;
-    });
+    hoisted.invoke.mockImplementationOnce(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (
+          cmd === "relay_call" &&
+          args?.endpoint === "network.preferredEndpoint"
+        ) {
+          return {
+            region: "shanghai",
+            preferred_endpoint: "https://luchikeyai.com",
+          };
+        }
+        return null;
+      },
+    );
 
-    const summaryText = buildLocalizedSelfCheckSummary(report, i18n.t.bind(i18n));
+    const summaryText = buildLocalizedSelfCheckSummary(
+      report,
+      i18n.t.bind(i18n),
+    );
     expect(summaryText).toContain("Mirrors 1/2 reachable");
     expect(summaryText).toContain("Local proxy :15721 OK");
     expect(summaryText).toContain("WS handshake OK");

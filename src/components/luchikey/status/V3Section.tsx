@@ -107,9 +107,7 @@ export function V3Section({
         : undefined);
     const targetEl =
       targetId !== undefined
-        ? rootRef.current?.querySelector(
-            `[data-v3-component-id="${targetId}"]`,
-          )
+        ? rootRef.current?.querySelector(`[data-v3-component-id="${targetId}"]`)
         : null;
 
     if (targetEl) {

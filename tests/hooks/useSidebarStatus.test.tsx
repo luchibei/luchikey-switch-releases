@@ -167,9 +167,12 @@ describe("useSidebarStatus proxyStatus polling deduplication (R1)", () => {
       visibleApps: onlyVisibleApps("claude"),
     } as Settings);
 
-    const { result } = renderHook(() => useSidebarStatus({ includeUsage: false }), {
-      wrapper,
-    });
+    const { result } = renderHook(
+      () => useSidebarStatus({ includeUsage: false }),
+      {
+        wrapper,
+      },
+    );
 
     await waitFor(() => {
       expect(result.current.appStatus("claude")).toEqual({
@@ -199,9 +202,12 @@ describe("useSidebarStatus proxyStatus polling deduplication (R1)", () => {
       visibleApps: onlyVisibleApps("claude"),
     } as Settings);
 
-    const { result } = renderHook(() => useSidebarStatus({ includeUsage: false }), {
-      wrapper,
-    });
+    const { result } = renderHook(
+      () => useSidebarStatus({ includeUsage: false }),
+      {
+        wrapper,
+      },
+    );
 
     await waitFor(() => {
       expect(result.current.appStatus("claude").mode).toBe("route");

@@ -683,9 +683,7 @@ fn build_provider_meta(
 /// Non-standard env fields (e.g. `ANTHROPIC_CUSTOM_HEADERS`, `API_TIMEOUT_MS`,
 /// `CLAUDE_CODE_DISABLE_EXPERIMENTAL_BETAS`, ...) are preserved as-is so that
 /// providers requiring extra environment variables work after deeplink import.
-fn build_claude_settings(
-    request: &DeepLinkImportRequest,
-) -> Result<serde_json::Value, AppError> {
+fn build_claude_settings(request: &DeepLinkImportRequest) -> Result<serde_json::Value, AppError> {
     // Start from the full env block in the inline config (if present), with every
     // whitelisted key canonicalized to uppercase so lowercase/mixed-case keys in
     // untrusted JSON can never shadow authoritative URL parameters.
@@ -2579,8 +2577,8 @@ mod tests {
     }
 
     #[test]
-    fn codex_model_catalog_url_rejects_credentials_control_chars_and_cross_origin_in_preview_and_import()
-    {
+    fn codex_model_catalog_url_rejects_credentials_control_chars_and_cross_origin_in_preview_and_import(
+    ) {
         use base64::prelude::*;
 
         let bad_catalogs = [
@@ -2683,7 +2681,8 @@ mod tests {
         };
 
         let merged = parse_and_merge_config(&req).expect("single-case config should merge");
-        let settings = build_claude_settings(&merged).expect("build_claude_settings should succeed");
+        let settings =
+            build_claude_settings(&merged).expect("build_claude_settings should succeed");
         let env = settings["env"].as_object().expect("env object");
         assert_eq!(
             env.get("ANTHROPIC_BASE_URL").and_then(|v| v.as_str()),
@@ -2755,12 +2754,18 @@ mod tests {
         };
 
         let merged = parse_and_merge_config(&req).expect("qoder inline config should merge");
-        assert_eq!(merged.endpoint.as_deref(), Some("https://api.example.com/v1"));
+        assert_eq!(
+            merged.endpoint.as_deref(),
+            Some("https://api.example.com/v1")
+        );
         assert_eq!(merged.api_key.as_deref(), Some("sk-qoder"));
 
         let provider = build_provider_from_request(&AppType::Qoder, &merged)
             .expect("qoder provider should build");
-        assert_eq!(provider.settings_config["baseUrl"], "https://api.example.com/v1");
+        assert_eq!(
+            provider.settings_config["baseUrl"],
+            "https://api.example.com/v1"
+        );
         assert_eq!(provider.settings_config["apiKey"], "sk-qoder");
     }
 }

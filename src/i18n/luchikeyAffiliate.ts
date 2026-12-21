@@ -272,8 +272,7 @@ const en: Messages = {
     joinedOn: "Joined {{date}}",
     inviteeRebate: "Rebate {{amount}}",
     inviteeCapReached: "Cap reached",
-    unlockTitle:
-      "Friend sign-up bonus unlock ({{target}} total top-ups)",
+    unlockTitle: "Friend sign-up bonus unlock ({{target}} total top-ups)",
     unlockMet: "Unlocked",
     unlockGap: "{{gap}} more to unlock",
     unlockProgressAria: "{{paid}} topped up out of {{target}} goal",

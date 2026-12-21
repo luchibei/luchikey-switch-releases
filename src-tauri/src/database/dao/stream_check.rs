@@ -29,8 +29,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn cleanup_old_stream_check_logs_uses_tested_at_index_and_prunes_only_old_rows()
-    -> Result<(), AppError> {
+    fn cleanup_old_stream_check_logs_uses_tested_at_index_and_prunes_only_old_rows(
+    ) -> Result<(), AppError> {
         let db = Database::memory().expect("memory db");
         let now = chrono::Utc::now().timestamp();
         let old_ts = now - 10 * 86400;

@@ -1500,7 +1500,8 @@ mod tests {
     async fn upload_timeout_408_tells_the_user_to_change_network_in_every_envelope() {
         let openai = serde_json::json!({"error": {"type": "invalid_request_error", "message": GATEWAY_UPLOAD_TIMEOUT_TEXT}});
         let anthropic = serde_json::json!({"type": "error", "error": {"type": "invalid_request_error", "message": GATEWAY_UPLOAD_TIMEOUT_TEXT}});
-        let top_level = serde_json::json!({"code": "REQUEST_TIMEOUT", "message": GATEWAY_UPLOAD_TIMEOUT_TEXT});
+        let top_level =
+            serde_json::json!({"code": "REQUEST_TIMEOUT", "message": GATEWAY_UPLOAD_TIMEOUT_TEXT});
         for original in [openai, anthropic, top_level] {
             let rewritten = rewrite_upload_stall_error_body(408, &original.to_string())
                 .expect("the gateway's upload timeout is rewritten");
@@ -1547,10 +1548,15 @@ mod tests {
 
     #[test]
     fn other_errors_keep_their_own_text() {
-        let openai_timeout = serde_json::json!({"error": {"message": GATEWAY_UPLOAD_TIMEOUT_TEXT}}).to_string();
+        let openai_timeout =
+            serde_json::json!({"error": {"message": GATEWAY_UPLOAD_TIMEOUT_TEXT}}).to_string();
         // Same text on another status: not the gateway's body-read timeout.
         for status in [400, 413, 499, 502, 504] {
-            assert_eq!(rewrite_upload_stall_error_body(status, &openai_timeout), None, "{status}");
+            assert_eq!(
+                rewrite_upload_stall_error_body(status, &openai_timeout),
+                None,
+                "{status}"
+            );
         }
         // A 408 for any other reason keeps its own words.
         for body in [

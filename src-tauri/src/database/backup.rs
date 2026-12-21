@@ -1823,8 +1823,8 @@ mod reliability_tests {
 
     #[test]
     #[serial]
-    fn replace_from_staging_invalidates_failover_reader_and_advances_route_revisions()
-    -> Result<(), AppError> {
+    fn replace_from_staging_invalidates_failover_reader_and_advances_route_revisions(
+    ) -> Result<(), AppError> {
         let _home = IsolatedHome::new();
         let db = Database::init()?;
 
@@ -1881,8 +1881,8 @@ mod reliability_tests {
 
     #[test]
     #[serial]
-    fn import_and_restore_staging_parity_strips_invalid_icons_and_seeds_pricing()
-    -> Result<(), AppError> {
+    fn import_and_restore_staging_parity_strips_invalid_icons_and_seeds_pricing(
+    ) -> Result<(), AppError> {
         let _home = IsolatedHome::new();
         let db = Database::init()?;
 
@@ -1938,8 +1938,8 @@ mod reliability_tests {
 
     #[test]
     #[serial]
-    fn replace_from_staging_restores_wal_under_failover_reader_lock_with_mismatched_page_size()
-    -> Result<(), AppError> {
+    fn replace_from_staging_restores_wal_under_failover_reader_lock_with_mismatched_page_size(
+    ) -> Result<(), AppError> {
         let _home = IsolatedHome::new();
         let db = Database::init()?;
 
@@ -1973,8 +1973,7 @@ mod reliability_tests {
             let conn = lock_conn!(db.conn);
             conn.query_row("PRAGMA page_size", [], |row| row.get(0))?
         };
-        let staging_page_size: i64 =
-            staging.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        let staging_page_size: i64 = staging.query_row("PRAGMA page_size", [], |row| row.get(0))?;
         assert_ne!(
             live_page_size, staging_page_size,
             "test requires mismatched page sizes to exercise DELETE->WAL re-enable path"

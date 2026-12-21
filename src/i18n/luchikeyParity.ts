@@ -285,7 +285,8 @@ const en: Messages = {
     tabGateway: "Relay orders",
     tabShop: "Shop orders",
     empty: "No shop orders yet",
-    unavailable: "Official shop service is temporarily unavailable. Please retry later.",
+    unavailable:
+      "Official shop service is temporarily unavailable. Please retry later.",
     loadFailed: "Failed to load shop orders: {{error}}",
     more: "Load more shop orders",
     cardCodeLabel: "Redeem code",
@@ -366,7 +367,8 @@ const en: Messages = {
     recentUsageNeed: "Last {{days}}d API usage {{used}} / {{min}}",
     reachedUnclaimed: "Reached · Unclaimed",
     capLimited: "Cap limited",
-    drawnNote: "Wheel landed on {{drawn}}; credited {{credited}} under cap policy",
+    drawnNote:
+      "Wheel landed on {{drawn}}; credited {{credited}} under cap policy",
     blockedDevice:
       "This device is already bound to another account for check-in rewards. Your streak is recorded without temp balance.",
     blockedPayment:

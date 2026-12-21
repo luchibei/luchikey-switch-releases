@@ -108,7 +108,9 @@ describe("ProviderIcon deferred catalog retry & rejection handling", () => {
     expect(loaded.icons.deepseek).toContain("<svg");
     expect(core.isIconCatalogLoaded()).toBe(true);
     await waitFor(() => {
-      expect(container.querySelector("svg title")?.textContent).toBe("DeepSeek");
+      expect(container.querySelector("svg title")?.textContent).toBe(
+        "DeepSeek",
+      );
     });
   });
 

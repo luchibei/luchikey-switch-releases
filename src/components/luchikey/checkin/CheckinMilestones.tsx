@@ -97,25 +97,16 @@ export function CheckinMilestones({
                   {milestone.paidEligible === false
                     ? milestone.fallback && milestone.reward > 0
                       ? t("luchikey.checkinPolicy.milestoneFallback", {
-                          standard: formatUsd(
-                            milestone.standardReward,
-                            locale,
-                          ),
+                          standard: formatUsd(milestone.standardReward, locale),
                           defaultValue: `未达充值门槛，降档（标准 ${formatUsd(milestone.standardReward, locale)}）`,
                         })
                       : t("luchikey.checkinPolicy.milestoneNeedPaid", {
-                          standard: formatUsd(
-                            milestone.standardReward,
-                            locale,
-                          ),
+                          standard: formatUsd(milestone.standardReward, locale),
                           defaultValue: `达充值门槛解锁 ${formatUsd(milestone.standardReward, locale)}`,
                         })
                     : milestone.capLimited
                       ? t("luchikey.checkinPolicy.milestoneCapNote", {
-                          standard: formatUsd(
-                            milestone.standardReward,
-                            locale,
-                          ),
+                          standard: formatUsd(milestone.standardReward, locale),
                           defaultValue: `受上限限制（标准 ${formatUsd(milestone.standardReward, locale)}）`,
                         })
                       : null}

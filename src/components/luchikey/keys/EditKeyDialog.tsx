@@ -375,7 +375,8 @@ function EditKeyForm({
     }
     if (
       outOfGroupModels.length > 0 &&
-      (groupsChanged(baseline, values) || diff.update.allowedModels !== undefined)
+      (groupsChanged(baseline, values) ||
+        diff.update.allowedModels !== undefined)
     ) {
       setError(
         t("luchikey.keyTools.allowedModels.outOfGroupSaveError", {

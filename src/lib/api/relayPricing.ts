@@ -289,7 +289,9 @@ export const PlazaPerformanceSchema = z
   .object({
     start: str(),
     bucket_seconds: num(),
-    summary: PlazaPerformanceMetricsSchema.nullish().transform((v) => v ?? null),
+    summary: PlazaPerformanceMetricsSchema.nullish().transform(
+      (v) => v ?? null,
+    ),
     buckets: list(PlazaPerformanceMetricsSchema),
   })
   .transform((d) => ({
@@ -299,9 +301,6 @@ export const PlazaPerformanceSchema = z
     buckets: d.buckets,
   }));
 
-export type PlazaPerformanceMetrics = z.output<
-  typeof PlazaPerformanceMetricsSchema
->;
 export type PlazaPerformance = z.output<typeof PlazaPerformanceSchema>;
 
 export const GroupRatesSchema = z
@@ -352,10 +351,6 @@ const AvailableChannelGroupSchema = z
     peakRateMultiplier: g.peak_rate_multiplier ?? null,
     isExclusive: g.is_exclusive,
   }));
-
-export type AvailableChannelGroup = z.output<
-  typeof AvailableChannelGroupSchema
->;
 
 const AvailableChannelSupportedModelSchema = z.union([
   z.string().transform((name) => ({ name: name.trim(), platform: "" })),
@@ -466,9 +461,7 @@ export const AvailableChannelSchema = z
     for (const model of ch.models) addModel(model);
 
     const primaryPlatform =
-      ch.platform.trim() ||
-      sections.find((s) => s.platform)?.platform ||
-      "";
+      ch.platform.trim() || sections.find((s) => s.platform)?.platform || "";
     const derivedRate =
       ch.rate_multiplier ??
       (rateValues.size === 1 ? Array.from(rateValues)[0] : null);

@@ -33,17 +33,9 @@ export function getIcon(name: string): string {
   return icons[name.toLowerCase()] || "";
 }
 
-export function getIconUrl(name: string): string {
-  return iconUrls[name.toLowerCase()] || "";
-}
-
 export function hasIcon(name: string): boolean {
   const key = name.toLowerCase();
   return key in icons || key in iconUrls;
-}
-
-export function isUrlIcon(name: string): boolean {
-  return name.toLowerCase() in iconUrls;
 }
 
 export function needsLightBacking(name?: string): boolean {

@@ -1,4 +1,10 @@
-import { useCallback, useContext, useId, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useContext,
+  useId,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { QueryClientContext } from "@tanstack/react-query";
 import { TriangleAlert, X } from "lucide-react";

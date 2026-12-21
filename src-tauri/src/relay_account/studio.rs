@@ -258,8 +258,8 @@ pub(crate) fn redact_open_error_for_log(err: &str, secret_code: Option<&str>) ->
             let mut search_from = 0usize;
             while let Some(rel) = lower_tail[search_from..].find(param) {
                 let abs_rel = search_from + rel;
-                let preceded_by_query_delim = abs_rel > 0
-                    && matches!(lower_tail.as_bytes()[abs_rel - 1], b'?' | b'&');
+                let preceded_by_query_delim =
+                    abs_rel > 0 && matches!(lower_tail.as_bytes()[abs_rel - 1], b'?' | b'&');
                 if preceded_by_query_delim {
                     let candidate = (cursor + abs_rel, param.len());
                     if next_hit.is_none_or(|best| candidate.0 < best.0) {
@@ -741,8 +741,8 @@ mod unit_tests {
             "https://shop.luchi.cc/auth/luchikey-callback?code=handoff_token_012345&src=cc&theme=light&lang=zh-CN"
         );
 
-        let fb_org = build_shop_fallback_url("https://app.luchikey.org", Some("DARK"), None)
-            .unwrap();
+        let fb_org =
+            build_shop_fallback_url("https://app.luchikey.org", Some("DARK"), None).unwrap();
         assert_eq!(
             fb_org,
             "https://home.luchikey.org/?src=org&theme=dark&lang=zh-CN"
@@ -754,8 +754,7 @@ mod unit_tests {
             fb_cn,
             "https://shop.luchikey.cn/?src=cn&theme=light&lang=en-US"
         );
-        let fb_com =
-            build_shop_fallback_url("https://sub2api.luchikey.com", None, None).unwrap();
+        let fb_com = build_shop_fallback_url("https://sub2api.luchikey.com", None, None).unwrap();
         assert_eq!(
             fb_com,
             "https://shop.luchikey.com/?src=com&theme=light&lang=zh-CN"
@@ -789,11 +788,13 @@ mod unit_tests {
         let dir = tempfile::tempdir().unwrap();
         let store = super::super::session::SessionStore::new(
             Some(dir.path().join("relay-account.json")),
-            Some(Box::new(super::super::secrets::memory::MemoryStore::default())),
+            Some(Box::new(
+                super::super::secrets::memory::MemoryStore::default(),
+            )),
             "127.0.0.1".to_string(),
         );
-        let client = super::super::client::GatewayClient::new(&format!("http://127.0.0.1:{port}"))
-            .unwrap();
+        let client =
+            super::super::client::GatewayClient::new(&format!("http://127.0.0.1:{port}")).unwrap();
         let account = RelayAccount::new(client, store);
 
         // 1) 未登录时自动降级打开普通商店 URL
@@ -855,7 +856,10 @@ mod unit_tests {
         let raw = "xdg-open failed for https://shop.luchi.cc/auth/luchikey-callback?src=cc&code=secret_handoff_999&theme=dark";
         let scrubbed = redact_open_error_for_log(raw, Some("secret_handoff_999"));
         assert!(!scrubbed.contains("secret_handoff_999"), "{scrubbed}");
-        assert!(scrubbed.contains("&code=<redacted>&theme=dark"), "{scrubbed}");
+        assert!(
+            scrubbed.contains("&code=<redacted>&theme=dark"),
+            "{scrubbed}"
+        );
 
         let raw_no_secret = "failed to open https://image.luchi.cc/?handoff=abc123&code=xyz789";
         let scrubbed2 = redact_open_error_for_log(raw_no_secret, None);
@@ -893,7 +897,9 @@ mod unit_tests {
         let dir = tempfile::tempdir().unwrap();
         let store = super::super::session::SessionStore::new(
             Some(dir.path().join("relay-account.json")),
-            Some(Box::new(super::super::secrets::memory::MemoryStore::default())),
+            Some(Box::new(
+                super::super::secrets::memory::MemoryStore::default(),
+            )),
             "127.0.0.1".to_string(),
         );
         let client = super::super::client::GatewayClient::new_with_fallback(

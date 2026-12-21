@@ -49,8 +49,7 @@ export async function fetchGroupModels(
   return {
     models: [...merged].sort((a, b) => a.localeCompare(b)),
     failedGroupIds,
-    allFailed:
-      groupIds.length > 0 && failedGroupIds.length === groupIds.length,
+    allFailed: groupIds.length > 0 && failedGroupIds.length === groupIds.length,
     supported: true,
   };
 }
@@ -98,8 +97,7 @@ export function AllowedModelsPicker({
 
   const fetchedModels = modelsQuery.data?.models ?? EMPTY_MODELS;
   const failedGroupIds = modelsQuery.data?.failedGroupIds ?? [];
-  const allFailed =
-    modelsQuery.isError || Boolean(modelsQuery.data?.allFailed);
+  const allFailed = modelsQuery.isError || Boolean(modelsQuery.data?.allFailed);
   const partialFailed = !allFailed && failedGroupIds.length > 0;
 
   const modelsAuthoritative = Boolean(
@@ -355,8 +353,8 @@ export function AllowedModelsPicker({
             <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
               {t("luchikey.keyTools.allowedModels.loading")}
             </p>
-          ) : allFailed && allModels.length === 0 ? null : filteredModels.length ===
-            0 ? (
+          ) : allFailed &&
+            allModels.length === 0 ? null : filteredModels.length === 0 ? (
             <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
               {t("luchikey.keyTools.allowedModels.empty")}
             </p>

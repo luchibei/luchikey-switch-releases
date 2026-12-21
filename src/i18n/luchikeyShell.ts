@@ -27,7 +27,8 @@ const zh: Messages = {
       relayTodayRequests: "{{n}} 次请求",
       relayBalance: "余额 {{amount}}",
       localProxyTitle: "本机代理统计",
-      localProxyHint: "仅统计本机代理与会话日志，直连或多端使用请看上方中转站汇总",
+      localProxyHint:
+        "仅统计本机代理与会话日志，直连或多端使用请看上方中转站汇总",
     },
   },
 };
@@ -55,7 +56,8 @@ const zhTW: Messages = {
       relayTodayRequests: "{{n}} 次請求",
       relayBalance: "餘額 {{amount}}",
       localProxyTitle: "本機代理統計",
-      localProxyHint: "僅統計本機代理與工作階段日誌，直連或多端使用請看上方中轉站彙總",
+      localProxyHint:
+        "僅統計本機代理與工作階段日誌，直連或多端使用請看上方中轉站彙總",
     },
   },
 };

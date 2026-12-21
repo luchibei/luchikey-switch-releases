@@ -744,20 +744,20 @@ function PresetPicker({
             onUniversalPresetSelect &&
             (visibleUniversalPresets.length > 0 ||
               Boolean(onManageUniversalProviders)) && (
-            <>
-              <div className="my-2 border-t border-border" />
-              <div className="px-2 pb-1 text-badge text-fg-3">
-                {t("providerPreset.crossApp")}
-              </div>
-              <CategoryButton
-                label={t("providerPreset.group.universal")}
-                count={countFor("universal")}
-                active={category === "universal"}
-                dim={searching && countFor("universal") === 0}
-                onClick={() => setCategory("universal")}
-              />
-            </>
-          )}
+              <>
+                <div className="my-2 border-t border-border" />
+                <div className="px-2 pb-1 text-badge text-fg-3">
+                  {t("providerPreset.crossApp")}
+                </div>
+                <CategoryButton
+                  label={t("providerPreset.group.universal")}
+                  count={countFor("universal")}
+                  active={category === "universal"}
+                  dim={searching && countFor("universal") === 0}
+                  onClick={() => setCategory("universal")}
+                />
+              </>
+            )}
         </div>
 
         <div className="min-w-0 flex-1 overflow-y-auto">

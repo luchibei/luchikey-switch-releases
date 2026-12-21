@@ -197,10 +197,7 @@ export function MirrorOriginMenuItems({
                   <span className="rounded bg-[var(--lk-fill)] px-1 py-0.5 text-badge leading-none text-[var(--lk-ink-3)]">
                     {t("luchikey.shell.mirrorPinnedHint")}
                   </span>
-                  <Check
-                    className="h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
+                  <Check className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
                 </>
               )}
               {isCurrentHit && (

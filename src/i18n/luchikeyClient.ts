@@ -602,7 +602,8 @@ const zh: Messages = {
       PAYMENT_ORDER_NOT_FOUND: "未找到该支付订单，请刷新订单列表后重试",
       REFUND_DISABLED: "当前未开放自助退款，如有需要请提交工单联系客服",
       REFUND_AMOUNT_EXCEEDED: "申请退款金额超过可退上限，请核对后重试",
-      COUPON_REQUEST_CHANGED: "订单金额或支付方式已变化，请重新确认优惠券后再提交",
+      COUPON_REQUEST_CHANGED:
+        "订单金额或支付方式已变化，请重新确认优惠券后再提交",
       BINANCE_COUPON_UNSUPPORTED: "币安支付暂不支持叠加使用优惠券",
       OKX_COUPON_UNSUPPORTED: "OKX 支付暂不支持叠加使用优惠券",
     },
@@ -651,7 +652,8 @@ const zh: Messages = {
     cancel: "取消",
     refund: "申请退款",
     alreadyPaid: "这笔其实已经付了，余额会到账",
-    alreadyPaidInvoiceFee: "这笔开票服务费其实已经付了，发票将自动进入待审核队列",
+    alreadyPaidInvoiceFee:
+      "这笔开票服务费其实已经付了，发票将自动进入待审核队列",
     alreadyPaidSubscription: "这笔订阅订单其实已经付了，套餐额度会很快生效",
     cancelled: "订单已取消",
     refundTitle: "申请退款",
@@ -821,7 +823,8 @@ const zh: Messages = {
     summaryWsError: "WS 握手异常",
     summaryWsErrorWithReason: "WS 握手异常（{{error}}）",
     regionShanghai: "上海",
-    regionalHint: "区域线路建议：推荐直连 {{endpoint}}（仅作参考，不覆盖手动选择）",
+    regionalHint:
+      "区域线路建议：推荐直连 {{endpoint}}（仅作参考，不覆盖手动选择）",
     regionalHintWithRegion:
       "区域线路建议（{{region}}）：推荐直连 {{endpoint}}（仅作参考，不覆盖手动选择）",
   },
@@ -1463,7 +1466,8 @@ const zhTW: Messages = {
       PAYMENT_ORDER_NOT_FOUND: "找不到該筆付款訂單，請重新整理訂單列表後重試",
       REFUND_DISABLED: "目前未開放自助退款，如有需要請提交工單聯絡客服",
       REFUND_AMOUNT_EXCEEDED: "申請退款金額超過可退上限，請核對後重試",
-      COUPON_REQUEST_CHANGED: "訂單金額或付款方式已變更，請重新確認優惠券後再提交",
+      COUPON_REQUEST_CHANGED:
+        "訂單金額或付款方式已變更，請重新確認優惠券後再提交",
       BINANCE_COUPON_UNSUPPORTED: "幣安支付暫不支援疊加使用優惠券",
       OKX_COUPON_UNSUPPORTED: "OKX 支付暫不支援疊加使用優惠券",
     },
@@ -1512,7 +1516,8 @@ const zhTW: Messages = {
     cancel: "取消",
     refund: "申請退款",
     alreadyPaid: "這筆其實已經付了，餘額會入帳",
-    alreadyPaidInvoiceFee: "這筆開票服務費其實已經付了，發票將自動進入待審核佇列",
+    alreadyPaidInvoiceFee:
+      "這筆開票服務費其實已經付了，發票將自動進入待審核佇列",
     alreadyPaidSubscription: "這筆訂閱訂單其實已經付了，方案額度會很快生效",
     cancelled: "訂單已取消",
     refundTitle: "申請退款",
@@ -1682,7 +1687,8 @@ const zhTW: Messages = {
     summaryWsError: "WS 握手異常",
     summaryWsErrorWithReason: "WS 握手異常（{{error}}）",
     regionShanghai: "上海",
-    regionalHint: "區域線路建議：推薦直連 {{endpoint}}（僅供參考，不覆蓋手動選擇）",
+    regionalHint:
+      "區域線路建議：推薦直連 {{endpoint}}（僅供參考，不覆蓋手動選擇）",
     regionalHintWithRegion:
       "區域線路建議（{{region}}）：推薦直連 {{endpoint}}（僅供參考，不覆蓋手動選擇）",
   },
@@ -2371,7 +2377,8 @@ const en: Messages = {
         "Please choose a specific payment channel option and try again",
       PAYMENT_PROVIDER_UNAVAILABLE:
         "This payment provider is temporarily unavailable. Try another method or retry later",
-      PAYMENT_TYPE_NOT_SUPPORTED: "The selected payment method is not supported",
+      PAYMENT_TYPE_NOT_SUPPORTED:
+        "The selected payment method is not supported",
       PAYMENT_ORDER_NOT_FOUND:
         "Payment order not found. Refresh your orders and try again",
       REFUND_DISABLED:

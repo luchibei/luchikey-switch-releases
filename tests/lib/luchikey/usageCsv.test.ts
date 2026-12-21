@@ -110,7 +110,9 @@ describe("usage CSV", () => {
       endDate: "2026-11-24T07:30:00.000Z",
     });
     expect(rfcName).not.toContain(":");
-    expect(rfcName).toMatch(/^usage_\d{4}-\d{2}-\d{2}_to_\d{4}-\d{2}-\d{2}\.csv$/);
+    expect(rfcName).toMatch(
+      /^usage_\d{4}-\d{2}-\d{2}_to_\d{4}-\d{2}-\d{2}\.csv$/,
+    );
   });
 
   it("writes the type like the console and localizes the billing mode", () => {

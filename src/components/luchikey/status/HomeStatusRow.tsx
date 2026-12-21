@@ -140,9 +140,7 @@ export function HomeStatusRow({ onOpenStatus }: { onOpenStatus: () => void }) {
 
   const summary = status.data;
   const staleMsg =
-    summary && status.isError
-      ? staleText(t, status, i18n.language)
-      : undefined;
+    summary && status.isError ? staleText(t, status, i18n.language) : undefined;
   const loadFailedNoData = !summary && status.isError;
   const initialLoading = !summary && !status.isError;
   const label = !summary

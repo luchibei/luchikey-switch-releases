@@ -157,7 +157,9 @@ describe("ElsewhereSnippets", () => {
     const dialog = await screen.findByTestId("lk-key-elsewhere-dialog");
     expect(dialog).toHaveTextContent("https://sub2api.luchikey.cn/v1");
     expect(dialog).not.toHaveTextContent("https://sub2api.luchikey.com");
-    expect(within(dialog).getByText(/跨分组生图：生图专用组/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/跨分组生图：生图专用组/),
+    ).toBeInTheDocument();
 
     // Switching platform tab to Anthropic hides the Codex fallback hint
     await user.click(within(dialog).getByRole("button", { name: "Anthropic" }));

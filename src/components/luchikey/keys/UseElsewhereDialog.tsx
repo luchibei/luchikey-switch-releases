@@ -245,19 +245,19 @@ function ElsewhereBody({
         {isOpenAiPlatform &&
           codexImageInfo.viaFallback &&
           codexImageInfo.fallbackGroupName && (
-          <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
-            {codexImageInfo.fallbackPrice && codexImageInfo.fallbackPrice > 0
-              ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
-                  group: codexImageInfo.fallbackGroupName,
-                  price: codexImageInfo.fallbackPrice,
-                  defaultValue: `跨分组生图：${codexImageInfo.fallbackGroupName}（$${codexImageInfo.fallbackPrice}/次）`,
-                })
-              : t("luchikey.tools.codexImageFallbackHint", {
-                  group: codexImageInfo.fallbackGroupName,
-                  defaultValue: `跨分组生图：${codexImageInfo.fallbackGroupName}`,
-                })}
-          </p>
-        )}
+            <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+              {codexImageInfo.fallbackPrice && codexImageInfo.fallbackPrice > 0
+                ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
+                    group: codexImageInfo.fallbackGroupName,
+                    price: codexImageInfo.fallbackPrice,
+                    defaultValue: `跨分组生图：${codexImageInfo.fallbackGroupName}（$${codexImageInfo.fallbackPrice}/次）`,
+                  })
+                : t("luchikey.tools.codexImageFallbackHint", {
+                    group: codexImageInfo.fallbackGroupName,
+                    defaultValue: `跨分组生图：${codexImageInfo.fallbackGroupName}`,
+                  })}
+            </p>
+          )}
         <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
           {t("luchikey.keyTools.elsewhere.maskedHint")}
         </p>

@@ -108,9 +108,9 @@ export function InvoicesPage({
   const [statusFilter, setStatusFilter] = useState<InvoiceStatus | "">("");
   const [invoicePage, setInvoicePage] = useState(1);
 
-  const [gatewayState, setGatewayState] = useState<"" | "eligible" | "invoiced">(
-    "",
-  );
+  const [gatewayState, setGatewayState] = useState<
+    "" | "eligible" | "invoiced"
+  >("");
   const [gatewayPage, setGatewayPage] = useState(1);
   const [shopOnlyInvoicable, setShopOnlyInvoicable] = useState(false);
   const [shopPage, setShopPage] = useState(1);
@@ -160,10 +160,15 @@ export function InvoicesPage({
   }, [listQuery.data, listQuery.isPlaceholderData, invoicePage]);
 
   useEffect(() => {
-    if (!gatewayOrdersQuery.data || gatewayOrdersQuery.isPlaceholderData) return;
+    if (!gatewayOrdersQuery.data || gatewayOrdersQuery.isPlaceholderData)
+      return;
     const totalPages = Math.max(1, gatewayOrdersQuery.data.pages);
     if (gatewayPage > totalPages) setGatewayPage(totalPages);
-  }, [gatewayOrdersQuery.data, gatewayOrdersQuery.isPlaceholderData, gatewayPage]);
+  }, [
+    gatewayOrdersQuery.data,
+    gatewayOrdersQuery.isPlaceholderData,
+    gatewayPage,
+  ]);
 
   useEffect(() => {
     if (!shopOrdersQuery.data || shopOrdersQuery.isPlaceholderData) return;
@@ -388,7 +393,10 @@ export function InvoicesPage({
     }
   };
 
-  const handleDownloadFile = async (invoice: Invoice, kind: InvoiceFileKind) => {
+  const handleDownloadFile = async (
+    invoice: Invoice,
+    kind: InvoiceFileKind,
+  ) => {
     const key = `${invoice.id}:${kind}`;
     if (downloadingKey !== null) return;
     setDownloadingKey(key);
@@ -414,7 +422,8 @@ export function InvoicesPage({
         tone="blue"
         title={t("luchikey.invoices.title", { defaultValue: "自助开票" })}
         subtitle={t("luchikey.invoices.subtitle", {
-          defaultValue: "合并开具中转站充值或官方代充发票，支持管理常用抬头与本地下载",
+          defaultValue:
+            "合并开具中转站充值或官方代充发票，支持管理常用抬头与本地下载",
         })}
         actions={
           signedIn ? (
@@ -437,10 +446,7 @@ export function InvoicesPage({
                 {t("luchikey.invoices.refresh", { defaultValue: "刷新" })}
               </PillButton>
               {summary?.enabled && (
-                <PillButton
-                  icon={Plus}
-                  onClick={openApplyWithCurrentSelection}
-                >
+                <PillButton icon={Plus} onClick={openApplyWithCurrentSelection}>
                   {t("luchikey.invoices.applyNew", {
                     defaultValue: "申请开票",
                   })}
@@ -493,10 +499,7 @@ export function InvoicesPage({
               role="status"
               className="flex items-start gap-2.5 rounded-[16px] bg-[var(--lk-status-warn-bg)] px-4 py-3 text-[13px] leading-5 text-[var(--lk-status-warn-fg)]"
             >
-              <Info
-                aria-hidden="true"
-                className="mt-0.5 h-4 w-4 shrink-0"
-              />
+              <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
               <span>
                 {t("luchikey.invoices.closedNotice", {
                   defaultValue:

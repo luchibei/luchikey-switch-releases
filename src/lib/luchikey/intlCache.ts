@@ -8,11 +8,7 @@ const dateTimeFormatCache = new Map<string, Intl.DateTimeFormat>();
 const numberFormatCache = new Map<string, Intl.NumberFormat>();
 const relativeTimeFormatCache = new Map<string, Intl.RelativeTimeFormat>();
 
-function getBounded<T>(
-  cache: Map<string, T>,
-  key: string,
-  create: () => T,
-): T {
+function getBounded<T>(cache: Map<string, T>, key: string, create: () => T): T {
   const hit = cache.get(key);
   if (hit !== undefined) {
     // 刷新 LRU 顺序
@@ -34,7 +30,8 @@ export function getCachedDateTimeFormat(
   options?: Intl.DateTimeFormatOptions,
   cacheKey?: string,
 ): Intl.DateTimeFormat {
-  const key = cacheKey ?? `${locale ?? ""}::${options ? JSON.stringify(options) : ""}`;
+  const key =
+    cacheKey ?? `${locale ?? ""}::${options ? JSON.stringify(options) : ""}`;
   return getBounded(
     dateTimeFormatCache,
     key,
@@ -47,7 +44,8 @@ export function getCachedNumberFormat(
   options?: Intl.NumberFormatOptions,
   cacheKey?: string,
 ): Intl.NumberFormat {
-  const key = cacheKey ?? `${locale ?? ""}::${options ? JSON.stringify(options) : ""}`;
+  const key =
+    cacheKey ?? `${locale ?? ""}::${options ? JSON.stringify(options) : ""}`;
   return getBounded(
     numberFormatCache,
     key,
@@ -60,7 +58,8 @@ export function getCachedRelativeTimeFormat(
   options?: Intl.RelativeTimeFormatOptions,
   cacheKey?: string,
 ): Intl.RelativeTimeFormat {
-  const key = cacheKey ?? `${locale ?? ""}::${options ? JSON.stringify(options) : ""}`;
+  const key =
+    cacheKey ?? `${locale ?? ""}::${options ? JSON.stringify(options) : ""}`;
   return getBounded(
     relativeTimeFormatCache,
     key,

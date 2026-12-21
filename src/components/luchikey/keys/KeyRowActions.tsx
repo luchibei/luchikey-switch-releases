@@ -93,8 +93,7 @@ export function keyMenuActions(
     onShowPrices: props.onShowPrices,
     onToggleStatus: props.onToggleStatus,
     active: effectiveStatus === "active",
-    toggleable:
-      effectiveStatus === "active" || effectiveStatus === "inactive",
+    toggleable: effectiveStatus === "active" || effectiveStatus === "inactive",
     toggling: props.toggling ?? false,
     onTest: props.onTest,
     testing: props.testState?.phase === "running",

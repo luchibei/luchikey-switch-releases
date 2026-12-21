@@ -70,9 +70,10 @@ vi.mock("../account/accountQueries", () => ({
 }));
 
 vi.mock("../account/queries", async () => {
-  const actual = await vi.importActual<typeof import("../account/queries")>(
-    "../account/queries",
-  );
+  const actual =
+    await vi.importActual<typeof import("../account/queries")>(
+      "../account/queries",
+    );
   return {
     ...actual,
     useCheckinStatus: () => ({

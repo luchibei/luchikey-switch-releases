@@ -69,15 +69,9 @@ fn is_sign_in_page(url: &Url) -> bool {
     };
     let path = url.path();
     match host.to_ascii_lowercase().as_str() {
-        "github.com" => [
-            "/login",
-            "/session",
-            "/sessions",
-            "/u2f",
-            "/password_reset",
-        ]
-        .iter()
-        .any(|prefix| path_matches_prefix(path, prefix)),
+        "github.com" => ["/login", "/session", "/sessions", "/u2f", "/password_reset"]
+            .iter()
+            .any(|prefix| path_matches_prefix(path, prefix)),
         "accounts.google.com" => [
             "/o/oauth2",
             "/signin",

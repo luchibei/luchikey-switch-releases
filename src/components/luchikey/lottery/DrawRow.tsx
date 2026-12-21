@@ -176,10 +176,7 @@ export function DrawRow({
         size="lg"
         icon={Gift}
         disabled={
-          busy ||
-          userId === null ||
-          blocked !== null ||
-          pool.available < count
+          busy || userId === null || blocked !== null || pool.available < count
         }
         onClick={() => onDraw(count)}
       >

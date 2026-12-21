@@ -533,20 +533,18 @@ describe("AffiliateDialog", () => {
 
     // $200/invitee cap rule & badge
     expect(dialog).toHaveTextContent("$200.00");
-    const cappedRow = within(dialog)
-      .getByText("capped@g***.com")
-      .closest("li");
+    const cappedRow = within(dialog).getByText("capped@g***.com").closest("li");
     expect(cappedRow).toHaveTextContent("已达上限");
-    const normalRow = within(dialog)
-      .getByText("normal@q***.com")
-      .closest("li");
+    const normalRow = within(dialog).getByText("normal@q***.com").closest("li");
     expect(normalRow).not.toHaveTextContent("已达上限");
   });
 
   it("hides $50 invitee-bonus unlock bar when no invitee signup rewards are configured (P1-3)", async () => {
     renderDialog();
     const dialog = await findLoadedDialog();
-    expect(within(dialog).queryByTestId("lk-affiliate-unlock-progress")).toBeNull();
+    expect(
+      within(dialog).queryByTestId("lk-affiliate-unlock-progress"),
+    ).toBeNull();
     expect(dialog).not.toHaveTextContent("才能获得返利");
   });
 });

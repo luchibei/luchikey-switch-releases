@@ -1,6 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { z } from "zod";
-import { openShopSso, type RelayError } from "./relayAccount";
+import type { RelayError } from "./relayAccount";
 import { optionalStr } from "./relayGateway";
 
 export type StudioTarget = "image" | "chat";
@@ -29,12 +29,4 @@ export async function openRelayStudio(
     throw error;
   }
   return parsed.data;
-}
-
-/** 触发 Rust typed command 一键免密打开官方代充商店（换票码仅经 Rust 和系统浏览器，绝不进 WebView）。 */
-export function openRelayShopSso(
-  theme?: string,
-  lang?: string,
-): Promise<void> {
-  return openShopSso(theme, lang);
 }

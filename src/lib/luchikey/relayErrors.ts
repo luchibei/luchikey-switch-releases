@@ -128,15 +128,19 @@ const REASON_KEYS: Record<string, string> = {
   INVOICE_FILE_NOT_FOUND: "luchikey.invoices.errors.INVOICE_FILE_NOT_FOUND",
   INVOICE_NO_ORDERS: "luchikey.invoices.errors.INVOICE_NO_ORDERS",
   INVOICE_TOO_MANY_ORDERS: "luchikey.invoices.errors.INVOICE_TOO_MANY_ORDERS",
-  INVOICE_ORDER_UNAVAILABLE: "luchikey.invoices.errors.INVOICE_ORDER_UNAVAILABLE",
+  INVOICE_ORDER_UNAVAILABLE:
+    "luchikey.invoices.errors.INVOICE_ORDER_UNAVAILABLE",
   INVOICE_ORDER_NOT_FOUND: "luchikey.invoices.errors.INVOICE_ORDER_NOT_FOUND",
   INVOICE_BELOW_MINIMUM: "luchikey.invoices.errors.INVOICE_BELOW_MINIMUM",
   INVOICE_QUOTE_CHANGED: "luchikey.invoices.errors.INVOICE_QUOTE_CHANGED",
-  INVOICE_BALANCE_NOT_ENOUGH: "luchikey.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH",
+  INVOICE_BALANCE_NOT_ENOUGH:
+    "luchikey.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH",
   INVOICE_INVALID_TYPE: "luchikey.invoices.errors.INVOICE_INVALID_TYPE",
   INVOICE_INVALID_ENTITY: "luchikey.invoices.errors.INVOICE_INVALID_ENTITY",
-  INVOICE_INVALID_TAX_OPTION: "luchikey.invoices.errors.INVOICE_INVALID_TAX_OPTION",
-  INVOICE_TAX_TYPE_MISMATCH: "luchikey.invoices.errors.INVOICE_TAX_TYPE_MISMATCH",
+  INVOICE_INVALID_TAX_OPTION:
+    "luchikey.invoices.errors.INVOICE_INVALID_TAX_OPTION",
+  INVOICE_TAX_TYPE_MISMATCH:
+    "luchikey.invoices.errors.INVOICE_TAX_TYPE_MISMATCH",
   INVOICE_TITLE_REQUIRED: "luchikey.invoices.errors.INVOICE_TITLE_REQUIRED",
   INVOICE_ITEM_REQUIRED: "luchikey.invoices.errors.INVOICE_ITEM_REQUIRED",
   INVOICE_TAX_NO_REQUIRED: "luchikey.invoices.errors.INVOICE_TAX_NO_REQUIRED",
@@ -145,19 +149,22 @@ const REASON_KEYS: Record<string, string> = {
   INVOICE_INVALID_STATUS: "luchikey.invoices.errors.INVOICE_INVALID_STATUS",
   INVOICE_HEADER_EDIT_DISALLOWED:
     "luchikey.invoices.errors.INVOICE_HEADER_EDIT_DISALLOWED",
-  INVOICE_CROSS_SOURCE_MIXED: "luchikey.invoices.errors.INVOICE_CROSS_SOURCE_MIXED",
+  INVOICE_CROSS_SOURCE_MIXED:
+    "luchikey.invoices.errors.INVOICE_CROSS_SOURCE_MIXED",
   INVOICE_INVALID_SOURCE_TYPE:
     "luchikey.invoices.errors.INVOICE_INVALID_SOURCE_TYPE",
   INVOICE_FEE_EXPIRED: "luchikey.invoices.errors.INVOICE_FEE_EXPIRED",
   INVOICE_FEE_PAYMENT_UNAVAILABLE:
     "luchikey.invoices.errors.INVOICE_FEE_PAYMENT_UNAVAILABLE",
-  INVOICE_FEE_BELOW_MINIMUM: "luchikey.invoices.errors.INVOICE_FEE_BELOW_MINIMUM",
+  INVOICE_FEE_BELOW_MINIMUM:
+    "luchikey.invoices.errors.INVOICE_FEE_BELOW_MINIMUM",
   INVOICE_FEE_ORDER_MANAGED_BY_INVOICE:
     "luchikey.invoices.errors.INVOICE_FEE_ORDER_MANAGED_BY_INVOICE",
   INVOICE_SETTINGS_UNAVAILABLE:
     "luchikey.invoices.errors.INVOICE_SETTINGS_UNAVAILABLE",
   INVOICE_INVALID_FILTER: "luchikey.invoices.errors.INVOICE_INVALID_FILTER",
-  INVOICE_PROFILE_NOT_FOUND: "luchikey.invoices.errors.INVOICE_PROFILE_NOT_FOUND",
+  INVOICE_PROFILE_NOT_FOUND:
+    "luchikey.invoices.errors.INVOICE_PROFILE_NOT_FOUND",
   INVOICE_PROFILE_LIMIT: "luchikey.invoices.errors.INVOICE_PROFILE_LIMIT",
   INVOICE_PROFILE_UNAVAILABLE:
     "luchikey.invoices.errors.INVOICE_PROFILE_UNAVAILABLE",
@@ -283,10 +290,12 @@ function resolveMetadataReason(
   const currency = metadata.currency || "CNY";
   const invoiceNo = metadata.invoice_no || metadata.invoiceNo || "";
   const status = metadata.status || "";
-  const detail = metadata.reason || metadata.detail || metadata.error_code || "";
+  const detail =
+    metadata.reason || metadata.detail || metadata.error_code || "";
 
   if (reason === "INVALID_AMOUNT" && (min || max)) {
-    const unit = currency === "USD" ? "$" : currency === "CNY" ? "¥" : `${currency} `;
+    const unit =
+      currency === "USD" ? "$" : currency === "CNY" ? "¥" : `${currency} `;
     if (min && max) {
       return t("luchikey.invoices.errors.INVALID_AMOUNT_RANGE", {
         min: `${unit}${min}`,
@@ -389,7 +398,8 @@ const INVOICE_ERROR_DEFAULTS: Record<string, string> = {
   INVOICE_TITLE_REQUIRED: "请填写发票抬头",
   INVOICE_ITEM_REQUIRED: "请填写开票类目",
   INVOICE_TAX_NO_REQUIRED: "专用发票必须填写纳税人识别号",
-  INVOICE_TAX_NO_INVALID: "纳税人识别号格式不正确（应为 15–20 位数字或大写字母）",
+  INVOICE_TAX_NO_INVALID:
+    "纳税人识别号格式不正确（应为 15–20 位数字或大写字母）",
   INVOICE_TEXT_TOO_LONG: "填写的内容超出字数限制，请精简后重试",
   INVOICE_INVALID_STATUS: "当前发票状态不支持此操作",
   INVOICE_HEADER_EDIT_DISALLOWED: "仅待支付手续费或待审核状态的发票可修改抬头",
@@ -397,8 +407,10 @@ const INVOICE_ERROR_DEFAULTS: Record<string, string> = {
   INVOICE_INVALID_SOURCE_TYPE: "不支持的订单来源类型",
   INVOICE_FEE_EXPIRED: "手续费支付已超时，申请已自动关闭，请重新提交",
   INVOICE_FEE_PAYMENT_UNAVAILABLE: "手续费支付通道暂不可用，请稍后重试",
-  INVOICE_FEE_BELOW_MINIMUM: "单次开票手续费低于最低支付门槛（¥1.00），请合并更多订单",
-  INVOICE_FEE_ORDER_MANAGED_BY_INVOICE: "开票服务费订单由发票流程统一管理，请在自助开票页面处理",
+  INVOICE_FEE_BELOW_MINIMUM:
+    "单次开票手续费低于最低支付门槛（¥1.00），请合并更多订单",
+  INVOICE_FEE_ORDER_MANAGED_BY_INVOICE:
+    "开票服务费订单由发票流程统一管理，请在自助开票页面处理",
   INVOICE_SETTINGS_UNAVAILABLE: "开票配置暂不可用，请稍后再试",
   INVOICE_INVALID_FILTER: "筛选条件无效，请刷新页面重试",
   INVOICE_PROFILE_NOT_FOUND: "未找到该常用抬头",
@@ -417,8 +429,7 @@ const INVOICE_ERROR_DEFAULTS: Record<string, string> = {
   PAYMENT_ORDER_NOT_FOUND: "未找到该支付订单，请刷新订单列表后重试",
   REFUND_DISABLED: "当前未开放自助退款，如有需要请提交工单联系客服",
   REFUND_AMOUNT_EXCEEDED: "申请退款金额超过可退上限，请核对后重试",
-  COUPON_REQUEST_CHANGED:
-    "订单金额或支付方式已变化，请重新确认优惠券后再提交",
+  COUPON_REQUEST_CHANGED: "订单金额或支付方式已变化，请重新确认优惠券后再提交",
   BINANCE_COUPON_UNSUPPORTED: "币安支付暂不支持叠加使用优惠券",
   OKX_COUPON_UNSUPPORTED: "OKX 支付暂不支持叠加使用优惠券",
   SUPPORT_TICKET_STATUS_INVALID: "当前工单状态不支持此操作，请刷新后重试",

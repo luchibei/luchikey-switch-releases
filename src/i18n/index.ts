@@ -108,10 +108,7 @@ const applyLanguageSwitch = async (
   if (SELF_CONTAINED_LANGUAGES.has(language)) {
     await ensureLocaleLoaded(language);
   } else {
-    await Promise.all([
-      ensureLocaleLoaded(language),
-      ensureLocaleLoaded("en"),
-    ]);
+    await Promise.all([ensureLocaleLoaded(language), ensureLocaleLoaded("en")]);
   }
   if (seq !== languageSwitchSeq) return false;
 

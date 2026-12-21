@@ -87,9 +87,9 @@ describe("brandText", () => {
     expect(brandText("请换一个标识，例如 cc-switch-{{key}}。", "zh")).toBe(
       "请换一个标识，例如 luchikey-{{key}}。",
     );
-    expect(brandText("Use a different key, e.g. cc-switch-{{key}}.", "en")).toBe(
-      "Use a different key, e.g. luchikey-{{key}}.",
-    );
+    expect(
+      brandText("Use a different key, e.g. cc-switch-{{key}}.", "en"),
+    ).toBe("Use a different key, e.g. luchikey-{{key}}.");
   });
 
   it("renames the data directory wherever a path mentions it", () => {
@@ -270,11 +270,17 @@ describe("editionTranslation", () => {
     );
     expect(translation.settings.advanced.logConfig.exportBundle).toBeTruthy();
     // 5 newly added keys must be injected into non-zh/en languages via NEW_KEYS_ONLY
-    expect(translation.autoUpdate.downloadFailed).toBe("Failed to download update");
+    expect(translation.autoUpdate.downloadFailed).toBe(
+      "Failed to download update",
+    );
     expect(translation.firstRunNotice.dismissForSession).toBe("Close for now");
-    expect(translation.settings.goToDownloadVersion).toBe("Download v{{version}}");
+    expect(translation.settings.goToDownloadVersion).toBe(
+      "Download v{{version}}",
+    );
     expect(translation.settings.manualUpdateHintLinux).toContain(".deb");
-    expect(translation.settings.portableUpdateHintLinux).toContain("portable.ini");
+    expect(translation.settings.portableUpdateHintLinux).toContain(
+      "portable.ini",
+    );
   });
 
   it("defines the same message keys in all three written languages", () => {
@@ -326,7 +332,9 @@ describe("editionTranslation", () => {
     expect(zhLk.walletBreakdown.permanentHint).not.toContain("签到赠送先扣");
     expect(zhTwLk.checkin.usageHint).not.toContain("優先抵扣");
     expect(zhTwLk.walletBreakdown.permanentHint).not.toContain("簽到贈送先扣");
-    expect(enLk.checkin.usageHint).not.toContain("pays for pay-as-you-go groups first");
+    expect(enLk.checkin.usageHint).not.toContain(
+      "pays for pay-as-you-go groups first",
+    );
     expect(enLk.walletBreakdown.permanentHint).not.toContain("spent first");
 
     // HV-P1-4: Relay terminology, USD balance-fee currency, parameterized {{rate}}%
@@ -338,9 +346,15 @@ describe("editionTranslation", () => {
     expect(enLk.invoices.apply.balanceAfterLabel).toBe("Relay balance change");
     expect(enLk.shopOrders.tabGateway).toBe("Relay orders");
     expect(enLk.billingLedger.totalRecharged).toContain("Total topped up");
-    expect(zhLk.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH_FEE).toContain("${{fee}}");
-    expect(zhTwLk.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH_FEE).toContain("${{fee}}");
-    expect(enLk.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH_FEE).toContain("${{fee}}");
+    expect(zhLk.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH_FEE).toContain(
+      "${{fee}}",
+    );
+    expect(zhTwLk.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH_FEE).toContain(
+      "${{fee}}",
+    );
+    expect(enLk.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH_FEE).toContain(
+      "${{fee}}",
+    );
 
     // HV-P2-2: zh-TW time window & Mainland terminology fixes
     expect(zhTwLk.status.range.v1Label).not.toContain("視窗");

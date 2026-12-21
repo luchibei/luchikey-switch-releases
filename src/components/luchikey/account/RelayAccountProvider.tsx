@@ -374,7 +374,10 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     const onVisibilityChange = () => {
       if (typeof document !== "undefined" && !document.hidden) {
         const now = Date.now();
-        if (now - lastVisibleRefreshAtRef.current < VISIBLE_REFRESH_COOLDOWN_MS) {
+        if (
+          now - lastVisibleRefreshAtRef.current <
+          VISIBLE_REFRESH_COOLDOWN_MS
+        ) {
           return;
         }
         refreshOnResume();

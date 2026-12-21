@@ -209,6 +209,8 @@ describe("ErrorDetailDialog", () => {
       await screen.findByText("Upstream service temporarily unavailable"),
     ).toBeInTheDocument();
     expect(screen.queryByText(/当前账号可用余额或分组额度不足/)).toBeNull();
-    expect(screen.getByText(/上游响应流中途断开或上游容量暂时拥堵/)).toBeInTheDocument();
+    expect(
+      screen.getByText(/上游响应流中途断开或上游容量暂时拥堵/),
+    ).toBeInTheDocument();
   });
 });

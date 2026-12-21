@@ -959,12 +959,9 @@ async fn connect_via_proxy(
                 .map_err(|e| {
                     ProxyError::ForwardFailed(format!("Invalid proxy server name: {e}"))
                 })?;
-        let tls_stream = tls_connector
-            .connect(server_name, tcp)
-            .await
-            .map_err(|e| {
-                ProxyError::ForwardFailed(format!("{PROXY_TLS_HANDSHAKE_FAILED_PREFIX}{e}"))
-            })?;
+        let tls_stream = tls_connector.connect(server_name, tcp).await.map_err(|e| {
+            ProxyError::ForwardFailed(format!("{PROXY_TLS_HANDSHAKE_FAILED_PREFIX}{e}"))
+        })?;
         ProxyStream::Tls(Box::new(tls_stream))
     } else {
         ProxyStream::Tcp(tcp)
@@ -2642,10 +2639,10 @@ mod tests {
         assert_eq!(strip_ipv6_brackets("[::1]"), "::1");
         assert_eq!(strip_ipv6_brackets("[2001:db8::1]"), "2001:db8::1");
         assert_eq!(strip_ipv6_brackets("api.example.com"), "api.example.com");
-        assert!(rustls::pki_types::ServerName::try_from(
-            strip_ipv6_brackets("[::1]").to_string()
-        )
-        .is_ok());
+        assert!(
+            rustls::pki_types::ServerName::try_from(strip_ipv6_brackets("[::1]").to_string())
+                .is_ok()
+        );
         assert!(rustls::pki_types::ServerName::try_from(
             strip_ipv6_brackets("[2001:db8::1]").to_string()
         )
@@ -2673,7 +2670,8 @@ mod tests {
     }
 
     #[test]
-    fn build_raw_request_head_preserves_duplicate_proxy_headers_and_omits_get_head_content_length() {
+    fn build_raw_request_head_preserves_duplicate_proxy_headers_and_omits_get_head_content_length()
+    {
         let mut headers = http::HeaderMap::new();
         headers.append("x-custom", http::HeaderValue::from_static("first"));
         headers.append("x-custom", http::HeaderValue::from_static("second"));
@@ -2701,7 +2699,8 @@ mod tests {
         }
 
         // POST with empty body still emits Content-Length: 0.
-        let post_head = build_raw_request_head(&http::Method::POST, "/v1/test", &headers, &cases, 0);
+        let post_head =
+            build_raw_request_head(&http::Method::POST, "/v1/test", &headers, &cases, 0);
         let post_text = String::from_utf8(post_head).unwrap();
         assert!(post_text.contains("Content-Length: 0\r\n"));
     }

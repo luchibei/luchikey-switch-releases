@@ -26,10 +26,8 @@ const zh: Messages = {
     filterDeps: {
       keysAndGroupsFailed:
         "API Key 列表和分组列表没加载出来，暂时无法按已选条件查询：{{error}}",
-      keysFailed:
-        "API Key 列表没加载出来，暂时无法按已选 Key 查询：{{error}}",
-      groupsFailed:
-        "分组列表没加载出来，暂时无法按已选分组查询：{{error}}",
+      keysFailed: "API Key 列表没加载出来，暂时无法按已选 Key 查询：{{error}}",
+      groupsFailed: "分组列表没加载出来，暂时无法按已选分组查询：{{error}}",
       retry: "重试",
       clearBlocked: "清除筛选",
     },
@@ -305,10 +303,8 @@ const zhTW: Messages = {
     filterDeps: {
       keysAndGroupsFailed:
         "API Key 清單與分組清單沒載入出來，暫時無法依已選條件查詢：{{error}}",
-      keysFailed:
-        "API Key 清單沒載入出來，暫時無法依已選 Key 查詢：{{error}}",
-      groupsFailed:
-        "分組清單沒載入出來，暫時無法依已選分組查詢：{{error}}",
+      keysFailed: "API Key 清單沒載入出來，暫時無法依已選 Key 查詢：{{error}}",
+      groupsFailed: "分組清單沒載入出來，暫時無法依已選分組查詢：{{error}}",
       retry: "重試",
       clearBlocked: "清除篩選",
     },

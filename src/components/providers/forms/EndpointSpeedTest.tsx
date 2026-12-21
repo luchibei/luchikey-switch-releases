@@ -244,7 +244,10 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
         });
       } catch (error) {
         if (!cancelled) {
-          console.error(tRef.current("endpointTest.loadEndpointsFailed"), error);
+          console.error(
+            tRef.current("endpointTest.loadEndpointsFailed"),
+            error,
+          );
         }
       }
     };

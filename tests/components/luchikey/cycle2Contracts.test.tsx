@@ -1,7 +1,24 @@
-import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from "vitest";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import i18n from "i18next";
-import { QueryClientProvider, type UseQueryResult } from "@tanstack/react-query";
+import {
+  QueryClientProvider,
+  type UseQueryResult,
+} from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { Invoice } from "@/lib/api/relayInvoices";
 import type { UsageStats } from "@/lib/api/relayUsage";
@@ -36,12 +53,22 @@ vi.mock("@/lib/api/relayStatus", async (importOriginal) => ({
 }));
 vi.mock("@/lib/api/settings", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@/lib/api/settings")>();
-  return { ...actual, settingsApi: { ...actual.settingsApi, openExternal: settingsApi.openExternal } };
+  return {
+    ...actual,
+    settingsApi: {
+      ...actual.settingsApi,
+      openExternal: settingsApi.openExternal,
+    },
+  };
 });
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({
     signedIn: true,
-    status: { signedIn: true, host: "sub2api.luchikey.com", user: { id: 1, email: "u@example.com", username: "" } },
+    status: {
+      signedIn: true,
+      host: "sub2api.luchikey.com",
+      user: { id: 1, email: "u@example.com", username: "" },
+    },
     reportError: vi.fn(),
   }),
   useOptionalRelayAccount: () => null,
@@ -60,7 +87,13 @@ import { MethodBadge } from "@/components/luchikey/wallet/payment/MethodBadge";
 
 beforeAll(() => {
   for (const lang of ["zh", "zh-TW", "en"] as const) {
-    i18n.addResourceBundle(lang, "translation", EDITION_MESSAGES[lang], true, true);
+    i18n.addResourceBundle(
+      lang,
+      "translation",
+      EDITION_MESSAGES[lang],
+      true,
+      true,
+    );
   }
 });
 
@@ -128,7 +161,11 @@ describe("Cycle 2 frontend live-contract & visual regressions", () => {
     const client = createTestQueryClient();
     render(
       <QueryClientProvider client={client}>
-        <InvoiceFeePayDialog invoice={invoice} onClose={vi.fn()} onPaid={vi.fn()} />
+        <InvoiceFeePayDialog
+          invoice={invoice}
+          onClose={vi.fn()}
+          onPaid={vi.fn()}
+        />
       </QueryClientProvider>,
     );
 
@@ -321,8 +358,11 @@ describe("Cycle 2 frontend live-contract & visual regressions", () => {
     expect(container).toHaveTextContent("活动赠送");
     expect(container).not.toHaveTextContent("campaign");
     // No child element starting with "· " that could wrap as a leading orphan dot
-    const orphanSpans = Array.from(container.querySelectorAll("span, p")).filter(
-      (el) => el.childElementCount === 0 && (el.textContent ?? "").startsWith("· "),
+    const orphanSpans = Array.from(
+      container.querySelectorAll("span, p"),
+    ).filter(
+      (el) =>
+        el.childElementCount === 0 && (el.textContent ?? "").startsWith("· "),
     );
     expect(orphanSpans).toHaveLength(0);
   });
@@ -350,9 +390,10 @@ describe("Cycle 2 frontend live-contract & visual regressions", () => {
 
     const qqBtn = await screen.findByRole("button", { name: "QQ 绑定" });
     expect(qqBtn).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "个人资料" }),
-    ).toHaveAttribute("aria-current", "location");
+    expect(screen.getByRole("button", { name: "个人资料" })).toHaveAttribute(
+      "aria-current",
+      "location",
+    );
 
     fireEvent.click(qqBtn);
     await waitFor(() =>

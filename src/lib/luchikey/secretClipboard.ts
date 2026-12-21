@@ -46,9 +46,7 @@ function parseNativeSecretCopyResult(raw: unknown): SecretCopyResult {
 
   const res = raw as NativeSecretClipboardResult;
   const autoClearScheduled =
-    typeof res.autoClearScheduled === "boolean"
-      ? res.autoClearScheduled
-      : true;
+    typeof res.autoClearScheduled === "boolean" ? res.autoClearScheduled : true;
   const isProtected =
     res.protection === "protected" &&
     res.protected !== false &&

@@ -125,7 +125,11 @@ export const relayQueryKeys = {
 export function isPublicRelayQueryKey(queryKey: readonly unknown[]): boolean {
   const [scope, name, sub] = queryKey;
   if (scope !== relayQueryKeys.all[0]) return false;
-  if (name === "public-settings" || name === "agreement" || name === "captcha") {
+  if (
+    name === "public-settings" ||
+    name === "agreement" ||
+    name === "captcha"
+  ) {
     return true;
   }
   if (name === "pricing" && sub === "plaza") return true;

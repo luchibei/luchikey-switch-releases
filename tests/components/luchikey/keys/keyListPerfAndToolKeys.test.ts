@@ -44,7 +44,8 @@ describe("O(N) Map lookup parity at scale", () => {
       id: idx + 1,
       name: `Group ${idx + 1}`,
       description: "",
-      platform: idx % 3 === 0 ? "anthropic" : idx % 3 === 1 ? "openai" : "gemini",
+      platform:
+        idx % 3 === 0 ? "anthropic" : idx % 3 === 1 ? "openai" : "gemini",
       rateMultiplier: 1,
       subscriptionType: "standard",
       claudeCodeOnly: false,
@@ -56,9 +57,7 @@ describe("O(N) Map lookup parity at scale", () => {
       Array.from({ length: 1000 }, (_, idx) => ({
         groupId: (idx % 100) + 1,
         groupIds:
-          idx % 4 === 0
-            ? [(idx % 100) + 1, ((idx + 7) % 100) + 1]
-            : null,
+          idx % 4 === 0 ? [(idx % 100) + 1, ((idx + 7) % 100) + 1] : null,
         group: idx % 10 === 0 ? { ...groups[0], id: 9999 } : null,
       }));
 

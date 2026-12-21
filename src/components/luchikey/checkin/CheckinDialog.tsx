@@ -58,10 +58,7 @@ const RESET_TOAST_MS = 8000;
 /** 网关：今天已经签过（比如在别的设备上） */
 const CHECKIN_ALREADY_COMPLETED = "CHECKIN_ALREADY_COMPLETED";
 
-function rewardBlockedMessage(
-  t: TFunction,
-  reason?: string | null,
-): string {
+function rewardBlockedMessage(t: TFunction, reason?: string | null): string {
   if (reason === "device_already_bound") {
     return t("luchikey.checkinPolicy.blockedDevice", {
       defaultValue:

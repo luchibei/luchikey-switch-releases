@@ -141,7 +141,9 @@ describe("EndpointSpeedTest", () => {
       );
     });
     expect(vscodeApiMock.addCustomEndpoint).not.toHaveBeenCalled();
-    expect(onCommittedChange).toHaveBeenCalledWith("https://preset.example.com");
+    expect(onCommittedChange).toHaveBeenCalledWith(
+      "https://preset.example.com",
+    );
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 

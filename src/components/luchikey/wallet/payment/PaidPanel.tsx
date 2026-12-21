@@ -155,7 +155,11 @@ export function PaidPanel({
             })}
           </PillButton>
         ) : (
-          <PillButton variant="outline" icon={ListOrdered} onClick={onOpenOrders}>
+          <PillButton
+            variant="outline"
+            icon={ListOrdered}
+            onClick={onOpenOrders}
+          >
             {t("luchikey.pay.openOrders")}
           </PillButton>
         )}

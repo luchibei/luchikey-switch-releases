@@ -68,7 +68,8 @@ const zhTW: Messages = {
     params: {
       start_time:
         "必填。ISO 8601 UTC 起始時間（包含），例如 2026-01-01T00:00:00Z。",
-      end_time: "必填。ISO 8601 UTC 結束時間（不包含），單次時間區間不超過 31 天。",
+      end_time:
+        "必填。ISO 8601 UTC 結束時間（不包含），單次時間區間不超過 31 天。",
       limit: "選填。每頁筆數，預設 100，最大 1000。",
       cursor: "選填。下一頁游標，取自上次回應的 next_cursor。",
       format: "選填。json（預設）或 csv。",

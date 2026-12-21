@@ -762,9 +762,7 @@ describe("AccountUsagePage", () => {
 
     // Switching to Errors tab hides the 6 logs-only filters and loads errors without groups block
     await user.click(screen.getByRole("button", { name: "错误请求" }));
-    expect(
-      await screen.findByText("这段时间没有错误请求"),
-    ).toBeInTheDocument();
+    expect(await screen.findByText("这段时间没有错误请求")).toBeInTheDocument();
     expect(screen.queryByTestId("lk-usage-filter-deps-error")).toBeNull();
     expect(screen.queryByRole("combobox", { name: "模型" })).toBeNull();
     expect(screen.queryByRole("button", { name: /更多筛选/ })).toBeNull();
@@ -841,9 +839,7 @@ describe("AccountUsagePage", () => {
     await waitFor(() => expect(usageApi.saveCsv).toHaveBeenCalledTimes(1));
     await user.click(clientCancelBtn);
     resolveSave("C:/x/aborted.csv");
-    await waitFor(() =>
-      expect(toast.info).toHaveBeenCalledWith("已取消导出"),
-    );
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith("已取消导出"));
     expect(toast.success).not.toHaveBeenCalled();
   });
 
@@ -939,10 +935,14 @@ describe("AccountUsagePage", () => {
           <AccountUsagePage switcher={<span>switch</span>} />
         </QueryClientProvider>,
       );
-      expect(await screen.findByText("登录后查看账户的用量")).toBeInTheDocument();
+      expect(
+        await screen.findByText("登录后查看账户的用量"),
+      ).toBeInTheDocument();
       // Saved billingType must NOT be wiped while signed out / before subscriptions loads
       expect(
-        JSON.parse(window.localStorage.getItem("luchikey-usage-filters") ?? "{}"),
+        JSON.parse(
+          window.localStorage.getItem("luchikey-usage-filters") ?? "{}",
+        ),
       ).toMatchObject({ billingType: 1 });
 
       // Advance wall clock by 2 hours before signing in post-mount
@@ -958,7 +958,9 @@ describe("AccountUsagePage", () => {
       };
       relayAccountApi.status.mockResolvedValue(signedIn);
       account.status = signedIn;
-      await client.invalidateQueries({ queryKey: ["luchikey-relay", "status"] });
+      await client.invalidateQueries({
+        queryKey: ["luchikey-relay", "status"],
+      });
       rerender(
         <QueryClientProvider client={client}>
           <AccountUsagePage switcher={<span>switch</span>} />
@@ -977,7 +979,9 @@ describe("AccountUsagePage", () => {
       );
       // Saved billingType preserved while subscriptions has not loaded
       expect(
-        JSON.parse(window.localStorage.getItem("luchikey-usage-filters") ?? "{}"),
+        JSON.parse(
+          window.localStorage.getItem("luchikey-usage-filters") ?? "{}",
+        ),
       ).toMatchObject({ billingType: 1 });
     } finally {
       vi.useRealTimers();

@@ -210,7 +210,17 @@ const WALLET: readonly FeatureSpec[] = [
     target: { type: "page", page: "lkInvoices" },
     access: "account",
     // 不看 invoiceEnabled 开关：关闭后历史发票仍需可查看与下载
-    keywords: ["自助开票", "开票", "发票", "电子发票", "抬头", "invoice", "invoices", "zzkp", "fp"],
+    keywords: [
+      "自助开票",
+      "开票",
+      "发票",
+      "电子发票",
+      "抬头",
+      "invoice",
+      "invoices",
+      "zzkp",
+      "fp",
+    ],
   },
   {
     id: "billingLedger",
@@ -220,7 +230,16 @@ const WALLET: readonly FeatureSpec[] = [
     kind: "native",
     target: { type: "action", action: "billingLedger" },
     access: "account",
-    keywords: ["账单明细", "余额变动", "自动抵扣", "信用额", "billing", "ledger", "balance events", "zdmx"],
+    keywords: [
+      "账单明细",
+      "余额变动",
+      "自动抵扣",
+      "信用额",
+      "billing",
+      "ledger",
+      "balance events",
+      "zdmx",
+    ],
   },
   {
     id: "redeem",

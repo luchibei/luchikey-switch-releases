@@ -407,17 +407,21 @@ describe("CheckinDialog", () => {
       name: "本月累计签到奖励",
     });
     expect(meter).toBeInTheDocument();
-    expect(within(dialog).getByText(/合格充值本金 \$0\.00/)).toBeInTheDocument();
+    expect(
+      within(dialog).getByText(/合格充值本金 \$0\.00/),
+    ).toBeInTheDocument();
     expect(
       within(dialog).getByText(/当前可用签到额度 \$0\.00/),
     ).toBeInTheDocument();
     expect(
       within(dialog).getByTestId("lk-checkin-principal-unlock"),
     ).toHaveTextContent(/去充值/);
+    expect(within(dialog).getByTestId("lk-checkin-zero-cap")).toHaveTextContent(
+      /去充值/,
+    );
     expect(
-      within(dialog).getByTestId("lk-checkin-zero-cap"),
-    ).toHaveTextContent(/去充值/);
-    expect(within(dialog).getByText(/达充值门槛解锁 \$5\.00/)).toBeInTheDocument();
+      within(dialog).getByText(/达充值门槛解锁 \$5\.00/),
+    ).toBeInTheDocument();
     expect(within(dialog).getByText(/未达充值门槛，降档/)).toBeInTheDocument();
   });
 

@@ -47,7 +47,9 @@ describe("v1.0.21 audit regressions", () => {
       sessionId: "fixture",
       sourcePath: "/tmp/audit-fixture-only",
     };
-    const { result } = renderHook(() => useDeleteSessionMutation(), { wrapper });
+    const { result } = renderHook(() => useDeleteSessionMutation(), {
+      wrapper,
+    });
     onlineManager.setOnline(false);
     act(() => result.current.mutate(session));
     await waitFor(() => expect(result.current.isSuccess).toBe(true));

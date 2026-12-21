@@ -125,8 +125,7 @@ function isFulfilledOrderStatus(status: string): boolean {
 
 function isBalanceRedeemableOrder(order: ShopBridgeOrder): boolean {
   return (
-    !(order.redemptionKind ?? "").trim() &&
-    !(order.redemptionUrl ?? "").trim()
+    !(order.redemptionKind ?? "").trim() && !(order.redemptionUrl ?? "").trim()
   );
 }
 

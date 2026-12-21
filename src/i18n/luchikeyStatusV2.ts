@@ -79,8 +79,7 @@ const zh: Messages = {
       emptyTitle: "当前筛选窗口没有趋势数据",
       emptyHint: "尝试调整时间范围或筛选条件",
       ttftEmptyTitle: "当前窗口暂无首字耗时数据",
-      ttftEmptyHint:
-        "非流式请求不统计首字 P50，可切换查看错误率或缓存命中率",
+      ttftEmptyHint: "非流式请求不统计首字 P50，可切换查看错误率或缓存命中率",
       noTraffic: "{{time}} · 无流量",
       aria: "近 {{range}}{{metric}}趋势，最高 {{max}}，最低 {{min}}",
       backfilling: "历史数据补齐中",
@@ -212,8 +211,7 @@ const zhTW: Messages = {
       emptyTitle: "目前篩選區間沒有趨勢資料",
       emptyHint: "試著調整時間範圍或篩選條件",
       ttftEmptyTitle: "目前區間暫無首字耗時資料",
-      ttftEmptyHint:
-        "非串流請求不統計首字 P50，可切換檢視錯誤率或快取命中率",
+      ttftEmptyHint: "非串流請求不統計首字 P50，可切換檢視錯誤率或快取命中率",
       noTraffic: "{{time}} · 無流量",
       aria: "近 {{range}}{{metric}}趨勢，最高 {{max}}，最低 {{min}}",
       backfilling: "歷史資料補齊中",

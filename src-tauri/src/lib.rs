@@ -345,8 +345,7 @@ fn archive_migrated_config_file(
         Err(err) => {
             if archive_path.exists() {
                 let _ = std::fs::remove_file(archive_path);
-                std::fs::rename(json_path, archive_path)
-                    .map_err(|e| AppError::io(archive_path, e))
+                std::fs::rename(json_path, archive_path).map_err(|e| AppError::io(archive_path, e))
             } else {
                 Err(err)
             }
@@ -1858,7 +1857,6 @@ pub fn run() {
             {
                 let db = app.state::<AppState>().db.clone();
                 crate::proxy::http_client::set_proxy_port(db.get_configured_proxy_listen_port());
-                let proxy_url = db.get_global_proxy_url().ok().flatten();
                 let relay_origin = app
                     .state::<commands::RelayAccountState>()
                     .0
@@ -1869,35 +1867,7 @@ pub fn run() {
 
                 tauri::async_runtime::spawn_blocking(move || {
                     let _guard = startup_guard;
-                    if let Err(e) = crate::proxy::http_client::init(proxy_url.as_deref()) {
-                        log::error!(
-                            "[GlobalProxy] [GP-005] Failed to initialize with saved config: {e}"
-                        );
-
-                        // 仅当数据库中的配置仍与启动读取时的无效值一致时才清除并回退直连，
-                        // 避免覆盖启动期间并发保存的新全局代理配置。
-                        let still_matches_saved =
-                            db.get_global_proxy_url().ok().flatten() == proxy_url;
-                        if still_matches_saved {
-                            if proxy_url.is_some() {
-                                log::warn!(
-                                    "[GlobalProxy] [GP-006] Clearing invalid proxy config from database"
-                                );
-                                if let Err(clear_err) = db.set_global_proxy_url(None) {
-                                    log::error!(
-                                        "[GlobalProxy] [GP-007] Failed to clear invalid config: {clear_err}"
-                                    );
-                                }
-                            }
-
-                            // 使用直连模式重新初始化
-                            if let Err(fallback_err) = crate::proxy::http_client::init(None) {
-                                log::error!(
-                                    "[GlobalProxy] [GP-008] Failed to initialize direct connection: {fallback_err}"
-                                );
-                            }
-                        }
-                    }
+                    crate::commands::init_global_proxy_from_db(&db);
                     if let Some(origin) = relay_origin.as_deref() {
                         if let Err(e) = crate::proxy::http_client::no_redirect_for_url(origin) {
                             log::debug!("[RelayAccount] prewarm HTTP client skipped: {e}");

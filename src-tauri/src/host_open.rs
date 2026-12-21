@@ -222,7 +222,9 @@ pub(crate) fn register_linux_appimage_deeplinks(
     schemes: &[&str],
 ) -> Option<Result<(), String>> {
     let root = appimage::mount_root()?;
-    Some(register_linux_appimage_deeplinks_in_mount(app, schemes, &root))
+    Some(register_linux_appimage_deeplinks_in_mount(
+        app, schemes, &root,
+    ))
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -782,22 +784,20 @@ mod appimage {
         #[test]
         fn host_tool_command_scrubs_env_for_xdg_mime_without_touching_process_env() {
             let mut env: HashMap<&str, OsString> = HashMap::new();
-            env.insert(
-                "PATH",
-                format!("{MOUNT}/usr/bin:/usr/bin").into(),
-            );
+            env.insert("PATH", format!("{MOUNT}/usr/bin:/usr/bin").into());
             env.insert(
                 "LD_LIBRARY_PATH",
                 format!("{MOUNT}/usr/lib:/usr/lib").into(),
             );
-            env.insert(
-                "LD_PRELOAD",
-                format!("{MOUNT}/usr/lib/preload.so").into(),
-            );
+            env.insert("LD_PRELOAD", format!("{MOUNT}/usr/lib/preload.so").into());
 
             let cmd = host_tool_command(
                 Path::new("/usr/bin/xdg-mime"),
-                ["default", "luchikey-switch-handler.desktop", "x-scheme-handler/luchikey"],
+                [
+                    "default",
+                    "luchikey-switch-handler.desktop",
+                    "x-scheme-handler/luchikey",
+                ],
                 Path::new(MOUNT),
                 |key| env.get(key).cloned(),
             );
@@ -811,10 +811,7 @@ mod appimage {
                     OsStr::new("x-scheme-handler/luchikey"),
                 ]
             );
-            assert_eq!(
-                env_of(&cmd, "PATH"),
-                Some(Some(OsString::from("/usr/bin")))
-            );
+            assert_eq!(env_of(&cmd, "PATH"), Some(Some(OsString::from("/usr/bin"))));
             assert_eq!(
                 env_of(&cmd, "LD_LIBRARY_PATH"),
                 Some(Some(OsString::from("/usr/lib")))
@@ -839,10 +836,7 @@ mod appimage {
             assert!(super::super::finish_host_tool_outcome(
                 "update-desktop-database",
                 false,
-                Err(format!(
-                    "update-desktop-database 退出码 {}",
-                    output.status
-                ))
+                Err(format!("update-desktop-database 退出码 {}", output.status))
             )
             .is_ok());
             assert!(super::super::finish_host_tool_outcome(
@@ -938,19 +932,26 @@ mod url_tests {
         assert!(entry.contains("NoDisplay=true\n"));
 
         // Escapes quotes / dollar signs in Exec path.
-        let escaped = render_linux_deeplink_desktop_entry(
-            "App",
-            "/tmp/a\"b$c/app.AppImage",
-            &["luchikey"],
-        )
-        .expect("escaped exec");
+        let escaped =
+            render_linux_deeplink_desktop_entry("App", "/tmp/a\"b$c/app.AppImage", &["luchikey"])
+                .expect("escaped exec");
         assert!(escaped.contains("Exec=\"/tmp/a\\\"b\\$c/app.AppImage\" %u\n"));
 
         // Rejects control characters and invalid schemes.
-        assert!(render_linux_deeplink_desktop_entry("Bad\nName", "/usr/bin/app", &["luchikey"]).is_err());
-        assert!(render_linux_deeplink_desktop_entry("App", "/usr/bin/app\nExec=evil", &["luchikey"]).is_err());
+        assert!(
+            render_linux_deeplink_desktop_entry("Bad\nName", "/usr/bin/app", &["luchikey"])
+                .is_err()
+        );
+        assert!(render_linux_deeplink_desktop_entry(
+            "App",
+            "/usr/bin/app\nExec=evil",
+            &["luchikey"]
+        )
+        .is_err());
         assert!(render_linux_deeplink_desktop_entry("App", "/usr/bin/app", &[]).is_err());
-        assert!(render_linux_deeplink_desktop_entry("App", "/usr/bin/app", &["bad;scheme"]).is_err());
+        assert!(
+            render_linux_deeplink_desktop_entry("App", "/usr/bin/app", &["bad;scheme"]).is_err()
+        );
     }
 
     #[test]

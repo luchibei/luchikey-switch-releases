@@ -49,10 +49,6 @@ const InviteeCouponRuleSchema = z
     stackable: coupon.stackable,
   }));
 
-export type AffiliateInviteeCouponRule = z.output<
-  typeof InviteeCouponRuleSchema
->;
-
 const InviteeSchema = z
   .object({
     user_id: num(),

@@ -112,13 +112,19 @@ export function hasLoadedIcon(name: string): boolean {
   return (
     key in coreIcons ||
     key in coreIconUrls ||
-    Boolean(loadedCatalog && (key in loadedCatalog.icons || key in loadedCatalog.iconUrls))
+    Boolean(
+      loadedCatalog &&
+        (key in loadedCatalog.icons || key in loadedCatalog.iconUrls),
+    )
   );
 }
 
 export function isLoadedUrlIcon(name: string): boolean {
   const key = name.toLowerCase();
-  return key in coreIconUrls || Boolean(loadedCatalog && key in loadedCatalog.iconUrls);
+  return (
+    key in coreIconUrls ||
+    Boolean(loadedCatalog && key in loadedCatalog.iconUrls)
+  );
 }
 
 function hexChannels(hex: string): [number, number, number] | null {

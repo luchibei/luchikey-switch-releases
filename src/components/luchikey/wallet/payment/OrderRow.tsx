@@ -239,8 +239,12 @@ export function OrderRow(props: OrderRowProps) {
               goInvoices(
                 order.invoiceId || order.invoiceNo
                   ? {
-                      ...(order.invoiceId ? { invoiceId: order.invoiceId } : {}),
-                      ...(order.invoiceNo ? { invoiceNo: order.invoiceNo } : {}),
+                      ...(order.invoiceId
+                        ? { invoiceId: order.invoiceId }
+                        : {}),
+                      ...(order.invoiceNo
+                        ? { invoiceNo: order.invoiceNo }
+                        : {}),
                     }
                   : undefined,
               )
@@ -256,9 +260,7 @@ export function OrderRow(props: OrderRowProps) {
             size="sm"
             variant="soft"
             icon={FileText}
-            onClick={() =>
-              goInvoices({ source: "gateway", orderId: order.id })
-            }
+            onClick={() => goInvoices({ source: "gateway", orderId: order.id })}
           >
             {t("luchikey.shopOrders.applyInvoice", {
               defaultValue: "申请开票",
@@ -290,11 +292,11 @@ export function OrderRow(props: OrderRowProps) {
                 {t("luchikey.invoices.list.invoicePill", {
                   status: invoiceInfo.invoiceStatus
                     ? invoiceStatusLabel(t, invoiceInfo.invoiceStatus)
-                    : invoiceInfo.invoiceNo ?? "",
+                    : (invoiceInfo.invoiceNo ?? ""),
                   defaultValue: `发票 · ${
                     invoiceInfo.invoiceStatus
                       ? invoiceStatusLabel(t, invoiceInfo.invoiceStatus)
-                      : invoiceInfo.invoiceNo ?? ""
+                      : (invoiceInfo.invoiceNo ?? "")
                   }`,
                 })}
               </StatusPill>

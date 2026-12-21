@@ -43,8 +43,7 @@ use super::{
         create_logged_passthrough_stream_with_model_rewrite,
         create_logged_passthrough_stream_with_terminal_hook, create_usage_collector,
         is_sse_response, prepare_downstream_response_headers, process_response, read_decoded_body,
-        strip_entity_headers_for_rebuilt_body,
-        terminal_value_response_succeeded,
+        strip_entity_headers_for_rebuilt_body, terminal_value_response_succeeded,
         usage_logging_enabled, SseUsageCollector,
     },
     server::ProxyState,
@@ -7430,13 +7429,10 @@ mod stack_tests {
             axum::http::HeaderValue::from_static("zstd"),
         );
 
-        let err = decode_codex_request_body_with_limit(
-            &mut headers,
-            Bytes::from(compressed),
-            64 * 1024,
-        )
-        .await
-        .expect_err("decompression bomb must be rejected");
+        let err =
+            decode_codex_request_body_with_limit(&mut headers, Bytes::from(compressed), 64 * 1024)
+                .await
+                .expect_err("decompression bomb must be rejected");
         assert!(matches!(err, ProxyError::RequestBodyTooLarge(65536)));
         assert_eq!(err.into_response().status(), StatusCode::PAYLOAD_TOO_LARGE);
     }
@@ -8005,8 +8001,8 @@ mod stack_tests {
     }
 
     #[tokio::test]
-    async fn handle_codex_gemini_to_responses_transform_decodes_gzip_sse_and_strips_supplier_headers()
-    {
+    async fn handle_codex_gemini_to_responses_transform_decodes_gzip_sse_and_strips_supplier_headers(
+    ) {
         use crate::database::Database;
         use crate::mode::stack::StackTarget;
         use crate::provider::Provider;

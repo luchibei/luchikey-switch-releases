@@ -221,7 +221,9 @@ describe("Keys P0/P1/P2 & HV-P1 regressions", () => {
 
     // Live key updates immediately: quotaUsed drops to 0, reset button disappears, status switch unlocks as active
     await waitFor(() =>
-      expect(within(editDialog).queryByRole("button", { name: "清零…" })).toBeNull(),
+      expect(
+        within(editDialog).queryByRole("button", { name: "清零…" }),
+      ).toBeNull(),
     );
     expect(within(editDialog).getByText(/\$0\.0000/)).toBeInTheDocument();
     expect(
@@ -247,7 +249,9 @@ describe("Keys P0/P1/P2 & HV-P1 regressions", () => {
     await user.click(within(toolbar).getByRole("button", { name: "多选" }));
     await user.click(screen.getByLabelText("选择「Alpha」"));
     await user.click(screen.getByLabelText("选择「Beta」"));
-    expect(screen.getByTestId("lk-key-bulk-bar")).toHaveTextContent("已选 2 张");
+    expect(screen.getByTestId("lk-key-bulk-bar")).toHaveTextContent(
+      "已选 2 张",
+    );
 
     // Filter down to Beta: Alpha is hidden and pruned from selection so it cannot be bulk-deleted
     const search = within(toolbar).getByRole("searchbox", { name: "搜索 Key" });
