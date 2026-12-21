@@ -23,7 +23,7 @@ pub(crate) trait SyncBackend {
 
     fn load() -> Option<Self::Settings>;
     fn store(settings: Option<Self::Settings>) -> Result<(), AppError>;
-    fn store_status(status: WebDavSyncStatus) -> Result<(), AppError>;
+    fn store_error(error: String, source: String) -> Result<(), AppError>;
     fn is_enabled(settings: &Self::Settings) -> bool;
     fn status_mut(settings: &mut Self::Settings) -> &mut WebDavSyncStatus;
     /// The credential the frontend sends empty when the user did not edit it.
@@ -48,21 +48,22 @@ pub(crate) trait SyncBackend {
     ) -> impl Future<Output = Result<Option<Value>, AppError>> + Send + '_;
 }
 
-fn localized_error([key, zh, en]: [&'static str; 3]) -> String {
-    AppError::localized(key, zh, en).to_string()
+fn localized_app_error([key, zh, en]: [&'static str; 3]) -> AppError {
+    AppError::localized(key, zh, en)
 }
 
 fn persist_sync_error<B: SyncBackend>(settings: &mut B::Settings, error: &AppError, source: &str) {
+    let message = error.to_string();
     let status = B::status_mut(settings);
-    status.last_error = Some(error.to_string());
+    status.last_error = Some(message.clone());
     status.last_error_source = Some(source.to_string());
-    let _ = B::store_status(status.clone());
+    let _ = B::store_error(message, source.to_string());
 }
 
-fn require_enabled_settings<B: SyncBackend>() -> Result<B::Settings, String> {
-    let settings = B::load().ok_or_else(|| localized_error(B::NOT_CONFIGURED))?;
+fn require_enabled_settings<B: SyncBackend>() -> Result<B::Settings, AppError> {
+    let settings = B::load().ok_or_else(|| localized_app_error(B::NOT_CONFIGURED))?;
     if !B::is_enabled(&settings) {
-        return Err(localized_error(B::DISABLED));
+        return Err(localized_app_error(B::DISABLED));
     }
     Ok(settings)
 }
@@ -111,19 +112,6 @@ where
     .await
 }
 
-fn map_sync_result<T, F>(result: Result<T, AppError>, on_error: F) -> Result<T, String>
-where
-    F: FnOnce(&AppError),
-{
-    match result {
-        Ok(value) => Ok(value),
-        Err(err) => {
-            on_error(&err);
-            Err(err.to_string())
-        }
-    }
-}
-
 pub(crate) async fn test_connection<B: SyncBackend>(
     settings: B::Settings,
     preserve_empty_secret: Option<bool>,
@@ -142,12 +130,21 @@ pub(crate) async fn sync_upload<B: SyncBackend>(
     allow_plaintext_overwrite: bool,
 ) -> Result<Value, String> {
     let db = state.db.clone();
-    let mut settings = require_enabled_settings::<B>()?;
-
-    let result = run_with_sync_lock(B::upload(&db, &mut settings, allow_plaintext_overwrite)).await;
-    map_sync_result(result, |error| {
-        persist_sync_error::<B>(&mut settings, error, "manual")
+    // Read active settings and persist any error status inside `sync_mutex()` so
+    // queued manual uploads observe settings edits/disables made by prior holders
+    // and never overwrite a newer sync's committed status hash after lock release.
+    run_with_sync_lock(async {
+        let mut settings = require_enabled_settings::<B>()?;
+        match B::upload(&db, &mut settings, allow_plaintext_overwrite).await {
+            Ok(value) => Ok(value),
+            Err(error) => {
+                persist_sync_error::<B>(&mut settings, &error, "manual");
+                Err(error)
+            }
+        }
     })
+    .await
+    .map_err(|err| err.to_string())
 }
 
 pub(crate) async fn sync_download<B: SyncBackend>(
@@ -156,13 +153,20 @@ pub(crate) async fn sync_download<B: SyncBackend>(
 ) -> Result<Value, String> {
     let db = state.db.clone();
     let app_state_for_sync = state.clone();
-    let mut settings = require_enabled_settings::<B>()?;
 
-    // Keep the derived live configuration refresh in the same global sync
-    // operation. Otherwise another WebDAV/S3 restore can start after the DB
-    // apply but before this snapshot has finished projecting its live files.
-    let sync_result = run_download_with_lock::<B, _, _, _, _, _>(
-        B::download(&db, &mut settings),
+    // Keep settings load, snapshot restore, error status persistence, and the
+    // derived live configuration refresh inside the same global sync lock.
+    let (mut result, post_sync_result) = run_download_with_lock::<B, _, _, _, _, _>(
+        async {
+            let mut settings = require_enabled_settings::<B>()?;
+            match B::download(&db, &mut settings).await {
+                Ok(value) => Ok(value),
+                Err(error) => {
+                    persist_sync_error::<B>(&mut settings, &error, "manual");
+                    Err(error)
+                }
+            }
+        },
         |result| async move {
             let post_sync_result = tauri::async_runtime::spawn_blocking(move || {
                 run_post_import_sync(&app_state_for_sync)
@@ -172,10 +176,8 @@ pub(crate) async fn sync_download<B: SyncBackend>(
             Ok((result, post_sync_result))
         },
     )
-    .await;
-    let (mut result, post_sync_result) = map_sync_result(sync_result, |error| {
-        persist_sync_error::<B>(&mut settings, error, "manual")
-    })?;
+    .await
+    .map_err(|err| err.to_string())?;
 
     // Post-download sync is best-effort: snapshot restore has already succeeded.
     let warning = post_sync_warning_from_result(post_sync_result);
@@ -236,17 +238,6 @@ pub(crate) fn run_post_import_sync(app_state: &AppState) -> Result<(), AppError>
         failures.push(format!("settings cache: {error}"));
     }
 
-    match app_state.db.get_global_proxy_url() {
-        Ok(proxy_url) => {
-            if let Err(error) = crate::proxy::http_client::apply_proxy(proxy_url.as_deref()) {
-                failures.push(format!("global proxy: {}", crate::error_for_log(&error)));
-            }
-        }
-        Err(error) => {
-            failures.push(format!("global proxy setting: {error}"));
-        }
-    }
-
     match app_state.db.get_log_config() {
         Ok(log_config) => log::set_max_level(log_config.to_level_filter()),
         Err(error) => {
@@ -291,7 +282,11 @@ pub(crate) fn post_sync_warning_from_result(
 pub(crate) fn attach_warning(mut value: Value, warning: Option<String>) -> Value {
     if let Some(message) = warning {
         if let Some(obj) = value.as_object_mut() {
-            obj.insert("warning".to_string(), Value::String(message));
+            let merged = match obj.get("warning").and_then(Value::as_str) {
+                Some(existing) if !existing.trim().is_empty() => format!("{existing}; {message}"),
+                _ => message,
+            };
+            obj.insert("warning".to_string(), Value::String(merged));
         }
     }
     value
@@ -311,9 +306,9 @@ pub(crate) fn success_payload_with_warning(backup_id: String, warning: Option<St
 #[cfg(test)]
 mod tests {
     use super::{
-        attach_warning, map_sync_result, persist_sync_error, post_sync_warning_from_result,
+        attach_warning, persist_sync_error, post_sync_warning_from_result,
         require_enabled_settings, resolve_secret_for_request, run_download_with_lock,
-        sync_clear_settings, SyncBackend,
+        run_post_import_sync, sync_clear_settings, sync_upload, SyncBackend,
     };
     use crate::commands::{s3_sync::S3Backend, webdav_sync::WebDavBackend};
     use crate::error::AppError;
@@ -476,7 +471,8 @@ mod tests {
         B::store(Some(sample(false))).expect("seed disabled settings");
         let err = require_enabled_settings::<B>()
             .err()
-            .expect("disabled settings should fail");
+            .expect("disabled settings should fail")
+            .to_string();
         assert!(
             err.contains("disabled") || err.contains("未启用"),
             "unexpected error: {err}"
@@ -579,18 +575,90 @@ mod tests {
 
     #[tokio::test]
     #[serial]
-    async fn map_sync_result_runs_error_handler_after_lock_release() {
-        let result =
-            run_with_sync_lock(async { Err::<(), AppError>(AppError::Config("boom".to_string())) })
-                .await;
+    async fn sync_upload_reads_settings_and_persists_error_inside_sync_mutex() {
+        use_test_home::<WebDavBackend>("lock-boundary");
+        let mut seeded = webdav_sample(true);
+        seeded.status.last_sync_at = Some(1_770_000_000);
+        seeded.status.last_remote_manifest_hash = Some("committed-hash-1".to_string());
+        WebDavBackend::store(Some(seeded)).expect("seed enabled settings");
 
-        let mut lock_released = false;
-        let mapped = map_sync_result(result, |_| {
-            lock_released = sync_mutex().try_lock().is_ok();
-        });
+        let db = std::sync::Arc::new(crate::database::Database::memory().expect("memory db"));
+        let state = crate::store::AppState::new(db);
 
-        assert!(mapped.is_err());
-        assert!(lock_released);
+        // Hold sync_mutex while queuing a manual sync_upload, then disable sync before releasing.
+        let guard = sync_mutex().lock().await;
+        let upload_fut = sync_upload::<WebDavBackend>(&state, false);
+        tokio::pin!(upload_fut);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), upload_fut.as_mut())
+                .await
+                .is_err(),
+            "manual upload must wait for sync_mutex before reading settings"
+        );
+        WebDavBackend::store(Some(webdav_sample(false))).expect("disable while locked");
+        drop(guard);
+
+        let err = tokio::time::timeout(Duration::from_secs(2), upload_fut.as_mut())
+            .await
+            .expect("upload should complete after lock release")
+            .expect_err("disabled settings read under lock must prevent upload");
+        assert!(
+            err.contains("disabled") || err.contains("未启用"),
+            "unexpected error: {err}"
+        );
+
+        // Error persistence must patch only error fields while preserving committed sync status.
+        let mut with_status = webdav_sample(true);
+        with_status.status.last_sync_at = Some(1_770_000_000);
+        with_status.status.last_remote_manifest_hash = Some("committed-hash-2".to_string());
+        WebDavBackend::store(Some(with_status)).expect("re-seed with status");
+
+        let mut stale_copy = webdav_sample(true);
+        stale_copy.status.last_remote_manifest_hash = Some("stale-hash".to_string());
+        let mut lock_held_during_persist = false;
+        let _ = run_with_sync_lock(async {
+            persist_sync_error::<WebDavBackend>(
+                &mut stale_copy,
+                &AppError::Config("boom".to_string()),
+                "manual",
+            );
+            lock_held_during_persist = sync_mutex().try_lock().is_err();
+            Err::<(), AppError>(AppError::Config("boom".to_string()))
+        })
+        .await;
+        assert!(lock_held_during_persist);
+        let stored = WebDavBackend::load().expect("reload settings");
+        assert_eq!(
+            stored.status.last_remote_manifest_hash.as_deref(),
+            Some("committed-hash-2"),
+            "error persistence must not overwrite committed remote manifest hash"
+        );
+        assert_eq!(stored.status.last_sync_at, Some(1_770_000_000));
+        assert!(stored
+            .status
+            .last_error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("boom"));
+        assert_eq!(stored.status.last_error_source.as_deref(), Some("manual"));
+    }
+
+    #[test]
+    #[serial]
+    fn run_post_import_sync_reloads_global_proxy_only_once() {
+        use_test_home::<WebDavBackend>("single-proxy-reload");
+        let db = std::sync::Arc::new(crate::database::Database::memory().expect("memory db"));
+        db.set_global_proxy_url(Some("not-a-valid-proxy-scheme://bad"))
+            .expect("seed invalid proxy url");
+        let state = crate::store::AppState::new(db);
+        let err = run_post_import_sync(&state)
+            .expect_err("invalid global proxy should surface post-import warning error");
+        let msg = err.to_string();
+        assert_eq!(
+            msg.matches("global proxy:").count(),
+            1,
+            "global proxy must only be reloaded once (no duplicate apply_proxy error): {msg}"
+        );
     }
 
     #[test]

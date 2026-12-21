@@ -88,15 +88,15 @@ pub(super) fn build_tool_lifecycle_command(
 /// 不会继承进去;而 WSL 默认 shell 可能是 dash/ash,也不能假设支持 `set -o pipefail`。
 /// 先下载到 mktemp 文件再交给 bash,能让 curl 失败稳定变成整条命令失败。
 const CLAUDE_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://claude.ai/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
+    "bash -c 'tmp=$(mktemp) && curl -fsSL --connect-timeout 30 --max-time 300 https://claude.ai/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 const OPENCODE_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://opencode.ai/install -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
+    "bash -c 'tmp=$(mktemp) && curl -fsSL --connect-timeout 30 --max-time 300 https://opencode.ai/install -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 pub(super) const GROK_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://x.ai/cli/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
+    "bash -c 'tmp=$(mktemp) && curl -fsSL --connect-timeout 30 --max-time 300 https://x.ai/cli/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 /// MiniMax Code 官方 installer：用 npm `--prefix` 装进 `~/.minimax-code`（`MCODE_INSTALL_DIR`
 /// 可改），系统 Node 不达标时自带隔离 Node；重跑即升级（已是最新则跳过），全程无交互提示。
 pub(super) const MCODE_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://filecdn.minimax.chat/public/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
+    "bash -c 'tmp=$(mktemp) && curl -fsSL --connect-timeout 30 --max-time 300 https://filecdn.minimax.chat/public/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 /// Codex 官方独立安装器（POSIX sh 脚本）。独立安装版的 `codex update` 内部跑的正是
 /// `curl ... | sh` 且没开 pipefail——实测断网时 curl 失败、sh 读到空脚本 exit 0，
 /// `codex update` 仍打印 "Update ran successfully" 并 exit 0。所以不走 `codex update`，
@@ -104,30 +104,31 @@ pub(super) const MCODE_INSTALL_UNIX: &str =
 /// 只用于锚定升级（Windows 用 `CODEX_INSTALL_WINDOWS_SCRIPT`；WSL 不锚定），故按平台 gate。
 #[cfg(not(target_os = "windows"))]
 pub(super) const CODEX_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://chatgpt.com/codex/install.sh -o $tmp && sh $tmp; status=$?; rm -f $tmp; exit $status'";
+    "bash -c 'tmp=$(mktemp) && curl -fsSL --connect-timeout 30 --max-time 300 https://chatgpt.com/codex/install.sh -o $tmp && sh $tmp; status=$?; rm -f $tmp; exit $status'";
 
 /// Hermes 官方安装器会自带/选择合适的 Python 运行时。不要再用
 /// `python3 -m pip ... || python -m pip ...`:Hermes PyPI 包要求 Python >=3.11,
 /// 但 macOS 系统 `python3` 常是 3.9,而 pyenv 下 `python` shim 还可能不存在,会把
 /// 真正的 Python 版本问题盖成 "python command exists in these Python versions"。
 const HERMES_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
+    "bash -c 'tmp=$(mktemp) && curl -fsSL --connect-timeout 30 --max-time 300 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 const HERMES_UPDATE_UNIX: &str =
-    "hermes update || bash -c 'tmp=$(mktemp) && curl -fsSL https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
+    "hermes update || bash -c 'tmp=$(mktemp) && curl -fsSL --connect-timeout 30 --max-time 300 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 
 // The npm distribution needs Node >=22.19. The native installer bundles its runtime.
 const KIMI_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://code.kimi.com/kimi-code/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
+    "bash -c 'tmp=$(mktemp) && curl -fsSL --connect-timeout 30 --max-time 300 https://code.kimi.com/kimi-code/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 #[cfg(target_os = "windows")]
-const KIMI_INSTALL_WINDOWS_SCRIPT: &str = "irm https://code.kimi.com/kimi-code/install.ps1 | iex";
+const KIMI_INSTALL_WINDOWS_SCRIPT: &str =
+    "irm -TimeoutSec 300 https://code.kimi.com/kimi-code/install.ps1 | iex";
 
 // Oh My Pi 的 npm 包只能由 bun 运行（入口是 `#!/usr/bin/env bun` 的 TypeScript）。官方
 // installer 有匹配架构的 bun 时走 bun，否则下载并校验预编译二进制到 `~/.local/bin`，
 // 所以新装不要求本机先有 bun。
 const OMP_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://omp.sh/install -o $tmp && sh $tmp; status=$?; rm -f $tmp; exit $status'";
+    "bash -c 'tmp=$(mktemp) && curl -fsSL --connect-timeout 30 --max-time 300 https://omp.sh/install -o $tmp && sh $tmp; status=$?; rm -f $tmp; exit $status'";
 #[cfg(target_os = "windows")]
-const OMP_INSTALL_WINDOWS_SCRIPT: &str = "irm https://omp.sh/install.ps1 | iex";
+const OMP_INSTALL_WINDOWS_SCRIPT: &str = "irm -TimeoutSec 300 https://omp.sh/install.ps1 | iex";
 
 /// Antigravity CLI 官方 installer：把原生二进制放进 `~/.local/bin`，再跑 `agy install`
 /// 把该目录加进 shell 配置。目标处已有 `agy` 时它只提示已安装、exit 0，所以只用于新装；
@@ -145,7 +146,7 @@ fn qoder_install_url(tool: &str, windows: bool) -> &'static str {
 
 fn qoder_install_unix(tool: &str) -> String {
     format!(
-        r#"bash -c 'tmp=$(mktemp) && curl -fsSL {} -o "$tmp" && bash "$tmp" --force; status=$?; rm -f "$tmp"; exit $status'"#,
+        r#"bash -c 'tmp=$(mktemp) && curl -fsSL --connect-timeout 30 --max-time 300 {} -o "$tmp" && bash "$tmp" --force; status=$?; rm -f "$tmp"; exit $status'"#,
         qoder_install_url(tool, false)
     )
 }
@@ -155,7 +156,7 @@ fn qoder_install_windows_command(tool: &str) -> String {
     // 从 pwsh 启动的 GUI 会继承 PowerShell 7 的模块路径；Windows PowerShell 5.1 要先找到
     // 自己的 Utility（Get-FileHash）和 Archive。只改 installer 这个进程，用户的其余模块路径保留。
     let script = format!(
-        r#"$ErrorActionPreference = 'Stop'; $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"; irm {} | iex"#,
+        r#"$ErrorActionPreference = 'Stop'; $env:PSModulePath = "$PSHOME\Modules;$env:PSModulePath"; irm -TimeoutSec 300 {} | iex"#,
         qoder_install_url(tool, true)
     );
     format!(
@@ -165,20 +166,22 @@ fn qoder_install_windows_command(tool: &str) -> String {
 }
 
 const AGY_INSTALL_UNIX: &str =
-    "bash -c 'tmp=$(mktemp) && curl -fsSL https://antigravity.google/cli/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
+    "bash -c 'tmp=$(mktemp) && curl -fsSL --connect-timeout 30 --max-time 300 https://antigravity.google/cli/install.sh -o $tmp && bash $tmp; status=$?; rm -f $tmp; exit $status'";
 
 #[cfg(target_os = "windows")]
 const HERMES_INSTALL_WINDOWS_SCRIPT: &str =
-    "irm https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 | iex";
+    "irm -TimeoutSec 300 https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.ps1 | iex";
 #[cfg(target_os = "windows")]
-const GROK_INSTALL_WINDOWS_SCRIPT: &str = "irm https://x.ai/cli/install.ps1 | iex";
+const GROK_INSTALL_WINDOWS_SCRIPT: &str = "irm -TimeoutSec 300 https://x.ai/cli/install.ps1 | iex";
 #[cfg(target_os = "windows")]
 const MCODE_INSTALL_WINDOWS_SCRIPT: &str =
-    "irm https://filecdn.minimax.chat/public/install.ps1 | iex";
+    "irm -TimeoutSec 300 https://filecdn.minimax.chat/public/install.ps1 | iex";
 #[cfg(target_os = "windows")]
-const AGY_INSTALL_WINDOWS_SCRIPT: &str = "irm https://antigravity.google/cli/install.ps1 | iex";
+const AGY_INSTALL_WINDOWS_SCRIPT: &str =
+    "irm -TimeoutSec 300 https://antigravity.google/cli/install.ps1 | iex";
 #[cfg(target_os = "windows")]
-const CODEX_INSTALL_WINDOWS_SCRIPT: &str = "irm https://chatgpt.com/codex/install.ps1 | iex";
+const CODEX_INSTALL_WINDOWS_SCRIPT: &str =
+    "irm -TimeoutSec 300 https://chatgpt.com/codex/install.ps1 | iex";
 
 #[cfg(any(target_os = "windows", test))]
 pub(super) fn powershell_encoded_command(script: &str) -> String {
@@ -194,7 +197,7 @@ pub(super) fn powershell_encoded_command(script: &str) -> String {
 #[cfg(target_os = "windows")]
 fn hermes_install_windows_command() -> String {
     format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
+        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
         powershell_encoded_command(HERMES_INSTALL_WINDOWS_SCRIPT)
     )
 }
@@ -202,7 +205,7 @@ fn hermes_install_windows_command() -> String {
 #[cfg(target_os = "windows")]
 fn grok_install_windows_command() -> String {
     format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
+        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
         powershell_encoded_command(GROK_INSTALL_WINDOWS_SCRIPT)
     )
 }
@@ -210,7 +213,7 @@ fn grok_install_windows_command() -> String {
 #[cfg(target_os = "windows")]
 fn agy_install_windows_command() -> String {
     format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
+        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
         powershell_encoded_command(AGY_INSTALL_WINDOWS_SCRIPT)
     )
 }
@@ -218,7 +221,7 @@ fn agy_install_windows_command() -> String {
 #[cfg(target_os = "windows")]
 fn mcode_install_windows_command() -> String {
     format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
+        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
         powershell_encoded_command(MCODE_INSTALL_WINDOWS_SCRIPT)
     )
 }
@@ -257,7 +260,7 @@ pub(super) fn mcode_installer_update_command(install_root: &str) -> String {
         install_root.replace('\'', "''")
     );
     format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
+        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
         powershell_encoded_command(&script)
     )
 }
@@ -569,7 +572,7 @@ fn codex_installer_update_command(install: &CodexStandaloneInstall) -> String {
     }
     script.push_str(CODEX_INSTALL_WINDOWS_SCRIPT);
     format!(
-        "powershell -NoProfile -ExecutionPolicy Bypass -EncodedCommand {}",
+        "powershell -NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand {}",
         powershell_encoded_command(&script)
     )
 }
@@ -4503,8 +4506,10 @@ mod tests {
                             panic!("{id}: PowerShell installer must use -EncodedCommand: {cmd}")
                         });
                         assert!(
-                            !prefix.contains("-Command") && !prefix.contains("pip"),
-                            "{id}: PowerShell prefix invalid: {cmd}"
+                            !prefix.contains("-Command")
+                                && !prefix.contains("pip")
+                                && prefix.contains("-NonInteractive"),
+                            "{id}: PowerShell prefix invalid or missing -NonInteractive: {cmd}"
                         );
                     } else {
                         assert!(
@@ -5044,8 +5049,12 @@ mod tests {
             assert!(!mcode.contains("npm"), "{mcode}");
 
             let mcode_quoted = mcode_installer_update_command(r"C:\Users\o'brien\.minimax-code");
+            assert!(
+                mcode_quoted.contains("-NonInteractive"),
+                "mcode update powershell command must pass -NonInteractive: {mcode_quoted}"
+            );
             let expected_mcode = powershell_encoded_command(
-                "$env:MCODE_INSTALL_DIR = 'C:\\Users\\o''brien\\.minimax-code'; irm https://filecdn.minimax.chat/public/install.ps1 | iex",
+                "$env:MCODE_INSTALL_DIR = 'C:\\Users\\o''brien\\.minimax-code'; irm -TimeoutSec 300 https://filecdn.minimax.chat/public/install.ps1 | iex",
             );
             assert_eq!(
                 mcode_quoted.split_once("-EncodedCommand ").map(|(_, e)| e),
@@ -5055,8 +5064,12 @@ mod tests {
             let codex_bin = r"C:\Users\o'brien\AppData\Local\Programs\OpenAI\Codex\bin\codex.exe";
             let codex_real = r"\\?\C:\Users\o'brien\.codex\packages\standalone\releases\0.157.0-x86_64-pc-windows-msvc\bin\codex.exe";
             let codex = anchored_command_from_paths("codex", codex_bin, codex_real).unwrap();
+            assert!(
+                codex.contains("-NonInteractive"),
+                "codex update powershell command must pass -NonInteractive: {codex}"
+            );
             let expected_codex = powershell_encoded_command(
-                "$env:CODEX_NON_INTERACTIVE = '1'; $env:CODEX_INSTALL_DIR = 'C:\\Users\\o''brien\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin'; $env:CODEX_HOME = 'C:\\Users\\o''brien\\.codex'; irm https://chatgpt.com/codex/install.ps1 | iex",
+                "$env:CODEX_NON_INTERACTIVE = '1'; $env:CODEX_INSTALL_DIR = 'C:\\Users\\o''brien\\AppData\\Local\\Programs\\OpenAI\\Codex\\bin'; $env:CODEX_HOME = 'C:\\Users\\o''brien\\.codex'; irm -TimeoutSec 300 https://chatgpt.com/codex/install.ps1 | iex",
             );
             assert_eq!(
                 codex.split_once("-EncodedCommand ").map(|(_, e)| e),

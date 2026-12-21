@@ -10,19 +10,20 @@ use serde_json::Value;
 
 use crate::error::AppError;
 use crate::services::webdav::{
-    auth_from_credentials, build_remote_url, ensure_remote_directories, get_bytes, head_etag,
-    path_segments, put_bytes, test_connection, WebDavAuth,
+    auth_from_credentials, build_remote_url, delete_prefix, ensure_remote_directories, get_bytes,
+    head_etag, list_snapshot_prefixes, path_segments, put_bytes, test_connection, WebDavAuth,
 };
 use crate::settings::{update_webdav_sync_status, WebDavSyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
     apply_snapshot_async, decrypt_and_verify_artifact_async, effective_db_compat_version,
     inspect_remote_encryption_async, localized, persist_sync_success_best_effort,
-    prepare_upload_artifacts_async, resolve_artifact_remote_path, sha256_hex,
-    validate_artifact_size_limit, validate_download_against_remote_encryption_async,
+    prepare_upload_artifacts_async, resolve_artifact_remote_path, select_snapshots_to_prune,
+    sha256_hex, validate_artifact_size_limit, validate_download_against_remote_encryption_async,
     validate_manifest_compat, validate_upload_against_remote_encryption_async, ArtifactMeta,
-    RemoteLayout, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_DOWNLOAD_BYTES,
-    PROTOCOL_VERSION, REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP, REMOTE_SNAPSHOTS_DIR,
+    RemoteLayout, RemoteSnapshotEntry, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
+    MAX_RETAINED_REMOTE_SNAPSHOTS, MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL,
+    REMOTE_MANIFEST, REMOTE_SKILLS_ZIP, REMOTE_SNAPSHOTS_DIR, SNAPSHOT_GC_MIN_AGE_SECS,
 };
 
 #[cfg(test)]
@@ -112,6 +113,10 @@ pub async fn upload(
         MANIFEST_CONTENT_TYPE,
     )
     .await?;
+
+    // Best-effort remote snapshot retention GC: never fail upload if listing or deleting fails,
+    // and never delete the active manifest target or snapshots inside the 5-minute safety window.
+    prune_old_snapshots_best_effort(settings, &auth, &prepared.version_id).await;
 
     // Fetch etag (best-effort, don't fail the upload)
     let etag = match head_etag(&manifest_url, &auth).await {
@@ -378,6 +383,48 @@ fn remote_dir_display(settings: &WebDavSyncSettings, layout: RemoteLayout) -> St
 
 fn auth_for(settings: &WebDavSyncSettings) -> WebDavAuth {
     auth_from_credentials(&settings.username, &settings.password)
+}
+
+async fn prune_old_snapshots_best_effort(
+    settings: &WebDavSyncSettings,
+    auth: &WebDavAuth,
+    active_version_id: &str,
+) {
+    let mut snapshots_segs = remote_dir_segments(settings, RemoteLayout::Current);
+    snapshots_segs.push(REMOTE_SNAPSHOTS_DIR.to_string());
+
+    let listed = match list_snapshot_prefixes(&settings.base_url, &snapshots_segs, auth).await {
+        Ok(entries) => entries,
+        Err(err) => {
+            log::warn!("[WebDAV] Snapshot GC skipped (list failed): {err}");
+            return;
+        }
+    };
+
+    let entries: Vec<RemoteSnapshotEntry> = listed
+        .into_iter()
+        .map(|entry| RemoteSnapshotEntry {
+            version_id: entry.name,
+            last_modified: entry.last_modified,
+        })
+        .collect();
+    let to_prune = select_snapshots_to_prune(
+        &entries,
+        active_version_id,
+        MAX_RETAINED_REMOTE_SNAPSHOTS,
+        Utc::now().timestamp(),
+        SNAPSHOT_GC_MIN_AGE_SECS,
+    );
+    for old_version in to_prune {
+        if old_version == active_version_id {
+            continue;
+        }
+        let mut target_segs = snapshots_segs.clone();
+        target_segs.push(old_version.clone());
+        if let Err(err) = delete_prefix(&settings.base_url, &target_segs, auth).await {
+            log::warn!("[WebDAV] Failed to prune old snapshot {old_version}: {err}");
+        }
+    }
 }
 
 // ─── Tests ───────────────────────────────────────────────────
@@ -712,6 +759,204 @@ mod tests {
             .get_all_providers(&crate::app_config::AppType::Claude)
             .unwrap()
             .is_empty());
+
+        handle.abort();
+    }
+
+    type MockTimedStore =
+        std::sync::Arc<tokio::sync::Mutex<std::collections::HashMap<String, (Vec<u8>, i64)>>>;
+
+    async fn spawn_gc_mock_webdav_server(
+        store: MockTimedStore,
+        fail_gc: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{
+            body::Bytes,
+            extract::Request,
+            http::{Method, StatusCode},
+            response::IntoResponse,
+            Router,
+        };
+        use std::sync::atomic::Ordering;
+
+        let app = Router::new().fallback(move |req: Request| {
+            let store = std::sync::Arc::clone(&store);
+            let fail_gc = std::sync::Arc::clone(&fail_gc);
+            async move {
+                let method = req.method().clone();
+                let path = req.uri().path().to_string();
+                if method.as_str() == "MKCOL" {
+                    return StatusCode::CREATED.into_response();
+                }
+                if method.as_str() == "PROPFIND" {
+                    if fail_gc.load(Ordering::SeqCst) {
+                        return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                    }
+                    let prefix = if path.ends_with('/') {
+                        path.clone()
+                    } else {
+                        format!("{path}/")
+                    };
+                    let mut dirs: std::collections::BTreeMap<String, i64> =
+                        std::collections::BTreeMap::new();
+                    for (key, (_, ts)) in store.lock().await.iter() {
+                        if let Some(rest) = key.strip_prefix(&prefix) {
+                            if let Some((ver, _)) = rest.split_once('/') {
+                                dirs.entry(ver.to_string())
+                                    .and_modify(|prev| *prev = (*prev).max(*ts))
+                                    .or_insert(*ts);
+                            }
+                        }
+                    }
+                    let mut xml = String::from(
+                        r#"<?xml version="1.0" encoding="utf-8"?><D:multistatus xmlns:D="DAV:">"#,
+                    );
+                    xml.push_str(&format!("<D:response><D:href>{prefix}</D:href></D:response>"));
+                    for (ver, ts) in dirs {
+                        let rfc3339 = chrono::DateTime::from_timestamp(ts, 0)
+                            .unwrap()
+                            .to_rfc3339();
+                        xml.push_str(&format!(
+                            "<D:response><D:href>{prefix}{ver}/</D:href><D:propstat><D:prop><D:getlastmodified>{rfc3339}</D:getlastmodified></D:prop></D:propstat></D:response>"
+                        ));
+                    }
+                    xml.push_str("</D:multistatus>");
+                    return (StatusCode::MULTI_STATUS, xml).into_response();
+                }
+                match method {
+                    Method::PUT => {
+                        let body: Bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+                            .await
+                            .unwrap_or_default();
+                        store
+                            .lock()
+                            .await
+                            .insert(path, (body.to_vec(), Utc::now().timestamp()));
+                        StatusCode::CREATED.into_response()
+                    }
+                    Method::GET => {
+                        if let Some((bytes, _)) = store.lock().await.get(&path).cloned() {
+                            (StatusCode::OK, bytes).into_response()
+                        } else {
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                    Method::HEAD => {
+                        if store.lock().await.contains_key(&path) {
+                            (StatusCode::OK, [("etag", "\"mock-etag\"")]).into_response()
+                        } else {
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                    Method::DELETE => {
+                        if fail_gc.load(Ordering::SeqCst) {
+                            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                        }
+                        let prefix = if path.ends_with('/') {
+                            path.clone()
+                        } else {
+                            format!("{path}/")
+                        };
+                        store
+                            .lock()
+                            .await
+                            .retain(|k, _| k != &path && !k.starts_with(&prefix));
+                        StatusCode::NO_CONTENT.into_response()
+                    }
+                    _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+                }
+            }
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), handle)
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn upload_prunes_old_snapshots_and_preserves_active_and_recent() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let now = Utc::now().timestamp();
+        let prefix = format!("/cc-switch-sync/v{PROTOCOL_VERSION}/db-v{DB_COMPAT_VERSION}/default");
+        let mut initial = std::collections::HashMap::new();
+        // Seed 20 old snapshots (>5m old) plus 1 fresh snapshot (<5m old)
+        for i in 0..20 {
+            let ts = now - 3600 - (i as i64) * 60;
+            initial.insert(
+                format!("{prefix}/snapshots/old-{i:02}/db.sql"),
+                (b"sql".to_vec(), ts),
+            );
+            initial.insert(
+                format!("{prefix}/snapshots/old-{i:02}/skills.zip"),
+                (b"zip".to_vec(), ts),
+            );
+        }
+        initial.insert(
+            format!("{prefix}/snapshots/recent-peer/db.sql"),
+            (b"sql".to_vec(), now - 60),
+        );
+
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(initial));
+        let fail_gc = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (base_url, handle) = spawn_gc_mock_webdav_server(store.clone(), fail_gc.clone()).await;
+
+        let db = crate::database::Database::memory().unwrap();
+        let mut settings = WebDavSyncSettings {
+            base_url,
+            username: "u".to_string(),
+            password: "p".to_string(),
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..WebDavSyncSettings::default()
+        };
+
+        upload(&db, &mut settings, false)
+            .await
+            .expect("upload with GC succeeds");
+
+        let map = store.lock().await;
+        let manifest: SyncManifest =
+            serde_json::from_slice(&map.get(&format!("{prefix}/{REMOTE_MANIFEST}")).unwrap().0)
+                .unwrap();
+        let active_db = manifest.artifacts[REMOTE_DB_SQL].path.as_deref().unwrap();
+        assert!(
+            map.contains_key(&format!("{prefix}/{active_db}")),
+            "active manifest target must never be deleted"
+        );
+        assert!(
+            map.contains_key(&format!("{prefix}/snapshots/recent-peer/db.sql")),
+            "snapshot inside 5-minute safety window must be kept"
+        );
+        // Count remaining distinct snapshot version dirs:
+        // active (1) + recent-peer (1) + 13 newest old snaps (old-00..=old-12) = 15 total.
+        let mut remaining_versions = std::collections::BTreeSet::new();
+        for key in map.keys() {
+            if let Some(rest) = key.strip_prefix(&format!("{prefix}/snapshots/")) {
+                if let Some((ver, _)) = rest.split_once('/') {
+                    remaining_versions.insert(ver.to_string());
+                }
+            }
+        }
+        assert_eq!(remaining_versions.len(), MAX_RETAINED_REMOTE_SNAPSHOTS);
+        for i in 13..20 {
+            assert!(
+                !remaining_versions.contains(&format!("old-{i:02}")),
+                "old-{i:02} should have been pruned"
+            );
+        }
+        drop(map);
+
+        // Upload must still succeed even if PROPFIND/DELETE fails with 500.
+        fail_gc.store(true, std::sync::atomic::Ordering::SeqCst);
+        upload(&db, &mut settings, false)
+            .await
+            .expect("upload must not fail when best-effort GC fails");
 
         handle.abort();
     }

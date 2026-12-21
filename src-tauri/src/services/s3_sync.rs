@@ -15,11 +15,12 @@ use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 use super::sync_protocol::{
     apply_snapshot_async, decrypt_and_verify_artifact_async, inspect_remote_encryption_async,
     localized, persist_sync_success_best_effort, prepare_upload_artifacts_async,
-    resolve_artifact_remote_path, sha256_hex, validate_artifact_size_limit,
-    validate_download_against_remote_encryption_async, validate_manifest_compat,
-    validate_upload_against_remote_encryption_async, ArtifactMeta, RemoteLayout, SyncManifest,
-    DB_COMPAT_VERSION, MAX_MANIFEST_BYTES, MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION,
-    REMOTE_DB_SQL, REMOTE_MANIFEST, REMOTE_SKILLS_ZIP,
+    resolve_artifact_remote_path, select_snapshots_to_prune, sha256_hex,
+    validate_artifact_size_limit, validate_download_against_remote_encryption_async,
+    validate_manifest_compat, validate_upload_against_remote_encryption_async, ArtifactMeta,
+    RemoteLayout, RemoteSnapshotEntry, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
+    MAX_RETAINED_REMOTE_SNAPSHOTS, MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL,
+    REMOTE_MANIFEST, REMOTE_SKILLS_ZIP, REMOTE_SNAPSHOTS_DIR, SNAPSHOT_GC_MIN_AGE_SECS,
 };
 
 #[cfg(test)]
@@ -91,6 +92,10 @@ pub async fn upload(
         "application/json",
     )
     .await?;
+
+    // Best-effort remote snapshot retention GC: never fail upload if listing or deleting fails,
+    // and never delete the active manifest target or snapshots inside the 5-minute safety window.
+    prune_old_snapshots_best_effort(settings, &creds, &prepared.version_id).await;
 
     // Fetch etag (best-effort, don't fail the upload)
     let etag = match s3::head_object(&creds, &manifest_key).await {
@@ -295,17 +300,113 @@ async fn download_and_verify(
 /// Format: `{remote_root}/v{PROTOCOL_VERSION}/db-v{DB_COMPAT_VERSION}/{profile}/{artifact}`
 /// Example: `cc-switch-sync/v2/db-v6/default/manifest.json`
 fn s3_key(settings: &S3SyncSettings, artifact: &str) -> String {
-    format!(
-        "{}/v{}/db-v{}/{}/{}",
-        settings.remote_root, PROTOCOL_VERSION, DB_COMPAT_VERSION, settings.profile, artifact
-    )
+    let dir = s3_dir_display(settings);
+    let artifact_segs: Vec<&str> = artifact
+        .trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .collect();
+    if artifact_segs.is_empty() {
+        dir
+    } else {
+        format!("{dir}/{}", artifact_segs.join("/"))
+    }
 }
 
 fn s3_dir_display(settings: &S3SyncSettings) -> String {
-    format!(
-        "{}/v{}/db-v{}/{}",
-        settings.remote_root, PROTOCOL_VERSION, DB_COMPAT_VERSION, settings.profile
-    )
+    let mut segs: Vec<String> = Vec::new();
+    segs.extend(
+        settings
+            .remote_root
+            .trim()
+            .trim_matches('/')
+            .split('/')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    );
+    segs.push(format!("v{PROTOCOL_VERSION}"));
+    segs.push(format!("db-v{DB_COMPAT_VERSION}"));
+    segs.extend(
+        settings
+            .profile
+            .trim()
+            .trim_matches('/')
+            .split('/')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string),
+    );
+    segs.join("/")
+}
+
+async fn prune_old_snapshots_best_effort(
+    settings: &S3SyncSettings,
+    creds: &S3Credentials,
+    active_version_id: &str,
+) {
+    let snapshots_prefix = format!("{}/", s3_key(settings, REMOTE_SNAPSHOTS_DIR));
+    let listed = match s3::list_objects(creds, &snapshots_prefix).await {
+        Ok(objects) => objects,
+        Err(err) => {
+            log::warn!("[S3] Snapshot GC skipped (list failed): {err}");
+            return;
+        }
+    };
+
+    let mut keys_by_version: BTreeMap<String, (Option<i64>, Vec<String>)> = BTreeMap::new();
+    for obj in listed {
+        let Some(rest) = obj.key.strip_prefix(&snapshots_prefix) else {
+            continue;
+        };
+        let Some((ver, _)) = rest.split_once('/') else {
+            continue;
+        };
+        if ver.is_empty() || ver == "." || ver == ".." {
+            continue;
+        }
+        let entry = keys_by_version
+            .entry(ver.to_string())
+            .or_insert_with(|| (obj.last_modified, Vec::new()));
+        match (entry.0, obj.last_modified) {
+            (Some(prev), Some(next)) if next > prev => entry.0 = Some(next),
+            (None, Some(next)) => entry.0 = Some(next),
+            _ => {}
+        }
+        entry.1.push(obj.key);
+    }
+
+    let entries: Vec<RemoteSnapshotEntry> = keys_by_version
+        .iter()
+        .map(|(ver, (ts, _))| RemoteSnapshotEntry {
+            version_id: ver.clone(),
+            last_modified: *ts,
+        })
+        .collect();
+    let to_prune = select_snapshots_to_prune(
+        &entries,
+        active_version_id,
+        MAX_RETAINED_REMOTE_SNAPSHOTS,
+        Utc::now().timestamp(),
+        SNAPSHOT_GC_MIN_AGE_SECS,
+    );
+
+    let mut keys_to_delete = Vec::new();
+    for old_version in to_prune {
+        if old_version == active_version_id {
+            continue;
+        }
+        if let Some((_, keys)) = keys_by_version.remove(&old_version) {
+            keys_to_delete.extend(keys);
+        }
+    }
+    if keys_to_delete.is_empty() {
+        return;
+    }
+
+    for (key, err) in s3::delete_objects(creds, &keys_to_delete).await {
+        log::warn!("[S3] Failed to prune old snapshot object {key}: {err}");
+    }
 }
 
 fn creds_for(settings: &S3SyncSettings) -> S3Credentials {
@@ -706,6 +807,250 @@ mod tests {
             .get_all_providers(&crate::app_config::AppType::Claude)
             .unwrap()
             .is_empty());
+
+        handle.abort();
+    }
+
+    type MockTimedStore =
+        std::sync::Arc<tokio::sync::Mutex<std::collections::HashMap<String, (Vec<u8>, i64)>>>;
+
+    async fn spawn_gc_mock_s3_server(
+        store: MockTimedStore,
+        fail_gc: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use axum::{
+            body::Bytes,
+            extract::Request,
+            http::{Method, StatusCode},
+            response::IntoResponse,
+            Router,
+        };
+        use std::sync::atomic::Ordering;
+
+        let app = Router::new().fallback(move |req: Request| {
+            let store = std::sync::Arc::clone(&store);
+            let fail_gc = std::sync::Arc::clone(&fail_gc);
+            async move {
+                let method = req.method().clone();
+                let path = req.uri().path().to_string();
+                let query = req.uri().query().unwrap_or("").to_string();
+                match method {
+                    Method::PUT => {
+                        let body: Bytes = axum::body::to_bytes(req.into_body(), usize::MAX)
+                            .await
+                            .unwrap_or_default();
+                        store
+                            .lock()
+                            .await
+                            .insert(path, (body.to_vec(), Utc::now().timestamp()));
+                        (StatusCode::OK, [("etag", "\"mock-etag\"")]).into_response()
+                    }
+                    Method::GET if query.contains("list-type=2") => {
+                        if fail_gc.load(Ordering::SeqCst) {
+                            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                        }
+                        let parsed = url::Url::parse(&format!("http://localhost{path}?{query}"))
+                            .expect("mock list url");
+                        let list_prefix = parsed
+                            .query_pairs()
+                            .find(|(k, _)| k == "prefix")
+                            .map(|(_, v)| v.into_owned())
+                            .unwrap_or_default();
+                        let bucket_prefix = format!("{}/", path.trim_end_matches('/'));
+                        let mut xml = String::from(
+                            r#"<?xml version="1.0" encoding="UTF-8"?><ListBucketResult><IsTruncated>false</IsTruncated>"#,
+                        );
+                        for (full_path, (_, ts)) in store.lock().await.iter() {
+                            if let Some(encoded_key) = full_path.strip_prefix(&bucket_prefix) {
+                                // Decode percent-encoded mock key to compare against raw prefix.
+                                let key = url::form_urlencoded::parse(
+                                    format!("k={encoded_key}").as_bytes(),
+                                )
+                                .next()
+                                .map(|(_, v)| v.into_owned())
+                                .unwrap_or_else(|| encoded_key.to_string());
+                                if key.starts_with(&list_prefix) {
+                                    let iso = chrono::DateTime::from_timestamp(*ts, 0)
+                                        .unwrap()
+                                        .to_rfc3339();
+                                    let escaped = key
+                                        .replace('&', "&amp;")
+                                        .replace('<', "&lt;")
+                                        .replace('>', "&gt;");
+                                    xml.push_str(&format!(
+                                        "<Contents><Key>{escaped}</Key><LastModified>{iso}</LastModified></Contents>"
+                                    ));
+                                }
+                            }
+                        }
+                        xml.push_str("</ListBucketResult>");
+                        (StatusCode::OK, xml).into_response()
+                    }
+                    Method::GET => {
+                        if let Some((bytes, _)) = store.lock().await.get(&path).cloned() {
+                            (StatusCode::OK, [("etag", "\"mock-etag\"")], bytes).into_response()
+                        } else {
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                    Method::HEAD => {
+                        if store.lock().await.contains_key(&path) {
+                            (StatusCode::OK, [("etag", "\"mock-etag\"")]).into_response()
+                        } else {
+                            StatusCode::NOT_FOUND.into_response()
+                        }
+                    }
+                    Method::DELETE => {
+                        if fail_gc.load(Ordering::SeqCst) {
+                            return StatusCode::INTERNAL_SERVER_ERROR.into_response();
+                        }
+                        store.lock().await.remove(&path);
+                        StatusCode::NO_CONTENT.into_response()
+                    }
+                    _ => StatusCode::METHOD_NOT_ALLOWED.into_response(),
+                }
+            }
+        });
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (format!("http://127.0.0.1:{}", addr.port()), handle)
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn upload_prunes_old_snapshots_and_preserves_active_and_recent() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let now = Utc::now().timestamp();
+        let bucket = "test-bucket";
+        let prefix =
+            format!("/{bucket}/cc-switch-sync/v{PROTOCOL_VERSION}/db-v{DB_COMPAT_VERSION}/default");
+        let mut initial = std::collections::HashMap::new();
+        for i in 0..20 {
+            let ts = now - 3600 - (i as i64) * 60;
+            initial.insert(
+                format!("{prefix}/snapshots/old-{i:02}/db.sql"),
+                (b"sql".to_vec(), ts),
+            );
+            initial.insert(
+                format!("{prefix}/snapshots/old-{i:02}/skills.zip"),
+                (b"zip".to_vec(), ts),
+            );
+        }
+        initial.insert(
+            format!("{prefix}/snapshots/recent-peer/db.sql"),
+            (b"sql".to_vec(), now - 60),
+        );
+
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(initial));
+        let fail_gc = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (endpoint, handle) = spawn_gc_mock_s3_server(store.clone(), fail_gc.clone()).await;
+
+        let db = crate::database::Database::memory().unwrap();
+        let mut settings = S3SyncSettings {
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: bucket.to_string(),
+            endpoint,
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..S3SyncSettings::default()
+        };
+
+        upload(&db, &mut settings, false)
+            .await
+            .expect("S3 upload with GC succeeds");
+
+        let map = store.lock().await;
+        let manifest: SyncManifest =
+            serde_json::from_slice(&map.get(&format!("{prefix}/{REMOTE_MANIFEST}")).unwrap().0)
+                .unwrap();
+        let active_db = manifest.artifacts[REMOTE_DB_SQL].path.as_deref().unwrap();
+        assert!(
+            map.contains_key(&format!("{prefix}/{active_db}")),
+            "active manifest target must never be deleted"
+        );
+        assert!(
+            map.contains_key(&format!("{prefix}/snapshots/recent-peer/db.sql")),
+            "snapshot inside 5-minute safety window must be kept"
+        );
+        let mut remaining_versions = std::collections::BTreeSet::new();
+        for key in map.keys() {
+            if let Some(rest) = key.strip_prefix(&format!("{prefix}/snapshots/")) {
+                if let Some((ver, _)) = rest.split_once('/') {
+                    remaining_versions.insert(ver.to_string());
+                }
+            }
+        }
+        assert_eq!(remaining_versions.len(), MAX_RETAINED_REMOTE_SNAPSHOTS);
+        for i in 13..20 {
+            assert!(
+                !remaining_versions.contains(&format!("old-{i:02}")),
+                "old-{i:02} should have been pruned"
+            );
+        }
+        drop(map);
+
+        // Upload must still succeed even if ListObjectsV2/DELETE returns 500.
+        fail_gc.store(true, std::sync::atomic::Ordering::SeqCst);
+        upload(&db, &mut settings, false)
+            .await
+            .expect("S3 upload must not fail when best-effort GC fails");
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn upload_and_download_handle_special_chars_and_utf8_in_root_and_profile() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(std::collections::HashMap::new()));
+        let fail_put_suffix = std::sync::Arc::new(tokio::sync::Mutex::new(None));
+        let (endpoint, handle) = spawn_mock_s3_server(store.clone(), fail_put_suffix).await;
+
+        let src_db = crate::database::Database::memory().unwrap();
+        let p = crate::provider::Provider::with_id(
+            "s3-special".into(),
+            "S3 Special".into(),
+            serde_json::json!({ "env": { "ANTHROPIC_AUTH_TOKEN": "tok-special" } }),
+            None,
+        );
+        src_db
+            .save_provider(&crate::app_config::AppType::Claude, &p)
+            .unwrap();
+
+        let mut settings = S3SyncSettings {
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "test-bucket".to_string(),
+            endpoint,
+            remote_root: "/work+personal/备份 #1/".to_string(),
+            profile: "mac (home)@2026?v=2".to_string(),
+            ..S3SyncSettings::default()
+        };
+        settings.normalize();
+
+        upload(&src_db, &mut settings, false)
+            .await
+            .expect("upload with special chars and UTF-8 in root/profile succeeds");
+
+        let dst_db = crate::database::Database::memory().unwrap();
+        download(&dst_db, &mut settings)
+            .await
+            .expect("download with special chars and UTF-8 in root/profile succeeds");
+        assert!(dst_db
+            .get_all_providers(&crate::app_config::AppType::Claude)
+            .unwrap()
+            .contains_key("s3-special"));
 
         handle.abort();
     }
