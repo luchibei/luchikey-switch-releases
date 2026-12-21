@@ -408,10 +408,16 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
 
       if (autoSelect) {
         const successful = results
-          .filter(
-            (item) => typeof item.latency === "number" && item.latency !== null,
-          )
-          .sort((a, b) => (a.latency! || 0) - (b.latency! || 0));
+          .filter((item) => {
+            const url = item.url ? normalizeEndpointUrl(item.url) : "";
+            return (
+              Boolean(url) &&
+              !removedUrlsRef.current.has(url) &&
+              typeof item.latency === "number" &&
+              Number.isFinite(item.latency)
+            );
+          })
+          .sort((a, b) => (a.latency as number) - (b.latency as number));
         const best = successful[0];
         const bestUrl = best?.url ? normalizeEndpointUrl(best.url) : "";
         if (bestUrl) {

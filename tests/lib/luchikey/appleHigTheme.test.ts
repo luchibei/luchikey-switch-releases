@@ -1,5 +1,5 @@
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
 type Rgb = readonly [number, number, number];
@@ -403,5 +403,33 @@ describe("Apple HIG invariants (Desktop Switch)", () => {
     expect(indexCss).toMatch(
       /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.status-heartbeat\s*\{\s*animation:\s*none;/,
     );
+  });
+
+  it("forbids uncompiled Tailwind v3 [var(--...)]/<alpha> utility classes across src/", () => {
+    const srcRoot = resolve(repoRoot, "src");
+    const varOpacityRe = /\[var\(--[^\]]+\)\]\/(?:\d+|\[[^\]]+\])/g;
+    const violations: string[] = [];
+
+    const walk = (dir: string) => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const fullPath = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walk(fullPath);
+        } else if (/\.(?:ts|tsx|css)$/.test(entry.name)) {
+          const lines = readFileSync(fullPath, "utf8").split(/\r?\n/);
+          lines.forEach((line, index) => {
+            const matches = line.match(varOpacityRe);
+            if (matches) {
+              violations.push(
+                `${relative(repoRoot, fullPath)}:${index + 1}: ${matches.join(", ")}`,
+              );
+            }
+          });
+        }
+      }
+    };
+
+    walk(srcRoot);
+    expect(violations).toEqual([]);
   });
 });

@@ -386,6 +386,13 @@ describe("LoginScreen", () => {
     const footer = await screen.findByTestId("lk-login-footer");
     expect(footer.className).toContain("sticky");
     expect(footer.className).toContain("bottom-0");
+    expect(footer.className).toContain(
+      "bg-[color-mix(in_srgb,var(--lk-page)_95%,transparent)]",
+    );
+    expect(footer.className).toContain(
+      "[@media(prefers-reduced-transparency:reduce)]:bg-[var(--lk-page)]",
+    );
+    expect(footer.className).not.toMatch(/\[var\(--[^\]]+\)\]\//);
     expect(
       within(footer).getByRole("button", { name: "注册账号" }),
     ).toBeInTheDocument();

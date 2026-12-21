@@ -305,7 +305,7 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
             </div>
             <div
               data-testid="lk-login-footer"
-              className="sticky bottom-0 mt-auto rounded-b-[var(--lk-radius-sheet)] border-t border-[var(--lk-line-soft)] bg-[var(--lk-page)]/95 px-7 py-2 backdrop-blur-sm"
+              className="sticky bottom-0 mt-auto rounded-b-[var(--lk-radius-sheet)] border-t border-[var(--lk-line-soft)] bg-[color-mix(in_srgb,var(--lk-page)_95%,transparent)] px-7 py-2 backdrop-blur-sm [@media(prefers-reduced-transparency:reduce)]:bg-[var(--lk-page)] [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none"
             >
               <div className="mx-auto flex w-full max-w-[432px] flex-col gap-0.5">
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">

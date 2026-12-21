@@ -292,4 +292,123 @@ describe("EndpointSpeedTest", () => {
     ]);
     expect(onChange).toHaveBeenCalledWith("https://new.example.com");
   });
+
+  it("does not autoSelect an endpoint removed mid-test when speed test resolves (C4-FE-P2-2)", async () => {
+    let resolveTest!: (
+      value: Array<{ url: string; latency: number | null }>,
+    ) => void;
+    vscodeApiMock.testApiEndpoints.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveTest = resolve;
+        }),
+    );
+
+    const onChange = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <EndpointSpeedTest
+        appId="claude"
+        value="https://initial.example.com"
+        onChange={onChange}
+        initialEndpoints={[
+          { url: "https://initial.example.com", isCustom: false },
+          { url: "https://fast.example.com", isCustom: true },
+          { url: "https://second.example.com", isCustom: false },
+        ]}
+        visible
+        onClose={onClose}
+        autoSelect
+        onAutoSelectChange={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "endpointTest.testSpeed" }),
+    );
+    expect(vscodeApiMock.testApiEndpoints).toHaveBeenCalledTimes(1);
+
+    // Delete the fastest endpoint while the speed test is still in flight
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "endpointTest.removeEndpoint:https://fast.example.com",
+      }),
+    );
+    expect(
+      screen.queryByText("https://fast.example.com"),
+    ).not.toBeInTheDocument();
+
+    // Resolve test where the deleted endpoint would have been the fastest
+    resolveTest([
+      { url: "https://fast.example.com", latency: 40 },
+      { url: "https://second.example.com", latency: 120 },
+      { url: "https://initial.example.com", latency: 300 },
+    ]);
+
+    await screen.findByText("120ms");
+    expect(
+      screen.queryByText("https://fast.example.com"),
+    ).not.toBeInTheDocument();
+    expect(onChange).not.toHaveBeenCalled();
+
+    // Save must commit the fastest remaining endpoint, never the deleted URL
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+    expect(onChange).toHaveBeenCalledWith("https://second.example.com");
+    expect(onChange).not.toHaveBeenCalledWith("https://fast.example.com");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps fallback selection when the only successful endpoint was removed mid-test (C4-FE-P2-2)", async () => {
+    let resolveTest!: (
+      value: Array<{ url: string; latency: number | null; error?: string }>,
+    ) => void;
+    vscodeApiMock.testApiEndpoints.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveTest = resolve;
+        }),
+    );
+
+    const onChange = vi.fn();
+    const onClose = vi.fn();
+
+    render(
+      <EndpointSpeedTest
+        appId="claude"
+        value="https://fast.example.com"
+        onChange={onChange}
+        initialEndpoints={[
+          { url: "https://fast.example.com", isCustom: true },
+          { url: "https://fallback.example.com", isCustom: false },
+        ]}
+        visible
+        onClose={onClose}
+        autoSelect
+        onAutoSelectChange={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "endpointTest.testSpeed" }),
+    );
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: "endpointTest.removeEndpoint:https://fast.example.com",
+      }),
+    );
+
+    // Only the deleted endpoint succeeds; remaining endpoint fails
+    resolveTest([
+      { url: "https://fast.example.com", latency: 35 },
+      { url: "https://fallback.example.com", latency: null, error: "timeout" },
+    ]);
+
+    await screen.findByText("endpointTest.failed");
+    fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+
+    expect(onChange).toHaveBeenCalledWith("https://fallback.example.com");
+    expect(onChange).not.toHaveBeenCalledWith("https://fast.example.com");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
