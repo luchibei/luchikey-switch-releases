@@ -273,6 +273,21 @@ impl RelayAccount {
         Ok(stats)
     }
 
+    /// 托盘只读软鉴权版首页统计：遇到 401 / 刷新被拒时绝不静默清除主应用会话，
+    /// 仅返回结构化 401 错误供托盘展示重登/重试提示。
+    pub async fn dashboard_read_only_no_logout(&self) -> Result<DashboardStats, RelayError> {
+        let (stats, session_id): (DashboardStats, u64) = self
+            .authed_read_only_no_logout_with_session(ApiRequest::get("/usage/dashboard/stats"))
+            .await?;
+        {
+            let state = self.state.lock().await;
+            if state.session.as_ref().is_some_and(|s| s.id() == session_id) {
+                crate::tray::update_luchikey_summary(true, None, Some(stats.available_balance));
+            }
+        }
+        Ok(stats)
+    }
+
     /// 近几天按天的花费（首页「近 7 天花费」图）
     pub async fn usage_trend(&self) -> Result<UsageTrend, RelayError> {
         self.authed(ApiRequest::get(TREND_PATH).with_query("granularity", TREND_GRANULARITY))

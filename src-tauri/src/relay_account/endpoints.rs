@@ -40,6 +40,8 @@ const MAX_TOKEN_CHARS: usize = 64;
 enum Access {
     /// 不带令牌（公开的设置）
     Public,
+    /// 可选登录：已登录时带访问令牌（识别专属分组/个人倍率及 `require_auth` 开关），未登录时匿名访问
+    OptionalUser,
     /// 带访问令牌；401 时刷新一次再试
     User,
 }
@@ -157,7 +159,23 @@ const MONITOR_V2_MATRIX_QUERY: &[&str] = &[
 ];
 const MONITOR_V2_SNAPSHOT_QUERY: &[&str] = &["range", "platform", "group_id", "model"];
 const KEY_CONCURRENCY_QUERY: &[&str] = &["ids"];
-const ORDER_LIST_QUERY: &[&str] = &["page", "page_size", "status", "order_type", "payment_type"];
+const ORDER_LIST_QUERY: &[&str] = &[
+    "page",
+    "page_size",
+    "status",
+    "order_type",
+    "payment_type",
+    "keyword",
+];
+/// 代理商分销结算流水查询参数（对齐 `user_handler.go` `GetMyAgentSettlements` 与 `ParseAgentLedgerFilter`）
+const AGENT_SETTLEMENTS_QUERY: &[&str] = &[
+    "limit",
+    "before_id",
+    "user_id",
+    "group_id",
+    "start_at",
+    "end_at",
+];
 /// 用量的时间段和筛选（网关的 `parseUserUsageFilters`）：日期按 `timezone` 解释，结束日包含当天
 const USAGE_STATS_QUERY: &[&str] = &[
     "start_date",
@@ -171,7 +189,7 @@ const USAGE_STATS_QUERY: &[&str] = &[
     "billing_mode",
     "native_compaction_v2",
 ];
-/// 用量明细：筛选 + 分页（每页最多 1000）+ 排序
+/// 用量明细：筛选 + 分页（每页最多 1000）+ 排序（含 `actual_cost`）+ 稳定游标导出（`export_by_id` / `export_before_id`）
 const USAGE_LIST_QUERY: &[&str] = &[
     "start_date",
     "end_date",
@@ -187,6 +205,8 @@ const USAGE_LIST_QUERY: &[&str] = &[
     "page_size",
     "sort_by",
     "sort_order",
+    "export_by_id",
+    "export_before_id",
 ];
 /// 趋势、模型和分组分布一次取回（省一次限流额度）
 const USAGE_SNAPSHOT_QUERY: &[&str] = &[
@@ -329,6 +349,15 @@ static ENDPOINTS: &[Endpoint] = &[
         "payment.verifyTransaction",
         Method::POST,
         "/payment/orders/{id}/verify-transaction",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    // Binance Pay UID 转账回执单号认领（对齐 `payment.go:63`）
+    endpoint(
+        "payment.binanceClaim",
+        Method::POST,
+        "/payment/orders/{id}/binance-claim",
         NO_QUERY,
         Body::Json,
         Access::User,
@@ -524,7 +553,7 @@ static ENDPOINTS: &[Endpoint] = &[
         Body::Json,
         Access::User,
     ),
-    // 邀请返利
+    // 邀请返利与代理商分销（对齐 `routes/user.go:73-78`）
     endpoint(
         "affiliate.detail",
         Method::GET,
@@ -537,6 +566,38 @@ static ENDPOINTS: &[Endpoint] = &[
         "affiliate.transfer",
         Method::POST,
         "/user/aff/transfer",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "affiliate.agentGroups",
+        Method::GET,
+        "/user/aff/agent/groups",
+        NO_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "affiliate.agentUpdateRate",
+        Method::PUT,
+        "/user/aff/agent/groups/{id}/rate",
+        NO_QUERY,
+        Body::Json,
+        Access::User,
+    ),
+    endpoint(
+        "affiliate.agentSettlements",
+        Method::GET,
+        "/user/aff/agent/settlements",
+        AGENT_SETTLEMENTS_QUERY,
+        Body::None,
+        Access::User,
+    ),
+    endpoint(
+        "affiliate.agentTotals",
+        Method::GET,
+        "/user/aff/agent/totals",
         NO_QUERY,
         Body::None,
         Access::User,
@@ -778,14 +839,15 @@ static ENDPOINTS: &[Endpoint] = &[
         Access::User,
         LARGE_RESPONSE_BYTES,
     ),
-    // 注：`pricing.plaza` 仅由匿名公开广场调用（已登录页面使用 `pricing.list`），保持 `Access::Public`
+    // 注：`pricing.plaza` 对齐线上 `routes/model_plaza.go` 的 `OptionalJWT`：
+    // 已登录时附带令牌以读取 `require_auth=true` 场景的广场说明与专属倍率，未登录时匿名访问。
     large_endpoint(
         "pricing.plaza",
         Method::GET,
         "/model-plaza",
         NO_QUERY,
         Body::None,
-        Access::Public,
+        Access::OptionalUser,
         LARGE_RESPONSE_BYTES,
     ),
     large_endpoint(
@@ -941,13 +1003,14 @@ static ENDPOINTS: &[Endpoint] = &[
         Body::None,
         Access::User,
     ),
-    endpoint(
+    large_endpoint(
         "monitor.v1DegradationChecks",
         Method::GET,
         "/channel-monitors/{id}/degradation-checks",
         MONITOR_V1_DEGRADATION_CHECKS_QUERY,
         Body::None,
         Access::User,
+        LARGE_RESPONSE_BYTES,
     ),
     endpoint(
         "account.unbindIdentity",
@@ -988,7 +1051,7 @@ static ENDPOINTS: &[Endpoint] = &[
         "/model-plaza/performance",
         PRICING_PERFORMANCE_QUERY,
         Body::None,
-        Access::User,
+        Access::OptionalUser,
     ),
     endpoint(
         "network.preferredEndpoint",
@@ -1189,6 +1252,51 @@ fn check_query(
                 }
                 return Ok((key.clone(), value.clone()));
             }
+            if endpoint.name == "usage.list" {
+                match key.as_str() {
+                    "export_by_id" => {
+                        let normalized = value.trim();
+                        if !matches!(normalized, "true" | "false") {
+                            return Err(invalid());
+                        }
+                        return Ok((key.clone(), normalized.to_string()));
+                    }
+                    "export_before_id" => {
+                        let normalized = value.trim();
+                        if !is_valid_positive_int_id(normalized) {
+                            return Err(invalid());
+                        }
+                        return Ok((key.clone(), normalized.to_string()));
+                    }
+                    _ => {}
+                }
+            }
+            if endpoint.name == "affiliate.agentSettlements" {
+                match key.as_str() {
+                    "limit" => {
+                        let normalized = value.trim();
+                        let ok = normalized
+                            .parse::<u32>()
+                            .is_ok_and(|n| (1..=500).contains(&n));
+                        if !ok {
+                            return Err(invalid());
+                        }
+                        return Ok((key.clone(), normalized.to_string()));
+                    }
+                    "before_id" | "user_id" | "group_id" => {
+                        let normalized = value.trim();
+                        let ok = !normalized.is_empty()
+                            && normalized.len() <= 19
+                            && normalized.bytes().all(|b| b.is_ascii_digit())
+                            && normalized.parse::<i64>().is_ok_and(|n| n >= 0);
+                        if !ok {
+                            return Err(invalid());
+                        }
+                        return Ok((key.clone(), normalized.to_string()));
+                    }
+                    _ => {}
+                }
+            }
             if endpoint.name == "monitor.v1DegradationChecks" {
                 match key.as_str() {
                     "summary" => {
@@ -1315,7 +1423,32 @@ impl RelayAccount {
         }
         match endpoint.access {
             Access::Public => self.client.send(&request, None).await,
+            Access::OptionalUser => self.optional_authed(request).await,
             Access::User => self.authed(request).await,
+        }
+    }
+
+    /// 供托盘后台轮询使用的只读软鉴权调用：仅放行 GET 接口，且 401 / 刷新被拒时
+    /// 绝不静默清除或吊销主应用的已保存会话，只返回结构化 401 `SessionExpired` 错误。
+    pub async fn call_read_only_soft_auth(
+        &self,
+        name: &str,
+        args: CallArgs,
+    ) -> Result<Value, RelayError> {
+        let endpoint = find(name)?;
+        if endpoint.method != Method::GET {
+            return Err(RelayError::invalid_input(
+                "soft-auth read-only call requires a GET endpoint",
+            ));
+        }
+        let mut request = build_request(endpoint, args)?;
+        if endpoint.name == "checkin.status" {
+            request = request.with_checkin_device_id(self.checkin_device_id().await);
+        }
+        match endpoint.access {
+            Access::Public => self.client.send(&request, None).await,
+            Access::OptionalUser => self.optional_authed_read_only_no_logout(request).await,
+            Access::User => self.authed_read_only_no_logout(request).await,
         }
     }
 }
@@ -1806,7 +1939,11 @@ mod tests {
             (perf.method, perf.path.as_str()),
             (Method::GET, "/model-plaza/performance")
         );
-        assert_eq!(find("pricing.performance").unwrap().access, Access::User);
+        assert_eq!(
+            find("pricing.performance").unwrap().access,
+            Access::OptionalUser
+        );
+        assert_eq!(find("pricing.plaza").unwrap().access, Access::OptionalUser);
         refused(build(
             "pricing.performance",
             args(&[], &[("range", "24h")], None),
@@ -1897,5 +2034,209 @@ mod tests {
             "monitor.v1DegradationChecks",
             args(&[("id", "12")], &[("user_id", "7")], None),
         ));
+
+        // 省略 summary / 传 summary=0 均可获取完整检测原文，且具备大响应体上限
+        let full_omitted = build(
+            "monitor.v1DegradationChecks",
+            args(&[("id", "12")], &[], None),
+        )
+        .unwrap();
+        assert!(full_omitted.query.is_empty());
+        assert_eq!(full_omitted.max_body_bytes, Some(LARGE_RESPONSE_BYTES));
+        let full_zero = build(
+            "monitor.v1DegradationChecks",
+            args(&[("id", "12")], &[("summary", "0"), ("limit", "50")], None),
+        )
+        .unwrap();
+        assert_eq!(
+            full_zero.query,
+            vec![
+                ("limit".to_string(), "50".to_string()),
+                ("summary".to_string(), "0".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn v2305_agent_binance_orders_usage_and_monitor_parity_endpoints() {
+        // 1. 代理商分销 4 接口（/user/aff/agent/*）
+        let groups = build("affiliate.agentGroups", CallArgs::default()).unwrap();
+        assert_eq!(
+            (groups.method, groups.path.as_str()),
+            (Method::GET, "/user/aff/agent/groups")
+        );
+        assert_eq!(find("affiliate.agentGroups").unwrap().access, Access::User);
+        refused(build(
+            "affiliate.agentGroups",
+            args(&[], &[("group_id", "1")], None),
+        ));
+
+        let rate_body = json!({ "sell_multiplier": 1.35 });
+        let update_rate = build(
+            "affiliate.agentUpdateRate",
+            args(&[("id", "18")], &[], Some(rate_body.clone())),
+        )
+        .unwrap();
+        assert_eq!(
+            (update_rate.method, update_rate.path.as_str()),
+            (Method::PUT, "/user/aff/agent/groups/18/rate")
+        );
+        assert_eq!(update_rate.body, Some(rate_body));
+        for bad_id in ["", "0", "018", "-1", "18/rate", "abc"] {
+            refused(build(
+                "affiliate.agentUpdateRate",
+                args(
+                    &[("id", bad_id)],
+                    &[],
+                    Some(json!({ "sell_multiplier": 1.2 })),
+                ),
+            ));
+        }
+
+        let settlements = build(
+            "affiliate.agentSettlements",
+            args(
+                &[],
+                &[
+                    ("limit", "100"),
+                    ("before_id", "500"),
+                    ("user_id", "42"),
+                    ("group_id", "18"),
+                    ("start_at", "2026-12-01T00:00:00Z"),
+                    ("end_at", "2026-12-21T00:00:00Z"),
+                ],
+                None,
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            (settlements.method, settlements.path.as_str()),
+            (Method::GET, "/user/aff/agent/settlements")
+        );
+        assert_eq!(settlements.query.len(), 6);
+        assert!(build("affiliate.agentSettlements", CallArgs::default()).is_ok());
+        for (bad_k, bad_v) in [
+            ("limit", "0"),
+            ("limit", "501"),
+            ("limit", "abc"),
+            ("before_id", "-1"),
+            ("user_id", "abc"),
+            ("group_id", ""),
+            ("admin", "1"),
+        ] {
+            refused(build(
+                "affiliate.agentSettlements",
+                args(&[], &[(bad_k, bad_v)], None),
+            ));
+        }
+
+        let totals = build("affiliate.agentTotals", CallArgs::default()).unwrap();
+        assert_eq!(
+            (totals.method, totals.path.as_str()),
+            (Method::GET, "/user/aff/agent/totals")
+        );
+        refused(build(
+            "affiliate.agentTotals",
+            args(&[], &[("user_id", "1")], None),
+        ));
+
+        // 2. Binance Pay / OKX Pay 回执认领端点
+        let claim_body = json!({ "binance_order_id": "BP20261221000123" });
+        let claim = build(
+            "payment.binanceClaim",
+            args(&[("id", "901")], &[], Some(claim_body.clone())),
+        )
+        .unwrap();
+        assert_eq!(
+            (claim.method, claim.path.as_str()),
+            (Method::POST, "/payment/orders/901/binance-claim")
+        );
+        assert_eq!(claim.body, Some(claim_body));
+        refused(build(
+            "payment.binanceClaim",
+            args(&[("id", "0")], &[], Some(json!({}))),
+        ));
+        refused(build(
+            "payment.binanceClaim",
+            args(&[("id", "901")], &[], Some(json!([1]))),
+        ));
+
+        // 3. 站内订单列表支持 keyword 搜索
+        let orders = build(
+            "payment.myOrders",
+            args(
+                &[],
+                &[
+                    ("page", "1"),
+                    ("page_size", "20"),
+                    ("status", "PENDING"),
+                    ("keyword", "sub2_20261221"),
+                ],
+                None,
+            ),
+        )
+        .unwrap();
+        assert_eq!(orders.path, "/payment/orders/my");
+        assert!(orders
+            .query
+            .contains(&("keyword".to_string(), "sub2_20261221".to_string())));
+
+        // 4. 用量列表支持 actual_cost 排序与 export_by_id / export_before_id 稳定游标导出
+        let usage = build(
+            "usage.list",
+            args(
+                &[],
+                &[
+                    ("sort_by", "actual_cost"),
+                    ("sort_order", "desc"),
+                    ("export_by_id", "true"),
+                    ("export_before_id", "987654"),
+                    ("page_size", "100"),
+                ],
+                None,
+            ),
+        )
+        .unwrap();
+        assert_eq!(usage.path, "/usage");
+        assert!(usage
+            .query
+            .contains(&("sort_by".to_string(), "actual_cost".to_string())));
+        assert!(usage
+            .query
+            .contains(&("export_by_id".to_string(), "true".to_string())));
+        assert!(usage
+            .query
+            .contains(&("export_before_id".to_string(), "987654".to_string())));
+        for bad in ["1", "yes", ""] {
+            refused(build(
+                "usage.list",
+                args(&[], &[("export_by_id", bad)], None),
+            ));
+        }
+        for bad in ["", "0", "-1", "012", "abc"] {
+            refused(build(
+                "usage.list",
+                args(&[], &[("export_before_id", bad)], None),
+            ));
+        }
+
+        // 5. V2 矩阵支持 recent_samples=1
+        let matrix = build(
+            "monitor.v2Matrix",
+            args(
+                &[],
+                &[
+                    ("range", "24h"),
+                    ("group_by", "group"),
+                    ("recent_samples", "1"),
+                ],
+                None,
+            ),
+        )
+        .unwrap();
+        assert_eq!(matrix.path, "/channel-monitor-v2/matrix");
+        assert!(matrix
+            .query
+            .contains(&("recent_samples".to_string(), "1".to_string())));
     }
 }

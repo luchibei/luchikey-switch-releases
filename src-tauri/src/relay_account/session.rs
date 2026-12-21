@@ -769,6 +769,78 @@ impl RelayAccount {
         }
     }
 
+    /// 可选鉴权请求（如 `/model-plaza`、`/model-plaza/performance`）：已登录时走正常鉴权路径，
+    /// 未登录时匿名直发请求。
+    pub(crate) async fn optional_authed<T: DeserializeOwned>(
+        &self,
+        request: ApiRequest,
+    ) -> Result<T, RelayError> {
+        self.ensure_loaded_async().await;
+        let has_session = {
+            let state = self.state.lock().await;
+            state.session.is_some()
+        };
+        if has_session {
+            self.authed(request).await
+        } else {
+            self.client.send(&request, None).await
+        }
+    }
+
+    /// 供托盘只读后台轮询使用的软鉴权路径（不触发登出）：
+    /// - 若有可用访问令牌则直接请求；若无则尝试单飞刷新；
+    /// - 遇到 401 或刷新被拒时 **绝不** 清除内存会话或删除系统凭据库中的已保存会话，
+    ///   仅返回带 `status: Some(401)` 的结构化 `SessionExpired` 错误，供托盘展示重登/重试提示。
+    pub(crate) async fn authed_read_only_no_logout<T: DeserializeOwned>(
+        &self,
+        request: ApiRequest,
+    ) -> Result<T, RelayError> {
+        let (value, _) = self
+            .authed_read_only_no_logout_with_session(request)
+            .await?;
+        Ok(value)
+    }
+
+    pub(crate) async fn optional_authed_read_only_no_logout<T: DeserializeOwned>(
+        &self,
+        request: ApiRequest,
+    ) -> Result<T, RelayError> {
+        self.ensure_loaded_async().await;
+        let has_session = {
+            let state = self.state.lock().await;
+            state.session.is_some()
+        };
+        if has_session {
+            self.authed_read_only_no_logout(request).await
+        } else {
+            self.client.send(&request, None).await
+        }
+    }
+
+    pub(crate) async fn authed_read_only_no_logout_with_session<T: DeserializeOwned>(
+        &self,
+        request: ApiRequest,
+    ) -> Result<(T, u64), RelayError> {
+        let (token, session_id) = self.access_token_for_session_soft(None).await?;
+        match self.client.send(&request, Some(&token)).await {
+            Err(error) if error.is_unauthorized() => {}
+            other => return other.map(|value| (value, session_id)),
+        }
+        let token = self
+            .refresh_singleflight_with_policy(Some(session_id), Some(&token), false)
+            .await?
+            .0;
+        match self.client.send(&request, Some(&token)).await {
+            Err(error) if error.is_unauthorized() => {
+                log::info!(
+                    "relay account: read-only soft-auth received 401; preserving stored session ({error})"
+                );
+                Err(soft_unauthorized_error(error))
+            }
+            other => other.map(|value| (value, session_id)),
+        }
+    }
+
     /// 带访问令牌的二进制下载请求（发票 PDF/原件、用量 CSV 导出）：401 时刷新一次再试一次，
     /// 访问令牌绝不暴露给前端；同时返回实际承载该请求的 `session_id` 供本地路径白名单隔离。
     pub(crate) async fn authed_binary(
@@ -818,6 +890,23 @@ impl RelayAccount {
         &self,
         expected_session_id: Option<u64>,
     ) -> Result<(String, u64), RelayError> {
+        self.access_token_for_session_with_policy(expected_session_id, true)
+            .await
+    }
+
+    async fn access_token_for_session_soft(
+        &self,
+        expected_session_id: Option<u64>,
+    ) -> Result<(String, u64), RelayError> {
+        self.access_token_for_session_with_policy(expected_session_id, false)
+            .await
+    }
+
+    async fn access_token_for_session_with_policy(
+        &self,
+        expected_session_id: Option<u64>,
+        clear_on_auth_failure: bool,
+    ) -> Result<(String, u64), RelayError> {
         self.ensure_loaded_async().await;
         {
             let state = self.state.lock().await;
@@ -838,7 +927,8 @@ impl RelayAccount {
                 return Ok((token.to_string(), session.id));
             }
         }
-        self.refresh_singleflight(expected_session_id, None).await
+        self.refresh_singleflight_with_policy(expected_session_id, None, clear_on_auth_failure)
+            .await
     }
 
     /// 网关拒了 `rejected` 这个访问令牌：别的请求已经刷新过就用新的，否则单飞刷新。
@@ -849,16 +939,18 @@ impl RelayAccount {
         session_id: u64,
     ) -> Result<String, RelayError> {
         let (token, _) = self
-            .refresh_singleflight(Some(session_id), Some(rejected))
+            .refresh_singleflight_with_policy(Some(session_id), Some(rejected), true)
             .await?;
         Ok(token)
     }
 
     /// 通过独立 `refresh_gate` 保证单飞刷新，仅在读出上下文或回写结果时短时持 `state` 锁。
-    async fn refresh_singleflight(
+    /// 当 `clear_on_auth_failure == false`（托盘只读软鉴权）时，任何 401/刷新被拒都不会清除内存会话或凭据库。
+    async fn refresh_singleflight_with_policy(
         &self,
         expected_session_id: Option<u64>,
         rejected: Option<&str>,
+        clear_on_auth_failure: bool,
     ) -> Result<(String, u64), RelayError> {
         let _refresh_guard = self.refresh_gate.lock().await;
         let (session_id, refresh_token, user, remembered) = {
@@ -881,7 +973,7 @@ impl RelayAccount {
                     if let Some(fresh) = session.usable_access_token(Instant::now()) {
                         return Ok((fresh.to_string(), session_id));
                     }
-                } else {
+                } else if clear_on_auth_failure {
                     session.access_token = None;
                     session.access_expires_at = None;
                 }
@@ -891,8 +983,11 @@ impl RelayAccount {
 
             let Some(refresh_token) = session.refresh_token.clone() else {
                 drop(state);
-                self.forget_session_if_id(session_id).await;
-                return Err(RelayError::session_expired());
+                if clear_on_auth_failure {
+                    self.forget_session_if_id(session_id).await;
+                    return Err(RelayError::session_expired());
+                }
+                return Err(soft_unauthorized_error(RelayError::session_expired()));
             };
             let user = session.user.clone();
             let remembered = session.remembered;
@@ -908,12 +1003,18 @@ impl RelayAccount {
         let tokens = match self.client.send::<AuthTokens>(&request, None).await {
             Ok(tokens) => tokens,
             Err(error) if ends_session(&error) => {
-                log::info!("relay account: refresh rejected ({error}); signing out");
-                self.forget_session_if_id(session_id).await;
-                return Err(RelayError {
-                    kind: RelayErrorKind::SessionExpired,
-                    ..error
-                });
+                if clear_on_auth_failure {
+                    log::info!("relay account: refresh rejected ({error}); signing out");
+                    self.forget_session_if_id(session_id).await;
+                    return Err(RelayError {
+                        kind: RelayErrorKind::SessionExpired,
+                        ..error
+                    });
+                }
+                log::info!(
+                    "relay account: soft-auth refresh rejected ({error}); preserving stored session"
+                );
+                return Err(soft_unauthorized_error(error));
             }
             Err(error) => {
                 let mut state = self.state.lock().await;
@@ -925,7 +1026,9 @@ impl RelayAccount {
         };
 
         if let Err(error) = check_tokens(&tokens) {
-            self.forget_session_if_id(session_id).await;
+            if clear_on_auth_failure {
+                self.forget_session_if_id(session_id).await;
+            }
             return Err(error);
         }
 
@@ -946,14 +1049,17 @@ impl RelayAccount {
             .filter(|t| !t.is_empty())
             .map(str::to_string);
         let store = self.store.clone();
+        let preserve_store_without_rotated = !clear_on_auth_failure;
         let next_remembered = tokio::task::spawn_blocking(move || match rotated {
             Some(ref r) if remembered => store.replace_refresh_token(r),
             Some(_) => false,
             None => {
-                if remembered {
+                if remembered && !preserve_store_without_rotated {
                     store.forget();
+                    false
+                } else {
+                    remembered
                 }
-                false
             }
         })
         .await
@@ -973,14 +1079,27 @@ impl RelayAccount {
             .clone()
             .or_else(|| state.session.as_ref().and_then(|s| s.user.clone()))
             .or(user);
-        state.session = Some(Session::from_tokens(
+        let mut updated_session = Session::from_tokens(
             session_id,
             tokens,
             latest_user,
             next_remembered,
             Instant::now(),
-        ));
+        );
+        if updated_session.refresh_token.is_none() && preserve_store_without_rotated {
+            updated_session.refresh_token = Some(refresh_token);
+        }
+        state.session = Some(updated_session);
         Ok((access_token, session_id))
+    }
+}
+
+fn soft_unauthorized_error(error: RelayError) -> RelayError {
+    RelayError {
+        kind: RelayErrorKind::SessionExpired,
+        status: error.status.or(Some(401)),
+        reason: error.reason.or_else(|| Some("UNAUTHORIZED".to_string())),
+        ..error
     }
 }
 

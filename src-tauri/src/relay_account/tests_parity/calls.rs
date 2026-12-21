@@ -415,3 +415,215 @@ async fn parity_coupon_quote_refusals_keep_their_kind_and_reason() {
         assert_eq!(error.kind, kind, "{reason}: {error}");
     }
 }
+
+#[tokio::test]
+async fn parity_v2305_agent_binance_announcements_and_optional_auth_calls() {
+    let h = Harness::signed_in().await;
+
+    // 1. 代理商分销 4 接口
+    h.script(
+        "GET /api/v1/user/aff/agent/groups",
+        success(json!([{"group_id": 18, "purchase_multiplier": 0.8, "sell_multiplier": 1.2}])),
+    );
+    let groups = h
+        .call("affiliate.agentGroups", CallArgs::default())
+        .await
+        .unwrap();
+    assert_eq!(groups[0]["group_id"], json!(18));
+
+    h.script(
+        "PUT /api/v1/user/aff/agent/groups/18/rate",
+        success(json!({"group_id": 18, "sell_multiplier": 1.35})),
+    );
+    let updated = h
+        .call(
+            "affiliate.agentUpdateRate",
+            call_args(&[("id", "18")], &[], Some(json!({"sell_multiplier": 1.35}))),
+        )
+        .await
+        .unwrap();
+    assert_eq!(updated["sell_multiplier"], json!(1.35));
+
+    h.script(
+        "GET /api/v1/user/aff/agent/settlements",
+        success(json!({"items": [{"id": 500, "amount": "0.12345678"}]})),
+    );
+    let settlements = h
+        .call(
+            "affiliate.agentSettlements",
+            call_args(
+                &[],
+                &[("limit", "50"), ("before_id", "600"), ("group_id", "18")],
+                None,
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(settlements["items"][0]["id"], json!(500));
+
+    h.script(
+        "GET /api/v1/user/aff/agent/totals",
+        success(json!({"total_commission": "12.34567890"})),
+    );
+    let totals = h
+        .call("affiliate.agentTotals", CallArgs::default())
+        .await
+        .unwrap();
+    assert_eq!(totals["total_commission"], json!("12.34567890"));
+
+    // 2. Binance Pay 回执认领
+    h.script(
+        "POST /api/v1/payment/orders/901/binance-claim",
+        success(json!({"id": 901, "status": "PAID"})),
+    );
+    let claimed = h
+        .call(
+            "payment.binanceClaim",
+            call_args(
+                &[("id", "901")],
+                &[],
+                Some(json!({"binance_order_id": "BP20261221000123"})),
+            ),
+        )
+        .await
+        .unwrap();
+    assert_eq!(claimed["status"], json!("PAID"));
+
+    // 3. 公告保留 show_in_header 字段透传
+    h.script(
+        "GET /api/v1/announcements",
+        success(json!([{"id": 9, "title": "维护通知", "notify_mode": "banner", "show_in_header": true}])),
+    );
+    let notices = h
+        .call("announcements.list", CallArgs::default())
+        .await
+        .unwrap();
+    assert_eq!(notices[0]["show_in_header"], json!(true));
+
+    // 4. pricing.plaza 与 pricing.performance 已登录时携带 Bearer
+    h.script(
+        "GET /api/v1/model-plaza",
+        success(json!({"description": "signed-in plaza"})),
+    );
+    let plaza = h.call("pricing.plaza", CallArgs::default()).await.unwrap();
+    assert_eq!(plaza["description"], json!("signed-in plaza"));
+    assert_eq!(h.last().bearer, h.access());
+
+    h.script(
+        "GET /api/v1/model-plaza/performance",
+        success(json!({"buckets": []})),
+    );
+    let perf = h
+        .call(
+            "pricing.performance",
+            call_args(&[], &[("group_id", "18")], None),
+        )
+        .await
+        .unwrap();
+    assert_eq!(perf["buckets"], json!([]));
+    assert_eq!(h.last().bearer, h.access());
+
+    // 5. pricing.plaza 与 pricing.performance 未登录时匿名访问（不带 Bearer）
+    let guest = Harness::signed_out().await;
+    guest.script(
+        "GET /api/v1/model-plaza",
+        success(json!({"description": "public plaza"})),
+    );
+    let public_plaza = guest
+        .call("pricing.plaza", CallArgs::default())
+        .await
+        .unwrap();
+    assert_eq!(public_plaza["description"], json!("public plaza"));
+    assert_eq!(guest.last().bearer, None);
+
+    guest.script(
+        "GET /api/v1/model-plaza/performance",
+        success(json!({"buckets": [{"ts": 1}]})),
+    );
+    let public_perf = guest
+        .call(
+            "pricing.performance",
+            call_args(&[], &[("group_id", "18")], None),
+        )
+        .await
+        .unwrap();
+    assert_eq!(public_perf["buckets"][0]["ts"], json!(1));
+    assert_eq!(guest.last().bearer, None);
+}
+
+#[tokio::test]
+async fn parity_tray_soft_auth_never_revokes_stored_session_on_401() {
+    let h = Harness::signed_in().await;
+    assert!(h.account.status().await.signed_in);
+    let initial_session_id = h.account.session_id_for_test().await.unwrap();
+
+    // 1. 使 refresh 永远失败（模拟瞬时/陈旧 401 + 刷新被拒），验证软鉴权不清除主应用会话
+    {
+        let mut mock = h.mock.lock().unwrap();
+        mock.access = Some("rotated-elsewhere".to_string());
+        mock.refresh = Some("rt_server_rotated".to_string());
+    }
+
+    let dash_err = h.account.dashboard_read_only_no_logout().await.unwrap_err();
+    assert_eq!(dash_err.kind, RelayErrorKind::SessionExpired);
+    assert_eq!(dash_err.status, Some(401));
+    assert!(
+        h.account.status().await.signed_in,
+        "tray dashboard soft-auth 401 must NEVER silently log out the main app session"
+    );
+    assert_eq!(
+        h.account.session_id_for_test().await,
+        Some(initial_session_id)
+    );
+
+    let subs_err = h
+        .account
+        .call_read_only_soft_auth("subscriptions.list", CallArgs::default())
+        .await
+        .unwrap_err();
+    assert_eq!(subs_err.kind, RelayErrorKind::SessionExpired);
+    assert_eq!(subs_err.status, Some(401));
+    assert!(
+        h.account.status().await.signed_in,
+        "tray subscriptions soft-auth 401 must NEVER silently log out the main app session"
+    );
+    assert_eq!(
+        h.account.session_id_for_test().await,
+        Some(initial_session_id)
+    );
+
+    // 2. 即使刷新成功换出新令牌，下游只读接口依然返回 401，软鉴权也绝不清除主应用会话
+    h.script(
+        "GET /api/v1/subscriptions",
+        middleware_error(401, "INVALID_TOKEN"),
+    );
+    h.script(
+        "GET /api/v1/subscriptions",
+        middleware_error(401, "INVALID_TOKEN"),
+    );
+    {
+        // Restore refresh token on mock server so refresh itself succeeds
+        let mut mock = h.mock.lock().unwrap();
+        mock.refresh = Some("rt_0001".to_string());
+    }
+    let second_err = h
+        .account
+        .call_read_only_soft_auth("subscriptions.list", CallArgs::default())
+        .await
+        .unwrap_err();
+    assert_eq!(second_err.kind, RelayErrorKind::SessionExpired);
+    assert_eq!(second_err.status, Some(401));
+    assert_eq!(second_err.reason.as_deref(), Some("INVALID_TOKEN"));
+    assert!(
+        h.account.status().await.signed_in,
+        "post-refresh 401 in tray soft-auth must still preserve stored session"
+    );
+
+    // 3. 软鉴权拒绝非 GET 接口（最小只读权限边界）
+    let mut_err = h
+        .account
+        .call_read_only_soft_auth("checkin.do", CallArgs::default())
+        .await
+        .unwrap_err();
+    assert_eq!(mut_err.kind, RelayErrorKind::InvalidRequest);
+}

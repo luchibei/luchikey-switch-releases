@@ -171,10 +171,14 @@ async fn any_call(
     let seen = seen_from(&method, &uri, &headers, &body);
     let mut mock = shared.lock().unwrap();
     let console = seen.path.starts_with("/api/v1/");
+    let optional_public = matches!(
+        seen.path.as_str(),
+        "/api/v1/model-plaza" | "/api/v1/model-plaza/performance"
+    );
     let authed = seen.bearer.is_some() && seen.bearer == mock.access;
     let route = format!("{} {}", seen.method, seen.path);
-    mock.seen.push(seen);
-    if console && !authed {
+    mock.seen.push(seen.clone());
+    if console && !authed && !(optional_public && seen.bearer.is_none()) {
         return respond(middleware_error(401, "INVALID_TOKEN"));
     }
     let reply = mock

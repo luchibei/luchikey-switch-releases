@@ -305,7 +305,7 @@ impl GatewayClient {
 
     pub(super) fn is_sticky_http_status(status: StatusCode) -> bool {
         let code = status.as_u16();
-        code < 500 && code != 408 && code != 429
+        code < 500 && !matches!(code, 408 | 429 | 499)
     }
 
     fn request_for_origin<'a>(request: &'a ApiRequest, origin: &str) -> Cow<'a, ApiRequest> {
@@ -2447,6 +2447,9 @@ mod tests {
             StatusCode::TOO_MANY_REQUESTS
         ));
         assert!(!GatewayClient::is_sticky_http_status(
+            StatusCode::from_u16(499).unwrap()
+        ));
+        assert!(!GatewayClient::is_sticky_http_status(
             StatusCode::BAD_GATEWAY
         ));
 
@@ -3537,5 +3540,101 @@ mod tests {
             .expect("waiter must wake promptly on guard drop")
             .expect("waiter task succeeded");
         assert!(*rx.borrow());
+    }
+
+    #[tokio::test]
+    async fn http_499_client_closed_request_is_not_retried_and_not_sticky() {
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let primary_hits = Arc::new(AtomicUsize::new(0));
+        let backup_hits = Arc::new(AtomicUsize::new(0));
+
+        let primary = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary_port = primary.local_addr().unwrap().port();
+        let p_hits = primary_hits.clone();
+        let primary_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = primary.accept().await {
+                let p_hits = p_hits.clone();
+                tokio::spawn(async move {
+                    p_hits.fetch_add(1, AtomicOrdering::SeqCst);
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf).await;
+                    let body = r#"{"code":499,"message":"client closed request","reason":"CLIENT_CLOSED_REQUEST"}"#;
+                    let resp = format!(
+                        "HTTP/1.1 499 Client Closed Request\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let backup = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backup_port = backup.local_addr().unwrap().port();
+        let b_hits = backup_hits.clone();
+        let backup_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = backup.accept().await {
+                let b_hits = b_hits.clone();
+                tokio::spawn(async move {
+                    b_hits.fetch_add(1, AtomicOrdering::SeqCst);
+                    let mut buf = [0u8; 2048];
+                    let _ = stream.read(&mut buf).await;
+                    let body = r#"{"code":0,"message":"ok","data":{"ok":true}}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{primary_port}"),
+            &format!("http://127.0.0.1:{backup_port}"),
+        )
+        .unwrap()
+        .with_hedge_delay_for_test(Duration::from_secs(5));
+
+        let err = client
+            .send::<Value>(&ApiRequest::get("/usage/stats"), Some("tok"))
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind, RelayErrorKind::ClientCancelled);
+        assert_eq!(err.status, Some(499));
+        assert_eq!(err.reason.as_deref(), Some("CLIENT_CLOSED_REQUEST"));
+        assert_eq!(primary_hits.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(
+            backup_hits.load(AtomicOrdering::SeqCst),
+            0,
+            "499 must never fail over or retry on backup mirrors"
+        );
+
+        // Secondary returning 499 after dead primary must NOT commit secondary as sticky healthy
+        let dead = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_port = dead.local_addr().unwrap().port();
+        drop(dead);
+        let client2 = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{dead_port}"),
+            &format!("http://127.0.0.1:{primary_port}"),
+        )
+        .unwrap()
+        .with_hedge_delay_for_test(Duration::from_secs(5));
+        let err2 = client2
+            .send::<Value>(&ApiRequest::get("/usage/stats"), Some("tok"))
+            .await
+            .unwrap_err();
+        assert_eq!(err2.kind, RelayErrorKind::ClientCancelled);
+        assert_eq!(
+            client2.effective_origin(),
+            format!("http://127.0.0.1:{dead_port}"),
+            "499 from fallback origin must not commit sticky route"
+        );
+
+        primary_task.abort();
+        backup_task.abort();
     }
 }
