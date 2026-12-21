@@ -990,24 +990,31 @@ fn is_luchikey_gateway_url(endpoint: &str) -> bool {
         .unwrap_or(false)
 }
 
+fn non_empty_trimmed_str(value: Option<&serde_json::Value>) -> Option<&str> {
+    value
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
 fn provider_points_to_luchikey_or_blank(app_type: &AppType, provider: &Provider) -> bool {
     let base_url = match app_type {
-        AppType::Claude => provider
-            .settings_config
-            .pointer("/env/ANTHROPIC_BASE_URL")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string),
+        AppType::Claude => {
+            non_empty_trimmed_str(provider.settings_config.pointer("/env/ANTHROPIC_BASE_URL"))
+                .map(str::to_string)
+        }
         AppType::Codex => provider
             .settings_config
             .get("config")
             .and_then(serde_json::Value::as_str)
             .and_then(crate::codex_config::extract_codex_base_url),
-        AppType::Gemini => provider
-            .settings_config
-            .pointer("/env/GOOGLE_GEMINI_BASE_URL")
-            .or_else(|| provider.settings_config.pointer("/env/GEMINI_BASE_URL"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string),
+        AppType::Gemini => non_empty_trimmed_str(
+            provider
+                .settings_config
+                .pointer("/env/GOOGLE_GEMINI_BASE_URL"),
+        )
+        .or_else(|| non_empty_trimmed_str(provider.settings_config.pointer("/env/GEMINI_BASE_URL")))
+        .map(str::to_string),
         _ => return false,
     };
     match base_url.as_deref().map(str::trim).filter(|u| !u.is_empty()) {
@@ -2958,5 +2965,65 @@ mod tests {
             "https://api.example.com/v1"
         );
         assert_eq!(provider.settings_config["apiKey"], "sk-qoder");
+    }
+
+    #[test]
+    fn gemini_canonical_guard_falls_back_past_empty_google_gemini_base_url() {
+        let make_gemini = |env: serde_json::Value| {
+            Provider::with_id(
+                "luchikey-gemini".into(),
+                "Gemini".into(),
+                serde_json::json!({ "env": env }),
+                None,
+            )
+        };
+
+        // Empty or whitespace GOOGLE_GEMINI_BASE_URL must NOT hide a third-party GEMINI_BASE_URL.
+        let third_party_with_empty = make_gemini(serde_json::json!({
+            "GOOGLE_GEMINI_BASE_URL": "",
+            "GEMINI_BASE_URL": "https://third-party.example"
+        }));
+        assert!(
+            !provider_points_to_luchikey_or_blank(&AppType::Gemini, &third_party_with_empty),
+            "empty GOOGLE_GEMINI_BASE_URL must not hide third-party GEMINI_BASE_URL"
+        );
+
+        let third_party_with_spaces = make_gemini(serde_json::json!({
+            "GOOGLE_GEMINI_BASE_URL": "   ",
+            "GEMINI_BASE_URL": "https://third-party.example"
+        }));
+        assert!(
+            !provider_points_to_luchikey_or_blank(&AppType::Gemini, &third_party_with_spaces),
+            "whitespace GOOGLE_GEMINI_BASE_URL must not hide third-party GEMINI_BASE_URL"
+        );
+
+        // Non-empty LuchiKey fallback or both blank still count as LuchiKey/blank.
+        let luchikey_fallback = make_gemini(serde_json::json!({
+            "GOOGLE_GEMINI_BASE_URL": "",
+            "GEMINI_BASE_URL": "https://sub2api.luchi.cc"
+        }));
+        assert!(provider_points_to_luchikey_or_blank(
+            &AppType::Gemini,
+            &luchikey_fallback
+        ));
+
+        let both_blank = make_gemini(serde_json::json!({
+            "GOOGLE_GEMINI_BASE_URL": " ",
+            "GEMINI_BASE_URL": ""
+        }));
+        assert!(provider_points_to_luchikey_or_blank(
+            &AppType::Gemini,
+            &both_blank
+        ));
+
+        // Non-empty primary third-party GOOGLE_GEMINI_BASE_URL takes precedence over LuchiKey fallback.
+        let primary_third_party = make_gemini(serde_json::json!({
+            "GOOGLE_GEMINI_BASE_URL": "https://third-party.example",
+            "GEMINI_BASE_URL": "https://sub2api.luchi.cc"
+        }));
+        assert!(!provider_points_to_luchikey_or_blank(
+            &AppType::Gemini,
+            &primary_third_party
+        ));
     }
 }

@@ -1581,9 +1581,19 @@ pub(crate) fn mutate_settings<F>(mutator: F) -> Result<(), AppError>
 where
     F: FnOnce(&mut AppSettings),
 {
+    try_mutate_settings(|settings| {
+        mutator(settings);
+        Ok(())
+    })
+}
+
+pub(crate) fn try_mutate_settings<F>(mutator: F) -> Result<(), AppError>
+where
+    F: FnOnce(&mut AppSettings) -> Result<(), AppError>,
+{
     let mut guard = write_settings();
     let mut next = guard.clone();
-    mutator(&mut next);
+    mutator(&mut next)?;
     next.normalize_paths();
     save_settings_file(&next)?;
     *guard = next;

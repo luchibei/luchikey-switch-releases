@@ -375,6 +375,11 @@ fn upsert_managed_prompt(
     prompt: Prompt,
     target_path: &Path,
 ) -> Result<(), AppError> {
+    if prompt.id != id {
+        return Err(AppError::InvalidInput(
+            "Prompt id does not match the requested id".to_string(),
+        ));
+    }
     let app_lock = prompt_lock_for_app(app);
     let _guard = crate::sync_utils::lock_file_operation(&app_lock);
     validate_prompt_content(app, &prompt.content)?;
@@ -393,10 +398,8 @@ fn upsert_managed_prompt(
     if prompt.enabled {
         // Ensure at most one enabled prompt row exists for this app in a single transaction.
         let target_key = prompt.id.clone();
-        for (key, existing) in &mut prompts {
-            if key != id && key != &target_key {
-                existing.enabled = false;
-            }
+        for existing in prompts.values_mut() {
+            existing.enabled = false;
         }
         let content = prompt.content.clone();
         prompts.insert(target_key, prompt);
@@ -1022,6 +1025,57 @@ mod tests {
             std::fs::read_to_string(path.as_ref()).unwrap(),
             enabled[0].content
         );
+    }
+
+    #[test]
+    fn upsert_managed_prompt_rejects_mismatched_id_without_breaking_single_enabled_invariant() {
+        use super::upsert_managed_prompt;
+        use crate::{database::Database, error::AppError, store::AppState};
+        use std::sync::Arc;
+
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("CLAUDE.md");
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        upsert_managed_prompt(
+            &state,
+            &AppType::Claude,
+            "first",
+            prompt("first", "first-body", true),
+            &path,
+        )
+        .unwrap();
+
+        // Calling with id="first" and prompt.id="second" must fail before mutating DB or file.
+        let err = upsert_managed_prompt(
+            &state,
+            &AppType::Claude,
+            "first",
+            prompt("second", "second-body", true),
+            &path,
+        )
+        .expect_err("mismatched prompt.id must be rejected");
+        assert!(matches!(err, AppError::InvalidInput(_)), "{err:?}");
+
+        let rows = state.db.get_prompts(&AppType::Claude).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.values().filter(|p| p.enabled).count(), 1);
+        assert!(rows["first"].enabled);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first-body");
+
+        // Also reject disabled upsert with mismatched id (must not clear live file).
+        let err_disable = upsert_managed_prompt(
+            &state,
+            &AppType::Claude,
+            "first",
+            prompt("second", "second-body", false),
+            &path,
+        )
+        .expect_err("mismatched disabled upsert must also be rejected");
+        assert!(
+            matches!(err_disable, AppError::InvalidInput(_)),
+            "{err_disable:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first-body");
     }
 }
 

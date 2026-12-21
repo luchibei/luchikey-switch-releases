@@ -837,6 +837,18 @@ pub(crate) fn is_html_content_type(headers: &http::HeaderMap) -> bool {
     media_type == "text/html" || media_type == "application/xhtml+xml"
 }
 
+/// Captive-portal / ISP-intercept HTTP status codes where a non-gateway HTML response
+/// indicates the request never reached the LuchiKey origin (Wi-Fi login `200..=399` / `511`,
+/// proxy/firewall `401`/`403`/`407`/`451`). Explicitly excludes edge/origin error statuses
+/// (`400`/`408`/`413`/`414`/`415`/`422`/`499`/`500`/`501`/`504`/`520`/`524`) so Nginx or
+/// Cloudflare HTML error pages neither replay non-repeatable POST generations nor amplify
+/// oversized `413` uploads across every mirror.
+fn is_captive_portal_html_status(status: http::StatusCode) -> bool {
+    status.is_success()
+        || (status.is_redirection() && status != http::StatusCode::NOT_MODIFIED)
+        || matches!(status.as_u16(), 401 | 403 | 407 | 451 | 511)
+}
+
 /// Whether a non-gateway (`!x-client-request-id`) response from a LuchiKey mirror candidate
 /// represents an edge 5xx failure, 3xx redirect hijack (excluding 304 Not Modified), or HTML
 /// captive-portal page that should trigger mirror rotation (`M3-10`).
@@ -849,24 +861,24 @@ pub(crate) fn is_luchikey_non_gateway_hijack_or_edge_response(
     }
     is_luchikey_failover_http_status(status)
         || (status.is_redirection() && status != http::StatusCode::NOT_MODIFIED)
-        || is_html_content_type(headers)
+        || (is_captive_portal_html_status(status) && is_html_content_type(headers))
 }
 
 /// Subset of [`is_luchikey_non_gateway_hijack_or_edge_response`] after which re-sending a
 /// generation cannot duplicate a billed one. 504, 520 and 524 mean the edge DID hand the
 /// request to the origin and then gave up waiting, so the origin may still be generating even
-/// if the edge rendered an HTML error page. Captive-portal 3xx / HTML intercepts never reached
-/// the gateway and are replay-safe.
+/// if the edge rendered an HTML error page. Captive-portal 3xx / plausible-status HTML
+/// intercepts never reached the gateway and are replay-safe.
 fn is_luchikey_replay_safe_failover_response(
     status: http::StatusCode,
     headers: &http::HeaderMap,
 ) -> bool {
-    if matches!(status.as_u16(), 504 | 520 | 524) {
+    if is_luchikey_gateway_answer(headers) || matches!(status.as_u16(), 504 | 520 | 524) {
         return false;
     }
     is_luchikey_replay_safe_http_status(status)
         || (status.is_redirection() && status != http::StatusCode::NOT_MODIFIED)
-        || is_html_content_type(headers)
+        || (is_captive_portal_html_status(status) && is_html_content_type(headers))
 }
 
 /// Header the LuchiKey gateway puts on every API answer it produces itself. Nginx and
@@ -3969,6 +3981,160 @@ mod tests {
 
         srv_504.abort();
         srv_backup.abort();
+        srv_third.abort();
+    }
+
+    #[test]
+    fn captive_portal_html_failover_gates_on_plausible_statuses_only() {
+        let mut html_headers = http::HeaderMap::new();
+        html_headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("text/html; charset=utf-8"),
+        );
+
+        // Captive-portal / intercept-plausible HTML statuses must trigger replay-safe rotation.
+        for code in [200u16, 204, 302, 307, 401, 403, 407, 451, 511] {
+            let status = http::StatusCode::from_u16(code).unwrap();
+            assert!(
+                is_luchikey_non_gateway_hijack_or_edge_response(status, &html_headers),
+                "HTML HTTP {code} should trigger captive-portal failover"
+            );
+            assert!(
+                is_luchikey_replay_safe_failover_response(status, &html_headers),
+                "HTML HTTP {code} should be replay-safe captive-portal failover"
+            );
+        }
+
+        // Edge/origin HTML errors (500/408/413/400/414/431/501) must NEVER trigger mirror failover
+        // or replay non-repeatable POSTs / re-upload oversized payloads.
+        for code in [304u16, 400, 408, 413, 414, 415, 422, 431, 499, 500, 501] {
+            let status = http::StatusCode::from_u16(code).unwrap();
+            assert!(
+                !is_luchikey_non_gateway_hijack_or_edge_response(status, &html_headers),
+                "HTML HTTP {code} must NOT trigger mirror failover"
+            );
+            assert!(
+                !is_luchikey_replay_safe_failover_response(status, &html_headers),
+                "HTML HTTP {code} must NOT be marked replay-safe"
+            );
+        }
+
+        // Gateway-signed HTML responses must never failover regardless of status.
+        let mut gw_html_headers = html_headers.clone();
+        gw_html_headers.insert(
+            LUCHIKEY_GATEWAY_RESPONSE_HEADER,
+            http::HeaderValue::from_static("req-123"),
+        );
+        assert!(!is_luchikey_non_gateway_hijack_or_edge_response(
+            http::StatusCode::OK,
+            &gw_html_headers
+        ));
+        assert!(!is_luchikey_replay_safe_failover_response(
+            http::StatusCode::OK,
+            &gw_html_headers
+        ));
+    }
+
+    #[tokio::test]
+    async fn http_html_500_408_413_do_not_replay_post_or_amplify_across_mirrors() {
+        for (status_code, html_body) in [
+            (
+                500u16,
+                "<html><title>500 Internal Server Error</title></html>",
+            ),
+            (408u16, "<html><title>408 Request Time-out</title></html>"),
+            (
+                413u16,
+                "<html><title>413 Request Entity Too Large</title></html>",
+            ),
+        ] {
+            let (err_url, hits_primary, _, srv_primary) =
+                spawn_behavior_server(MockBehavior::HtmlStatus(status_code, html_body)).await;
+            let (backup_url, hits_backup, _, srv_backup) =
+                spawn_behavior_server(MockBehavior::GatewayStatus(200, r#"{"ok":"backup"}"#)).await;
+            let (third_url, hits_third, _, srv_third) =
+                spawn_behavior_server(MockBehavior::GatewayStatus(200, r#"{"ok":"third"}"#)).await;
+
+            let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+            let health = LuchiKeyDomainHealth::new();
+            let extensions = Extensions::new();
+
+            let resp = forwarder
+                .send_upstream_with_luchikey_targets(
+                    "sub2api.luchi.cc",
+                    [&err_url, &backup_url, &third_url],
+                    &health,
+                    &http::Method::POST,
+                    http::HeaderMap::new(),
+                    &extensions,
+                    br#"{"input":"billed-generation"}"#.to_vec(),
+                    false,
+                    false,
+                    None,
+                )
+                .await
+                .expect("non-failover HTML error should return directly");
+            assert_eq!(resp.status().as_u16(), status_code);
+            assert_eq!(hits_primary.load(Ordering::SeqCst), 1);
+            assert_eq!(
+                hits_backup.load(Ordering::SeqCst),
+                0,
+                "HTML HTTP {status_code} must NOT replay POST onto backup mirror"
+            );
+            assert_eq!(
+                hits_third.load(Ordering::SeqCst),
+                0,
+                "HTML HTTP {status_code} must NOT amplify onto third mirror"
+            );
+            assert_eq!(
+                health.active_index_for("sub2api"),
+                None,
+                "HTML HTTP {status_code} must not lock sticky mirror"
+            );
+
+            srv_primary.abort();
+            srv_backup.abort();
+            srv_third.abort();
+        }
+    }
+
+    #[tokio::test]
+    async fn http_captive_portal_511_html_rotates_to_healthy_mirror() {
+        let (portal_511_url, hits_511, _, srv_511) = spawn_behavior_server(
+            MockBehavior::HtmlStatus(511, "<html><body>Network Auth Required</body></html>"),
+        )
+        .await;
+        let (good_url, hits_good, _, srv_good) =
+            spawn_behavior_server(MockBehavior::GatewayStatus(200, r#"{"ok":"mirror1"}"#)).await;
+        let (third_url, _, _, srv_third) =
+            spawn_behavior_server(MockBehavior::GatewayStatus(200, r#"{"ok":"mirror2"}"#)).await;
+
+        let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+        let health = LuchiKeyDomainHealth::new();
+        let extensions = Extensions::new();
+
+        let resp = forwarder
+            .send_upstream_with_luchikey_targets(
+                "sub2api.luchi.cc",
+                [&portal_511_url, &good_url, &third_url],
+                &health,
+                &http::Method::POST,
+                http::HeaderMap::new(),
+                &extensions,
+                br#"{"input":"hi"}"#.to_vec(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .expect("511 captive portal HTML must rotate to healthy mirror");
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        assert_eq!(hits_511.load(Ordering::SeqCst), 1);
+        assert_eq!(hits_good.load(Ordering::SeqCst), 1);
+        assert_eq!(health.active_index_for("sub2api"), Some(1));
+
+        srv_511.abort();
+        srv_good.abort();
         srv_third.abort();
     }
 

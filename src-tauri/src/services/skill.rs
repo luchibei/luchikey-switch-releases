@@ -1449,11 +1449,37 @@ impl SkillService {
 
     /// 迁移 Skill 存储位置（在两个 SSOT 目录间移动文件）
     ///
-    /// 安全策略：先移文件，全部成功后再改设置；任意有效技能移动/复制失败时回滚已移动目录并保留旧设置。
+    /// 安全策略：先移文件，全部成功后再改设置；任意有效技能移动/复制或设置持久化失败时
+    /// 回滚已移动目录并保留旧设置。
     pub fn migrate_storage(
         db: &Arc<Database>,
         target: SkillStorageLocation,
     ) -> Result<MigrationResult> {
+        Self::migrate_storage_with_persist(db, target, crate::settings::set_skill_storage_location)
+    }
+
+    fn rollback_moved_skill_dirs(moved_dirs: Vec<(PathBuf, PathBuf)>, old_dir: &Path) {
+        for (src, dst) in moved_dirs.into_iter().rev() {
+            if !src.exists() && dst.exists() {
+                if let Err(rollback_err) = Self::move_skill_dir_staged(&dst, &src, old_dir) {
+                    log::warn!(
+                        "回滚已迁移 Skill 失败 ({} -> {}): {rollback_err}",
+                        dst.display(),
+                        src.display()
+                    );
+                }
+            }
+        }
+    }
+
+    fn migrate_storage_with_persist<F>(
+        db: &Arc<Database>,
+        target: SkillStorageLocation,
+        persist_location: F,
+    ) -> Result<MigrationResult>
+    where
+        F: FnOnce(SkillStorageLocation) -> std::result::Result<(), crate::error::AppError>,
+    {
         let _state_guard = skill_state_write_guard();
         let current = crate::settings::get_skill_storage_location();
         if current == target {
@@ -1605,17 +1631,7 @@ impl SkillService {
 
         // 任一有效技能搬运失败：拒绝切换 skill_storage_location，回滚本次已搬运目录以保持 SSOT 一致
         if !move_errors.is_empty() {
-            for (src, dst) in moved_dirs.into_iter().rev() {
-                if !src.exists() && dst.exists() {
-                    if let Err(rollback_err) = Self::move_skill_dir_staged(&dst, &src, &old_dir) {
-                        log::warn!(
-                            "回滚已迁移 Skill 失败 ({} -> {}): {rollback_err}",
-                            dst.display(),
-                            src.display()
-                        );
-                    }
-                }
-            }
+            Self::rollback_moved_skill_dirs(moved_dirs, &old_dir);
             return Err(anyhow!(
                 "Skill 存储迁移失败，已保留原存储位置（{} 个失败）: {}",
                 move_errors.len(),
@@ -1623,8 +1639,11 @@ impl SkillService {
             ));
         }
 
-        // 3. 全部有效技能移动完成后才持久化设置
-        crate::settings::set_skill_storage_location(target)?;
+        // 3. 全部有效技能移动完成后才持久化设置；若持久化失败，回滚已搬运目录避免 SSOT 与设置分裂
+        if let Err(err) = persist_location(target) {
+            Self::rollback_moved_skill_dirs(moved_dirs, &old_dir);
+            return Err(err.into());
+        }
 
         for (directory, destination, deployment, app) in mcode_deployments {
             let source = new_dir.join(&directory);

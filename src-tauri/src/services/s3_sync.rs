@@ -13,10 +13,10 @@ use crate::services::s3::{self, S3Credentials};
 use crate::settings::{update_s3_sync_status, S3SyncSettings, WebDavSyncStatus};
 
 use super::sync_protocol::{
-    apply_snapshot_async, decrypt_and_verify_artifact_async, inspect_remote_encryption_async,
-    localized, persist_sync_success_best_effort, prepare_upload_artifacts_async,
-    resolve_artifact_remote_path, select_snapshots_to_prune, sha256_hex,
-    validate_artifact_size_limit, validate_download_against_remote_encryption_async,
+    anchor_snapshot_gc_now_ts, apply_snapshot_async, decrypt_and_verify_artifact_async,
+    inspect_remote_encryption_async, localized, persist_sync_success_best_effort,
+    prepare_upload_artifacts_async, resolve_artifact_remote_path, select_snapshots_to_prune,
+    sha256_hex, validate_artifact_size_limit, validate_download_against_remote_encryption_async,
     validate_manifest_compat, validate_upload_against_remote_encryption_async, ArtifactMeta,
     RemoteLayout, RemoteSnapshotEntry, SyncManifest, DB_COMPAT_VERSION, MAX_MANIFEST_BYTES,
     MAX_RETAINED_REMOTE_SNAPSHOTS, MAX_SYNC_DOWNLOAD_BYTES, PROTOCOL_VERSION, REMOTE_DB_SQL,
@@ -383,11 +383,12 @@ async fn prune_old_snapshots_best_effort(
             last_modified: *ts,
         })
         .collect();
+    let now_ts = anchor_snapshot_gc_now_ts(&entries, active_version_id, Utc::now().timestamp());
     let to_prune = select_snapshots_to_prune(
         &entries,
         active_version_id,
         MAX_RETAINED_REMOTE_SNAPSHOTS,
-        Utc::now().timestamp(),
+        now_ts,
         SNAPSHOT_GC_MIN_AGE_SECS,
     );
 
@@ -1051,6 +1052,63 @@ mod tests {
             .get_all_providers(&crate::app_config::AppType::Claude)
             .unwrap()
             .contains_key("s3-special"));
+
+        handle.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn prune_anchors_fast_local_clock_to_active_server_timestamp() {
+        let server_now = Utc::now().timestamp() - 3600; // Local clock is 1 hour ahead of S3 server
+        let bucket = "test-bucket";
+        let prefix =
+            format!("/{bucket}/cc-switch-sync/v{PROTOCOL_VERSION}/db-v{DB_COMPAT_VERSION}/default");
+        let mut initial = std::collections::HashMap::new();
+        initial.insert(
+            format!("{prefix}/snapshots/active-ver/db.sql"),
+            (b"active".to_vec(), server_now),
+        );
+        // Concurrent peer uploaded 60s before active on the server (> 5m behind local clock,
+        // so unanchored GC would erroneously delete it when >= MAX_RETAINED_REMOTE_SNAPSHOTS).
+        initial.insert(
+            format!("{prefix}/snapshots/0000-peer-recent/db.sql"),
+            (b"peer".to_vec(), server_now - 60),
+        );
+        for i in 0..20 {
+            let ts = server_now - 7200 - (i as i64) * 60;
+            initial.insert(
+                format!("{prefix}/snapshots/old-{i:02}/db.sql"),
+                (b"old".to_vec(), ts),
+            );
+        }
+
+        let store = std::sync::Arc::new(tokio::sync::Mutex::new(initial));
+        let fail_gc = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (endpoint, handle) = spawn_gc_mock_s3_server(store.clone(), fail_gc).await;
+
+        let settings = S3SyncSettings {
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: bucket.to_string(),
+            endpoint,
+            remote_root: "cc-switch-sync".to_string(),
+            profile: "default".to_string(),
+            ..S3SyncSettings::default()
+        };
+        let creds = creds_for(&settings);
+        prune_old_snapshots_best_effort(&settings, &creds, "active-ver").await;
+
+        let map = store.lock().await;
+        assert!(
+            map.contains_key(&format!("{prefix}/snapshots/0000-peer-recent/db.sql")),
+            "recent concurrent snapshot must survive even when local clock runs 1h fast"
+        );
+        assert!(map.contains_key(&format!("{prefix}/snapshots/active-ver/db.sql")));
+        assert!(
+            !map.contains_key(&format!("{prefix}/snapshots/old-19/db.sql")),
+            "genuinely old snapshots beyond retention window should still be pruned"
+        );
 
         handle.abort();
     }

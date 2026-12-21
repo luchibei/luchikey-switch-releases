@@ -23,6 +23,9 @@ pub(crate) trait SyncBackend {
 
     fn load() -> Option<Self::Settings>;
     fn store(settings: Option<Self::Settings>) -> Result<(), AppError>;
+    fn settings_slot_mut(
+        app_settings: &mut crate::settings::AppSettings,
+    ) -> &mut Option<Self::Settings>;
     fn store_error(error: String, source: String) -> Result<(), AppError>;
     fn is_enabled(settings: &Self::Settings) -> bool;
     fn status_mut(settings: &mut Self::Settings) -> &mut WebDavSyncStatus;
@@ -193,18 +196,28 @@ pub(crate) async fn sync_download<B: SyncBackend>(
 pub(crate) async fn sync_save_settings<B: SyncBackend>(
     settings: B::Settings,
     password_touched: Option<bool>,
-) -> Result<Value, String> {
+) -> Result<Value, String>
+where
+    B::Settings: Clone,
+{
     let password_touched = password_touched.unwrap_or(false);
-    let mut existing = B::load();
-    // Preserve server-owned fields that the frontend does not manage
-    let existing_status = existing.as_mut().map(|s| B::status_mut(s).clone());
-    let mut sync_settings = resolve_secret_for_request::<B>(settings, existing, !password_touched);
-    if let Some(status) = existing_status {
-        *B::status_mut(&mut sync_settings) = status;
-    }
+    settings::try_mutate_settings(|app_settings| {
+        let slot = B::settings_slot_mut(app_settings);
+        let mut existing = slot.clone();
+        // Preserve server-owned fields and untouched secrets atomically under SETTINGS_STORE's
+        // write lock so concurrent status commits (e.g. `last_remote_manifest_hash`) cannot be
+        // overwritten between read and write.
+        let existing_status = existing.as_mut().map(|s| B::status_mut(s).clone());
+        let mut sync_settings =
+            resolve_secret_for_request::<B>(settings, existing, !password_touched);
+        if let Some(status) = existing_status {
+            *B::status_mut(&mut sync_settings) = status;
+        }
 
-    B::normalize_and_validate(&mut sync_settings)?;
-    B::store(Some(sync_settings))?;
+        B::normalize_and_validate(&mut sync_settings)?;
+        *slot = Some(sync_settings);
+        Ok(())
+    })?;
     Ok(json!({ "success": true }))
 }
 
@@ -308,7 +321,7 @@ mod tests {
     use super::{
         attach_warning, persist_sync_error, post_sync_warning_from_result,
         require_enabled_settings, resolve_secret_for_request, run_download_with_lock,
-        run_post_import_sync, sync_clear_settings, sync_upload, SyncBackend,
+        run_post_import_sync, sync_clear_settings, sync_save_settings, sync_upload, SyncBackend,
     };
     use crate::commands::{s3_sync::S3Backend, webdav_sync::WebDavBackend};
     use crate::error::AppError;
@@ -511,6 +524,80 @@ mod tests {
         assert!(B::load().is_none(), "the saved config must be gone");
     }
 
+    async fn save_settings_atomically_preserves_status_and_secret<B: SyncBackend>(
+        sample: fn(bool) -> B::Settings,
+        secret_field: &str,
+    ) where
+        B::Settings: Clone + Serialize + DeserializeOwned,
+    {
+        use_test_home::<B>("atomic-save");
+        let mut seeded = sample(true);
+        B::status_mut(&mut seeded).last_sync_at = Some(1_770_000_123);
+        B::status_mut(&mut seeded).last_remote_manifest_hash =
+            Some("committed-manifest-hash".to_string());
+        B::store(Some(seeded)).expect("seed settings with status");
+
+        // Incoming payload from frontend has empty redacted secret and empty/stale status.
+        let mut incoming_val = serde_json::to_value(sample(true)).expect("serialize sample");
+        incoming_val[secret_field] = json!("");
+        let mut incoming: B::Settings =
+            serde_json::from_value(incoming_val).expect("deserialize incoming");
+        B::status_mut(&mut incoming).last_remote_manifest_hash = Some("stale-hash".to_string());
+
+        let result = sync_save_settings::<B>(incoming, Some(false))
+            .await
+            .expect("atomic save succeeds");
+        assert_eq!(result, json!({ "success": true }));
+
+        let mut after = B::load().expect("reload saved settings");
+        assert_eq!(
+            B::status_mut(&mut after)
+                .last_remote_manifest_hash
+                .as_deref(),
+            Some("committed-manifest-hash"),
+            "atomic save must preserve committed remote manifest hash"
+        );
+        assert_eq!(B::status_mut(&mut after).last_sync_at, Some(1_770_000_123));
+        assert_eq!(
+            serde_json::to_value(&after).unwrap()[secret_field],
+            serde_json::to_value(sample(true)).unwrap()[secret_field],
+            "atomic save must preserve untouched secret"
+        );
+
+        // Concurrent status commits interleaved with repeated sync_save_settings calls must never
+        // regress `last_remote_manifest_hash` to stale/None.
+        let mut handles = Vec::new();
+        for i in 0..8usize {
+            handles.push(std::thread::spawn(move || {
+                crate::settings::mutate_settings(|app_settings| {
+                    if let Some(slot) = B::settings_slot_mut(app_settings).as_mut() {
+                        B::status_mut(slot).last_remote_manifest_hash =
+                            Some(format!("concurrent-hash-{i}"));
+                    }
+                })
+                .expect("concurrent status commit");
+            }));
+        }
+        for _ in 0..8usize {
+            let mut stale = sample(true);
+            B::status_mut(&mut stale).last_remote_manifest_hash = None;
+            sync_save_settings::<B>(stale, Some(false))
+                .await
+                .expect("interleaved save succeeds");
+        }
+        for handle in handles {
+            handle.join().expect("status writer thread");
+        }
+        let mut final_settings = B::load().expect("reload final settings");
+        let final_hash = B::status_mut(&mut final_settings)
+            .last_remote_manifest_hash
+            .as_deref();
+        assert!(
+            final_hash.is_some_and(|h| h.starts_with("concurrent-hash-")),
+            "concurrent status commit must never be clobbered to None/stale: {final_hash:?}"
+        );
+    }
+
     /// Every behavior test runs for each backend, so a backend can only
     /// differ in its `SyncBackend` impl, never in the command logic.
     macro_rules! backend_tests {
@@ -553,6 +640,16 @@ mod tests {
                 #[serial]
                 async fn clear_settings_waits_for_the_sync_lock_then_forgets_the_config() {
                     super::clear_waits_for_lock_then_forgets::<$backend>($sample).await;
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn save_settings_atomically_preserves_status_and_secret() {
+                    super::save_settings_atomically_preserves_status_and_secret::<$backend>(
+                        $sample,
+                        $secret_field,
+                    )
+                    .await;
                 }
             }
         };

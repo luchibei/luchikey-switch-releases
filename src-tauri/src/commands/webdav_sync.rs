@@ -30,6 +30,11 @@ impl SyncBackend for WebDavBackend {
     fn store(settings: Option<WebDavSyncSettings>) -> Result<(), AppError> {
         settings::set_webdav_sync_settings(settings)
     }
+    fn settings_slot_mut(
+        app_settings: &mut settings::AppSettings,
+    ) -> &mut Option<WebDavSyncSettings> {
+        &mut app_settings.webdav_sync
+    }
     fn store_error(error: String, source: String) -> Result<(), AppError> {
         settings::update_webdav_sync_error(error, source)
     }

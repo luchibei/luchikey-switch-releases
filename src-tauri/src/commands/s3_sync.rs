@@ -27,6 +27,9 @@ impl SyncBackend for S3Backend {
     fn store(settings: Option<S3SyncSettings>) -> Result<(), AppError> {
         settings::set_s3_sync_settings(settings)
     }
+    fn settings_slot_mut(app_settings: &mut settings::AppSettings) -> &mut Option<S3SyncSettings> {
+        &mut app_settings.s3_sync
+    }
     fn store_error(error: String, source: String) -> Result<(), AppError> {
         settings::update_s3_sync_error(error, source)
     }

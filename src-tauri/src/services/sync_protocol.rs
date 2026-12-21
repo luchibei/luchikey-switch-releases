@@ -974,8 +974,10 @@ pub(crate) struct RemoteSnapshotEntry {
 ///
 /// Invariants:
 /// - `active_version_id` is NEVER returned (even if its timestamp is missing or oldest).
-/// - At most `retain_count` snapshots (including `active_version_id`) are kept when all
-///   candidates are older than `min_age_secs`, preferring the newest by `last_modified`.
+/// - Snapshots with unknown `last_modified` (`None`) fail closed: they are NEVER pruned and
+///   NEVER displace timestamped snapshots out of the retention window.
+/// - At most `retain_count` timestamped snapshots (including `active_version_id`) are kept when
+///   all candidates are older than `min_age_secs`, preferring the newest by `last_modified`.
 /// - Any snapshot whose `last_modified` is within `min_age_secs` of `now_ts` (or in the
 ///   future due to clock skew) is preserved to guard against racing readers.
 pub(crate) fn select_snapshots_to_prune(
@@ -1007,28 +1009,41 @@ pub(crate) fn select_snapshots_to_prune(
             .or_insert(entry.last_modified);
     }
 
-    let mut non_active: Vec<(&str, Option<i64>)> = dedup
+    // Fail closed on missing timestamps: unknown-age snapshots are never pruned
+    // and never displace timestamped snapshots out of the retention window.
+    let mut non_active: Vec<(&str, i64)> = dedup
         .into_iter()
         .filter(|(id, _)| *id != active_version_id)
+        .filter_map(|(id, last_modified)| last_modified.map(|ts| (id, ts)))
         .collect();
 
-    // Newest first; missing timestamps sort oldest; tie-break deterministically by version_id desc.
-    non_active.sort_by(|a, b| {
-        b.1.unwrap_or(i64::MIN)
-            .cmp(&a.1.unwrap_or(i64::MIN))
-            .then_with(|| b.0.cmp(a.0))
-    });
+    // Newest first; tie-break deterministically by version_id desc.
+    non_active.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| b.0.cmp(a.0)));
 
     let keep_others = retain_count.saturating_sub(1);
     non_active
         .into_iter()
         .skip(keep_others)
-        .filter(|(_, last_modified)| match last_modified {
-            Some(ts) => now_ts.saturating_sub(*ts) >= min_age_secs,
-            None => true,
-        })
+        .filter(|(_, ts)| now_ts.saturating_sub(*ts) >= min_age_secs)
         .map(|(id, _)| id.to_string())
         .collect()
+}
+
+/// Anchor the GC reference clock `now_ts` against `active_version_id`'s server-reported
+/// `last_modified` timestamp when available (`local_now.min(server_ts)`). If the local clock
+/// runs ahead of the S3/WebDAV server, anchoring prevents brand-new concurrent peer snapshots
+/// from appearing artificially older than `SNAPSHOT_GC_MIN_AGE_SECS`.
+pub(crate) fn anchor_snapshot_gc_now_ts(
+    entries: &[RemoteSnapshotEntry],
+    active_version_id: &str,
+    local_now: i64,
+) -> i64 {
+    let active_server_ts = entries
+        .iter()
+        .filter(|entry| entry.version_id.trim() == active_version_id)
+        .filter_map(|entry| entry.last_modified)
+        .max();
+    active_server_ts.map_or(local_now, |server_ts| local_now.min(server_ts))
 }
 
 /// Parse RFC 3339 (ISO 8601, used by S3 `<LastModified>`) or RFC 2822 / HTTP-date
@@ -1862,6 +1877,82 @@ mod tests {
         assert!(
             to_prune.is_empty(),
             "all snapshots within 5m grace window must be preserved: {to_prune:?}"
+        );
+    }
+
+    #[test]
+    fn select_snapshots_to_prune_fails_closed_on_unknown_timestamps_without_displacing_known() {
+        let now = 1_700_000_000i64;
+        let mut entries: Vec<RemoteSnapshotEntry> = (0..18)
+            .map(|i| RemoteSnapshotEntry {
+                version_id: format!("known-{i:02}"),
+                last_modified: Some(now - 3600 - (i as i64) * 60),
+            })
+            .collect();
+        entries.push(RemoteSnapshotEntry {
+            version_id: "active-snap".to_string(),
+            last_modified: Some(now),
+        });
+        // Unknown-age entries (e.g. WebDAV collections omitting getlastmodified) must NEVER be
+        // pruned AND must not displace known-age entries out of the retain window.
+        for i in 0..5 {
+            entries.push(RemoteSnapshotEntry {
+                version_id: format!("unknown-{i:02}"),
+                last_modified: None,
+            });
+        }
+
+        let to_prune = select_snapshots_to_prune(&entries, "active-snap", 15, now, 300);
+        for i in 0..5 {
+            assert!(
+                !to_prune.contains(&format!("unknown-{i:02}")),
+                "unknown-{i:02} with None last_modified must NEVER be pruned"
+            );
+        }
+        // Keep active + 14 newest known snapshots (known-00..=known-13); prune known-14..=known-17.
+        assert_eq!(to_prune.len(), 4, "unexpected prune list: {to_prune:?}");
+        for i in 0..14 {
+            assert!(
+                !to_prune.contains(&format!("known-{i:02}")),
+                "known-{i:02} must not be displaced out of retention window by None entries"
+            );
+        }
+        for i in 14..18 {
+            assert!(to_prune.contains(&format!("known-{i:02}")));
+        }
+    }
+
+    #[test]
+    fn anchor_snapshot_gc_now_ts_clamps_fast_local_clock_to_active_server_timestamp() {
+        let server_now = 1_700_000_000i64;
+        let fast_local_now = server_now + 3600; // Local clock 1h ahead of server
+        let slow_local_now = server_now - 3600; // Local clock 1h behind server
+
+        let entries = vec![
+            RemoteSnapshotEntry {
+                version_id: "active-snap".to_string(),
+                last_modified: Some(server_now),
+            },
+            RemoteSnapshotEntry {
+                version_id: "concurrent-peer".to_string(),
+                last_modified: Some(server_now - 60),
+            },
+        ];
+
+        assert_eq!(
+            anchor_snapshot_gc_now_ts(&entries, "active-snap", fast_local_now),
+            server_now,
+            "fast local clock must be clamped down to active snapshot server timestamp"
+        );
+        assert_eq!(
+            anchor_snapshot_gc_now_ts(&entries, "active-snap", slow_local_now),
+            slow_local_now,
+            "slow local clock stays conservative (local_now.min(server_ts))"
+        );
+        assert_eq!(
+            anchor_snapshot_gc_now_ts(&entries, "missing-active", fast_local_now),
+            fast_local_now,
+            "missing active timestamp falls back to local_now"
         );
     }
 

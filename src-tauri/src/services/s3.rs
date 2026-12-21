@@ -229,6 +229,36 @@ fn canonicalize_uri_path(raw_path: &str) -> String {
         .join("/")
 }
 
+/// Build an AWS SigV4 `CanonicalQueryString` from a raw URL query string:
+/// splits on `&` and first `=`, RFC 3986 percent-decodes (without turning `+` into space),
+/// RFC 3986 percent-encodes keys and values, and sorts the encoded `(key, value)` pairs by
+/// code point BEFORE joining with `&`.
+fn canonicalize_query_string(raw_query: Option<&str>) -> String {
+    let Some(raw) = raw_query else {
+        return String::new();
+    };
+    if raw.is_empty() {
+        return String::new();
+    }
+    let mut encoded_pairs: Vec<(String, String)> = raw
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
+            (
+                uri_encode_bytes(&percent_decode_bytes(raw_k), true),
+                uri_encode_bytes(&percent_decode_bytes(raw_v), true),
+            )
+        })
+        .collect();
+    encoded_pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    encoded_pairs
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
 // ─── AWS Signature V4 signing ────────────────────────────────
 
 fn header_value(name: &str, raw: &str) -> Result<reqwest::header::HeaderValue, AppError> {
@@ -276,21 +306,8 @@ fn sign_request(
     // sub-delims like `+`, `:`, `@`, `(`, `)`, `#`, `?`, `%`, and UTF-8 without double-encoding).
     let canonical_uri = canonicalize_uri_path(url.path());
 
-    // Canonical query string — sorted, re-encoded per Sig V4 rules.
-    let mut query_pairs: Vec<(String, String)> = url
-        .query_pairs()
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    query_pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let canonical_query = if query_pairs.is_empty() {
-        String::new()
-    } else {
-        query_pairs
-            .iter()
-            .map(|(k, v)| format!("{}={}", uri_encode(k, true), uri_encode(v, true)))
-            .collect::<Vec<_>>()
-            .join("&")
-    };
+    // Canonical query string — RFC 3986 decoded/encoded BEFORE sorting per SigV4 Step 3.
+    let canonical_query = canonicalize_query_string(url.query());
 
     // Canonical headers — sorted by lowercase name.
     let mut header_names: Vec<String> = headers.keys().map(|k| k.as_str().to_lowercase()).collect();
@@ -1328,6 +1345,81 @@ mod tests {
         let k_service2 = hmac_sha256(&k_region2, b"s3");
         let k_signing2 = hmac_sha256(&k_service2, b"aws4_request");
         assert_eq!(k_signing, k_signing2);
+    }
+
+    #[test]
+    fn sig_v4_canonical_query_encodes_before_sorting_and_preserves_literal_plus() {
+        // 1. Literal `+` in raw query must be RFC 3986 encoded as `%2B` (NOT form-decoded to `%20`),
+        //    matching an already-encoded `%2B` query verbatim.
+        let raw_plus =
+            Url::parse("https://b.s3.us-east-1.amazonaws.com/?prefix=work+personal/a").unwrap();
+        let pct_plus =
+            Url::parse("https://b.s3.us-east-1.amazonaws.com/?prefix=work%2Bpersonal%2Fa").unwrap();
+        assert_eq!(
+            canonicalize_query_string(raw_plus.query()),
+            "prefix=work%2Bpersonal%2Fa"
+        );
+        assert_eq!(
+            canonicalize_query_string(pct_plus.query()),
+            "prefix=work%2Bpersonal%2Fa"
+        );
+
+        let creds = S3Credentials {
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "b".to_string(),
+            endpoint: String::new(),
+        };
+        let now = chrono::Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap();
+        let body_hash = sha256_hex(b"");
+        let mut h_raw = reqwest::header::HeaderMap::new();
+        let mut h_pct = reqwest::header::HeaderMap::new();
+        sign_request("GET", &raw_plus, &mut h_raw, &body_hash, &creds, now).unwrap();
+        sign_request("GET", &pct_plus, &mut h_pct, &body_hash, &creds, now).unwrap();
+        assert_eq!(
+            h_raw.get("authorization"),
+            h_pct.get("authorization"),
+            "literal `+` and `%2B` in query must yield identical SigV4 signature"
+        );
+
+        // 2. SigV4 Step 3 sorts AFTER RFC 3986 encoding:
+        //    '.' (0x2E) > '%' (0x25 from "%2F"), so `a%2F=2` MUST sort before `a.=1`
+        //    (sorting before encoding would invert the order because '.' 0x2E < '/' 0x2F).
+        let url_order = Url::parse("https://b.s3.us-east-1.amazonaws.com/?a.=1&a/=2").unwrap();
+        assert_eq!(
+            canonicalize_query_string(url_order.query()),
+            "a%2F=2&a.=1",
+            "encoded keys must be sorted AFTER RFC 3986 percent-encoding"
+        );
+
+        // Same rule applies to duplicate parameter names sorted by encoded value.
+        let dup_order = Url::parse("https://b.s3.us-east-1.amazonaws.com/?k=a.&k=a/").unwrap();
+        assert_eq!(canonicalize_query_string(dup_order.query()), "k=a%2F&k=a.");
+
+        // Independently verify sign_request's Authorization matches the encoded-before-sort vector.
+        let mut h_order = reqwest::header::HeaderMap::new();
+        sign_request("GET", &url_order, &mut h_order, &body_hash, &creds, now).unwrap();
+        let expected_canonical_req = format!(
+            "GET\n/\na%2F=2&a.=1\nhost:b.s3.us-east-1.amazonaws.com\nx-amz-content-sha256:{body_hash}\nx-amz-date:20260601T000000Z\n\nhost;x-amz-content-sha256;x-amz-date\n{body_hash}"
+        );
+        let expected_sts = format!(
+            "AWS4-HMAC-SHA256\n20260601T000000Z\n20260601/us-east-1/s3/aws4_request\n{}",
+            sha256_hex(expected_canonical_req.as_bytes())
+        );
+        let k_date = hmac_sha256(b"AWS4SECRET", b"20260601");
+        let k_region = hmac_sha256(&k_date, b"us-east-1");
+        let k_service = hmac_sha256(&k_region, b"s3");
+        let k_signing = hmac_sha256(&k_service, b"aws4_request");
+        let expected_sig: String = hmac_sha256(&k_signing, expected_sts.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let actual_auth = h_order.get("authorization").unwrap().to_str().unwrap();
+        assert!(
+            actual_auth.ends_with(&format!("Signature={expected_sig}")),
+            "expected SigV4 signature {expected_sig}, got {actual_auth}"
+        );
     }
 
     // ── Redact URL ──

@@ -628,8 +628,7 @@ fn parse_propfind_snapshot_entries(xml: &str, parent_path: &str) -> Vec<WebDavCo
         }
         let last_modified = extract_xml_elements(response, "getlastmodified")
             .into_iter()
-            .next()
-            .and_then(|raw| parse_http_or_iso_timestamp(&unescape_xml_entities(raw)));
+            .find_map(|raw| parse_http_or_iso_timestamp(&unescape_xml_entities(raw)));
         entries.push(WebDavCollectionEntry {
             name,
             last_modified,
@@ -921,6 +920,33 @@ mod tests {
                     last_modified: Some(1_768_521_600),
                 },
             ]
+        );
+    }
+
+    #[test]
+    fn parse_propfind_snapshot_entries_skips_empty_404_propstat_before_200_propstat() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>/dav/snapshots/ver-multi/</D:href>
+    <D:propstat>
+      <D:prop><D:getlastmodified></D:getlastmodified></D:prop>
+      <D:status>HTTP/1.1 404 Not Found</D:status>
+    </D:propstat>
+    <D:propstat>
+      <D:prop><D:getlastmodified>Thu, 15 Jan 2026 12:30:45 GMT</D:getlastmodified></D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>"#;
+
+        let entries = parse_propfind_snapshot_entries(xml, "/dav/snapshots/");
+        assert_eq!(
+            entries,
+            vec![WebDavCollectionEntry {
+                name: "ver-multi".to_string(),
+                last_modified: Some(1_768_480_245),
+            }]
         );
     }
 }
