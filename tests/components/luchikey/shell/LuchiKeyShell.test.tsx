@@ -380,6 +380,20 @@ describe("LuchiKeyShell", () => {
 
     const banner = screen.getByTestId("lk-gateway-offline-banner");
     expect(banner).toHaveTextContent("连接超时");
+    // UX-02: 离线横幅内自带一键切换镜像入口，且顶栏镜像按钮在离线态下不被隐藏
+    const offlineMirrorTrigger = within(banner).getByTestId(
+      "lk-offline-switch-mirror",
+    );
+    expect(offlineMirrorTrigger).toBeInTheDocument();
+    await user.click(offlineMirrorTrigger);
+    expect(
+      await screen.findByTestId("lk-mirror-option-auto"),
+    ).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    const titleMirror = screen.getByTestId("lk-title-mirror-badge");
+    expect(titleMirror.className).not.toContain("hidden");
+
     await user.click(
       within(banner).getByRole("button", { name: "检查代理设置" }),
     );

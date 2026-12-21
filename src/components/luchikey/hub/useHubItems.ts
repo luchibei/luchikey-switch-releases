@@ -49,8 +49,17 @@ export function hubFlagsOf(
 }
 
 const FALLBACK_FEATURE_TEXT: Record<string, readonly [string, string]> = {
+  accountSessions: ["登录设备", "查看当前在线设备与会话，支持远端踢出"],
   allFeatures: ["全部功能", "浏览中转站与本地工具的全部入口"],
-  switchMirror: ["切换镜像线路", "手动指定或恢复自动选择网关域名"],
+  switchMirror: ["切换镜像线路", "手动指定或恢复自动选择中转站线路"],
+  switchLanguage: ["切换界面语言", "原地切换应用显示语言"],
+  settingsRouting: [
+    "设置：本地路由",
+    "本地代理端口、故障转移与 WebSocket 设置",
+  ],
+  settingsNetwork: ["设置：网络与代理", "全局代理、出口 IP 诊断与网络自检"],
+  settingsData: ["设置：数据与同步", "WebDAV / S3 云同步、导入导出与日志"],
+  settingsAbout: ["设置：关于与更新", "检查客户端更新、版本信息与协议"],
   networkSelfCheck: [
     "网络与代理自检",
     "检测镜像域连通性、本地代理端口与 WebSocket 状态",

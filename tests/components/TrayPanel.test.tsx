@@ -28,6 +28,7 @@ import { createTestQueryClient } from "../utils/testQueryClient";
 
 const relayDashboardMock = vi.hoisted(() => vi.fn());
 const relaySubscriptionsMock = vi.hoisted(() => vi.fn());
+const relayStatusMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/tray-panel/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/tray-panel/api")>()),
@@ -46,6 +47,7 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi: {
     dashboard: relayDashboardMock,
+    status: relayStatusMock,
   },
 }));
 
@@ -165,6 +167,7 @@ describe("TrayPanel window layout", () => {
     window.localStorage.removeItem("cc-switch-tray-tab");
     vi.mocked(trayPanelApi.state).mockResolvedValue(state);
     vi.mocked(trayPanelApi.layout).mockResolvedValue(undefined);
+    relayStatusMock.mockReset().mockResolvedValue(null);
     // jsdom 不排版；分别提供主卡片和较高子卡片的实测高度。
     vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(
       function (this: HTMLElement) {
@@ -1086,6 +1089,10 @@ describe("formatResetIn", () => {
 });
 
 describe("TrayPanel compact quota presentation", () => {
+  beforeEach(() => {
+    relayStatusMock.mockReset().mockResolvedValue(null);
+  });
+
   afterEach(() => {
     vi.restoreAllMocks();
     window.localStorage.removeItem("cc-switch-tray-tab");
@@ -1749,8 +1756,205 @@ describe("TrayPanel compact quota presentation", () => {
     expect(track).toHaveAttribute("data-exhausted", "true");
     expect(track.className).toContain("bg-red-500/25");
     expect(bar.className).toContain("bg-red-500");
-    // 0% 耗尽态不再退化为 width: 0% 隐形条
-    expect(bar.style.width).toBe("6px");
+    expect(bar).toHaveAttribute("data-exhausted", "true");
+    // UX-11: 与用量页统一为 100% 满红条 + 明确耗尽文案
+    expect(bar.style.width).toBe("100%");
+    expect(screen.getByTestId("tray-luchikey-sub-meter")).toHaveTextContent(
+      /exhausted|已用完/i,
+    );
+  });
+
+  it("surfaces inline error + retry button when tray_panel_action rejects and clears on retry success (TP-M3-13)", async () => {
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    vi.mocked(trayPanelApi.state).mockResolvedValue(state);
+    vi.mocked(trayPanelApi.action)
+      .mockRejectedValueOnce(new Error("failed to switch provider"))
+      .mockResolvedValueOnce(undefined);
+
+    renderPanel();
+
+    const lightweightSwitch = await screen.findByRole("switch");
+    fireEvent.click(lightweightSwitch);
+
+    const alert = await screen.findByTestId("tray-panel-error");
+    expect(alert).toHaveTextContent("failed to switch provider");
+
+    const retryBtn = screen.getByTestId("tray-panel-error-retry");
+    fireEvent.click(retryBtn);
+
+    await waitFor(() => {
+      expect(trayPanelApi.action).toHaveBeenCalledTimes(2);
+      expect(screen.queryByTestId("tray-panel-error")).toBeNull();
+    });
+    errSpy.mockRestore();
+  });
+
+  it("surfaces credential_store_transient and soft-auth sessionExpired cleanly without silent hide or duplicate 401 calls (TP-M3-14 / TP-M3-15)", async () => {
+    relayStatusMock.mockRejectedValueOnce({
+      kind: "local",
+      reason: "credential_store_transient",
+      message: "keychain locked",
+    });
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    vi.mocked(trayPanelApi.state).mockResolvedValue({
+      ...state,
+      luchikey: {
+        signedIn: true,
+        accountLabel: "user@example.com",
+        balance: null,
+        quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+      },
+    });
+
+    const firstView = renderPanel();
+    const transientBanner = await screen.findByTestId(
+      "tray-luchikey-relay-error",
+    );
+    expect(transientBanner).toHaveAttribute(
+      "data-error-kind",
+      "credentialStoreBusy",
+    );
+    expect(screen.getByTestId("tray-relay-retry")).toBeInTheDocument();
+    expect(relayDashboardMock).not.toHaveBeenCalled();
+    firstView.unmount();
+
+    // Soft-auth 401 sessionExpired: stops second Relay fetch and offers Re-login CTA
+    relayStatusMock.mockResolvedValue({
+      signedIn: true,
+      user: { id: 9 },
+      host: "sub2api.luchi.cc",
+      effectiveOrigin: "https://sub2api.luchi.cc",
+    });
+    relayDashboardMock.mockReset().mockRejectedValue({
+      kind: "sessionExpired",
+      status: 401,
+      message: "sign-in has expired",
+    });
+    relaySubscriptionsMock.mockReset().mockResolvedValue([]);
+
+    renderPanel();
+    const expiredBanner = await screen.findByTestId(
+      "tray-luchikey-relay-error",
+    );
+    expect(expiredBanner).toHaveAttribute("data-error-kind", "sessionExpired");
+    const reloginBtn = screen.getByTestId("tray-relay-relogin");
+    fireEvent.click(reloginBtn);
+    expect(trayPanelApi.action).toHaveBeenCalledWith("nav:page:lkHome");
+  });
+
+  it("waits for relayStatusQuery before querying dashboard/subscriptions so cold-open never double-fetches (TP-M3-16)", async () => {
+    let resolveStatus!: (value: unknown) => void;
+    relayStatusMock.mockReset().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveStatus = resolve;
+        }),
+    );
+    relayDashboardMock.mockReset().mockResolvedValue({
+      balance: 20,
+      availableBalance: 20,
+      activeTemporaryBalance: 0,
+      temporaryBalanceExpiresAt: null,
+      totalApiKeys: 1,
+      activeApiKeys: 1,
+      todayRequests: 2,
+      todayActualCost: 0.5,
+      totalActualCost: 2,
+    });
+    relaySubscriptionsMock.mockReset().mockResolvedValue([]);
+
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    vi.mocked(trayPanelApi.state).mockResolvedValue({
+      ...state,
+      luchikey: {
+        signedIn: true,
+        accountLabel: "cold@example.com",
+        balance: null,
+        quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+      },
+    });
+
+    renderPanel();
+    await screen.findByTestId("tray-luchikey-card");
+
+    // Still pending status -> must NOT have fired dashboard or subscriptions yet
+    expect(relayDashboardMock).not.toHaveBeenCalled();
+    expect(relaySubscriptionsMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveStatus({
+        signedIn: true,
+        user: { id: 77 },
+        host: "sub2api.luchi.cc",
+        effectiveOrigin: "https://sub2api.luchi.cc",
+      });
+    });
+
+    await screen.findByTestId("tray-luchikey-today-cost");
+    expect(relayDashboardMock).toHaveBeenCalledTimes(1);
+    expect(relaySubscriptionsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("supports arrow-key navigation across LuchikeyTrayCard, AppRows, lightweight switch, and footer buttons, plus manual retry on script quota failure (UX-11 / TP-M3-17)", async () => {
+    relayStatusMock.mockResolvedValue(null);
+    relayDashboardMock.mockResolvedValue({
+      balance: 10,
+      availableBalance: 10,
+      activeTemporaryBalance: 0,
+      temporaryBalanceExpiresAt: null,
+      totalApiKeys: 1,
+      activeApiKeys: 1,
+      todayRequests: 1,
+      todayActualCost: 0.1,
+      totalActualCost: 1,
+    });
+    relaySubscriptionsMock.mockResolvedValue([]);
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    vi.mocked(trayPanelApi.state).mockResolvedValue({
+      ...state,
+      luchikey: {
+        signedIn: true,
+        accountLabel: "nav@example.com",
+        balance: 10,
+        todayCost: 0.1,
+        quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+      },
+      apps: [
+        {
+          ...state.apps[0],
+          quota: {
+            lines: [],
+            note: "Script timed out",
+            resetCredits: null,
+          },
+        },
+      ],
+    });
+
+    renderPanel();
+    const retryQuotaBtn = await screen.findByTestId("tray-quota-retry-claude");
+    const callsBeforeRetry = vi.mocked(trayPanelApi.state).mock.calls.length;
+    fireEvent.click(retryQuotaBtn);
+    await waitFor(() => {
+      expect(vi.mocked(trayPanelApi.state).mock.calls.length).toBeGreaterThan(
+        callsBeforeRetry,
+      );
+    });
+
+    // ArrowDown cycles across quick link -> app row -> quota retry -> lightweight switch -> open main -> quit
+    const navItems = Array.from(
+      document.querySelectorAll<HTMLElement>("[data-nav]:not([disabled])"),
+    );
+    expect(navItems.length).toBeGreaterThanOrEqual(6);
+    navItems[0]!.focus();
+    fireEvent.keyDown(navItems[0]!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(navItems[1]);
+    fireEvent.keyDown(navItems[navItems.length - 2]!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(navItems[navItems.length - 1]);
+    // Wraps back to first item
+    fireEvent.keyDown(navItems[navItems.length - 1]!, { key: "ArrowDown" });
+    expect(document.activeElement).toBe(navItems[0]);
   });
 
   it("cleans up all resolved Tauri listeners without leaking when unmounted mid-registration or on partial listen failure (R4)", async () => {

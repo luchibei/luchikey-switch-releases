@@ -12,8 +12,9 @@ export function Toaster() {
     <SonnerToaster
       position="bottom-center"
       theme={sonnerTheme}
+      closeButton
       toastOptions={{
-        duration: 2000,
+        duration: 3000,
         // unstyled：sonner 自带样式的选择器比 Tailwind 类更具体，会盖掉这里的底色和关闭按钮位置，
         // 所以整条 toast 都自己画（位置、堆叠、滑入滑出仍由 sonner 负责）。
         // 别给 toast 加 position 类：sonner 靠 absolute + transform 堆叠，改成 relative 会乱飞。

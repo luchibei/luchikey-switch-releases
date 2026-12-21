@@ -1,10 +1,29 @@
 import type { ComponentProps, ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { UsageTab } from "@/tray-panel/UsageTab";
 import type { Settings } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
+
+const relayMocks = vi.hoisted(() => ({
+  dashboard: vi.fn(),
+  subscriptions: vi.fn(),
+}));
+
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
+  relayAccountApi: {
+    dashboard: relayMocks.dashboard,
+  },
+}));
+
+vi.mock("@/tray-panel/api", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/tray-panel/api")>()),
+  trayPanelApi: {
+    relaySubscriptionsSummary: relayMocks.subscriptions,
+  },
+}));
 
 vi.mock("recharts", async (importOriginal) => {
   const recharts = await importOriginal<typeof import("recharts")>();
@@ -67,6 +86,11 @@ function renderTab(settings: Partial<Settings>) {
 }
 
 describe("tray panel UsageTab", () => {
+  beforeEach(() => {
+    relayMocks.dashboard.mockReset();
+    relayMocks.subscriptions.mockReset().mockResolvedValue([]);
+  });
+
   it("draws bars when no chart style is saved", async () => {
     const { container } = renderTab({});
     await screen.findByText("usage.totalCost");
@@ -152,6 +176,89 @@ describe("tray panel UsageTab", () => {
     const bar = await screen.findByTestId("tray-relay-usage-sub-bar");
     expect(bar).toHaveAttribute("data-exhausted", "true");
     expect(bar.style.width).toBe("100%");
+    expect(bar.className).toContain("bg-red-500");
+    expect(screen.getByTestId("tray-relay-usage-sub-meter")).toHaveTextContent(
+      "luchikey.shell.tray.subscriptionExhausted",
+    );
+  });
+
+  it("surfaces inline error with Retry/Re-login on relayDashboard error and sessionExpired instead of hiding Relay card (TP-M3-14 / TP-M3-15 / UX-11)", async () => {
+    relayMocks.dashboard.mockRejectedValueOnce(new Error("relay unreachable"));
+    const client = createTestQueryClient();
+    client.setQueryData(["settings"], {});
+    const onAction = vi.fn();
+
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <UsageTab
+          refreshKey={1}
+          visible
+          luchikeySignedIn
+          luchikeyUserId={1}
+          luchikeyOrigin="https://sub2api.luchikey.com"
+          onAction={onAction}
+        />
+      </QueryClientProvider>,
+    );
+
+    const genericErr = await screen.findByTestId("tray-usage-relay-error");
+    expect(genericErr).toHaveAttribute("data-error-kind", "generic");
+    expect(screen.getByTestId("tray-usage-relay-retry")).toBeInTheDocument();
+
+    // Clicking retry triggers refetch and recovers with data
+    relayMocks.dashboard.mockResolvedValueOnce({
+      balance: 25,
+      availableBalance: 25,
+      activeTemporaryBalance: 0,
+      temporaryBalanceExpiresAt: null,
+      totalApiKeys: 1,
+      activeApiKeys: 1,
+      todayRequests: 4,
+      todayActualCost: 2.5,
+      totalActualCost: 12,
+    });
+    fireEvent.click(screen.getByTestId("tray-usage-relay-retry"));
+    expect(
+      await screen.findByTestId("tray-relay-today-cost"),
+    ).toHaveTextContent("$2.50");
+
+    // Refresh key increment also refreshes Relay queries (TP-M3-16)
+    relayMocks.dashboard.mockResolvedValueOnce({
+      balance: 25,
+      availableBalance: 25,
+      activeTemporaryBalance: 0,
+      temporaryBalanceExpiresAt: null,
+      totalApiKeys: 1,
+      activeApiKeys: 1,
+      todayRequests: 6,
+      todayActualCost: 3.75,
+      totalActualCost: 13.25,
+    });
+    fireEvent.click(screen.getByTestId("tray-relay-refresh"));
+    await waitFor(() => {
+      expect(screen.getByTestId("tray-relay-today-cost")).toHaveTextContent(
+        "$3.75",
+      );
+    });
+
+    // Soft-auth 401 sessionExpired shows Re-login button and invokes nav:page:lkHome
+    rerender(
+      <QueryClientProvider client={client}>
+        <UsageTab
+          refreshKey={2}
+          visible
+          luchikeySignedIn
+          luchikeyUserId={1}
+          luchikeyOrigin="https://sub2api.luchikey.com"
+          relaySessionExpired
+          onAction={onAction}
+        />
+      </QueryClientProvider>,
+    );
+    const expiredErr = await screen.findByTestId("tray-usage-relay-error");
+    expect(expiredErr).toHaveAttribute("data-error-kind", "sessionExpired");
+    fireEvent.click(screen.getByTestId("tray-usage-relay-relogin"));
+    expect(onAction).toHaveBeenCalledWith("nav:page:lkHome");
   });
 
   it("renders -- instead of NaN% for non-finite cacheHitRate and uses accessible unselected tab contrast (C3-P2-3)", async () => {

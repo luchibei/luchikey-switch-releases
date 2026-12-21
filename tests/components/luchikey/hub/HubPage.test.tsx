@@ -1,9 +1,18 @@
+import { QueryClientProvider } from "@tanstack/react-query";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
+import { http, HttpResponse } from "msw";
+import { ThemeProvider } from "@/components/theme-provider";
 import { EDITION_MESSAGES } from "@/i18n/brand";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
+import type { AppId } from "@/lib/api";
 import type { GatewaySettings } from "@/lib/api/relayUsage";
+import type { SettingsSection } from "@/lib/navigation";
+import type { VisibleApps } from "@/types";
+import { server } from "../../../msw/server";
+import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 const account = vi.hoisted(() => ({
   signedIn: true,
@@ -29,6 +38,7 @@ const openers = vi.hoisted(() => ({
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useOptionalRelayAccount: () => account,
 }));
 vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -339,5 +349,118 @@ describe("CommandPalette", () => {
     await user.click(studioBtns[studioBtns.length - 1]);
     expect(openers.openStudioPlain).toHaveBeenCalledWith("image");
     expect(openers.openStudio).not.toHaveBeenCalled();
+  });
+
+  it("switches theme in-place from CommandPalette without navigating to settings (UX-06)", async () => {
+    const user = userEvent.setup();
+    server.use(
+      http.post("http://tauri.local/set_window_theme", () =>
+        HttpResponse.json(null),
+      ),
+    );
+    const onNavigate = vi.fn<(page: GlobalPage | "settings") => void>();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    try {
+      document.documentElement.classList.remove("dark");
+      render(
+        <ThemeProvider defaultTheme="light" storageKey="test-palette-theme">
+          <PaletteHarness onNavigate={onNavigate} />
+        </ThemeProvider>,
+      );
+
+      await user.click(screen.getByRole("button", { name: "open-search" }));
+      const palette = await screen.findByTestId("lk-command-palette");
+      const input = within(palette).getByRole("combobox");
+      await user.type(input, "深色");
+      await user.click(
+        within(palette).getByRole("option", { name: /切换外观主题/ }),
+      );
+
+      // Enters inline theme picker without closing or navigating to settings
+      expect(onNavigate).not.toHaveBeenCalled();
+      const darkOption = await within(palette).findByRole("option", {
+        name: /深色/,
+      });
+      await user.click(darkOption);
+
+      expect(document.documentElement.classList.contains("dark")).toBe(true);
+      expect(onNavigate).not.toHaveBeenCalled();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
+
+  it("supports dynamic enabled tools, cached API key entity search, and settings sub-sections in CommandPalette (UX-12)", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn<(page: GlobalPage | "settings") => void>();
+    const onSelectApp = vi.fn<(app: AppId) => void>();
+    const onSelectSettingsSection = vi.fn<(section: SettingsSection) => void>();
+    const client = createTestQueryClient();
+    client.setQueryData(relayQueryKeys.keys, [
+      {
+        id: 901,
+        name: "Production Deploy Key",
+        key: "sk-prod-1234567890abcd",
+        status: "active",
+        group: { id: 1, name: "Claude Pro", platform: "anthropic" },
+      },
+    ]);
+
+    render(
+      <QueryClientProvider client={client}>
+        <CommandPalette
+          open
+          onOpenChange={vi.fn()}
+          onNavigate={onNavigate}
+          onSelectApp={onSelectApp}
+          onSelectSettingsSection={onSelectSettingsSection}
+          visibleApps={{ claude: true, opencode: true } as VisibleApps}
+        />
+      </QueryClientProvider>,
+    );
+
+    const palette = await screen.findByTestId("lk-command-palette");
+    const input = within(palette).getByRole("combobox");
+
+    // 1. Dynamic enabled tool search (OpenCode)
+    await user.type(input, "OpenCode");
+    const opencodeOpt = await within(palette).findByRole("option", {
+      name: /OpenCode/,
+    });
+    await user.click(opencodeOpt);
+    await vi.waitFor(() =>
+      expect(onSelectApp).toHaveBeenCalledWith("opencode"),
+    );
+
+    // 2. Dynamic cached API key entity search
+    await user.clear(input);
+    await user.type(input, "Production Deploy");
+    const keyOpt = await within(palette).findByRole("option", {
+      name: /Production Deploy Key/,
+    });
+    await user.click(keyOpt);
+    await vi.waitFor(() => expect(onNavigate).toHaveBeenCalledWith("lkKeys"));
+
+    // 3. Settings sub-section shortcut
+    await user.clear(input);
+    await user.type(input, "WebDAV");
+    const dataOpt = await within(palette).findByRole("option", {
+      name: /设置：数据与同步/,
+    });
+    await user.click(dataOpt);
+    await vi.waitFor(() => {
+      expect(onSelectSettingsSection).toHaveBeenCalledWith("data");
+      expect(onNavigate).toHaveBeenCalledWith("settings");
+    });
   });
 });
