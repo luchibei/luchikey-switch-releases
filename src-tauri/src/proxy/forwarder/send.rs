@@ -167,8 +167,12 @@ struct DomainRouteState {
     primary_probe_inflight: bool,
 }
 
+pub(crate) type LuchiKeySwitchListener = Arc<dyn Fn(&str) + Send + Sync>;
+
 pub(crate) struct LuchiKeyDomainHealth {
     entries: Mutex<HashMap<String, DomainRouteState>>,
+    sub2api_listeners: Mutex<Vec<LuchiKeySwitchListener>>,
+    refresh_pools_on_switch: bool,
 }
 
 struct DomainProbeGuard<'a> {
@@ -194,9 +198,45 @@ pub(crate) struct DomainFailoverPlan<'a> {
 }
 
 impl LuchiKeyDomainHealth {
+    #[allow(dead_code)]
     pub(crate) fn new() -> Self {
         Self {
             entries: Mutex::new(HashMap::new()),
+            sub2api_listeners: Mutex::new(Vec::new()),
+            refresh_pools_on_switch: false,
+        }
+    }
+
+    fn new_global() -> Self {
+        Self {
+            entries: Mutex::new(HashMap::new()),
+            sub2api_listeners: Mutex::new(Vec::new()),
+            refresh_pools_on_switch: true,
+        }
+    }
+
+    /// Register a callback invoked whenever proxy traffic switches the `"sub2api"` mirror
+    /// family to a new healthy mirror origin (e.g. `https://app.luchikey.org`), allowing
+    /// `relay_account::client` to stay synchronized with proxy mirror failover (`M3-08`).
+    #[allow(dead_code)]
+    pub(crate) fn register_sub2api_switch_listener(&self, listener: LuchiKeySwitchListener) {
+        let mut listeners = self
+            .sub2api_listeners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        listeners.push(listener);
+    }
+
+    fn notify_sub2api_listeners(&self, new_origin: &str) {
+        let snapshot: Vec<LuchiKeySwitchListener> = {
+            let listeners = self
+                .sub2api_listeners
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            listeners.clone()
+        };
+        for listener in snapshot {
+            listener(new_origin);
         }
     }
 
@@ -287,58 +327,75 @@ impl LuchiKeyDomainHealth {
         let len = LUCHIKEY_DOMAIN_SUFFIXES.len();
         let configured_idx = configured_idx % len;
         let chosen_idx = chosen_idx % len;
-        let mut map = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let switched_to_origin = {
+            let mut map = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        if let Some(state) = map.get_mut(family_key) {
-            if state.epoch != expected_epoch {
-                return;
-            }
-            let primary_idx = state
-                .pinned_index
-                .map(|idx| idx % len)
-                .unwrap_or(configured_idx);
-            if state.active_index != chosen_idx {
-                state.active_index = chosen_idx;
-                state.epoch = state.epoch.saturating_add(1);
-                state.switched_at = (chosen_idx != primary_idx).then_some(now);
-            } else if chosen_idx == primary_idx {
-                state.switched_at = None;
-            } else if state.switched_at.is_none() {
-                state.switched_at = Some(now);
-            }
-            return;
-        }
-
-        if chosen_idx == configured_idx {
-            return;
-        }
-        if map.len() >= MAX_DOMAIN_HEALTH_ENTRIES {
-            if let Some(oldest_key) = map
-                .iter()
-                .filter(|(_, state)| state.pinned_index.is_none())
-                .min_by_key(|(_, state)| state.switched_at.unwrap_or(now))
-                .or_else(|| {
-                    map.iter()
-                        .min_by_key(|(_, state)| state.switched_at.unwrap_or(now))
+            if let Some(state) = map.get_mut(family_key) {
+                if state.epoch != expected_epoch {
+                    return;
+                }
+                let primary_idx = state
+                    .pinned_index
+                    .map(|idx| idx % len)
+                    .unwrap_or(configured_idx);
+                let changed = state.active_index != chosen_idx;
+                if changed {
+                    state.active_index = chosen_idx;
+                    state.epoch = state.epoch.saturating_add(1);
+                    state.switched_at = (chosen_idx != primary_idx).then_some(now);
+                } else if chosen_idx == primary_idx {
+                    state.switched_at = None;
+                } else if state.switched_at.is_none() {
+                    state.switched_at = Some(now);
+                }
+                (changed && family_key == "sub2api").then(|| {
+                    format!(
+                        "https://{}",
+                        luchikey_gateway_host_for_domain(family_key, chosen_idx)
+                    )
                 })
-                .map(|(k, _)| k.clone())
-            {
-                map.remove(&oldest_key);
+            } else if chosen_idx == configured_idx {
+                return;
+            } else {
+                if map.len() >= MAX_DOMAIN_HEALTH_ENTRIES {
+                    if let Some(oldest_key) = map
+                        .iter()
+                        .filter(|(_, state)| state.pinned_index.is_none())
+                        .min_by_key(|(_, state)| state.switched_at.unwrap_or(now))
+                        .or_else(|| {
+                            map.iter()
+                                .min_by_key(|(_, state)| state.switched_at.unwrap_or(now))
+                        })
+                        .map(|(k, _)| k.clone())
+                    {
+                        map.remove(&oldest_key);
+                    }
+                }
+                map.insert(
+                    family_key.to_string(),
+                    DomainRouteState {
+                        active_index: chosen_idx,
+                        pinned_index: None,
+                        epoch: 1,
+                        switched_at: Some(now),
+                        primary_probe_inflight: false,
+                    },
+                );
+                (family_key == "sub2api").then(|| {
+                    format!(
+                        "https://{}",
+                        luchikey_gateway_host_for_domain(family_key, chosen_idx)
+                    )
+                })
             }
+        };
+
+        if let Some(origin) = switched_to_origin {
+            self.notify_sub2api_listeners(&origin);
         }
-        map.insert(
-            family_key.to_string(),
-            DomainRouteState {
-                active_index: chosen_idx,
-                pinned_index: None,
-                epoch: 1,
-                switched_at: Some(now),
-                primary_probe_inflight: false,
-            },
-        );
     }
 
     pub(crate) fn refresh_fallback_timer_at(
@@ -387,14 +444,21 @@ impl LuchiKeyDomainHealth {
 
     /// Clear any user-pinned preferred origin and all fallback state (Auto mode).
     pub(crate) fn clear_preferred_origin(&self) {
-        let mut map = self
-            .entries
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        map.clear();
+        {
+            let mut map = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            map.clear();
+        }
+        if self.refresh_pools_on_switch {
+            crate::proxy::http_client::refresh_pools_for_luchikey_mirror_switch(None, None);
+        }
     }
 
     /// Apply a user-selected LuchiKey gateway origin (`None` clears pin and resets to Auto mode).
+    /// On the global health tracker this also evicts stale idle pool connections for prior
+    /// mirrors and pre-warms the newly pinned origin (`M3-12`).
     pub(crate) fn apply_preferred_origin(&self, origin: Option<&str>) {
         let Some(raw) = origin.map(str::trim).filter(|s| !s.is_empty()) else {
             self.clear_preferred_origin();
@@ -410,22 +474,237 @@ impl LuchiKeyDomainHealth {
             return;
         };
         let normalized_idx = domain_idx % LUCHIKEY_DOMAIN_SUFFIXES.len();
-        let mut map = self
+        let (prev_host, next_origin) = {
+            let mut map = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let prev = map.get(&family_key).map(|s| {
+                luchikey_gateway_host_for_domain(
+                    &family_key,
+                    s.active_index % LUCHIKEY_DOMAIN_SUFFIXES.len(),
+                )
+            });
+            let next_host = luchikey_gateway_host_for_domain(&family_key, normalized_idx);
+            let entry = map.entry(family_key).or_insert_with(|| DomainRouteState {
+                active_index: normalized_idx,
+                pinned_index: Some(normalized_idx),
+                epoch: 0,
+                switched_at: None,
+                primary_probe_inflight: false,
+            });
+            entry.active_index = normalized_idx;
+            entry.pinned_index = Some(normalized_idx);
+            entry.epoch = entry.epoch.saturating_add(1);
+            entry.switched_at = None;
+            entry.primary_probe_inflight = false;
+            (prev, format!("https://{next_host}"))
+        };
+        if self.refresh_pools_on_switch {
+            crate::proxy::http_client::refresh_pools_for_luchikey_mirror_switch(
+                prev_host.as_deref(),
+                Some(&next_origin),
+            );
+        }
+    }
+
+    /// Manually switch preferred mirror, always evicting stale idle pool entries and
+    /// pre-warming the newly active origin (`M3-12`). Returns the resolved active origin
+    /// URL when pinned, or `None` when reset to Auto mode.
+    #[allow(dead_code)]
+    pub(crate) fn switch_preferred_origin(&self, origin: Option<&str>) -> Option<String> {
+        let prev_host = self.preferred_host_for_host("sub2api.luchi.cc");
+        self.apply_preferred_origin(origin);
+        let next_origin = origin
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|raw| reqwest::Url::parse(raw).ok())
+            .and_then(|parsed| parsed.host_str().and_then(split_luchikey_gateway_host))
+            .map(|(family_key, idx)| {
+                format!(
+                    "https://{}",
+                    luchikey_gateway_host_for_domain(&family_key, idx)
+                )
+            });
+        if !self.refresh_pools_on_switch {
+            crate::proxy::http_client::refresh_pools_for_luchikey_mirror_switch(
+                prev_host.as_deref(),
+                next_origin.as_deref(),
+            );
+        }
+        next_origin
+    }
+
+    /// Synchronize a healthy mirror chosen externally (e.g. by `relay_account::client` after
+    /// cold-start probe or runtime sticky route commit) into the proxy health table (`M3-08`).
+    ///
+    /// Never overrides a user-pinned mirror and never echoes back to `sub2api_listeners`,
+    /// avoiding bidirectional feedback loops. Returns `true` when proxy routing state changed.
+    #[allow(dead_code)]
+    pub(crate) fn sync_external_healthy_origin(
+        &self,
+        primary_origin: Option<&str>,
+        healthy_origin: &str,
+        now: Instant,
+    ) -> bool {
+        let Ok(parsed) = reqwest::Url::parse(healthy_origin.trim()) else {
+            return false;
+        };
+        let Some(host) = parsed.host_str() else {
+            return false;
+        };
+        let Some((family_key, winner_idx)) = split_luchikey_gateway_host(host) else {
+            return false;
+        };
+        let len = LUCHIKEY_DOMAIN_SUFFIXES.len();
+        let winner_idx = winner_idx % len;
+        let configured_idx = primary_origin
+            .and_then(|raw| reqwest::Url::parse(raw.trim()).ok())
+            .and_then(|u| u.host_str().and_then(split_luchikey_gateway_host))
+            .filter(|(fam, _)| fam == &family_key)
+            .map(|(_, idx)| idx % len)
+            .unwrap_or(0);
+
+        let (changed, prev_host, next_origin) = {
+            let mut map = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(state) = map.get_mut(&family_key) {
+                if state.pinned_index.is_some() {
+                    return false;
+                }
+                let prev = luchikey_gateway_host_for_domain(&family_key, state.active_index % len);
+                let changed = state.active_index != winner_idx;
+                if changed {
+                    state.active_index = winner_idx;
+                    state.epoch = state.epoch.saturating_add(1);
+                    state.switched_at = (winner_idx != configured_idx).then_some(now);
+                    state.primary_probe_inflight = false;
+                } else if winner_idx == configured_idx {
+                    state.switched_at = None;
+                }
+                let next_host = luchikey_gateway_host_for_domain(&family_key, winner_idx);
+                (changed, Some(prev), format!("https://{next_host}"))
+            } else if winner_idx == configured_idx {
+                return false;
+            } else {
+                if map.len() >= MAX_DOMAIN_HEALTH_ENTRIES {
+                    if let Some(oldest_key) = map
+                        .iter()
+                        .filter(|(_, state)| state.pinned_index.is_none())
+                        .min_by_key(|(_, state)| state.switched_at.unwrap_or(now))
+                        .map(|(k, _)| k.clone())
+                    {
+                        map.remove(&oldest_key);
+                    }
+                }
+                let next_host = luchikey_gateway_host_for_domain(&family_key, winner_idx);
+                map.insert(
+                    family_key,
+                    DomainRouteState {
+                        active_index: winner_idx,
+                        pinned_index: None,
+                        epoch: 1,
+                        switched_at: Some(now),
+                        primary_probe_inflight: false,
+                    },
+                );
+                (true, None, format!("https://{next_host}"))
+            }
+        };
+
+        if changed && self.refresh_pools_on_switch {
+            crate::proxy::http_client::refresh_pools_for_luchikey_mirror_switch(
+                prev_host.as_deref(),
+                Some(&next_origin),
+            );
+        }
+        changed
+    }
+
+    /// Synchronize a mirror failure observed externally (e.g. by `relay_account::client`) so
+    /// subsequent proxy requests advance past the failing mirror instead of repeating its timeout
+    /// (`M3-08`). Never overrides a user-pinned mirror. Returns the next candidate origin URL if
+    /// the proxy advanced to a different mirror.
+    #[allow(dead_code)]
+    pub(crate) fn sync_external_failed_origin(
+        &self,
+        failed_origin: &str,
+        now: Instant,
+    ) -> Option<String> {
+        let parsed = reqwest::Url::parse(failed_origin.trim()).ok()?;
+        let host = parsed.host_str()?;
+        let (family_key, failed_idx) = split_luchikey_gateway_host(host)?;
+        let len = LUCHIKEY_DOMAIN_SUFFIXES.len();
+        let failed_idx = failed_idx % len;
+        let next_idx = (failed_idx + 1) % len;
+        let failed_host = luchikey_gateway_host_for_domain(&family_key, failed_idx);
+        let next_host = luchikey_gateway_host_for_domain(&family_key, next_idx);
+
+        let advanced = {
+            let mut map = self
+                .entries
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(state) = map.get_mut(&family_key) {
+                if state.pinned_index.is_some() || state.active_index % len != failed_idx {
+                    false
+                } else {
+                    state.active_index = next_idx;
+                    state.epoch = state.epoch.saturating_add(1);
+                    state.switched_at = Some(now);
+                    state.primary_probe_inflight = false;
+                    true
+                }
+            } else if failed_idx == 0 {
+                map.insert(
+                    family_key,
+                    DomainRouteState {
+                        active_index: next_idx,
+                        pinned_index: None,
+                        epoch: 1,
+                        switched_at: Some(now),
+                        primary_probe_inflight: false,
+                    },
+                );
+                true
+            } else {
+                false
+            }
+        };
+
+        if advanced {
+            let next_origin = format!("https://{next_host}");
+            if self.refresh_pools_on_switch {
+                crate::proxy::http_client::refresh_pools_for_luchikey_mirror_switch(
+                    Some(&failed_host),
+                    Some(&next_origin),
+                );
+            }
+            Some(next_origin)
+        } else {
+            None
+        }
+    }
+
+    /// Current active origin URL (`https://<host>`) for the `"sub2api"` mirror family when
+    /// pinned or failed over, or `None` when using the un-switched default.
+    #[allow(dead_code)]
+    pub(crate) fn active_origin_for_sub2api(&self) -> Option<String> {
+        let host = self.preferred_host_for_host("sub2api.luchi.cc")?;
+        Some(format!("https://{host}"))
+    }
+
+    /// Whether the given mirror family (e.g. `"sub2api"`) currently has a user-pinned mirror.
+    #[allow(dead_code)]
+    pub(crate) fn is_pinned_for_family(&self, family_key: &str) -> bool {
+        let map = self
             .entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = map.entry(family_key).or_insert_with(|| DomainRouteState {
-            active_index: normalized_idx,
-            pinned_index: Some(normalized_idx),
-            epoch: 0,
-            switched_at: None,
-            primary_probe_inflight: false,
-        });
-        entry.active_index = normalized_idx;
-        entry.pinned_index = Some(normalized_idx);
-        entry.epoch = entry.epoch.saturating_add(1);
-        entry.switched_at = None;
-        entry.primary_probe_inflight = false;
+        map.get(family_key)
+            .is_some_and(|state| state.pinned_index.is_some())
     }
 
     /// Resolve the currently preferred healthy mirror host for a LuchiKey gateway host
@@ -479,7 +758,7 @@ impl LuchiKeyDomainHealth {
 
 pub(crate) fn global_luchikey_domain_health() -> &'static LuchiKeyDomainHealth {
     static HEALTH: OnceLock<LuchiKeyDomainHealth> = OnceLock::new();
-    HEALTH.get_or_init(LuchiKeyDomainHealth::new)
+    HEALTH.get_or_init(LuchiKeyDomainHealth::new_global)
 }
 
 /// Reset sticky LuchiKey inference domain fallback state (e.g., on OS resume or proxy change).
@@ -546,6 +825,56 @@ fn is_luchikey_replay_safe_http_status(status: http::StatusCode) -> bool {
     is_luchikey_failover_http_status(status) && !matches!(status.as_u16(), 504 | 520 | 524)
 }
 
+/// Whether a response carries an HTML Content-Type (`text/html` or `application/xhtml+xml`),
+/// typical of captive portals or ISP intercept pages rather than LuchiKey JSON/SSE APIs.
+pub(crate) fn is_html_content_type(headers: &http::HeaderMap) -> bool {
+    let Some(ct) = headers
+        .get(http::header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    else {
+        return false;
+    };
+    let media_type = ct
+        .split(';')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .to_ascii_lowercase();
+    media_type == "text/html" || media_type == "application/xhtml+xml"
+}
+
+/// Whether a non-gateway (`!x-client-request-id`) response from a LuchiKey mirror candidate
+/// represents an edge 5xx failure, 3xx redirect hijack (excluding 304 Not Modified), or HTML
+/// captive-portal page that should trigger mirror rotation (`M3-10`).
+pub(crate) fn is_luchikey_non_gateway_hijack_or_edge_response(
+    status: http::StatusCode,
+    headers: &http::HeaderMap,
+) -> bool {
+    if is_luchikey_gateway_answer(headers) {
+        return false;
+    }
+    is_luchikey_failover_http_status(status)
+        || (status.is_redirection() && status != http::StatusCode::NOT_MODIFIED)
+        || is_html_content_type(headers)
+}
+
+/// Subset of [`is_luchikey_non_gateway_hijack_or_edge_response`] after which re-sending a
+/// generation cannot duplicate a billed one. 504, 520 and 524 mean the edge DID hand the
+/// request to the origin and then gave up waiting, so the origin may still be generating even
+/// if the edge rendered an HTML error page. Captive-portal 3xx / HTML intercepts never reached
+/// the gateway and are replay-safe.
+fn is_luchikey_replay_safe_failover_response(
+    status: http::StatusCode,
+    headers: &http::HeaderMap,
+) -> bool {
+    if matches!(status.as_u16(), 504 | 520 | 524) {
+        return false;
+    }
+    is_luchikey_replay_safe_http_status(status)
+        || (status.is_redirection() && status != http::StatusCode::NOT_MODIFIED)
+        || is_html_content_type(headers)
+}
+
 /// Header the LuchiKey gateway puts on every API answer it produces itself. Nginx and
 /// Cloudflare error pages (and the gateway's shutdown refusal) do not carry it.
 const LUCHIKEY_GATEWAY_RESPONSE_HEADER: &str = "x-client-request-id";
@@ -557,9 +886,27 @@ pub(crate) fn is_luchikey_gateway_answer(headers: &http::HeaderMap) -> bool {
 }
 
 /// HTTP status codes proving the mirror domain itself is reachable (matches `relay_account::client`).
-fn is_luchikey_sticky_healthy_status(status: http::StatusCode) -> bool {
+/// Excludes 3xx redirects (captive portals), 408, 429, 499 (client cancel), and 5xx.
+pub(crate) fn is_luchikey_sticky_healthy_status(status: http::StatusCode) -> bool {
     let code = status.as_u16();
-    code < 500 && code != 408 && code != 429
+    code < 500 && !status.is_redirection() && code != 408 && code != 429 && code != 499
+}
+
+/// Whether a mirror response proves the domain is genuinely healthy and eligible to be
+/// committed as the sticky active mirror (`M3-02` + `M3-10`).
+/// Never treats HTTP `499` (client cancel), unauthenticated 3xx redirects, or non-gateway HTML
+/// captive-portal pages as healthy.
+pub(crate) fn is_luchikey_sticky_healthy_response(
+    status: http::StatusCode,
+    headers: &http::HeaderMap,
+) -> bool {
+    if status.as_u16() == 499 {
+        return false;
+    }
+    if is_luchikey_gateway_answer(headers) {
+        return true;
+    }
+    is_luchikey_sticky_healthy_status(status) && !is_html_content_type(headers)
 }
 
 /// Pre-first-byte transport/timeout errors eligible for LuchiKey 3-domain failover.
@@ -1245,10 +1592,9 @@ impl RequestForwarder {
             match send_result {
                 Ok(response) => {
                     let status = response.status();
-                    let gateway_answer = is_luchikey_gateway_answer(response.headers());
+                    let resp_headers = response.headers();
                     if multi_candidate
-                        && !gateway_answer
-                        && is_luchikey_failover_http_status(status)
+                        && is_luchikey_non_gateway_hijack_or_edge_response(status, resp_headers)
                     {
                         if let Some((health, family_key, configured_idx, plan)) = failover_ctx {
                             if plan.probe_primary && attempt_pos == 0 {
@@ -1261,10 +1607,11 @@ impl RequestForwarder {
                         }
                         let outer_deadline_passed =
                             deadline.is_some_and(|at| at <= tokio::time::Instant::now());
-                        let replay_safe = repeatable || is_luchikey_replay_safe_http_status(status);
+                        let replay_safe = repeatable
+                            || is_luchikey_replay_safe_failover_response(status, resp_headers);
                         if has_more_candidates && !outer_deadline_passed && replay_safe {
                             log::warn!(
-                                "[Forwarder] LuchiKey upstream {} returned HTTP {}; failing over to next domain",
+                                "[Forwarder] LuchiKey upstream {} returned non-gateway HTTP {}; failing over to next domain",
                                 candidate.log_target(),
                                 status.as_u16()
                             );
@@ -1285,7 +1632,7 @@ impl RequestForwarder {
                         (failover_ctx, candidate.domain_index)
                     {
                         if (attempt_pos > 0 || plan.probe_primary)
-                            && (gateway_answer || is_luchikey_sticky_healthy_status(status))
+                            && is_luchikey_sticky_healthy_response(status, resp_headers)
                         {
                             health.commit_healthy_at(
                                 family_key,
@@ -2219,6 +2566,10 @@ mod tests {
         RejectGzip415,
         /// 5xx produced by the gateway application itself (carries its request id header).
         GatewayStatus(u16, &'static str),
+        /// Captive-portal / ISP 3xx redirect without `x-client-request-id`.
+        Redirect(u16, &'static str),
+        /// Captive-portal / ISP HTML page without `x-client-request-id`.
+        HtmlStatus(u16, &'static str),
         /// Reads the whole request, then drops the connection without answering.
         ReadThenDrop,
     }
@@ -2306,7 +2657,9 @@ mod tests {
 
                         let (status_code, resp_body) = match behavior {
                             MockBehavior::Status(code, text)
-                            | MockBehavior::GatewayStatus(code, text) => (code, text),
+                            | MockBehavior::GatewayStatus(code, text)
+                            | MockBehavior::HtmlStatus(code, text) => (code, text),
+                            MockBehavior::Redirect(code, _) => (code, ""),
                             MockBehavior::ReadThenDrop => return,
                             MockBehavior::DelayThenStatus(delay, code, text) => {
                                 tokio::time::sleep(delay).await;
@@ -2320,16 +2673,25 @@ mod tests {
                                 }
                             }
                         };
-                        let gateway_header = match behavior {
-                            MockBehavior::GatewayStatus(..) => "X-Client-Request-Id: req-1\r\n",
-                            _ => "",
+                        let content_type = match behavior {
+                            MockBehavior::HtmlStatus(..) => "text/html; charset=utf-8",
+                            _ => "application/json",
+                        };
+                        let extra_headers = match behavior {
+                            MockBehavior::GatewayStatus(..) => {
+                                "X-Client-Request-Id: req-1\r\n".to_string()
+                            }
+                            MockBehavior::Redirect(_, location) => {
+                                format!("Location: {location}\r\n")
+                            }
+                            _ => String::new(),
                         };
                         let reason = http::StatusCode::from_u16(status_code)
                             .ok()
                             .and_then(|s| s.canonical_reason())
                             .unwrap_or("Status");
                         let resp = format!(
-                            "HTTP/1.1 {status_code} {reason}\r\nContent-Type: application/json\r\n{gateway_header}Content-Length: {}\r\nConnection: keep-alive\r\n\r\n{resp_body}",
+                            "HTTP/1.1 {status_code} {reason}\r\nContent-Type: {content_type}\r\n{extra_headers}Content-Length: {}\r\nConnection: keep-alive\r\n\r\n{resp_body}",
                             resp_body.len()
                         );
                         if socket.write_all(resp.as_bytes()).await.is_err() {
@@ -2553,7 +2915,9 @@ mod tests {
                     MockBehavior::Status(code, _) | MockBehavior::GatewayStatus(code, _) => {
                         assert_eq!(result.expect(&label).status().as_u16(), code, "{label}")
                     }
-                    MockBehavior::RejectGzip415 => unreachable!(),
+                    MockBehavior::RejectGzip415
+                    | MockBehavior::Redirect(..)
+                    | MockBehavior::HtmlStatus(..) => unreachable!(),
                 }
                 assert_eq!(cc_hits.load(Ordering::SeqCst), 1, "{label}");
                 assert_eq!(cn_hits.load(Ordering::SeqCst), 0, "{label}");
@@ -3468,5 +3832,209 @@ mod tests {
         assert!(headers.get(http::header::CONTENT_ENCODING).is_none());
         assert_eq!(headers.get(http::header::CONTENT_LENGTH).unwrap(), "1024");
         assert_eq!(headers.get("x-keep").unwrap(), "stable");
+    }
+
+    #[tokio::test]
+    async fn http_captive_portal_302_and_html_rotate_even_on_post_and_never_lock_healthy() {
+        let (portal_302_url, hits_302, _, srv_302) = spawn_behavior_server(MockBehavior::Redirect(
+            302,
+            "http://captive.wifi.local/login",
+        ))
+        .await;
+        let (portal_html_url, hits_html, _, srv_html) = spawn_behavior_server(
+            MockBehavior::HtmlStatus(200, "<html><body>Wi-Fi Login Required</body></html>"),
+        )
+        .await;
+        let (good_url, hits_good, _, srv_good) =
+            spawn_behavior_server(MockBehavior::GatewayStatus(200, r#"{"ok":"mirror2"}"#)).await;
+
+        let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+        let health = LuchiKeyDomainHealth::new();
+        let extensions = Extensions::new();
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+
+        let resp = forwarder
+            .send_upstream_with_luchikey_targets(
+                "sub2api.luchi.cc",
+                [&portal_302_url, &portal_html_url, &good_url],
+                &health,
+                &http::Method::POST,
+                headers,
+                &extensions,
+                br#"{"input":"hi"}"#.to_vec(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .expect("captive portal 302 and HTML must rotate to healthy mirror");
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        let body = resp.bytes_with_limit(64 * 1024).await.unwrap();
+        assert_eq!(body.as_ref(), br#"{"ok":"mirror2"}"#);
+        assert_eq!(hits_302.load(Ordering::SeqCst), 1);
+        assert_eq!(hits_html.load(Ordering::SeqCst), 1);
+        assert_eq!(hits_good.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            health.active_index_for("sub2api"),
+            Some(2),
+            "only the real mirror may be committed as healthy"
+        );
+
+        srv_302.abort();
+        srv_html.abort();
+        srv_good.abort();
+    }
+
+    #[tokio::test]
+    async fn http_499_is_never_committed_as_sticky_healthy_mirror() {
+        let (bad_url, _, _, bad_srv) =
+            spawn_behavior_server(MockBehavior::Status(502, "bad gateway")).await;
+        let (cancel_url, _, _, cancel_srv) =
+            spawn_behavior_server(MockBehavior::GatewayStatus(499, r#"{"error":"canceled"}"#))
+                .await;
+        let (good_url, _, _, good_srv) =
+            spawn_behavior_server(MockBehavior::GatewayStatus(200, r#"{"ok":true}"#)).await;
+
+        let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+        let health = LuchiKeyDomainHealth::new();
+        let extensions = Extensions::new();
+
+        let resp = forwarder
+            .send_upstream_with_luchikey_targets(
+                "sub2api.luchi.cc",
+                [&bad_url, &cancel_url, &good_url],
+                &health,
+                &http::Method::POST,
+                http::HeaderMap::new(),
+                &extensions,
+                br#"{"input":"hi"}"#.to_vec(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .expect("499 from mirror 1 returns cleanly");
+        assert_eq!(resp.status().as_u16(), 499);
+        assert_eq!(
+            health.active_index_for("sub2api"),
+            None,
+            "HTTP 499 client cancel must NEVER lock a mirror as sticky healthy"
+        );
+
+        bad_srv.abort();
+        cancel_srv.abort();
+        good_srv.abort();
+    }
+
+    #[tokio::test]
+    async fn http_html_504_does_not_replay_non_repeatable_post() {
+        let (timeout_html_url, hits_504, _, srv_504) = spawn_behavior_server(
+            MockBehavior::HtmlStatus(504, "<html><title>504 Gateway Time-out</title></html>"),
+        )
+        .await;
+        let (backup_url, hits_backup, _, srv_backup) =
+            spawn_behavior_server(MockBehavior::GatewayStatus(200, r#"{"ok":"backup"}"#)).await;
+        let (third_url, _, _, srv_third) =
+            spawn_behavior_server(MockBehavior::GatewayStatus(200, r#"{"ok":"third"}"#)).await;
+
+        let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+        let health = LuchiKeyDomainHealth::new();
+        let extensions = Extensions::new();
+
+        let resp = forwarder
+            .send_upstream_with_luchikey_targets(
+                "sub2api.luchi.cc",
+                [&timeout_html_url, &backup_url, &third_url],
+                &health,
+                &http::Method::POST,
+                http::HeaderMap::new(),
+                &extensions,
+                br#"{"input":"hi"}"#.to_vec(),
+                false,
+                false,
+                None,
+            )
+            .await
+            .expect("504 returns without duplicating billed POST");
+        assert_eq!(resp.status(), http::StatusCode::GATEWAY_TIMEOUT);
+        assert_eq!(hits_504.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            hits_backup.load(Ordering::SeqCst),
+            0,
+            "HTML 504 must NOT replay a non-repeatable POST generation"
+        );
+        assert_eq!(
+            health.active_index_for("sub2api"),
+            Some(1),
+            "next request should steer to backup mirror"
+        );
+
+        srv_504.abort();
+        srv_backup.abort();
+        srv_third.abort();
+    }
+
+    #[test]
+    fn luchikey_domain_health_bidirectional_sync_helpers_and_listener_avoid_loops() {
+        let health = LuchiKeyDomainHealth::new();
+        let observed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed_cb = Arc::clone(&observed);
+        health.register_sub2api_switch_listener(Arc::new(move |origin| {
+            observed_cb.lock().unwrap().push(origin.to_string());
+        }));
+
+        let t0 = Instant::now();
+        // External cold-start probe winner updates proxy health WITHOUT firing switch listener.
+        assert!(health.sync_external_healthy_origin(
+            Some("https://sub2api.luchi.cc"),
+            "https://app.luchikey.org",
+            t0,
+        ));
+        assert_eq!(
+            health.active_origin_for_sub2api().as_deref(),
+            Some("https://app.luchikey.org")
+        );
+        assert!(
+            observed.lock().unwrap().is_empty(),
+            "external sync must not echo back to listeners"
+        );
+
+        // External failure advances past failing mirror to next candidate (.luchikey.cn, idx 3).
+        let next = health.sync_external_failed_origin("https://app.luchikey.org", t0);
+        assert_eq!(next.as_deref(), Some("https://sub2api.luchikey.cn"));
+        assert_eq!(
+            health.active_origin_for_sub2api().as_deref(),
+            Some("https://sub2api.luchikey.cn")
+        );
+
+        // Proxy-initiated failover commits a new mirror and notifies registered listener.
+        let plan = health.plan_order_at("sub2api", 0, t0);
+        health.commit_healthy_at("sub2api", 0, plan.start_epoch, 1, t0);
+        drop(plan);
+        assert_eq!(
+            observed.lock().unwrap().as_slice(),
+            &["https://luchikeyai.com".to_string()]
+        );
+
+        // User-pinned mirror cannot be overridden by external auto-probe or external failures.
+        health.apply_preferred_origin(Some("https://sub2api.luchikey.com"));
+        assert!(health.is_pinned_for_family("sub2api"));
+        assert!(!health.sync_external_healthy_origin(
+            Some("https://sub2api.luchi.cc"),
+            "https://app.luchikey.org",
+            t0,
+        ));
+        assert_eq!(
+            health.sync_external_failed_origin("https://sub2api.luchikey.com", t0),
+            None
+        );
+        assert_eq!(
+            health.active_origin_for_sub2api().as_deref(),
+            Some("https://sub2api.luchikey.com")
+        );
     }
 }

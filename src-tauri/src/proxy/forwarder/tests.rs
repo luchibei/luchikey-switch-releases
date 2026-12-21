@@ -639,10 +639,10 @@ async fn copilot_success_bookkeeping_preserves_actual_upstream_format() {
 
 #[test]
 fn single_provider_retryable_log_uses_single_provider_code() {
-    let error = ProxyError::UpstreamError {
-        status: 429,
-        body: Some(r#"{"error":{"message":"rate limit exceeded"}}"#.to_string()),
-    };
+    let error = ProxyError::upstream_http(
+        429,
+        Some(r#"{"error":{"message":"rate limit exceeded"}}"#.to_string()),
+    );
 
     let (code, message) = build_retryable_failure_log("PackyCode-response", 1, 1, &error);
 
@@ -1325,7 +1325,8 @@ fn upstream_failure_on_success_path_carries_type_and_message_at_502() {
         error_type: "upstream_error".to_string(),
         message: "Upstream service temporarily unavailable".to_string(),
     };
-    let ProxyError::UpstreamError { status, body } = upstream_failure_on_success_path(&envelope)
+    let ProxyError::UpstreamError { status, body, .. } =
+        upstream_failure_on_success_path(&envelope)
     else {
         panic!("expected an upstream error");
     };
@@ -1358,6 +1359,7 @@ fn responses_stream_start_semantic_failure_maps_to_retryable_upstream_error() {
         Some(Err(ProxyError::UpstreamError {
             status: 502,
             body: Some(body),
+            ..
         })) => {
             assert!(body.contains("\"type\":\"server_error\""));
             assert!(body.contains("boom"));
@@ -1368,13 +1370,7 @@ fn responses_stream_start_semantic_failure_maps_to_retryable_upstream_error() {
     let forwarder = test_forwarder(Duration::ZERO, Duration::ZERO);
     let provider = test_provider_with_type(None);
     assert_eq!(
-        forwarder.categorize_proxy_error(
-            &ProxyError::UpstreamError {
-                status: 502,
-                body: None,
-            },
-            &provider,
-        ),
+        forwarder.categorize_proxy_error(&ProxyError::upstream_http(502, None), &provider),
         ErrorCategory::Retryable
     );
 
@@ -1395,6 +1391,7 @@ fn responses_stream_start_opaque_rejection_becomes_upstream_error() {
     let Some(Err(ProxyError::UpstreamError {
         status: 400,
         body: Some(body),
+        ..
     })) = inspect_responses_start_event(foreign_resource)
     else {
         panic!("expected an upstream 400");
@@ -1437,8 +1434,11 @@ fn responses_stream_start_accepts_unlabelled_whole_json() {
     );
     assert!(matches!(
         failed,
-        Some(Err(ProxyError::UpstreamError { status: 502, body: Some(body) }))
-            if body.contains("backend unavailable")
+        Some(Err(ProxyError::UpstreamError {
+            status: 502,
+            body: Some(body),
+            ..
+        })) if body.contains("backend unavailable")
     ));
 }
 
@@ -1478,18 +1478,9 @@ fn official_codex_failures_are_not_retryable() {
 
     for error in [
         ProxyError::AuthError("restart Codex".to_string()),
-        ProxyError::UpstreamError {
-            status: 401,
-            body: None,
-        },
-        ProxyError::UpstreamError {
-            status: 403,
-            body: None,
-        },
-        ProxyError::UpstreamError {
-            status: 429,
-            body: None,
-        },
+        ProxyError::upstream_http(401, None),
+        ProxyError::upstream_http(403, None),
+        ProxyError::upstream_http(429, None),
         ProxyError::Timeout("timeout".to_string()),
     ] {
         assert_eq!(
@@ -1514,14 +1505,13 @@ fn xai_oauth_token_auth_failures_are_not_retryable() {
     );
     // 上游 401/403 保持 Retryable：换 provider 可能持有可用的 key
     assert_eq!(
-        forwarder.categorize_proxy_error(
-            &ProxyError::UpstreamError {
-                status: 401,
-                body: None,
-            },
-            &provider,
-        ),
+        forwarder.categorize_proxy_error(&ProxyError::upstream_http(401, None), &provider),
         ErrorCategory::Retryable
+    );
+    // 上游 499（客户端主动取消）必须归 NonRetryable，绝不扣健康度或跨供应商重放
+    assert_eq!(
+        forwarder.categorize_proxy_error(&ProxyError::upstream_http(499, None), &provider),
+        ErrorCategory::NonRetryable
     );
 }
 
@@ -3105,12 +3095,10 @@ fn body_with_gemini_image() -> Value {
 }
 
 fn image_unsupported_error() -> ProxyError {
-    ProxyError::UpstreamError {
-        status: 400,
-        body: Some(
-            r#"{"error":{"message":"This model does not support image input"}}"#.to_string(),
-        ),
-    }
+    ProxyError::upstream_http(
+        400,
+        Some(r#"{"error":{"message":"This model does not support image input"}}"#.to_string()),
+    )
 }
 #[test]
 fn prevention_replaces_when_all_switches_on_and_model_in_heuristic_list() {
@@ -3200,13 +3188,13 @@ fn reactive_triggers_when_all_switches_on() {
 fn reactive_triggers_for_codex_image_url_deserialize_errors() {
     let fwd = forwarder_with_rectifier(RectifierConfig::default());
     let body = body_with_codex_input_image("deepseek-v4-flash");
-    let error = ProxyError::UpstreamError {
-        status: 400,
-        body: Some(
+    let error = ProxyError::upstream_http(
+        400,
+        Some(
             r#"{"error":{"message":"Failed to deserialize the JSON body into the target type: messages[11]: unknown variant image_url, expected text"}}"#
                 .to_string(),
         ),
-    };
+    );
 
     assert!(fwd.media_retry_should_trigger("Codex", false, Some(&body), &error));
 }
@@ -3215,12 +3203,10 @@ fn reactive_triggers_for_codex_image_url_deserialize_errors() {
 fn reactive_triggers_for_openrouter_no_image_endpoint_404() {
     let fwd = forwarder_with_rectifier(RectifierConfig::default());
     let body = body_with_codex_input_image("deepseek/deepseek-v4-flash-0731");
-    let error = ProxyError::UpstreamError {
-        status: 404,
-        body: Some(
-            r#"{"error":{"message":"No endpoints found that support image input"}}"#.to_string(),
-        ),
-    };
+    let error = ProxyError::upstream_http(
+        404,
+        Some(r#"{"error":{"message":"No endpoints found that support image input"}}"#.to_string()),
+    );
 
     assert!(fwd.media_retry_should_trigger("Codex", false, Some(&body), &error));
 }
@@ -3260,10 +3246,10 @@ fn reactive_triggers_for_chat_tool_and_gemini_images() {
 fn reactive_does_not_treat_context_limit_as_image_rejection() {
     let fwd = forwarder_with_rectifier(RectifierConfig::default());
     let body = body_with_codex_tool_output_image(false);
-    let context_error = ProxyError::UpstreamError {
-        status: 400,
-        body: Some(r#"{"error":{"message":"maximum context length exceeded"}}"#.to_string()),
-    };
+    let context_error = ProxyError::upstream_http(
+        400,
+        Some(r#"{"error":{"message":"maximum context length exceeded"}}"#.to_string()),
+    );
 
     assert!(!fwd.media_retry_should_trigger("Codex", false, Some(&body), &context_error));
 }
@@ -4447,14 +4433,8 @@ mod codex_stack {
             "tools": [{ "type": "function", "name": "shell" }],
             "input": [{ "role": "user", "content": [] }]
         });
-        let rejected = ProxyError::UpstreamError {
-            status: 400,
-            body: Some("Invalid request Error".to_string()),
-        };
-        let overloaded = ProxyError::UpstreamError {
-            status: 529,
-            body: None,
-        };
+        let rejected = ProxyError::upstream_http(400, Some("Invalid request Error".to_string()));
+        let overloaded = ProxyError::upstream_http(529, None);
         let forwarder = forwarder(false);
         let native = Some(CodexUpstreamFormat::NativeResponses);
         let gate = |app: AppType, provider: &Provider, format, request: &Value, error| {
@@ -4519,10 +4499,8 @@ mod codex_stack {
         let request = json!({ "input": [
             { "type": "compaction", "encrypted_content": "gAAAA-openai" }
         ] });
-        let unsupported = ProxyError::UpstreamError {
-            status: 400,
-            body: Some("unsupported input item".to_string()),
-        };
+        let unsupported =
+            ProxyError::upstream_http(400, Some("unsupported input item".to_string()));
         let forwarder = forwarder(false);
         let gate = |app_type: AppType, provider: &Provider| {
             forwarder.opaque_state_retry_rejection(
@@ -4565,10 +4543,8 @@ mod codex_stack {
         let request = json!({ "input": [
             { "type": "compaction", "encrypted_content": "gAAAA-openai" }
         ] });
-        let unsupported = ProxyError::UpstreamError {
-            status: 400,
-            body: Some("unsupported input item".to_string()),
-        };
+        let unsupported =
+            ProxyError::upstream_http(400, Some("unsupported input item".to_string()));
 
         assert_eq!(
             forwarder.opaque_state_retry_rejection(
@@ -4841,6 +4817,7 @@ mod codex_stack {
         let ProxyError::UpstreamError {
             status: 400,
             body: Some(body),
+            ..
         } = error
         else {
             return false;
@@ -5319,7 +5296,8 @@ mod bookkeeping {
             err,
             ProxyError::UpstreamError {
                 status: 503,
-                body: None
+                body: None,
+                ..
             }
         ));
     }
@@ -5338,6 +5316,7 @@ mod bookkeeping {
         let ProxyError::UpstreamError {
             status: 408,
             body: Some(body),
+            ..
         } = err
         else {
             panic!("{err:?}");
@@ -5530,6 +5509,42 @@ mod bookkeeping {
             }
         );
         assert_eq!(breaker(&fwd, "p1").await, Some((1, 0)));
+    }
+
+    #[tokio::test]
+    async fn http_499_client_cancel_never_penalizes_breaker_or_replays_to_backup() {
+        let canceled = upstream(vec![error(499, "client closed request")]).await;
+        let backup = upstream(vec![ok()]).await;
+        let fwd = forwarder(2, "p1");
+
+        let err = expect_err(
+            send(
+                &fwd,
+                vec![provider("p1", &canceled), provider("p2", &backup)],
+                plain_body(),
+            )
+            .await,
+        );
+        assert!(
+            matches!(err.error, ProxyError::UpstreamError { status: 499, .. }),
+            "expected HTTP 499 error, got {:?}",
+            err.error
+        );
+        assert_eq!(canceled.requests.lock().await.len(), 1);
+        assert_eq!(
+            backup.requests.lock().await.len(),
+            0,
+            "HTTP 499 client cancel must NEVER replay to backup provider (double-billing risk)"
+        );
+        let p1_stats = fwd
+            .router
+            .get_circuit_breaker_stats("p1", &AppType::Claude)
+            .await;
+        assert_eq!(
+            p1_stats.map(|s| s.failed_requests).unwrap_or(0),
+            0,
+            "HTTP 499 must NEVER penalize primary circuit breaker"
+        );
     }
 
     #[tokio::test]

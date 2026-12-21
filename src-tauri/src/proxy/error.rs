@@ -1,6 +1,6 @@
 use axum::{
     extract::Request,
-    http::{header, HeaderValue, StatusCode},
+    http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode},
     middleware::Next,
     response::{IntoResponse, Response},
     Json,
@@ -60,7 +60,8 @@ struct ProxyErrorFormatPayload {
     anthropic_type: &'static str,
     openai_type: &'static str,
     openai_code: String,
-    retry_after: Option<&'static str>,
+    retry_after: Option<String>,
+    should_retry: Option<String>,
 }
 
 impl ProxyErrorFormatPayload {
@@ -90,11 +91,12 @@ impl ProxyErrorFormatPayload {
         };
 
         let mut response = (self.status, Json(body)).into_response();
-        if let Some(retry_after) = self.retry_after {
-            response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, HeaderValue::from_static(retry_after));
-        }
+        apply_upstream_retry_headers(
+            response.headers_mut(),
+            self.status,
+            self.retry_after.as_deref(),
+            self.should_retry.as_deref(),
+        );
         response
     }
 }
@@ -172,7 +174,7 @@ fn proxy_error_code(error: &ProxyError) -> String {
     }
 }
 
-fn looks_like_html(text: &str) -> bool {
+pub(crate) fn looks_like_html(text: &str) -> bool {
     let lower = text.trim_start().to_ascii_lowercase();
     lower.starts_with("<!doctype html")
         || lower.starts_with("<html")
@@ -329,7 +331,11 @@ const UPSTREAM_SUPPLIER_LEAK_PHRASES: &[&str] = &[
 /// group or model), so hiding them behind "temporarily unavailable" only misleads.
 const LUCHIKEY_GATEWAY_SENTENCES: &[&str] = &[
     "账户余额不足，请充值后重试",
+    "API key 额度已用完",
+    "当前 API Key 绑定的分组都无法处理本次请求：",
     "当前分组暂无可用上游通道，请稍后重试或切换其他分组/模型",
+    "当前分组暂无可用通道，请稍后重试或更换模型",
+    "这个 API Key 选择的分组暂时都不可用",
     "当前分组暂无支持 /responses/compact 压缩的账号，请稍后重试",
     "当前分组暂无可用账号，请稍后重试",
     "上游渠道额度异常，与你的账户余额无关，请稍后重试或更换模型",
@@ -381,6 +387,8 @@ pub(crate) fn rewrite_upload_stall_error_body(status: u16, body: &str) -> Option
 const LUCHIKEY_GATEWAY_SENTENCE_PHRASES: &[&str] = &[
     "insufficient balance",
     "insufficient user balance",
+    "insufficient quota",
+    "insufficient_quota",
     "no available accounts",
     "no available account",
     "余额不足",
@@ -418,7 +426,84 @@ const NON_STANDARD_SUPPLIER_ERROR_KEYS: &[&str] = &[
     "trace_id",
 ];
 
-const UPSTREAM_UNAVAILABLE_FALLBACK: &str = "Upstream service temporarily unavailable";
+pub(crate) const UPSTREAM_UNAVAILABLE_FALLBACK: &str = "Upstream service temporarily unavailable";
+
+const X_SHOULD_RETRY_HEADER: &str = "x-should-retry";
+const MAX_RETRY_AFTER_HEADER_BYTES: usize = 64;
+
+/// Extract a validated `Retry-After` header value (delta-seconds or RFC 9110 HTTP-date)
+/// from upstream response headers without risking header injection or supplier leaks.
+pub(crate) fn extract_safe_retry_after(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(header::RETRY_AFTER)?.to_str().ok()?.trim();
+    if raw.is_empty() || raw.len() > MAX_RETRY_AFTER_HEADER_BYTES {
+        return None;
+    }
+    if raw.bytes().any(|b| b < 0x20 || b == 0x7f) || raw.contains("://") {
+        return None;
+    }
+    let is_delta_seconds = raw.bytes().all(|b| b.is_ascii_digit());
+    let is_http_date = raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b' ' | b',' | b':' | b'-'))
+        && !text_leaks_upstream_supplier(raw);
+    if !(is_delta_seconds || is_http_date) {
+        return None;
+    }
+    HeaderValue::from_str(raw).ok()?;
+    Some(raw.to_string())
+}
+
+/// Extract a validated `x-should-retry` header (`"true"` or `"false"`, case-insensitive).
+pub(crate) fn extract_safe_should_retry(headers: &HeaderMap) -> Option<String> {
+    let raw = headers.get(X_SHOULD_RETRY_HEADER)?.to_str().ok()?.trim();
+    if raw.eq_ignore_ascii_case("false") {
+        Some("false".to_string())
+    } else if raw.eq_ignore_ascii_case("true") {
+        Some("true".to_string())
+    } else {
+        None
+    }
+}
+
+/// Attach upstream `Retry-After` and `x-should-retry` headers to an outbound error response.
+/// Falls back to `DEFAULT_503_RETRY_AFTER_SECS` on `503 Service Unavailable` unless upstream
+/// explicitly supplied `Retry-After` or `x-should-retry: false`.
+pub(crate) fn apply_upstream_retry_headers(
+    headers: &mut HeaderMap,
+    status: StatusCode,
+    retry_after: Option<&str>,
+    should_retry: Option<&str>,
+) {
+    let normalized_should_retry = should_retry.and_then(|val| {
+        let trimmed = val.trim();
+        if trimmed.eq_ignore_ascii_case("false") {
+            Some("false")
+        } else if trimmed.eq_ignore_ascii_case("true") {
+            Some("true")
+        } else {
+            None
+        }
+    });
+
+    if let Some(val) = retry_after.map(str::trim).filter(|v| !v.is_empty()) {
+        if let Ok(header_val) = HeaderValue::from_str(val) {
+            headers.insert(header::RETRY_AFTER, header_val);
+        }
+    } else if status == StatusCode::SERVICE_UNAVAILABLE && normalized_should_retry != Some("false")
+    {
+        headers.insert(
+            header::RETRY_AFTER,
+            HeaderValue::from_static(DEFAULT_503_RETRY_AFTER_SECS),
+        );
+    }
+
+    if let Some(val) = normalized_should_retry {
+        headers.insert(
+            HeaderName::from_static(X_SHOULD_RETRY_HEADER),
+            HeaderValue::from_static(val),
+        );
+    }
+}
 
 fn contains_foreign_url(text: &str, own_hosts_allowed: bool) -> bool {
     for scheme in ["https://", "http://", "wss://", "ws://"] {
@@ -709,7 +794,13 @@ pub enum ProxyError {
     NoProvidersConfigured,
 
     #[error("上游错误 (状态码 {status}): {body:?}")]
-    UpstreamError { status: u16, body: Option<String> },
+    UpstreamError {
+        status: u16,
+        body: Option<String>,
+        retry_after: Option<String>,
+        should_retry: Option<String>,
+        from_luchikey_gateway: bool,
+    },
 
     #[error("超过最大重试次数")]
     MaxRetriesExceeded,
@@ -746,6 +837,17 @@ pub enum ProxyError {
 }
 
 impl ProxyError {
+    /// Construct a plain `UpstreamError` without extra upstream response header metadata.
+    pub(crate) fn upstream_http(status: u16, body: Option<String>) -> Self {
+        Self::UpstreamError {
+            status,
+            body,
+            retry_after: None,
+            should_retry: None,
+            from_luchikey_gateway: false,
+        }
+    }
+
     /// Convert this error into an HTTP response formatted for `protocol`.
     #[allow(dead_code)]
     pub fn into_protocol_response(self, protocol: ErrorProtocol) -> Response {
@@ -753,11 +855,12 @@ impl ProxyError {
             ProxyError::UpstreamError {
                 status: upstream_status,
                 body: upstream_body,
+                retry_after: upstream_retry_after,
+                should_retry: upstream_should_retry,
+                ..
             } => {
                 let http_status =
                     StatusCode::from_u16(*upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
-                let retry_after = (http_status == StatusCode::SERVICE_UNAVAILABLE)
-                    .then_some(DEFAULT_503_RETRY_AFTER_SECS);
 
                 if let Some(body_str) = upstream_body {
                     if let Ok(json_body @ Value::Object(_)) =
@@ -766,11 +869,12 @@ impl ProxyError {
                         // 上游返回的是结构化 JSON 对象：先剥离供应商非标字段并拦截上游泄露后再透传
                         let safe_json = sanitize_upstream_json_error(json_body);
                         let mut response = (http_status, Json(safe_json)).into_response();
-                        if let Some(retry_after) = retry_after {
-                            response
-                                .headers_mut()
-                                .insert(header::RETRY_AFTER, HeaderValue::from_static(retry_after));
-                        }
+                        apply_upstream_retry_headers(
+                            response.headers_mut(),
+                            http_status,
+                            upstream_retry_after.as_deref(),
+                            upstream_should_retry.as_deref(),
+                        );
                         return response;
                     }
                 }
@@ -785,7 +889,8 @@ impl ProxyError {
                     anthropic_type: anthropic_error_type(http_status),
                     openai_type: "upstream_error",
                     openai_code: proxy_error_code(&self),
-                    retry_after,
+                    retry_after: upstream_retry_after.clone(),
+                    should_retry: upstream_should_retry.clone(),
                 };
                 payload.into_protocol_response(protocol)
             }
@@ -832,7 +937,7 @@ impl ProxyError {
         };
 
         let retry_after = (http_status == StatusCode::SERVICE_UNAVAILABLE)
-            .then_some(DEFAULT_503_RETRY_AFTER_SECS);
+            .then(|| DEFAULT_503_RETRY_AFTER_SECS.to_string());
         let raw_message = self.to_string();
         let message = match self {
             ProxyError::ForwardFailed(_)
@@ -849,6 +954,7 @@ impl ProxyError {
             openai_type: "proxy_error",
             openai_code: proxy_error_code(self),
             retry_after,
+            should_retry: None,
         }
     }
 }
@@ -859,11 +965,12 @@ impl IntoResponse for ProxyError {
             ProxyError::UpstreamError {
                 status: upstream_status,
                 body: upstream_body,
+                retry_after: upstream_retry_after,
+                should_retry: upstream_should_retry,
+                ..
             } => {
                 let http_status =
                     StatusCode::from_u16(*upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
-                let retry_after = (http_status == StatusCode::SERVICE_UNAVAILABLE)
-                    .then_some(DEFAULT_503_RETRY_AFTER_SECS);
 
                 if let Some(body_str) = upstream_body {
                     if let Ok(json_body @ Value::Object(_)) =
@@ -871,11 +978,12 @@ impl IntoResponse for ProxyError {
                     {
                         let safe_json = sanitize_upstream_json_error(json_body);
                         let mut response = (http_status, Json(safe_json)).into_response();
-                        if let Some(retry_after) = retry_after {
-                            response
-                                .headers_mut()
-                                .insert(header::RETRY_AFTER, HeaderValue::from_static(retry_after));
-                        }
+                        apply_upstream_retry_headers(
+                            response.headers_mut(),
+                            http_status,
+                            upstream_retry_after.as_deref(),
+                            upstream_should_retry.as_deref(),
+                        );
                         return response;
                     }
                 }
@@ -890,7 +998,8 @@ impl IntoResponse for ProxyError {
                     anthropic_type: anthropic_error_type(http_status),
                     openai_type: "upstream_error",
                     openai_code: proxy_error_code(&self),
-                    retry_after,
+                    retry_after: upstream_retry_after.clone(),
+                    should_retry: upstream_should_retry.clone(),
                 };
                 let mut response = payload
                     .clone()
@@ -1265,11 +1374,8 @@ mod tests {
             "</head><body><h1>Bad gateway</h1><p>Host error</p></body></html>"
         );
         let (status, headers, body) = response_json(
-            ProxyError::UpstreamError {
-                status: 502,
-                body: Some(cf_502_html.to_string()),
-            }
-            .into_response_for_path("/v1/messages"),
+            ProxyError::upstream_http(502, Some(cf_502_html.to_string()))
+                .into_response_for_path("/v1/messages"),
         )
         .await;
         assert_eq!(status, StatusCode::BAD_GATEWAY);
@@ -1289,11 +1395,8 @@ mod tests {
         // HTML without <title> strips tags cleanly
         let bare_html = "<html><body><!-- hidden --><script>evil()</script><h1>503 Service Unavailable</h1><p>Try again</p></body></html>";
         let (status, headers, body) = response_json(
-            ProxyError::UpstreamError {
-                status: 503,
-                body: Some(bare_html.to_string()),
-            }
-            .into_response_for_path("/v1/chat/completions"),
+            ProxyError::upstream_http(503, Some(bare_html.to_string()))
+                .into_response_for_path("/v1/chat/completions"),
         )
         .await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -1311,11 +1414,8 @@ mod tests {
         // Huge plain-text non-JSON error is bounded
         let huge = "upstream-failure-".repeat(200);
         let (_, _, body) = response_json(
-            ProxyError::UpstreamError {
-                status: 502,
-                body: Some(huge),
-            }
-            .into_response_for_path("/v1beta/models/gemini:generateContent"),
+            ProxyError::upstream_http(502, Some(huge))
+                .into_response_for_path("/v1beta/models/gemini:generateContent"),
         )
         .await;
         let msg = body["error"]["message"].as_str().unwrap();
@@ -1328,10 +1428,10 @@ mod tests {
 
         // Valid JSON object upstream error is passed through verbatim (with 503 Retry-After)
         let (status, headers, body) = response_json(
-            ProxyError::UpstreamError {
-                status: 503,
-                body: Some(r#"{"type":"error","error":{"type":"overloaded_error","message":"upstream busy"}}"#.to_string()),
-            }
+            ProxyError::upstream_http(
+                503,
+                Some(r#"{"type":"error","error":{"type":"overloaded_error","message":"upstream busy"}}"#.to_string()),
+            )
             .into_response_for_path("/v1/messages"),
         )
         .await;
@@ -1422,13 +1522,13 @@ mod tests {
 
         // JSON error leaking balance/third-party URL must be replaced with neutral error
         let (_, _, body) = response_json(
-            ProxyError::UpstreamError {
-                status: 400,
-                body: Some(
+            ProxyError::upstream_http(
+                400,
+                Some(
                     r#"{"error":{"type":"insufficient_quota","message":"new-api 余额不足 https://api2.cicadas.top","channel":"ch-1"}}"#
                         .to_string(),
                 ),
-            }
+            )
             .into_response_for_path("/v1/responses"),
         )
         .await;
@@ -1440,13 +1540,13 @@ mod tests {
 
         // Benign validation JSON keeps message while stripping non-standard supplier keys
         let (_, _, body) = response_json(
-            ProxyError::UpstreamError {
-                status: 400,
-                body: Some(
+            ProxyError::upstream_http(
+                400,
+                Some(
                     r#"{"error":{"type":"invalid_request_error","message":"max_tokens must be positive","channel":"pool-9","provider":"thirdparty"}}"#
                         .to_string(),
                 ),
-            }
+            )
             .into_response_for_path("/v1/messages"),
         )
         .await;
@@ -1474,11 +1574,8 @@ mod tests {
             });
             for path in ["/v1/responses", "/v1/messages"] {
                 let (status, _, seen) = response_json(
-                    ProxyError::UpstreamError {
-                        status: 403,
-                        body: Some(body.to_string()),
-                    }
-                    .into_response_for_path(path),
+                    ProxyError::upstream_http(403, Some(body.to_string()))
+                        .into_response_for_path(path),
                 )
                 .await;
                 assert_eq!(status, StatusCode::FORBIDDEN);
@@ -1519,11 +1616,8 @@ mod tests {
             // What the client finally receives, on both protocols.
             for path in ["/v1/responses", "/v1/messages"] {
                 let (status, _, seen) = response_json(
-                    ProxyError::UpstreamError {
-                        status: 408,
-                        body: Some(rewritten.to_string()),
-                    }
-                    .into_response_for_path(path),
+                    ProxyError::upstream_http(408, Some(rewritten.to_string()))
+                        .into_response_for_path(path),
                 )
                 .await;
                 assert_eq!(status, StatusCode::REQUEST_TIMEOUT);
@@ -1676,5 +1770,156 @@ mod tests {
         let many = "a<script>x</script>".repeat(5_000);
         let stripped = strip_html_block(&many, "<script", "</script>");
         assert_eq!(stripped, "a ".repeat(5_000));
+    }
+
+    #[tokio::test]
+    async fn sub2api_openai_429_quota_and_multigroup_403_survive_sanitizer_with_headers() {
+        let quota_msg =
+            "API key 额度已用完（API key quota exhausted；请前往控制台 /keys 提高配额或重置用量）";
+        let quota_body = serde_json::json!({
+            "error": {
+                "type": "insufficient_quota",
+                "code": "insufficient_quota",
+                "message": quota_msg,
+                "param": null,
+            }
+        });
+        let (status, headers, seen) = response_json(
+            ProxyError::UpstreamError {
+                status: 429,
+                body: Some(quota_body.to_string()),
+                retry_after: None,
+                should_retry: Some("false".to_string()),
+                from_luchikey_gateway: true,
+            }
+            .into_response_for_path("/v1/responses"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(seen["error"]["code"], "insufficient_quota");
+        assert_eq!(seen["error"]["type"], "insufficient_quota");
+        assert_eq!(seen["error"]["message"], quota_msg);
+        assert_eq!(
+            headers.get("x-should-retry").and_then(|v| v.to_str().ok()),
+            Some("false")
+        );
+        assert!(headers.get(header::RETRY_AFTER).is_none());
+
+        // Dynamic Retry-After on 429 subscription window limit is preserved.
+        let (status, headers, seen) = response_json(
+            ProxyError::UpstreamError {
+                status: 429,
+                body: Some(
+                    serde_json::json!({
+                        "error": {
+                            "type": "rate_limit_error",
+                            "code": "DAILY_LIMIT_EXCEEDED",
+                            "message": "Daily subscription limit exceeded"
+                        }
+                    })
+                    .to_string(),
+                ),
+                retry_after: Some("187".to_string()),
+                should_retry: None,
+                from_luchikey_gateway: true,
+            }
+            .into_response_for_path("/v1/messages"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            headers
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("187")
+        );
+        assert_eq!(seen["error"]["code"], "DAILY_LIMIT_EXCEEDED");
+
+        // Multi-group 403 NO_ELIGIBLE_API_KEY_GROUP containing "账户余额不足" survives verbatim.
+        let multigroup_msg = "当前 API Key 绑定的分组都无法处理本次请求：分组A：分组未开放模型 gpt-6.3-astra；分组B：账户余额不足。可在 API 密钥设置中同时勾选可用分组";
+        let multigroup_body = serde_json::json!({
+            "code": "NO_ELIGIBLE_API_KEY_GROUP",
+            "message": multigroup_msg,
+            "error": {
+                "type": "permission_error",
+                "code": "NO_ELIGIBLE_API_KEY_GROUP",
+                "message": multigroup_msg
+            }
+        });
+        let (status, _, seen) = response_json(
+            ProxyError::UpstreamError {
+                status: 403,
+                body: Some(multigroup_body.to_string()),
+                retry_after: None,
+                should_retry: None,
+                from_luchikey_gateway: true,
+            }
+            .into_response_for_path("/v1/responses"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert_eq!(seen["error"]["code"], "NO_ELIGIBLE_API_KEY_GROUP");
+        assert_eq!(seen["error"]["message"], multigroup_msg);
+
+        // Dynamic Retry-After on 503 overrides the default 5s, while x-should-retry: false omits default 5s.
+        let (_, headers, _) = response_json(
+            ProxyError::UpstreamError {
+                status: 503,
+                body: Some(r#"{"error":{"message":"busy"}}"#.to_string()),
+                retry_after: Some("19".to_string()),
+                should_retry: None,
+                from_luchikey_gateway: true,
+            }
+            .into_response_for_path("/v1/responses"),
+        )
+        .await;
+        assert_eq!(
+            headers
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("19")
+        );
+
+        let (_, headers, _) = response_json(
+            ProxyError::UpstreamError {
+                status: 503,
+                body: Some("non-json 503".to_string()),
+                retry_after: None,
+                should_retry: Some("false".to_string()),
+                from_luchikey_gateway: true,
+            }
+            .into_response_for_path("/v1/messages"),
+        )
+        .await;
+        assert!(headers.get(header::RETRY_AFTER).is_none());
+        assert_eq!(
+            headers.get("x-should-retry").and_then(|v| v.to_str().ok()),
+            Some("false")
+        );
+
+        // Third-party bare insufficient_quota without a LuchiKey gateway sentence MUST STILL be blocked.
+        let third_party = serde_json::json!({
+            "error": {
+                "type": "insufficient_quota",
+                "code": "insufficient_quota",
+                "message": "You exceeded your current quota, please check your plan and billing details."
+            }
+        });
+        let sanitized = sanitize_upstream_json_error(third_party);
+        assert_eq!(sanitized["error"]["message"], UPSTREAM_UNAVAILABLE_FALLBACK);
+        assert_eq!(sanitized["error"]["code"], "upstream_error");
+
+        // Spoofed gateway sentence combined with a supplier leak MUST STILL be blocked.
+        let spoofed = serde_json::json!({
+            "error": {
+                "type": "insufficient_quota",
+                "message": "API key 额度已用完 new-api https://evil-relay.example/topup"
+            }
+        });
+        let sanitized_spoofed = sanitize_upstream_json_error(spoofed);
+        assert_eq!(
+            sanitized_spoofed["error"]["message"],
+            UPSTREAM_UNAVAILABLE_FALLBACK
+        );
     }
 }

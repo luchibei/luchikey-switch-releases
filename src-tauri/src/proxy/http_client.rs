@@ -69,6 +69,43 @@ pub(crate) fn prewarm_luchikey_origin_url(base_url: &str) -> bool {
     prewarm_health_url(&health_url, false)
 }
 
+/// Like [`prewarm_luchikey_origin_url`], bypassing the 15s cooldown (used on manual mirror
+/// switches so the freshly chosen mirror warms up immediately).
+pub(crate) fn prewarm_luchikey_origin_url_force(base_url: &str) -> bool {
+    let Some(health_url) = luchikey_prewarm_health_url(base_url) else {
+        return false;
+    };
+    prewarm_health_url(&health_url, true)
+}
+
+/// Evict stale idle pooled connections from previous LuchiKey mirrors and asynchronously
+/// warm up the newly selected mirror origin (`M3-12`).
+pub(crate) fn refresh_pools_for_luchikey_mirror_switch(
+    old_host: Option<&str>,
+    new_origin: Option<&str>,
+) -> usize {
+    let new_host = new_origin
+        .and_then(|raw| url::Url::parse(raw.trim()).ok())
+        .and_then(|parsed| parsed.host_str().map(str::to_string));
+
+    let pool = super::upstream_pool::UpstreamPool::global();
+    let mut evicted = 0usize;
+    if let Some(prev) = old_host {
+        if new_host
+            .as_deref()
+            .is_none_or(|next| !prev.eq_ignore_ascii_case(next))
+        {
+            evicted = evicted.saturating_add(pool.evict_host(prev));
+        }
+    }
+    evicted = evicted.saturating_add(pool.evict_luchikey_hosts_except(new_host.as_deref()));
+
+    if let Some(origin) = new_origin {
+        prewarm_luchikey_origin_url_force(origin);
+    }
+    evicted
+}
+
 fn prewarm_health_url(health_url: &str, force: bool) -> bool {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return false;

@@ -21,6 +21,25 @@ pub struct EndpointLatency {
     pub latency: Option<u128>,
     pub status: Option<u16>,
     pub error: Option<String>,
+    /// 本机代理连接被拒后自动回退直连测速时为 `Some(true)`（向前兼容：正常时省略）。
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        rename = "bypassedDeadProxy"
+    )]
+    pub bypassed_dead_proxy: Option<bool>,
+}
+
+impl EndpointLatency {
+    fn err(url: String, status: Option<u16>, error: String) -> Self {
+        Self {
+            url,
+            latency: None,
+            status,
+            error: Some(error),
+            bypassed_dead_proxy: None,
+        }
+    }
 }
 
 /// 网络测速相关业务
@@ -52,35 +71,32 @@ impl SpeedtestService {
             let trimmed = raw_url.trim().to_string();
 
             if trimmed.is_empty() {
-                results[idx] = Some(EndpointLatency {
-                    url: raw_url,
-                    latency: None,
-                    status: None,
-                    error: Some("URL 不能为空".to_string()),
-                });
+                results[idx] = Some(EndpointLatency::err(
+                    raw_url,
+                    None,
+                    "URL 不能为空".to_string(),
+                ));
                 continue;
             }
 
             match Url::parse(&trimmed) {
                 Ok(parsed_url) => {
                     if !matches!(parsed_url.scheme(), "http" | "https") {
-                        results[idx] = Some(EndpointLatency {
-                            url: trimmed,
-                            latency: None,
-                            status: None,
-                            error: Some("仅支持 HTTP 或 HTTPS 端点".to_string()),
-                        });
+                        results[idx] = Some(EndpointLatency::err(
+                            trimmed,
+                            None,
+                            "仅支持 HTTP 或 HTTPS 端点".to_string(),
+                        ));
                     } else {
                         valid_targets.push((idx, trimmed, parsed_url));
                     }
                 }
                 Err(err) => {
-                    results[idx] = Some(EndpointLatency {
-                        url: trimmed,
-                        latency: None,
-                        status: None,
-                        error: Some(format!("URL 无效: {err}")),
-                    });
+                    results[idx] = Some(EndpointLatency::err(
+                        trimmed,
+                        None,
+                        format!("URL 无效: {err}"),
+                    ));
                 }
             }
         }
@@ -103,12 +119,7 @@ impl SpeedtestService {
                     Err(_) => {
                         return (
                             idx,
-                            EndpointLatency {
-                                url: trimmed,
-                                latency: None,
-                                status: None,
-                                error: Some("测速并发信号量已关闭".to_string()),
-                            },
+                            EndpointLatency::err(trimmed, None, "测速并发信号量已关闭".to_string()),
                         )
                     }
                 };
@@ -119,15 +130,7 @@ impl SpeedtestService {
                 )
                 .await
                 {
-                    return (
-                        idx,
-                        EndpointLatency {
-                            url: trimmed,
-                            latency: None,
-                            status: None,
-                            error: Some(reason),
-                        },
-                    );
+                    return (idx, EndpointLatency::err(trimmed, None, reason));
                 }
 
                 // 不跟随重定向，防止开放重定向或跳往内网/本地元数据服务；本机地址直连
@@ -136,79 +139,23 @@ impl SpeedtestService {
                     Err(e) => {
                         return (
                             idx,
-                            EndpointLatency {
-                                url: trimmed,
-                                latency: None,
-                                status: None,
-                                error: Some(format!("HTTP 客户端构建失败: {e}")),
-                            },
+                            EndpointLatency::err(
+                                trimmed,
+                                None,
+                                format!("HTTP 客户端构建失败: {e}"),
+                            ),
                         )
                     }
                 };
 
-                // 先发轻量 HEAD 热身（零响应体，不会因 >64 KiB HTML 截断破坏 HTTP/1.1 keep-alive）；
-                // 失败则短路，若服务端不支持 HEAD（405/501）则在已热身的连接上安全回退 GET。
-                let use_get_fallback = match client
-                    .head(parsed_url.clone())
-                    .timeout(request_timeout)
-                    .send()
-                    .await
-                {
-                    Ok(warmup_resp) => {
-                        let status = warmup_resp.status();
-                        drop(warmup_resp);
-                        let fallback = matches!(
-                            status,
-                            reqwest::StatusCode::METHOD_NOT_ALLOWED
-                                | reqwest::StatusCode::NOT_IMPLEMENTED
-                        );
-                        if !fallback && status.as_u16() >= 500 {
-                            return (
-                                idx,
-                                Self::latency_from_server_status(trimmed, status.as_u16()),
-                            );
-                        }
-                        fallback
-                    }
-                    Err(err) => {
-                        return (idx, Self::latency_from_error(trimmed, err));
-                    }
-                };
-
-                // 第二次请求在复用长连接上计时，对 >= 500 显式标异常。
-                let start = Instant::now();
-                let probe_req = if use_get_fallback {
-                    client.get(parsed_url)
-                } else {
-                    client.head(parsed_url)
-                };
-                let latency = match probe_req.timeout(request_timeout).send().await {
-                    Ok(mut resp) => {
-                        let elapsed = start.elapsed().as_millis();
-                        let status_code = resp.status().as_u16();
-                        if use_get_fallback {
-                            // 排空小体积回退响应体，保证底层 HTTP/1.1 keep-alive 连接可洁净归还池中
-                            let mut drained = 0usize;
-                            while let Ok(Some(chunk)) = resp.chunk().await {
-                                drained = drained.saturating_add(chunk.len());
-                                if drained >= MAX_PROBE_DRAIN_BYTES {
-                                    break;
-                                }
-                            }
-                        }
-                        if status_code >= 500 {
-                            Self::latency_from_server_status(trimmed, status_code)
-                        } else {
-                            EndpointLatency {
-                                url: trimmed,
-                                latency: Some(elapsed),
-                                status: Some(status_code),
-                                error: None,
-                            }
-                        }
-                    }
-                    Err(err) => Self::latency_from_error(trimmed, err),
-                };
+                let latency = Self::probe_endpoint_with_dead_proxy_fallback(
+                    &client,
+                    trimmed,
+                    parsed_url,
+                    request_timeout,
+                    None,
+                )
+                .await;
 
                 (idx, latency)
             }
@@ -219,6 +166,125 @@ impl SpeedtestService {
         }
 
         Ok(results.into_iter().flatten().collect::<Vec<_>>())
+    }
+
+    /// 探测单个端点；若本机代理端口未监听（`ConnectionRefused` 且当前生效代理指向 loopback），
+    /// 自动降级直连重试并标记 `bypassed_dead_proxy = Some(true)`，同时保留全部本地化错误细节（`TP-M3-03`）。
+    async fn probe_endpoint_with_dead_proxy_fallback(
+        client: &reqwest::Client,
+        trimmed: String,
+        parsed_url: Url,
+        request_timeout: std::time::Duration,
+        force_dead_proxy_check: Option<bool>,
+    ) -> EndpointLatency {
+        match Self::probe_endpoint_once(client, &trimmed, &parsed_url, request_timeout).await {
+            Ok(latency) => latency,
+            Err(err) => {
+                let should_fallback = force_dead_proxy_check.unwrap_or_else(|| {
+                    crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
+                        &trimmed, &err,
+                    )
+                });
+                if should_fallback {
+                    log::warn!(
+                        "[Speedtest] 本地代理连接被拒，尝试直连回退测速: {}",
+                        crate::url_for_log(&trimmed)
+                    );
+                    if let Ok(direct_client) =
+                        crate::proxy::http_client::direct_no_redirect_client_for_fallback()
+                    {
+                        match Self::probe_endpoint_once(
+                            &direct_client,
+                            &trimmed,
+                            &parsed_url,
+                            request_timeout,
+                        )
+                        .await
+                        {
+                            Ok(mut direct_latency) => {
+                                direct_latency.bypassed_dead_proxy = Some(true);
+                                return direct_latency;
+                            }
+                            Err(direct_err) => {
+                                let detail = Self::localized_error_text(&direct_err);
+                                return EndpointLatency {
+                                    url: trimmed,
+                                    latency: None,
+                                    status: direct_err.status().map(|s| s.as_u16()),
+                                    error: Some(format!(
+                                        "本地代理连接被拒，直连回退失败：{detail}"
+                                    )),
+                                    bypassed_dead_proxy: Some(true),
+                                };
+                            }
+                        }
+                    }
+                }
+                Self::latency_from_error(trimmed, err)
+            }
+        }
+    }
+
+    async fn probe_endpoint_once(
+        client: &reqwest::Client,
+        trimmed: &str,
+        parsed_url: &Url,
+        request_timeout: std::time::Duration,
+    ) -> Result<EndpointLatency, reqwest::Error> {
+        // 先发轻量 HEAD 热身（零响应体，不会因 >64 KiB HTML 截断破坏 HTTP/1.1 keep-alive）；
+        // 失败则短路，若服务端不支持 HEAD（405/501）则在已热身的连接上安全回退 GET。
+        let warmup_resp = client
+            .head(parsed_url.clone())
+            .timeout(request_timeout)
+            .send()
+            .await?;
+        let status = warmup_resp.status();
+        drop(warmup_resp);
+        let use_get_fallback = matches!(
+            status,
+            reqwest::StatusCode::METHOD_NOT_ALLOWED | reqwest::StatusCode::NOT_IMPLEMENTED
+        );
+        if !use_get_fallback && status.as_u16() >= 500 {
+            return Ok(Self::latency_from_server_status(
+                trimmed.to_string(),
+                status.as_u16(),
+            ));
+        }
+
+        // 第二次请求在复用长连接上计时，对 >= 500 显式标异常。
+        let start = Instant::now();
+        let probe_req = if use_get_fallback {
+            client.get(parsed_url.clone())
+        } else {
+            client.head(parsed_url.clone())
+        };
+        let mut resp = probe_req.timeout(request_timeout).send().await?;
+        let elapsed = start.elapsed().as_millis();
+        let status_code = resp.status().as_u16();
+        if use_get_fallback {
+            // 排空小体积回退响应体，保证底层 HTTP/1.1 keep-alive 连接可洁净归还池中
+            let mut drained = 0usize;
+            while let Ok(Some(chunk)) = resp.chunk().await {
+                drained = drained.saturating_add(chunk.len());
+                if drained >= MAX_PROBE_DRAIN_BYTES {
+                    break;
+                }
+            }
+        }
+        if status_code >= 500 {
+            Ok(Self::latency_from_server_status(
+                trimmed.to_string(),
+                status_code,
+            ))
+        } else {
+            Ok(EndpointLatency {
+                url: trimmed.to_string(),
+                latency: Some(elapsed),
+                status: Some(status_code),
+                error: None,
+                bypassed_dead_proxy: None,
+            })
+        }
     }
 
     fn server_error_message(status_code: u16) -> String {
@@ -232,19 +298,17 @@ impl SpeedtestService {
     }
 
     fn latency_from_server_status(url: String, status_code: u16) -> EndpointLatency {
-        EndpointLatency {
+        EndpointLatency::err(
             url,
-            latency: None,
-            status: Some(status_code),
-            error: Some(Self::server_error_message(status_code)),
-        }
+            Some(status_code),
+            Self::server_error_message(status_code),
+        )
     }
 
-    fn latency_from_error(url: String, err: reqwest::Error) -> EndpointLatency {
+    fn localized_error_text(err: &reqwest::Error) -> String {
         use crate::proxy::error::{classify_reqwest_error, NetworkErrorKind};
 
-        let status = err.status().map(|s| s.as_u16());
-        let error_message = match classify_reqwest_error(&err) {
+        match classify_reqwest_error(err) {
             NetworkErrorKind::Timeout => "请求超时".to_string(),
             NetworkErrorKind::Dns => "域名解析失败".to_string(),
             NetworkErrorKind::Tls => "TLS 握手或证书校验失败".to_string(),
@@ -259,14 +323,13 @@ impl SpeedtestService {
                     "网络请求失败".to_string()
                 }
             }
-        };
-
-        EndpointLatency {
-            url,
-            latency: None,
-            status,
-            error: Some(error_message),
         }
+    }
+
+    fn latency_from_error(url: String, err: reqwest::Error) -> EndpointLatency {
+        let status = err.status().map(|s| s.as_u16());
+        let error_message = Self::localized_error_text(&err);
+        EndpointLatency::err(url, status, error_message)
     }
 
     fn is_disallowed_ip(ip: IpAddr) -> bool {
@@ -634,6 +697,62 @@ mod tests {
         assert!(
             err.chars().any(|c| ('\u{4e00}'..='\u{9fff}').contains(&c)),
             "expected localized Chinese error message, got: {err}"
+        );
+    }
+
+    #[tokio::test]
+    async fn test_speedtest_dead_local_proxy_falls_back_to_direct_and_preserves_localized_errors() {
+        let (target_url, _accepts, _methods, srv) = spawn_speedtest_mock(200, 200, 64).await;
+        let dead_proxy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let dead_proxy_addr = dead_proxy.local_addr().unwrap();
+        drop(dead_proxy);
+
+        let proxied_client = reqwest::Client::builder()
+            .use_rustls_tls()
+            .proxy(reqwest::Proxy::all(format!("http://{dead_proxy_addr}")).unwrap())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap();
+
+        let parsed = Url::parse(&target_url).unwrap();
+        let res = SpeedtestService::probe_endpoint_with_dead_proxy_fallback(
+            &proxied_client,
+            target_url.clone(),
+            parsed,
+            std::time::Duration::from_secs(3),
+            Some(true),
+        )
+        .await;
+        srv.abort();
+
+        assert!(
+            res.latency.is_some(),
+            "direct fallback must succeed: {res:?}"
+        );
+        assert_eq!(res.status, Some(200));
+        assert_eq!(res.error, None);
+        assert_eq!(res.bypassed_dead_proxy, Some(true));
+
+        // When direct fallback ALSO fails (target port closed), localized Chinese error is preserved.
+        let closed_target = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_addr = closed_target.local_addr().unwrap();
+        drop(closed_target);
+        let closed_url = format!("http://{closed_addr}/");
+        let closed_parsed = Url::parse(&closed_url).unwrap();
+        let failed = SpeedtestService::probe_endpoint_with_dead_proxy_fallback(
+            &proxied_client,
+            closed_url,
+            closed_parsed,
+            std::time::Duration::from_secs(3),
+            Some(true),
+        )
+        .await;
+        assert_eq!(failed.latency, None);
+        assert_eq!(failed.bypassed_dead_proxy, Some(true));
+        let err = failed.error.as_deref().unwrap_or("");
+        assert!(
+            err.contains("本地代理连接被拒") && err.contains("连接被拒绝"),
+            "expected localized dead-proxy + direct failure detail, got: {err}"
         );
     }
 }
