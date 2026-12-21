@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import type { RelayGroup } from "@/lib/api/relayAccount";
-import { buildClientBlocks } from "@/components/luchikey/keys/keySnippetBlocks";
+import {
+  buildClientBlocks,
+  buildCodexQuickSetupScript,
+} from "@/components/luchikey/keys/keySnippetBlocks";
 import { clientTabsForGroup } from "@/components/luchikey/keys/keySnippetClients";
 
 const BASE = "https://api.example.test";
@@ -95,6 +98,87 @@ describe("keySnippetClients and keySnippetBlocks", () => {
     expect(textOnly[0].code).not.toContain("local-image-extension");
     expect(textOnly[0].code).not.toContain("image_generation = true");
     expect(textOnly[0].code).toContain("api_key_model_discovery = true");
+  });
+
+  it("emits single-line UTF-8 Base64 CMD quick-setup without BOM or newline breakout", () => {
+    const sampleToml = [
+      'model_provider = "OpenAI"',
+      'name = "闪匙中转"',
+      `base_url = "${BASE}/v1"`,
+      'experimental_bearer_token = "sk-mas…0001"',
+    ].join("\n");
+    const script = buildCodexQuickSetupScript("cmd", sampleToml);
+    const lines = script.split("\n");
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toBe('mkdir "%USERPROFILE%\\.codex" 2>nul');
+    expect(lines[1]).toContain("[System.IO.File]::WriteAllText");
+    expect(lines[1]).toContain("[System.Text.UTF8Encoding]::new($false)");
+    expect(lines[1]).not.toContain('model_provider = "OpenAI"');
+
+    const match = lines[1].match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/);
+    expect(match).not.toBeNull();
+    const decoded = new TextDecoder().decode(
+      Uint8Array.from(atob(match![1]), (c) => c.charCodeAt(0)),
+    );
+    expect(decoded).toBe(sampleToml);
+
+    const blocks = buildClientBlocks(
+      "codex",
+      "openai",
+      ENDPOINTS,
+      "sk-mas…0001",
+      KEY,
+      "cmd",
+    );
+    const quickSetup = blocks.find((b) => b.id === "codex-quick-setup");
+    expect(quickSetup).toBeDefined();
+    expect(quickSetup!.code.split("\n")).toHaveLength(2);
+    expect(quickSetup!.copyCode.split("\n")).toHaveLength(2);
+    const copyB64 = quickSetup!.copyCode.match(
+      /FromBase64String\('([A-Za-z0-9+/=]+)'\)/,
+    );
+    const copyDecoded = new TextDecoder().decode(
+      Uint8Array.from(atob(copyB64![1]), (c) => c.charCodeAt(0)),
+    );
+    expect(copyDecoded).toContain(`experimental_bearer_token = "${KEY}"`);
+  });
+
+  it("uses allowedModelsPermitCodexImage for Codex image generation without Gemini/Grok cross-talk", () => {
+    for (const allowedModels of [
+      ["gpt-6.2-sol", "gpt-image-2"],
+      ["gpt-6.2-sol", "gpt-image-2.5-flare"],
+      ["gpt-6.2-sol", "gpt-image-2.6-flare"],
+      ["gpt-6.2-sol", "gpt-image-1.5"],
+    ]) {
+      const blocks = buildClientBlocks(
+        "codex",
+        "openai",
+        ENDPOINTS,
+        KEY,
+        KEY,
+        "bash",
+        { allowedModels },
+      );
+      expect(blocks[0].code).toContain("image_generation = true");
+      expect(blocks[0].code).toContain("local-image-extension");
+    }
+
+    for (const allowedModels of [
+      ["gpt-6.2-sol", "gemini-3.1-flash-image"],
+      ["gpt-6.2-sol", "grok-imagine-image-2.0"],
+    ]) {
+      const blocks = buildClientBlocks(
+        "codex",
+        "openai",
+        ENDPOINTS,
+        KEY,
+        KEY,
+        "bash",
+        { allowedModels },
+      );
+      expect(blocks[0].code).not.toContain("image_generation = true");
+      expect(blocks[0].code).not.toContain("local-image-extension");
+    }
   });
 
   it("writes Cursor/Cline/Cherry fields with the platform's recommended models", () => {

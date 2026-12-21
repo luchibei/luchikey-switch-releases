@@ -158,6 +158,8 @@ const CODEX_IMAGE_PROBE_MODELS = [
   "gpt-image-1",
   "gpt-image-1.5",
   "gpt-image-2",
+  "gpt-image-2.5-flare",
+  "gpt-image-2.6-flare",
 ] as const;
 
 /**
@@ -192,17 +194,15 @@ export function isModelAllowedByList(
   });
 }
 
-function allowedModelsPermitCodexImage(
-  allowedModels: readonly string[],
+export function allowedModelsPermitCodexImage(
+  allowedModels?: readonly string[] | null,
 ): boolean {
-  if (allowedModels.length === 0) return true;
+  const list = (allowedModels ?? []).map((m) => m.trim()).filter(Boolean);
+  if (list.length === 0) return true;
   return (
-    CODEX_IMAGE_PROBE_MODELS.some((m) =>
-      isModelAllowedByList(m, allowedModels),
-    ) ||
-    allowedModels.some((m) =>
+    CODEX_IMAGE_PROBE_MODELS.some((m) => isModelAllowedByList(m, list)) ||
+    list.some((m) =>
       m
-        .trim()
         .replace(/^models\//i, "")
         .toLowerCase()
         .startsWith("gpt-image"),

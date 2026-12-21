@@ -659,7 +659,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
           <div
             role="status"
             data-testid="endpoint-speedtest-dead-proxy-hint"
-            className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning-bg/40 px-3 py-2 text-xs text-fg-2"
+            className="flex items-start gap-2 rounded-lg border border-[color-mix(in_srgb,var(--warning)_30%,transparent)] bg-warning-soft px-3 py-2 text-xs text-fg-2"
           >
             <AlertCircle
               aria-hidden="true"
@@ -723,7 +723,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
                           {entry.bypassedDeadProxy && (
                             <span
                               data-testid="endpoint-speedtest-direct-badge"
-                              className="rounded bg-warning-bg/60 px-1.5 py-0.5 text-[10px] font-medium text-warning-text"
+                              className="rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning-text"
                             >
                               {t("luchikey.tools.speedtestDirectBadge", {
                                 defaultValue: "直连回退",

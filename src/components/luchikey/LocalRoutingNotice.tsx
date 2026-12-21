@@ -316,7 +316,7 @@ export function LocalRoutingNotice() {
             <p
               role="alert"
               data-testid="local-routing-error"
-              className="m-0 rounded-md border border-danger/30 bg-danger-bg/40 px-3 py-2 text-xs text-danger-text"
+              className="m-0 rounded-md border border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-danger-soft px-3 py-2 text-xs text-danger-text"
             >
               {t("luchikey.localRoutingNotice.failed", { detail: enableError })}
             </p>

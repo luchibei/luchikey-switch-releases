@@ -879,7 +879,7 @@ function InvoiceListCard({
               })}
               value={invoiceNoQuery}
               onChange={(e) => onInvoiceNoQueryChange(e.target.value)}
-              className="lk-num h-8 w-[180px] rounded-full border border-[var(--lk-line)] bg-[var(--lk-page)] pe-7 ps-8 text-[12.5px] text-[var(--lk-ink-1)] placeholder:text-[var(--lk-ink-3)] focus:border-[var(--lk-link)] focus:outline-none"
+              className="lk-num h-8 w-[220px] rounded-full border border-[var(--lk-line)] bg-[var(--lk-page)] pe-7 ps-8 text-[12.5px] text-[var(--lk-ink-1)] placeholder:text-[var(--lk-ink-3)] focus:border-[var(--lk-link)] focus:outline-none"
             />
             {invoiceNoQuery && (
               <button

@@ -603,4 +603,20 @@ describe("InvoicesPage", () => {
     expect(onPaid).not.toHaveBeenCalled();
     expect(within(dialog).getByText("INV-B")).toBeInTheDocument();
   });
+
+  it("renders a widened w-[220px] invoice_no search input to prevent placeholder clipping", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    const searchInput = await screen.findByLabelText("按申请单号搜索");
+    expect(searchInput.className).toContain("w-[220px]");
+    expect(searchInput.className).not.toContain("w-[180px]");
+
+    await user.type(searchInput, "INV20261220");
+    await waitFor(() =>
+      expect(invoicesApi.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ invoiceNo: "INV20261220" }),
+      ),
+    );
+  });
 });

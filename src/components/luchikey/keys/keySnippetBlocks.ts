@@ -7,6 +7,7 @@ import {
   isModelAllowedByList,
   resolveAllowedModelFallback,
 } from "@/lib/api/relayKeyEdit";
+import { allowedModelsPermitCodexImage } from "@/lib/luchikey/keyTools";
 import { CODEX_IMAGE_EXTENSION_HEADERS_LINE } from "@/utils/codexConfigUtils";
 import {
   cleanCmdValue,
@@ -408,6 +409,15 @@ export function buildCodexCatalogJson(
   );
 }
 
+function encodeUtf8Base64(text: string): string {
+  const bytes = new TextEncoder().encode(text);
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    binary += String.fromCharCode(bytes[i]);
+  }
+  return btoa(binary);
+}
+
 /** 生成一键写入 `~/.codex/config.toml` 的终端脚本（PowerShell / CMD / Bash） */
 export function buildCodexQuickSetupScript(
   shell: SnippetShell,
@@ -423,9 +433,10 @@ export function buildCodexQuickSetupScript(
     ].join("\n");
   }
   if (shell === "cmd") {
+    const b64 = encodeUtf8Base64(configToml);
     return [
       `mkdir "%USERPROFILE%\\.codex" 2>nul`,
-      `powershell -NoProfile -Command "$dir=Join-Path $env:USERPROFILE '.codex'; Set-Content -Encoding UTF8 (Join-Path $dir 'config.toml') @'\n${configToml}\n'@"`,
+      `powershell -NoProfile -Command "$dir=Join-Path $env:USERPROFILE '.codex'; [System.IO.File]::WriteAllText((Join-Path $dir 'config.toml'), [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${b64}')), [System.Text.UTF8Encoding]::new($false))"`,
     ].join("\n");
   }
   return [
@@ -562,7 +573,7 @@ export function buildClientBlocks(
       const baseUrl = endpoints.openai.replace(/\/+$/, "");
       const allowImage =
         options.allowImageGeneration !== false &&
-        isModelAllowedByList("gpt-image-2.6-flare", allowedModels);
+        allowedModelsPermitCodexImage(allowedModels);
       const useWs = (options.codexTransport ?? "ws") === "ws";
       const remoteCatalog = (options.codexCatalogMode ?? "remote") === "remote";
       const tomlFor = (k: string) =>

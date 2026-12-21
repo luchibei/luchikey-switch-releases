@@ -949,7 +949,7 @@ export function DeepLinkImportModal({
         <div
           role="alert"
           data-testid="deeplink-import-error"
-          className="mx-8 mb-2 rounded-lg border border-danger-text/30 bg-danger-soft px-3 py-2 text-sm text-danger-text"
+          className="mx-8 mb-2 rounded-lg border border-[color-mix(in_srgb,var(--danger-text)_30%,transparent)] bg-danger-soft px-3 py-2 text-sm text-danger-text"
         >
           {importError}
         </div>

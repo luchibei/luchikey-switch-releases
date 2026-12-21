@@ -19,7 +19,11 @@ import {
 } from "@/lib/api/networkSelfCheck";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { isModelAllowedByList, keyAllowedModels } from "@/lib/api/relayKeyEdit";
-import { codexImageGenerationInfo, maskKey } from "@/lib/luchikey/keyTools";
+import {
+  allowedModelsPermitCodexImage,
+  codexImageGenerationInfo,
+  maskKey,
+} from "@/lib/luchikey/keyTools";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
@@ -181,14 +185,16 @@ function ElsewhereBody({
         }
       : undefined,
   );
-  const imageAllowedByModels =
+  const nonOpenAiImageAllowedByModels =
     allowedModels.length === 0 ||
-    isModelAllowedByList("gpt-image-2.6-flare", allowedModels) ||
+    allowedModelsPermitCodexImage(allowedModels) ||
     isModelAllowedByList("gemini-3.1-flash-image", allowedModels) ||
     isModelAllowedByList("grok-imagine-image-2.0", allowedModels);
   const codexAllowImage = isOpenAiPlatform
-    ? Boolean(codexImageInfo.allowed) && imageAllowedByModels
-    : activeGroup?.allowImageGeneration && imageAllowedByModels;
+    ? Boolean(codexImageInfo.allowed) &&
+      allowedModelsPermitCodexImage(allowedModels)
+    : Boolean(activeGroup?.allowImageGeneration) &&
+      nonOpenAiImageAllowedByModels;
   const showGeminiBase =
     activePlatform === "gemini" || activePlatform === "antigravity";
 

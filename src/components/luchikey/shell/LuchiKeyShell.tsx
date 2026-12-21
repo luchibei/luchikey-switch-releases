@@ -124,7 +124,7 @@ export function LuchiKeyShell({
       <ShellRailContext.Provider value={rail}>
         <div
           {...SHELL_ROOT_PROPS}
-          className="lk-window relative flex h-screen flex-col overflow-hidden text-fg-1 selection:bg-action/25"
+          className="lk-window relative flex h-screen flex-col overflow-hidden text-fg-1 selection:bg-[color-mix(in_srgb,var(--action-bg)_25%,transparent)]"
         >
           {/* 跳到白纸：上游的跳转目标 #main-content 只有部分页面有，白纸每页都在 */}
           <a
