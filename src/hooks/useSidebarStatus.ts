@@ -37,10 +37,11 @@ export interface UseSidebarStatusOptions {
 export function useSidebarStatus(options?: UseSidebarStatusOptions) {
   const includeUsage = options?.includeUsage ?? true;
   const { data: settings } = useSettingsQuery();
+  // 复用 App.tsx 的 proxyKeys.status 2s 单主轮询，侧栏只订阅缓存中的 running 状态，不再起第二份定时轮询
   const { data: proxyRunning } = useQuery({
     queryKey: proxyKeys.status,
     queryFn: () => proxyApi.getProxyStatus(),
-    refetchInterval: (query) => (query.state.data?.running ? 2000 : false),
+    refetchInterval: false,
     placeholderData: (previousData) => previousData,
     select: (status) => status.running,
   });

@@ -115,4 +115,100 @@ describe("B1 per-locale virtual brand split", () => {
       registerLocaleLoader(prevLoader);
     }
   });
+
+  it("cancels an in-flight switch when reverting back to the current language (zh -> en -> zh)", async () => {
+    const prevLoader = getRegisteredLocaleLoader();
+    let resolveEn: (() => void) | undefined;
+    const loader = vi.fn(
+      (lang: string) =>
+        new Promise<void>((resolve) => {
+          if (lang === "en") resolveEn = resolve;
+          else resolve();
+        }),
+    );
+    registerLocaleLoader(loader);
+
+    useSettingsQueryMock.mockReturnValue({ data: null, isLoading: false });
+    (i18n as { language: string }).language = "zh";
+    const changeSpy = vi
+      .spyOn(i18n, "changeLanguage")
+      .mockImplementation(async (lang?: string) => {
+        if (lang) (i18n as { language: string }).language = lang;
+        return i18n.t;
+      });
+
+    try {
+      const { result } = renderHook(() => useSettingsForm());
+
+      act(() => {
+        result.current.updateSettings({ language: "en" });
+      });
+      expect(loader).toHaveBeenCalledWith("en");
+      expect(changeSpy).not.toHaveBeenCalled();
+
+      // 用户在 en 尚未加载完前立即点回 zh（当前 i18n.language 仍是 zh）
+      act(() => {
+        result.current.updateSettings({ language: "zh" });
+      });
+
+      await act(async () => {
+        resolveEn?.();
+        await Promise.resolve();
+      });
+
+      // 迟到的 en 必须被取消，不能把界面改回 en
+      expect(changeSpy).not.toHaveBeenCalled();
+      expect(i18n.language).toBe("zh");
+    } finally {
+      changeSpy.mockRestore();
+      registerLocaleLoader(prevLoader);
+    }
+  });
+
+  it("does not invoke changeLanguage when locale preload rejects, and still recovers on a later switch", async () => {
+    const prevLoader = getRegisteredLocaleLoader();
+    const loader = vi
+      .fn<(lang: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error("chunk load failed"))
+      .mockResolvedValueOnce(undefined);
+    registerLocaleLoader(loader);
+
+    useSettingsQueryMock.mockReturnValue({ data: null, isLoading: false });
+    (i18n as { language: string }).language = "zh";
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const changeSpy = vi
+      .spyOn(i18n, "changeLanguage")
+      .mockImplementation(async (lang?: string) => {
+        if (lang) (i18n as { language: string }).language = lang;
+        return i18n.t;
+      });
+
+    try {
+      const { result } = renderHook(() => useSettingsForm());
+
+      await act(async () => {
+        result.current.updateSettings({ language: "en" });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(warnSpy).toHaveBeenCalled();
+      expect(changeSpy).not.toHaveBeenCalled();
+      expect(i18n.language).toBe("zh");
+
+      await act(async () => {
+        result.current.updateSettings({ language: "zh-TW" });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(changeSpy).toHaveBeenCalledTimes(1);
+      expect(changeSpy).toHaveBeenCalledWith("zh-TW");
+      expect(i18n.language).toBe("zh-TW");
+    } finally {
+      warnSpy.mockRestore();
+      changeSpy.mockRestore();
+      registerLocaleLoader(prevLoader);
+    }
+  });
 });

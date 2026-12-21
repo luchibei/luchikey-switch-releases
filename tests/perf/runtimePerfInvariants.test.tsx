@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { act, render, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -223,14 +225,33 @@ describe("R4 intlCache bounded LRU & B4 icon core split invariants", () => {
     expect("claude" in coreIcons).toBe(true);
     expect("openai" in coreIcons).toBe(true);
     expect("gemini" in coreIcons).toBe(true);
+    expect("githubcopilot" in coreIcons).toBe(true);
+    expect("copilot" in coreIcons).toBe(false);
     expect("luchikey" in coreIconUrls).toBe(true);
 
     // 核心图标无需懒加载目录，非核心内置图标应命中，未知名称不触发加载
     expect(mayExistInIconCatalog("claude")).toBe(false);
+    expect(mayExistInIconCatalog("githubcopilot")).toBe(false);
     expect(mayExistInIconCatalog("luchikey")).toBe(false);
+    expect(mayExistInIconCatalog("copilot")).toBe(true);
     expect(mayExistInIconCatalog("deepseek")).toBe(true);
     expect(mayExistInIconCatalog("pi")).toBe(true);
     expect(mayExistInIconCatalog("non-existent-icon-xyz")).toBe(false);
+  });
+
+  it("keeps MirrorOriginMenu off heavy relay.ts on the boot path", () => {
+    const source = readFileSync(
+      path.resolve(
+        __dirname,
+        "../../src/components/luchikey/shell/MirrorOriginMenu.tsx",
+      ),
+      "utf8",
+    );
+    expect(source).toContain("@/lib/luchikey/preferredRelayOrigin");
+    expect(source).toContain("@/config/editionCore");
+    expect(source).not.toMatch(/from\s+["']@\/lib\/luchikey\/relay["']/);
+    expect(source).not.toMatch(/from\s+["']@\/config\/edition["']/);
+    expect(source).not.toMatch(/from\s+["']\.\.\/home\/toolQuickActions["']/);
   });
 });
 
