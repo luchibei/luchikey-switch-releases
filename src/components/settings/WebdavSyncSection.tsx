@@ -198,6 +198,24 @@ function buildPasswordPreservationKey(values: {
   });
 }
 
+function buildS3SecretPreservationKey(values: {
+  region?: string | null;
+  bucket?: string | null;
+  accessKeyId?: string | null;
+  endpoint?: string | null;
+  remoteRoot?: string | null;
+  profile?: string | null;
+}) {
+  return JSON.stringify({
+    region: values.region ?? "",
+    bucket: values.bucket ?? "",
+    accessKeyId: values.accessKeyId ?? "",
+    endpoint: values.endpoint ?? "",
+    remoteRoot: values.remoteRoot ?? EDITION.syncRemoteRoot,
+    profile: values.profile ?? "default",
+  });
+}
+
 // ─── Types ──────────────────────────────────────────────────
 
 type ActionState =
@@ -281,6 +299,11 @@ export function WebdavSyncSection({
   const pendingPasswordPreservationRef = useRef<{
     key: string;
     password: string;
+  } | null>(null);
+  const pendingS3SecretPreservationRef = useRef<{
+    key: string;
+    secretAccessKey: string;
+    sourceConfig: S3SyncSettings | undefined;
   } | null>(null);
 
   // ─── Sync type selector ────────────────────────────────────
@@ -445,17 +468,49 @@ export function WebdavSyncSection({
   useEffect(() => {
     if (!s3Config) {
       awaitingClearedS3ConfigRef.current = false;
+      if (pendingS3SecretPreservationRef.current?.sourceConfig !== undefined) {
+        pendingS3SecretPreservationRef.current = null;
+      }
       return;
     }
     if (s3Dirty || awaitingClearedS3ConfigRef.current) return;
-    setS3Region(s3Config.region ?? "");
-    setS3Bucket(s3Config.bucket ?? "");
-    setS3AccessKeyId(s3Config.accessKeyId ?? "");
-    setS3SecretAccessKey(s3Config.secretAccessKey ?? "");
-    setS3Endpoint(s3Config.endpoint ?? "");
+    if (
+      pendingS3SecretPreservationRef.current &&
+      s3Config === pendingS3SecretPreservationRef.current.sourceConfig
+    ) {
+      return;
+    }
+    const nextRegion = s3Config.region ?? "";
+    const nextBucket = s3Config.bucket ?? "";
+    const nextAccessKeyId = s3Config.accessKeyId ?? "";
+    const nextEndpoint = s3Config.endpoint ?? "";
+    const nextRemoteRoot = s3Config.remoteRoot ?? EDITION.syncRemoteRoot;
+    const nextProfile = s3Config.profile ?? "default";
+    const nextKey = buildS3SecretPreservationKey({
+      region: nextRegion,
+      bucket: nextBucket,
+      accessKeyId: nextAccessKeyId,
+      endpoint: nextEndpoint,
+      remoteRoot: nextRemoteRoot,
+      profile: nextProfile,
+    });
+    const shouldPreserveRedactedSecret =
+      !s3Config.secretAccessKey &&
+      pendingS3SecretPreservationRef.current?.key === nextKey &&
+      !!pendingS3SecretPreservationRef.current.secretAccessKey;
+    const nextSecretAccessKey = shouldPreserveRedactedSecret
+      ? pendingS3SecretPreservationRef.current!.secretAccessKey
+      : (s3Config.secretAccessKey ?? "");
+    pendingS3SecretPreservationRef.current = null;
+
+    setS3Region(nextRegion);
+    setS3Bucket(nextBucket);
+    setS3AccessKeyId(nextAccessKeyId);
+    setS3SecretAccessKey(nextSecretAccessKey);
+    setS3Endpoint(nextEndpoint);
     setS3Preset(resolveS3Preset(s3Config));
-    setS3RemoteRoot(s3Config.remoteRoot ?? EDITION.syncRemoteRoot);
-    setS3Profile(s3Config.profile ?? "default");
+    setS3RemoteRoot(nextRemoteRoot);
+    setS3Profile(nextProfile);
     setS3AutoSync(s3Config.autoSync ?? false);
     setS3EncryptionKey(s3Config.encryptionKey ?? "");
     setS3Enabled(s3Config.enabled ?? true);
@@ -861,7 +916,8 @@ export function WebdavSyncSection({
       region: s3Region.trim(),
       bucket: s3Bucket.trim(),
       accessKeyId: s3AccessKeyId.trim(),
-      secretAccessKey: s3SecretAccessKey,
+      // 未重新触碰密钥时，提交空值让后端沿用已保存密钥，表单里的值仅用于 UI 显示
+      secretAccessKey: s3SecretTouched ? s3SecretAccessKey : "",
       endpoint: s3Endpoint.trim() || undefined,
       remoteRoot: s3RemoteRoot.trim() || EDITION.syncRemoteRoot,
       profile: s3Profile.trim() || "default",
@@ -875,6 +931,7 @@ export function WebdavSyncSection({
     s3Bucket,
     s3AccessKeyId,
     s3SecretAccessKey,
+    s3SecretTouched,
     s3Endpoint,
     s3RemoteRoot,
     s3Profile,
@@ -913,6 +970,13 @@ export function WebdavSyncSection({
     }
     setS3ActionState("saving");
     awaitingClearedS3ConfigRef.current = false;
+    pendingS3SecretPreservationRef.current = s3SecretAccessKey
+      ? {
+          key: buildS3SecretPreservationKey(s3Settings),
+          secretAccessKey: s3SecretAccessKey,
+          sourceConfig: s3Config,
+        }
+      : null;
     try {
       await settingsApi.s3SyncSaveSettings(s3Settings, s3SecretTouched);
       setS3Dirty(false);
@@ -926,6 +990,7 @@ export function WebdavSyncSection({
       }, 2000);
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
     } catch (error) {
+      pendingS3SecretPreservationRef.current = null;
       toast.error(
         t("settings.s3Sync.saveFailed", {
           error: extractErrorMessage(error),
@@ -949,7 +1014,14 @@ export function WebdavSyncSection({
     } finally {
       setS3ActionState("idle");
     }
-  }, [buildS3Settings, s3SecretTouched, queryClient, t]);
+  }, [
+    buildS3Settings,
+    s3Config,
+    s3SecretAccessKey,
+    s3SecretTouched,
+    queryClient,
+    t,
+  ]);
 
   /** Forget the saved S3 config on this device; remote data is kept. */
   const handleS3ClearConfirm = useCallback(async () => {
@@ -958,6 +1030,7 @@ export function WebdavSyncSection({
     try {
       await settingsApi.s3SyncClearSettings();
       awaitingClearedS3ConfigRef.current = true;
+      pendingS3SecretPreservationRef.current = null;
       setS3Preset("aws-s3");
       setS3Region("");
       setS3Bucket("");
@@ -1072,8 +1145,11 @@ export function WebdavSyncSection({
       }
       if (!info.compatible) {
         toast.error(
-          t("settings.s3Sync.incompatibleVersion", {
-            version: info.version,
+          t("settings.webdavSync.incompatibleVersion", {
+            protocolVersion: info.protocolVersion ?? info.version,
+            dbCompatVersion:
+              formatDbCompatVersion(info.dbCompatVersion) ??
+              t("common.unknown"),
           }),
         );
         return;
@@ -1436,13 +1512,17 @@ export function WebdavSyncSection({
 
             {/* Cloud Data Encryption Key */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-webdav-encryption-key`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.webdavSync.encryptionKey")}
                 <span className="block text-badge font-normal text-fg-2">
                   {t("settings.webdavSync.encryptionKeyHint")}
                 </span>
               </label>
               <Input
+                id={`${baseId}-webdav-encryption-key`}
                 type="password"
                 value={form.encryptionKey}
                 onChange={(e) => updateField("encryptionKey", e.target.value)}
@@ -1813,13 +1893,17 @@ export function WebdavSyncSection({
 
             {/* Cloud Data Encryption Key */}
             <div className="flex items-center gap-4">
-              <label className="w-40 text-xs font-medium text-fg-1 shrink-0">
+              <label
+                htmlFor={`${baseId}-s3-encryption-key`}
+                className="w-40 text-xs font-medium text-fg-1 shrink-0"
+              >
                 {t("settings.webdavSync.encryptionKey")}
                 <span className="block text-badge font-normal text-fg-2">
                   {t("settings.webdavSync.encryptionKeyHint")}
                 </span>
               </label>
               <Input
+                id={`${baseId}-s3-encryption-key`}
                 type="password"
                 value={s3EncryptionKey}
                 onChange={(e) => {
