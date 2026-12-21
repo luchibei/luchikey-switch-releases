@@ -9,6 +9,8 @@ import { ExportCancelled, csvCell } from "@/lib/luchikey/usageCsv";
 import { customerCostSnapshot } from "@/lib/luchikey/usageCustomerCost";
 import { netCost } from "@/lib/luchikey/usageFormat";
 import {
+  CLIENT_DISCONNECTED_STATUS_CODE,
+  FALLBACK_UPSTREAM_MSG,
   sanitizeClientVisibleErrorText,
   sanitizeClientVisiblePlatform,
 } from "./usageText";
@@ -401,7 +403,9 @@ export function errorExportRow(row: ErrorRequest): string {
   const safePlatform = sanitizeClientVisiblePlatform(row.platform) ?? "";
   const safeMessage =
     row.category === "transport_error"
-      ? row.message
+      ? row.statusCode === CLIENT_DISCONNECTED_STATUS_CODE
+        ? "Client disconnected"
+        : FALLBACK_UPSTREAM_MSG
       : sanitizeClientVisibleErrorText(row.message, row.category);
   return [
     row.createdAt,

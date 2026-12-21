@@ -2398,7 +2398,7 @@ function App() {
             {mainContent}
           </LuchiKeyShell>
         ) : (
-          <div className="flex h-screen overflow-hidden bg-app text-fg-1 selection:bg-action/25">
+          <div className="flex h-screen overflow-hidden bg-app text-fg-1 selection:bg-[color-mix(in_srgb,var(--action-bg)_25%,transparent)]">
             {Sidebar && (
               <Suspense fallback={null}>
                 <Sidebar

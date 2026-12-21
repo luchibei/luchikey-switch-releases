@@ -98,17 +98,25 @@ function SignedInAnnouncementTicker({ userId }: { userId: number }) {
     return active.filter((item) => !dismissed.has(item.id));
   }, [announcements.data, nowMs, dismissed]);
 
-  // 到期自动下线：挑最早过期的公告定时刷新 nowMs
+  // 到期自动下线：立即清除挂起期间已过期的公告，否则挑最早过期的定时刷新 nowMs
   useEffect(() => {
     if (items.length === 0) return;
     const now = Date.now();
+    let hasExpired = false;
     let soonest = Infinity;
     for (const item of items) {
       if (!item.endsAt) continue;
       const ms = Date.parse(item.endsAt);
-      if (Number.isFinite(ms) && ms > now && ms < soonest) {
+      if (!Number.isFinite(ms)) continue;
+      if (ms <= now) {
+        hasExpired = true;
+      } else if (ms < soonest) {
         soonest = ms;
       }
+    }
+    if (hasExpired) {
+      setNowMs(now);
+      return;
     }
     if (!Number.isFinite(soonest)) return;
     const delay = Math.min(Math.max(50, soonest - now), MAX_TIMEOUT_MS);

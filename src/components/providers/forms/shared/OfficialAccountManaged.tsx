@@ -187,7 +187,7 @@ export function OfficialAccountManagedInfo({
           defaultValue: "官方账号",
         })}
       </Label>
-      <div className="space-y-2 rounded-panel border border-border bg-subtle/40 px-3.5 py-3">
+      <div className="space-y-2 rounded-panel border border-border bg-subtle px-3.5 py-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
             {normalizedId ? (

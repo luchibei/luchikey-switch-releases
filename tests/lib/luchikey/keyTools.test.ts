@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { EDITION } from "@/config/edition";
 import {
+  allowedModelsPermitCodexImage,
   codexAllowsImageGeneration,
   codexImageGenerationInfo,
   codexImageGroupSelection,
@@ -360,6 +361,20 @@ describe("display helpers", () => {
         [openaiText],
         fallback,
       ).allowed,
+    ).toBe(false);
+
+    // Exported allowedModelsPermitCodexImage includes flare probes and rejects Gemini/Grok cross-talk
+    expect(allowedModelsPermitCodexImage([])).toBe(true);
+    expect(allowedModelsPermitCodexImage(null)).toBe(true);
+    expect(allowedModelsPermitCodexImage(["gpt-image-2"])).toBe(true);
+    expect(allowedModelsPermitCodexImage(["gpt-image-2.5-flare"])).toBe(true);
+    expect(allowedModelsPermitCodexImage(["gpt-image-2.6-flare"])).toBe(true);
+    expect(allowedModelsPermitCodexImage(["*flare*"])).toBe(true);
+    expect(
+      allowedModelsPermitCodexImage(["gpt-6.2-sol", "gemini-3.1-flash-image"]),
+    ).toBe(false);
+    expect(
+      allowedModelsPermitCodexImage(["gpt-6.2-sol", "grok-imagine-image-2.0"]),
     ).toBe(false);
   });
 });

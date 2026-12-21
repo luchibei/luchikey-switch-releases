@@ -8,10 +8,12 @@ import {
   ExportTooLarge,
   buildErrorRequestsExport,
   buildUsageExport,
+  errorExportRow,
   exportHeader,
   formatCacheRate,
   type ExportColumns,
 } from "@/components/luchikey/usage/usageExportCsv";
+import { FALLBACK_UPSTREAM_MSG } from "@/components/luchikey/usage/usageText";
 import {
   formatTps,
   outputTps,
@@ -418,6 +420,63 @@ describe("buildUsageExport", () => {
     expect(errCsv.csv).toContain("502");
     expect(errCsv.csv).not.toContain("secret-vendor.example.com");
     expect(errCsv.csv).not.toContain("antigravity");
+  });
+
+  it("never exports raw transport_error messages into error CSV while preserving user quota balance messages", async () => {
+    const baseRow = {
+      id: 101,
+      createdAt: "2026-12-20T11:00:00Z",
+      model: "gpt-6.2-sol",
+      statusCode: 502,
+      category: "transport_error",
+      message:
+        'Post "https://relay.packycode.com/v1/responses": openrouter http2: GOAWAY',
+      keyName: "Work Key",
+      keyDeleted: false,
+      groupName: "OpenAI",
+      endpoint: "/v1/responses",
+      platform: "openai",
+      clientIp: null,
+      userAgent: null,
+      requestType: 2,
+      stream: true,
+    };
+
+    const transportWithUrl = errorExportRow(baseRow);
+    expect(transportWithUrl).toContain(FALLBACK_UPSTREAM_MSG);
+    expect(transportWithUrl).not.toContain("packycode");
+    expect(transportWithUrl).not.toContain("openrouter");
+    expect(transportWithUrl).not.toContain("https://");
+
+    // Bare internal dial/socket detail without scheme must also never leak
+    const transportDial = errorExportRow({
+      ...baseRow,
+      id: 102,
+      message: "dial tcp 10.24.0.8:443: read: connection reset by peer",
+    });
+    expect(transportDial).toContain(FALLBACK_UPSTREAM_MSG);
+    expect(transportDial).not.toContain("10.24.0.8");
+    expect(transportDial).not.toContain("dial tcp");
+
+    // 499 transport_error emits safe client-disconnected summary without raw message
+    const transport499 = errorExportRow({
+      ...baseRow,
+      id: 103,
+      statusCode: 499,
+      message: "context canceled on https://secret-vendor.example/v1",
+    });
+    expect(transport499).toContain("Client disconnected");
+    expect(transport499).not.toContain("secret-vendor");
+
+    // Real user 402 quota balance message stays visible in CSV
+    const quota402 = errorExportRow({
+      ...baseRow,
+      id: 104,
+      statusCode: 402,
+      category: "quota",
+      message: "Insufficient account balance",
+    });
+    expect(quota402).toContain("Insufficient account balance");
   });
 
   it("stops early when the file would exceed the byte limit", async () => {

@@ -221,4 +221,63 @@ describe("usageText v2.30.5 diagnosis and 499 parity (P1-1 / P1-9)", () => {
       unsub();
     }
   });
+
+  it("renders real 402 category=quota balance error with balance message and topUp CTA instead of upstream fallback", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn();
+    const unsub = provideAppNavigation(onNavigate);
+    try {
+      mockInvoke.mockImplementation(
+        async (cmd: string, args?: { endpoint?: string }) => {
+          if (cmd === "relay_account_status") {
+            return {
+              signedIn: true,
+              remembered: true,
+              twoFactorPending: false,
+              host: "sub2api.luchikey.com",
+              user: { id: 1, email: "u@e.com", username: "" },
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "usage.errorDetail") {
+            return {
+              id: 78,
+              created_at: "2026-12-20T10:05:00Z",
+              model: "gpt-6.2-sol",
+              status_code: 402,
+              category: "quota",
+              message: "Insufficient account balance",
+              error_body:
+                '{"error":{"message":"Insufficient account balance"}}',
+              request_id: "req-78",
+              group_name: "OpenAI",
+              platform: "openai",
+            };
+          }
+          return null;
+        },
+      );
+
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      render(
+        <QueryClientProvider client={client}>
+          <ErrorDetailDialog id={78} onClose={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      const healBtn = await screen.findByTestId("lk-error-self-heal");
+      expect(healBtn).toHaveTextContent("去充值");
+      expect(
+        screen.getAllByText(/Insufficient account balance/).length,
+      ).toBeGreaterThan(0);
+      expect(
+        screen.queryByText("Upstream service temporarily unavailable"),
+      ).toBeNull();
+      await user.click(healBtn);
+      expect(onNavigate).toHaveBeenCalledWith("lkWallet");
+    } finally {
+      unsub();
+    }
+  });
 });

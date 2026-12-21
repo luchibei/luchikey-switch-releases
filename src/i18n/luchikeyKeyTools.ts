@@ -405,7 +405,7 @@ const zh: Messages = {
       wildcardMatches: "匹配 {{count}} 个",
       tooMany: "最多只能设置 {{max}} 个允许模型或通配符规则。",
       tooLong: "模型名「{{model}}」超过 {{maxBytes}} 字节上限。",
-      invalidChars: "模型名不能包含控制字符。",
+      invalidChars: "模型名不能包含空格或控制字符。",
       clickToEdit: "点击编辑模型白名单",
     },
     bulk: {
@@ -857,7 +857,7 @@ const zhTW: Messages = {
       wildcardMatches: "符合 {{count}} 個",
       tooMany: "最多只能設定 {{max}} 個允許模型或萬用字元規則。",
       tooLong: "模型名「{{model}}」超過 {{maxBytes}} 位元組上限。",
-      invalidChars: "模型名不能包含控制字元。",
+      invalidChars: "模型名不能包含空格或控制字元。",
       clickToEdit: "點選編輯模型白名單",
     },
     bulk: {
@@ -1321,7 +1321,8 @@ const en: Messages = {
       wildcardMatches: "Matches {{count}}",
       tooMany: "At most {{max}} allowed models or wildcard patterns.",
       tooLong: 'Model "{{model}}" exceeds {{maxBytes}} bytes.',
-      invalidChars: "Model entry cannot contain control characters.",
+      invalidChars:
+        "Model entry cannot contain whitespace or control characters.",
       clickToEdit: "Click to edit allowed models",
     },
     bulk: {

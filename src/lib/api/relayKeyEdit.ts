@@ -128,7 +128,7 @@ const GroupModelsSchema = z
 export const MAX_ALLOWED_MODELS = 100;
 export const MAX_ALLOWED_MODEL_BYTES = 200;
 
-const CONTROL_CHAR_RE = /[\u0000-\u001f\u007f]/;
+const CONTROL_CHAR_RE = /[\s\u0000-\u001f\u007f-\u009f]/;
 const utf8Encoder =
   typeof TextEncoder !== "undefined" ? new TextEncoder() : null;
 
@@ -219,7 +219,7 @@ export type AllowedModelsValidationError =
   | { kind: "tooLong"; model: string }
   | { kind: "invalidChars"; model: string };
 
-/** 与 Rust `key_rules.rs` / Go `api_key_allowed_models.go` 对齐：最多 100 项、单项 ≤ 200 UTF-8 字节、禁止控制字符 */
+/** 与 Rust `key_rules.rs` / Go `api_key_allowed_models.go` 对齐：最多 100 项、单项 ≤ 200 UTF-8 字节、禁止空白与控制字符 */
 export function validateAllowedModels(
   models: readonly string[],
 ): AllowedModelsValidationError | null {

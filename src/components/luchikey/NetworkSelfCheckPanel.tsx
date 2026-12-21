@@ -406,7 +406,7 @@ export function NetworkSelfCheckPanel({
 
       {report && (
         <div
-          className="space-y-2.5 rounded-lg border border-border bg-subtle/40 p-3.5 text-caption"
+          className="space-y-2.5 rounded-lg border border-border bg-subtle p-3.5 text-caption"
           data-testid="network-self-check-result"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -574,7 +574,7 @@ export function NetworkSelfCheckPanel({
             </div>
 
             {report.systemProxyDetected?.startsWith("pac:") && (
-              <div className="flex items-start gap-1.5 rounded-md bg-warning-bg/40 px-2 py-1.5 text-fg-2 sm:col-span-2">
+              <div className="flex items-start gap-1.5 rounded-md bg-warning-soft px-2 py-1.5 text-fg-2 sm:col-span-2">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-text" />
                 <span className="min-w-0 break-words">
                   {t("luchikey.networkSelfCheck.pacOnlyHint")}

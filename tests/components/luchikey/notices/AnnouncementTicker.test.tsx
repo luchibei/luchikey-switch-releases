@@ -153,4 +153,42 @@ describe("AnnouncementTicker (P1-6)", () => {
     );
     expect(screen.queryByTestId("lk-announcement-ticker")).toBeNull();
   });
+
+  it("immediately clears a fetched announcement whose endsAt expired between mount and query resolution", async () => {
+    const mountMs = Date.parse("2026-12-21T10:00:00Z");
+    const endsAtIso = "2026-12-21T10:00:02Z";
+    const receiveMs = Date.parse("2026-12-21T10:00:05Z");
+    let currentNow = mountMs;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => currentNow);
+
+    let resolveList!: (items: ReturnType<typeof notice>[]) => void;
+    noticesApi.list.mockImplementationOnce(
+      () =>
+        new Promise<ReturnType<typeof notice>[]>((resolve) => {
+          resolveList = resolve;
+        }),
+    );
+
+    try {
+      renderTicker();
+      await waitFor(() => expect(noticesApi.list).toHaveBeenCalledTimes(1));
+
+      // Clock advances past endsAt before the network response resolves
+      currentNow = receiveMs;
+      resolveList([
+        notice(77, {
+          title: "刚过期的顶栏广播",
+          content: "应在收到数据时立即下线",
+          showInHeader: true,
+          endsAt: endsAtIso,
+        }),
+      ]);
+
+      await waitFor(() => {
+        expect(screen.queryByTestId("lk-announcement-ticker")).toBeNull();
+      });
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });

@@ -142,4 +142,22 @@ describe("AllowedModelsPicker", () => {
     await user.click(screen.getByRole("button", { name: "移除不支持的模型" }));
     expect(onChange).toHaveBeenCalledWith(["gpt-5"]);
   });
+
+  it("rejects custom allowed_models containing internal whitespace immediately client-side", async () => {
+    keyEditApi.groupModels.mockResolvedValue(["claude-sonnet-5-5"]);
+    const onChange = vi.fn();
+    const user = userEvent.setup();
+    renderPicker({ groupIds: [3], value: [], onChange });
+
+    await screen.findByText("claude-sonnet-5-5");
+    const search = screen.getByPlaceholderText("搜索模型 ID…");
+    await user.type(search, "claude sonnet *");
+    await user.click(
+      screen.getByRole("button", { name: /添加「claude sonnet \*」/ }),
+    );
+    expect(screen.getByRole("alert")).toHaveTextContent(
+      "模型名不能包含空格或控制字符。",
+    );
+    expect(onChange).not.toHaveBeenCalled();
+  });
 });

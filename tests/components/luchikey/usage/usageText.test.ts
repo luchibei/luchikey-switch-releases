@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
 import type { TFunction } from "i18next";
 import {
+  FALLBACK_UPSTREAM_MSG,
   errorDiagnosisKey,
   errorRequestType,
+  errorSelfHealAction,
+  looksLikeSupplierLeak,
+  sanitizeClientVisibleErrorText,
   transportMessage,
 } from "@/components/luchikey/usage/usageText";
 
@@ -146,7 +150,16 @@ describe("errorDiagnosisKey", () => {
         message: "request failed",
         errorBody: '{"error":{"message":"余额不足"}}',
       },
-      "luchikey.usageErrors.diagnosis.upstream",
+      "luchikey.usageErrors.diagnosis.balance",
+    ],
+    [
+      {
+        category: "quota",
+        statusCode: 402,
+        message: "Insufficient account balance",
+        errorBody: '{"error":{"message":"Insufficient account balance"}}',
+      },
+      "luchikey.usageErrors.diagnosis.balance",
     ],
     [
       {
@@ -159,6 +172,54 @@ describe("errorDiagnosisKey", () => {
     ],
   ])("maps %j -> %s", (input, expected) => {
     expect(errorDiagnosisKey(input)).toBe(expected);
+  });
+
+  it("preserves user 402 quota balance messages and topUp CTA while still scrubbing explicit supplier leaks and upstream balance errors", () => {
+    const quota402 = {
+      category: "quota",
+      statusCode: 402,
+      message: "Insufficient account balance",
+      errorBody: '{"error":{"message":"账户余额不足"}}',
+    };
+    expect(looksLikeSupplierLeak(quota402.message, quota402.category)).toBe(
+      false,
+    );
+    expect(
+      sanitizeClientVisibleErrorText(quota402.message, quota402.category),
+    ).toBe("Insufficient account balance");
+    expect(sanitizeClientVisibleErrorText("账户余额不足", "quota")).toBe(
+      "账户余额不足",
+    );
+    const diag = errorDiagnosisKey(quota402);
+    expect(diag).toBe("luchikey.usageErrors.diagnosis.balance");
+    expect(errorSelfHealAction(quota402, diag)).toEqual({ kind: "topUp" });
+
+    // Explicit supplier leak inside quota category MUST still be scrubbed
+    expect(
+      looksLikeSupplierLeak("openrouter insufficient balance", "quota"),
+    ).toBe(true);
+    expect(
+      sanitizeClientVisibleErrorText(
+        "openrouter https://relay.packycode.com/v1 insufficient balance",
+        "quota",
+      ),
+    ).toBe(FALLBACK_UPSTREAM_MSG);
+
+    // Upstream 402 balance leak MUST remain scrubbed and route to viewStatus
+    const upstream402 = {
+      category: "upstream",
+      statusCode: 402,
+      message: "insufficient account balance",
+      errorBody: "",
+    };
+    expect(
+      sanitizeClientVisibleErrorText(upstream402.message, upstream402.category),
+    ).toBe(FALLBACK_UPSTREAM_MSG);
+    const upstreamDiag = errorDiagnosisKey(upstream402);
+    expect(upstreamDiag).toBe("luchikey.usageErrors.diagnosis.upstream");
+    expect(errorSelfHealAction(upstream402, upstreamDiag)).toEqual({
+      kind: "viewStatus",
+    });
   });
 });
 

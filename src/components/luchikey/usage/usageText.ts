@@ -186,6 +186,7 @@ export function errorDiagnosisKey(
   }
   if (
     category !== "auth" &&
+    category !== "quota" &&
     (looksLikeSupplierLeak(detail.message, category) ||
       looksLikeSupplierLeak(detail.errorBody, category))
   ) {
@@ -500,7 +501,13 @@ export function looksLikeSupplierLeak(
   category?: string | null,
 ): boolean {
   if (SUPPLIER_EXPLICIT_LEAK_RE.test(text)) return true;
-  if (category !== "auth" && UPSTREAM_BALANCE_LEAK_RE.test(text)) return true;
+  if (
+    category !== "auth" &&
+    category !== "quota" &&
+    UPSTREAM_BALANCE_LEAK_RE.test(text)
+  ) {
+    return true;
+  }
   return false;
 }
 
