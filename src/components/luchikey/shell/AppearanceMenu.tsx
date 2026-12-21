@@ -12,8 +12,35 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { HoverTip } from "@/components/ui/hover-tip";
 
+/** 外观单选列表（标题条和窄窗账号溢出子菜单共用） */
+export function AppearanceRadioItems({
+  theme,
+  onChange,
+}: {
+  theme: "system" | "light" | "dark";
+  onChange: (next: "system" | "light" | "dark") => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <DropdownMenuRadioGroup
+      value={theme}
+      onValueChange={(value) => onChange(value as "system" | "light" | "dark")}
+    >
+      <DropdownMenuRadioItem value="system">
+        {t("settings.themeSystem")}
+      </DropdownMenuRadioItem>
+      <DropdownMenuRadioItem value="light">
+        {t("settings.themeLight")}
+      </DropdownMenuRadioItem>
+      <DropdownMenuRadioItem value="dark">
+        {t("settings.themeDark")}
+      </DropdownMenuRadioItem>
+    </DropdownMenuRadioGroup>
+  );
+}
+
 /** 标题条共享的外观切换菜单（系统 / 浅色 / 深色）。 */
-export function AppearanceMenu() {
+export function AppearanceMenu({ className }: { className?: string }) {
   const { t } = useTranslation();
   const themeCtx = useOptionalTheme();
   const [systemDark, setSystemDark] = useState<boolean>(
@@ -54,26 +81,15 @@ export function AppearanceMenu() {
             title=""
             icon={appearanceIcon}
             variant="white"
+            className={className}
           />
         </DropdownMenuTrigger>
       </HoverTip>
       <DropdownMenuContent align="end">
-        <DropdownMenuRadioGroup
-          value={themeCtx.theme}
-          onValueChange={(v) =>
-            themeCtx.setTheme(v as "system" | "light" | "dark")
-          }
-        >
-          <DropdownMenuRadioItem value="system">
-            {t("settings.themeSystem")}
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="light">
-            {t("settings.themeLight")}
-          </DropdownMenuRadioItem>
-          <DropdownMenuRadioItem value="dark">
-            {t("settings.themeDark")}
-          </DropdownMenuRadioItem>
-        </DropdownMenuRadioGroup>
+        <AppearanceRadioItems
+          theme={themeCtx.theme}
+          onChange={(next) => themeCtx.setTheme(next)}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   );

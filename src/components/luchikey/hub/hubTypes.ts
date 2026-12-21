@@ -1,6 +1,7 @@
 import type { BadgeTone, KitIcon } from "@/components/luchikey/kit";
-import type { RelayAppId, RelayConsolePage } from "@/config/edition";
-import type { GlobalPage } from "@/lib/navigation";
+import type { RelayConsolePage } from "@/config/edition";
+import type { AppId } from "@/lib/api";
+import type { GlobalPage, SettingsSection } from "@/lib/navigation";
 import type { AccountSectionId } from "../accountPage/accountSections";
 
 /** 全部功能页上的分组（按这个顺序排） */
@@ -39,6 +40,7 @@ export type HubAction =
   | "billingLedger"
   | "redeem"
   | "coupons"
+  | "subscriptions"
   | "checkin"
   | "newKey"
   | "affiliate"
@@ -48,6 +50,8 @@ export type HubAction =
   | "imageStudio"
   | "chatStudio"
   | "switchMirror"
+  | "toggleTheme"
+  | "switchLanguage"
   | "networkSelfCheck"
   | "switchClaudeMode"
   | "switchCodexMode"
@@ -65,8 +69,9 @@ export type HubTarget =
       page: GlobalPage | "settings";
       section?: AccountSectionId;
       priceSection?: "pricing" | "channels";
+      settingsSection?: SettingsSection;
     }
-  | { type: "app"; app: RelayAppId }
+  | { type: "app"; app: AppId }
   | { type: "action"; action: HubAction }
   | { type: "console"; page: RelayConsolePage }
   | { type: "external"; url: HubExternal };

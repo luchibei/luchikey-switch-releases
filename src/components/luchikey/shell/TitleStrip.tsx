@@ -53,6 +53,8 @@ interface TitleStripProps {
   onOpenSearch?: () => void;
   /** 「收起 / 展开钱包栏」（窗口窄、钱包栏已经自动收起时不给，按钮不出现） */
   walletToggle?: { collapsed: boolean; onToggle: () => void };
+  /** 网关离线时在窄窗 (<980px) 也保留顶栏镜像切换入口，方便随时自救 */
+  gatewayOffline?: boolean;
 }
 
 /**
@@ -67,6 +69,7 @@ export function TitleStrip({
   onOpenStatus,
   onOpenSearch,
   walletToggle,
+  gatewayOffline = false,
 }: TitleStripProps) {
   const { t } = useTranslation();
   const windowControls = useContext(WindowControlsContext);
@@ -133,12 +136,18 @@ export function TitleStrip({
         )}
       </span>
       <div
+        data-testid="lk-title-controls"
         className="flex min-w-0 shrink items-center gap-1"
         style={NO_DRAG_STYLE}
       >
         {onOpenStatus && <TitleStatusDot onOpenStatus={onOpenStatus} />}
         <MirrorOriginButton
-          className={signedIn ? "hidden min-[960px]:inline-flex" : undefined}
+          className={
+            signedIn && !gatewayOffline
+              ? "hidden min-[980px]:inline-flex"
+              : "max-w-[128px] min-[980px]:max-w-[152px]"
+          }
+          alwaysVisible={gatewayOffline}
           testId="lk-title-mirror-badge"
         />
         <AccountMenu
@@ -150,10 +159,8 @@ export function TitleStrip({
         {onOpenSearch && <SearchButton onOpenSearch={onOpenSearch} />}
         {/* 公告：未读的显示数字，点开看全部公告 */}
         <NoticeBell />
-        <LanguageMenu
-          className={signedIn ? "hidden min-[1000px]:inline-flex" : undefined}
-        />
-        <AppearanceMenu />
+        <LanguageMenu className="hidden min-[1080px]:inline-flex" />
+        <AppearanceMenu className="hidden min-[1080px]:inline-flex" />
         <span className="relative ms-1 inline-flex">
           <HoverTip
             content={`${settingsLabel} · ${shortcutLabel(",")}`}

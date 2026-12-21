@@ -403,6 +403,16 @@ describe("Apple HIG invariants (Desktop Switch)", () => {
     expect(indexCss).toMatch(
       /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.status-heartbeat\s*\{\s*animation:\s*none;/,
     );
+
+    // UX-20: .glass / .glass-card disable backdrop-filter and fall back to opaque surfaces under prefers-reduced-transparency
+    expect(indexCss).toContain("@media (prefers-reduced-transparency: reduce)");
+    expect(indexCss).toMatch(
+      /@media \(prefers-reduced-transparency: reduce\)[\s\S]*\.glass,\s*\.glass-card[\s\S]*backdrop-filter:\s*none;/,
+    );
+    expect(themeCss).toContain("@media (prefers-reduced-transparency: reduce)");
+    expect(themeCss).toMatch(
+      /@media \(prefers-reduced-transparency: reduce\)[\s\S]*\.glass,\s*\.glass-card[\s\S]*backdrop-filter:\s*none;/,
+    );
   });
 
   it("forbids uncompiled Tailwind v3 [var(--...)]/<alpha> utility classes across src/", () => {

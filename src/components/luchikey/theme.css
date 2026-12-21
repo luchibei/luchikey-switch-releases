@@ -816,3 +816,30 @@ pre,
     outline-offset: 2px !important;
   }
 }
+
+/* ── 减弱透明效果（prefers-reduced-transparency: reduce）──────────────────── */
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --lk-window-hover: var(--lk-raised);
+    --lk-overlay: rgba(14, 22, 48, 0.72);
+  }
+
+  .dark {
+    --lk-window-hover: var(--lk-raised);
+    --lk-overlay: rgba(3, 6, 16, 0.82);
+  }
+
+  .glass,
+  .glass-card {
+    background: var(--lk-page);
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+    border-color: var(--lk-line-strong);
+  }
+
+  .dark .glass,
+  .dark .glass-card {
+    background: var(--lk-panel);
+    border-color: var(--lk-line-strong);
+  }
+}

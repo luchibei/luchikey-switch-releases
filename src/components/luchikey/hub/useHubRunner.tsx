@@ -10,17 +10,18 @@ import {
 } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { Activity } from "lucide-react";
+import { Activity, Check, Globe } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { DialogHeading, NARROW_DIALOG_CLASS } from "@/components/luchikey/kit";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
+import { useOptionalTheme } from "@/components/theme-provider";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
   EDITION,
   mapEditionUrlForHost,
   type RelayAppId,
 } from "@/config/edition";
-import { providersApi } from "@/lib/api";
+import { providersApi, type AppId } from "@/lib/api";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import type { GatewaySettings } from "@/lib/api/relayUsage";
 import { settingsApi } from "@/lib/api/settings";
@@ -34,7 +35,7 @@ import {
   relayModeOf,
 } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
-import type { GlobalPage } from "@/lib/navigation";
+import type { GlobalPage, SettingsSection } from "@/lib/navigation";
 import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -58,6 +59,8 @@ import { requestCouponsView } from "../wallet/coupons/couponsIntent";
 import { openShop as openShopExternal } from "../wallet/openShop";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
+import { formatMirrorDomain } from "../home/toolQuickActions";
+import { useMirrorOriginSwitch } from "../shell/MirrorOriginMenu";
 import type { HubAction, HubFeature } from "./hubTypes";
 
 const CheckinDialog = lazy(() =>
@@ -89,8 +92,27 @@ type HubDialog =
   | "notices"
   | "billingLedger"
   | "networkSelfCheck"
+  | "mirrorPicker"
   | "signOut"
   | null;
+
+function scrollSubscriptionsSectionIntoView() {
+  let attempts = 0;
+  const tryScroll = () => {
+    const target = document.querySelector<HTMLElement>(
+      '[data-testid="lk-subscriptions-section"]',
+    );
+    if (target) {
+      target.scrollIntoView?.({ block: "start", behavior: "smooth" });
+      return;
+    }
+    attempts += 1;
+    if (attempts < 12) {
+      window.requestAnimationFrame(tryScroll);
+    }
+  };
+  window.requestAnimationFrame(tryScroll);
+}
 
 export interface HubRunner {
   /** 打开一个入口 */
@@ -119,11 +141,14 @@ function useCloseOnOwnerChange(close: () => void) {
  */
 export function useHubRunner(
   onNavigate: HubNavigate,
-  onSelectApp?: (app: RelayAppId) => void,
+  onSelectApp?: (app: AppId) => void,
+  onSelectSettingsSection?: (section: SettingsSection) => void,
 ): HubRunner {
   const { t, i18n } = useTranslation();
   const { signedIn, status, openLogin, signOut } = useRelayAccount();
   const relayOrigin = status?.effectiveOrigin ?? status?.host;
+  const themeCtx = useOptionalTheme();
+  const mirror = useMirrorOriginSwitch(true);
   const payment = usePaymentCenter();
   const support = useSupportCenter();
   const contact = useContactSupport();
@@ -141,7 +166,11 @@ export function useHubRunner(
   }
   const [signingOut, setSigningOut] = useState(false);
   const closeAccountDialog = useCallback(() => {
-    setDialog((current) => (current === "networkSelfCheck" ? current : null));
+    setDialog((current) =>
+      current === "networkSelfCheck" || current === "mirrorPicker"
+        ? current
+        : null,
+    );
   }, []);
   const owner = useCloseOnOwnerChange(closeAccountDialog);
 
@@ -280,6 +309,10 @@ export function useHubRunner(
           requestCouponsView();
           onNavigate("lkWallet");
         },
+        subscriptions: () => {
+          onNavigate("lkWallet");
+          scrollSubscriptionsSectionIntoView();
+        },
         checkin: () => setDialog("checkin"),
         newKey: () => {
           requestCreateKey();
@@ -291,7 +324,21 @@ export function useHubRunner(
         notices: () => setDialog("notices"),
         imageStudio: () => openStudio("image"),
         chatStudio: () => openStudio("chat"),
-        switchMirror: () => onNavigate("settings"),
+        switchMirror: () => setDialog("mirrorPicker"),
+        toggleTheme: () => {
+          if (!themeCtx) return;
+          const next =
+            themeCtx.theme === "system"
+              ? "light"
+              : themeCtx.theme === "light"
+                ? "dark"
+                : "system";
+          themeCtx.setTheme(next);
+        },
+        switchLanguage: () => {
+          onSelectSettingsSection?.("general");
+          onNavigate("settings");
+        },
         networkSelfCheck: () => setDialog("networkSelfCheck"),
         switchClaudeMode: () => void toggleToolMode("claude"),
         switchCodexMode: () => void toggleToolMode("codex"),
@@ -307,9 +354,11 @@ export function useHubRunner(
       openLogin,
       payment,
       onNavigate,
+      onSelectSettingsSection,
       support,
       contact,
       studio,
+      themeCtx,
       toggleToolMode,
       runToggleCodexImage,
     ],
@@ -330,6 +379,9 @@ export function useHubRunner(
             section: target.priceSection,
           } as PriceIntentPayload);
         }
+        if (target.settingsSection) {
+          onSelectSettingsSection?.(target.settingsSection);
+        }
         onNavigate(target.page);
       } else if (target.type === "app") {
         if (onSelectApp) onSelectApp(target.app);
@@ -344,6 +396,7 @@ export function useHubRunner(
       openLogin,
       onNavigate,
       onSelectApp,
+      onSelectSettingsSection,
       runAction,
       openConsole,
       openVideoTutorial,
@@ -413,6 +466,70 @@ export function useHubRunner(
           </DialogContent>
         </Dialog>
       )}
+      {(dialog === "mirrorPicker" || openedDialogs.mirrorPicker) && (
+        <Dialog
+          open={dialog === "mirrorPicker"}
+          onOpenChange={setOpen("mirrorPicker")}
+        >
+          <DialogContent
+            className={NARROW_DIALOG_CLASS}
+            data-testid="lk-hub-mirror-picker-dialog"
+          >
+            <DialogHeading
+              icon={Globe}
+              tone="cyan"
+              title={t("luchikey.hub.palette.mirrorPickerTitle", {
+                defaultValue: "切换镜像线路",
+              })}
+              description={t("luchikey.hub.f.switchMirror.hint")}
+            />
+            <div className="flex flex-col gap-1 px-4 pb-4">
+              <button
+                type="button"
+                disabled={mirror.switching}
+                onClick={() => {
+                  setDialog(null);
+                  void mirror.selectMirror(null);
+                }}
+                className="flex items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left text-[13px] font-medium text-[var(--lk-ink-1)] hover:bg-[var(--lk-fill-hover)] disabled:opacity-50"
+              >
+                <span>{t("luchikey.shell.mirrorAutoOption")}</span>
+                {!mirror.preferredOrigin && (
+                  <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+                )}
+              </button>
+              {mirror.availableOrigins.map((origin) => {
+                const parsed = formatMirrorDomain(origin);
+                const selected = mirror.preferredOrigin === origin;
+                return (
+                  <button
+                    key={origin}
+                    type="button"
+                    disabled={mirror.switching}
+                    onClick={() => {
+                      setDialog(null);
+                      void mirror.selectMirror(origin);
+                    }}
+                    className="flex items-center justify-between gap-2 rounded-[12px] px-3 py-2 text-left hover:bg-[var(--lk-fill-hover)] disabled:opacity-50"
+                  >
+                    <span className="flex min-w-0 flex-col">
+                      <span className="truncate text-[13px] font-semibold text-[var(--lk-ink-1)]">
+                        {parsed?.display ?? origin}
+                      </span>
+                      <span className="truncate font-mono text-badge text-[var(--lk-ink-3)]">
+                        {parsed?.full ?? origin}
+                      </span>
+                    </span>
+                    {selected && (
+                      <Check className="h-4 w-4 shrink-0" aria-hidden="true" />
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </DialogContent>
+        </Dialog>
+      )}
       <ConfirmDialog
         isOpen={dialog === "signOut" && signedIn}
         title={t("luchikey.nav.signOutTitle")}
@@ -420,7 +537,7 @@ export function useHubRunner(
         confirmText={t("luchikey.nav.signOut")}
         variant="info"
         pending={signingOut}
-        onConfirm={() => void handleSignOutConfirm()}
+        onConfirm={handleSignOutConfirm}
         onCancel={() => {
           if (!signingOut) setDialog(null);
         }}

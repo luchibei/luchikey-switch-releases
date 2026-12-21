@@ -7,9 +7,22 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Headset, LogIn, TriangleAlert, WifiOff, X } from "lucide-react";
+import {
+  ChevronDown,
+  Globe,
+  Headset,
+  LogIn,
+  TriangleAlert,
+  WifiOff,
+  X,
+} from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
 import { ChromePlacementContext } from "@/components/shell/AppPageHeader";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
 import { formatSessionExpiredMessage } from "../account/RelayAccountProvider";
 import type { SettingsSection } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
@@ -19,6 +32,10 @@ import { useContactSupport } from "../support/contact/ContactCenter";
 const CommandPalette = lazy(() =>
   import("../hub/CommandPalette").then((m) => ({ default: m.CommandPalette })),
 );
+import {
+  MirrorOriginMenuItems,
+  useMirrorOriginSwitch,
+} from "./MirrorOriginMenu";
 import { ShellRailContext, useCollapsedWallet, useNarrowWindow } from "./rail";
 import { SettingsPane } from "./SettingsPane";
 import { SHELL_FLAG_VALUE, SHELL_ROOT_PROPS } from "./shellRoot";
@@ -113,6 +130,7 @@ export function LuchiKeyShell({
             onOpenInvoices={() => pane.onSelectPage("lkInvoices")}
             onOpenStatus={() => pane.onSelectPage("lkStatus")}
             onOpenSearch={palette.show}
+            gatewayOffline={Boolean(gatewayBanner)}
             walletToggle={
               narrow
                 ? undefined
@@ -144,6 +162,7 @@ export function LuchiKeyShell({
               tabIndex={-1}
               className="lk-sheet relative isolate flex min-w-0 flex-1 flex-col overflow-hidden focus:outline-none"
             >
+              {/* [w2-integrator slot]: mount <AnnouncementTicker /> here when !inSettings */}
               {!inSettings && gatewayBanner && (
                 <div
                   role="status"
@@ -159,7 +178,8 @@ export function LuchiKeyShell({
                       {gatewayBanner.error}
                     </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <OfflineMirrorButton />
                     <PillButton
                       size="sm"
                       variant="outline"
@@ -243,11 +263,51 @@ export function LuchiKeyShell({
                 onOpenChange={palette.setOpen}
                 onNavigate={pane.onSelectPage}
                 onSelectApp={pane.onSelectApp}
+                onSelectSettingsSection={onSelectSettingsSection}
+                visibleApps={pane.visibleApps}
               />
             </Suspense>
           )}
         </div>
       </ShellRailContext.Provider>
     </ChromePlacementContext.Provider>
+  );
+}
+
+/** 网关离线横幅内的一键镜像线路切换下拉，让用户在当前域名受阻时直接自救 */
+function OfflineMirrorButton() {
+  const { t } = useTranslation();
+  const {
+    availableOrigins,
+    preferredOrigin,
+    effectiveOrigin,
+    switching,
+    selectMirror,
+  } = useMirrorOriginSwitch(true);
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <PillButton
+          size="sm"
+          variant="primary"
+          icon={Globe}
+          trailingIcon={ChevronDown}
+          disabled={switching}
+          data-testid="lk-offline-switch-mirror"
+        >
+          {t("luchikey.shell.switchMirrorAction")}
+        </PillButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-[220px]">
+        <MirrorOriginMenuItems
+          availableOrigins={availableOrigins}
+          preferredOrigin={preferredOrigin}
+          effectiveOrigin={effectiveOrigin}
+          switching={switching}
+          onSelect={(target) => void selectMirror(target)}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

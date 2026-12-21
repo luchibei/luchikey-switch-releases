@@ -299,23 +299,66 @@ describe("TitleStrip", () => {
     ).toBeInTheDocument();
   });
 
-  it("keeps the Mirror Origin switcher visible on narrow widths when signed out", () => {
-    account.signedIn = false;
-    account.status = { user: null, host: "sub2api.luchi.cc" };
-    const { unmount } = render(
-      <TitleStrip inSettings={false} onOpenSettings={vi.fn()} />,
+  it("keeps the Mirror Origin switcher visible on narrow widths when signed out or gatewayOffline, and aligns breakpoints at 980px/1080px (UX-02 / UX-19)", () => {
+    server.use(
+      http.post("http://tauri.local/set_window_theme", () =>
+        HttpResponse.json(null),
+      ),
     );
-    const signedOutBtn = screen.getByTestId("lk-title-mirror-badge");
-    expect(signedOutBtn.className).not.toContain("hidden");
-    unmount();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    try {
+      account.signedIn = false;
+      account.status = { user: null, host: "sub2api.luchi.cc" };
+      const { unmount } = render(
+        <ThemeProvider defaultTheme="system" storageKey="test-lk-theme-narrow">
+          <TitleStrip inSettings={false} onOpenSettings={vi.fn()} />
+        </ThemeProvider>,
+      );
+      const signedOutBtn = screen.getByTestId("lk-title-mirror-badge");
+      expect(signedOutBtn.className).not.toContain("hidden");
+      // UX-19: 未登录态下语言与外观钮同样在 <1080px 收起以保留 900px 拖拽留白
+      expect(
+        screen.getByRole("button", { name: /界面语言：/ }).className,
+      ).toContain("hidden min-[1080px]:inline-flex");
+      expect(screen.getByRole("button", { name: "外观" }).className).toContain(
+        "hidden min-[1080px]:inline-flex",
+      );
+      unmount();
 
-    account.signedIn = true;
-    account.status = {
-      user: { email: "smoke@example.com" },
-      host: "sub2api.luchi.cc",
-    };
-    render(<TitleStrip inSettings={false} onOpenSettings={vi.fn()} />);
-    const signedInBtn = screen.getByTestId("lk-title-mirror-badge");
-    expect(signedInBtn.className).toContain("hidden min-[960px]:inline-flex");
+      account.signedIn = true;
+      account.status = {
+        user: { email: "smoke@example.com" },
+        host: "sub2api.luchi.cc",
+      };
+      const { rerender } = render(
+        <TitleStrip inSettings={false} onOpenSettings={vi.fn()} />,
+      );
+      const signedInBtn = screen.getByTestId("lk-title-mirror-badge");
+      expect(signedInBtn.className).toContain("hidden min-[980px]:inline-flex");
+
+      // UX-02: 网关离线时即使已登录，也不得在窄窗隐藏镜像切换入口
+      rerender(
+        <TitleStrip
+          inSettings={false}
+          onOpenSettings={vi.fn()}
+          gatewayOffline
+        />,
+      );
+      expect(
+        screen.getByTestId("lk-title-mirror-badge").className,
+      ).not.toContain("hidden");
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });

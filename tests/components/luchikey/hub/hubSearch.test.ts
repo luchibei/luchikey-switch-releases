@@ -39,7 +39,7 @@ describe("hub feature registry", () => {
     }
   });
 
-  it("covers every user-facing web console route", () => {
+  it("covers every user-facing web console route and avoids hardcoded speculative future model strings (UX-12)", () => {
     const all = ids(HUB_FEATURES);
     for (const id of [
       "dashboard",
@@ -64,6 +64,7 @@ describe("hub feature registry", () => {
       "affiliate",
       "tickets",
       "profile",
+      "accountSessions",
       "securityRecords",
       "mcpAccess",
       "qqbot",
@@ -74,9 +75,30 @@ describe("hub feature registry", () => {
       "tutorialCodex",
       "tutorialCodexImage",
       "apiDocs",
+      "switchLanguage",
+      "settingsRouting",
+      "settingsNetwork",
+      "settingsData",
+      "settingsAbout",
     ]) {
       expect(all).toContain(id);
     }
+
+    const allKeywords = HUB_FEATURES.flatMap((feature) => feature.keywords);
+    for (const stale of [
+      "gpt-6.2-sol",
+      "gpt-6.3-astra",
+      "gemini-3.8-flash",
+      "gemini-4-hydrogen",
+    ]) {
+      expect(allKeywords).not.toContain(stale);
+    }
+
+    const toggleTheme = HUB_FEATURES.find((f) => f.id === "toggleTheme");
+    expect(toggleTheme?.target).toEqual({
+      type: "action",
+      action: "toggleTheme",
+    });
   });
 
   it("hides features whose gateway switch is off", () => {
