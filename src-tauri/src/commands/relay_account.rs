@@ -6,7 +6,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use serde::Serialize;
 use tauri::{Manager, State};
@@ -56,35 +58,14 @@ pub async fn relay_account_status(
 
 /// 将 Auto 模式探测到的最优网关同步到推理域健康表，但不写入 `pinned_index`，
 /// 避免破坏 H1 自动恢复（TTL 探测主域）与网络恢复重置语义。
+#[cfg(test)]
 fn sync_auto_probe_winner(
     health: &crate::proxy::forwarder::LuchiKeyDomainHealth,
     default_primary: Option<&str>,
     winner: &str,
     now: Instant,
 ) {
-    let parse_family_and_idx = |origin: &str| {
-        let parsed = reqwest::Url::parse(origin.trim()).ok()?;
-        let host = parsed.host_str()?;
-        crate::proxy::request_compression::luchikey_gateway_family_and_domain(host)
-    };
-    let Some((winner_family, winner_idx)) = parse_family_and_idx(winner) else {
-        return;
-    };
-    let configured_idx = default_primary
-        .and_then(parse_family_and_idx)
-        .filter(|(primary_family, _)| *primary_family == winner_family)
-        .map(|(_, idx)| idx)
-        .unwrap_or(winner_idx);
-    let expected_epoch = health
-        .plan_order_at(&winner_family, configured_idx, now)
-        .start_epoch;
-    health.commit_healthy_at(
-        &winner_family,
-        configured_idx,
-        expected_epoch,
-        winner_idx,
-        now,
-    );
+    let _ = health.sync_external_healthy_origin(default_primary, winner, now);
 }
 
 /// 手动切换或重置中转站网关域名端点（`origin = None` 恢复自动选优）
@@ -111,19 +92,11 @@ pub async fn relay_set_preferred_origin(
     crate::proxy::ws::clear_ws_filtered_network();
     crate::app_update::clear_last_check_hit_origin();
 
-    let health = crate::proxy::forwarder::global_luchikey_domain_health();
+    // `account.set_preferred_origin(...)` 已通过共享健康表双向桥接完成 `switch_preferred_origin`
+    // （包含固定态同步、驱逐旧镜像空闲连接池与新域预热）；切回 Auto 模式时再异步竞速探出最优镜像，
+    // 胜出结果同样经由 `commit_sticky_route` 自动同步到代理健康表。
     if normalized.is_none() {
-        health.clear_preferred_origin();
         account.ensure_preferred_origin().await;
-        let origins = account.available_origins();
-        sync_auto_probe_winner(
-            health,
-            origins.first().map(String::as_str),
-            account.effective_origin(),
-            Instant::now(),
-        );
-    } else {
-        health.apply_preferred_origin(normalized.as_deref());
     }
 
     if let Some(app_state) = app.try_state::<crate::store::AppState>() {

@@ -2488,6 +2488,7 @@ pub fn run() {
             commands::launch_session_terminal,
             commands::get_tool_versions,
             commands::run_tool_lifecycle_action,
+            commands::cancel_active_tool_lifecycle,
             commands::get_install_manager_availability,
             commands::prepare_tool_uninstall,
             commands::probe_tool_installations,

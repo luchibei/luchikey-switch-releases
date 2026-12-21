@@ -218,7 +218,6 @@ impl LuchiKeyDomainHealth {
     /// Register a callback invoked whenever proxy traffic switches the `"sub2api"` mirror
     /// family to a new healthy mirror origin (e.g. `https://app.luchikey.org`), allowing
     /// `relay_account::client` to stay synchronized with proxy mirror failover (`M3-08`).
-    #[allow(dead_code)]
     pub(crate) fn register_sub2api_switch_listener(&self, listener: LuchiKeySwitchListener) {
         let mut listeners = self
             .sub2api_listeners
@@ -511,7 +510,6 @@ impl LuchiKeyDomainHealth {
     /// Manually switch preferred mirror, always evicting stale idle pool entries and
     /// pre-warming the newly active origin (`M3-12`). Returns the resolved active origin
     /// URL when pinned, or `None` when reset to Auto mode.
-    #[allow(dead_code)]
     pub(crate) fn switch_preferred_origin(&self, origin: Option<&str>) -> Option<String> {
         let prev_host = self.preferred_host_for_host("sub2api.luchi.cc");
         self.apply_preferred_origin(origin);
@@ -540,7 +538,6 @@ impl LuchiKeyDomainHealth {
     ///
     /// Never overrides a user-pinned mirror and never echoes back to `sub2api_listeners`,
     /// avoiding bidirectional feedback loops. Returns `true` when proxy routing state changed.
-    #[allow(dead_code)]
     pub(crate) fn sync_external_healthy_origin(
         &self,
         primary_origin: Option<&str>,
@@ -627,7 +624,6 @@ impl LuchiKeyDomainHealth {
     /// subsequent proxy requests advance past the failing mirror instead of repeating its timeout
     /// (`M3-08`). Never overrides a user-pinned mirror. Returns the next candidate origin URL if
     /// the proxy advanced to a different mirror.
-    #[allow(dead_code)]
     pub(crate) fn sync_external_failed_origin(
         &self,
         failed_origin: &str,
@@ -690,14 +686,12 @@ impl LuchiKeyDomainHealth {
 
     /// Current active origin URL (`https://<host>`) for the `"sub2api"` mirror family when
     /// pinned or failed over, or `None` when using the un-switched default.
-    #[allow(dead_code)]
     pub(crate) fn active_origin_for_sub2api(&self) -> Option<String> {
         let host = self.preferred_host_for_host("sub2api.luchi.cc")?;
         Some(format!("https://{host}"))
     }
 
     /// Whether the given mirror family (e.g. `"sub2api"`) currently has a user-pinned mirror.
-    #[allow(dead_code)]
     pub(crate) fn is_pinned_for_family(&self, family_key: &str) -> bool {
         let map = self
             .entries

@@ -453,6 +453,7 @@ mod tests {
             "export_diagnostic_bundle",
             "copy_secret_to_clipboard",
             "open_cherry_studio_import",
+            "cancel_active_tool_lifecycle",
         ] {
             assert!(
                 !TRAY_PANEL_ALLOWED_COMMANDS.contains(&blocked),

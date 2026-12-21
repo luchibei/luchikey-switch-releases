@@ -256,9 +256,36 @@ pub(super) async fn resolve_direct_no_redirect_client_async() -> Result<reqwest:
         .map_err(|e| format!("Failed to resolve direct HTTP client: {e}"))?
 }
 
-/// 指向一个网关（正式是 [`crate::edition::HOME_URLS`] 三域环形候选，测试是本机的模拟网关）。
-/// 当当前活跃域发生传输层连接失败时，按幂等/握手安全策略沿 `.cc -> .cn -> .com` 环形自动回退，
+/// 指向一个网关（正式是 [`crate::edition::HOME_URLS`] 五域环形候选，测试是本机的模拟网关）。
+/// 当当前活跃域发生传输层连接失败时，按幂等/握手安全策略沿五域环形自动回退，
 /// 同时保持 `host` 恒为统一凭据主机名，避免系统凭据库条目分裂。
+#[derive(Clone)]
+enum DomainHealthLink {
+    Global,
+    #[cfg(test)]
+    Custom(Arc<crate::proxy::forwarder::LuchiKeyDomainHealth>),
+}
+
+impl std::fmt::Debug for DomainHealthLink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Global => f.write_str("DomainHealthLink::Global"),
+            #[cfg(test)]
+            Self::Custom(_) => f.write_str("DomainHealthLink::Custom(..)"),
+        }
+    }
+}
+
+impl DomainHealthLink {
+    fn as_ref(&self) -> &crate::proxy::forwarder::LuchiKeyDomainHealth {
+        match self {
+            Self::Global => crate::proxy::forwarder::global_luchikey_domain_health(),
+            #[cfg(test)]
+            Self::Custom(health) => health,
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct GatewayClient {
     origins: Vec<String>,
@@ -266,6 +293,7 @@ pub(crate) struct GatewayClient {
     routing: Arc<Mutex<RoutingState>>,
     fallback_probe_lock: Arc<tokio::sync::Mutex<()>>,
     last_failed_probe_at: Arc<Mutex<Option<Instant>>>,
+    domain_health: Option<DomainHealthLink>,
     host: String,
     #[cfg(test)]
     hedge_delay_override: Option<Duration>,
@@ -360,10 +388,145 @@ impl GatewayClient {
             })),
             fallback_probe_lock: Arc::new(tokio::sync::Mutex::new(())),
             last_failed_probe_at: Arc::new(Mutex::new(None)),
+            domain_health: None,
             host: unified_host,
             #[cfg(test)]
             hedge_delay_override: None,
         })
+    }
+
+    /// 将正式官方多域客户端与全局本地代理镜像健康表双向绑定（`TP-M3-08` / `M3-12`）：
+    /// - 账号 API 探测/提交健康镜像、上报失败镜像或手动固定镜像时，同步更新代理健康表；
+    /// - 代理 HTTP/WS 故障转移到新镜像时，通过回调即时更新本客户端 `active_index`（不覆写手动固定态、不回声循环）。
+    pub(crate) fn attach_global_domain_health(&mut self) {
+        self.attach_domain_health_link(DomainHealthLink::Global);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn attach_domain_health_for_test(
+        &mut self,
+        health: Arc<crate::proxy::forwarder::LuchiKeyDomainHealth>,
+    ) {
+        self.attach_domain_health_link(DomainHealthLink::Custom(health));
+    }
+
+    fn attach_domain_health_link(&mut self, link: DomainHealthLink) {
+        if self.origins.len() <= 1
+            || !self
+                .origins
+                .iter()
+                .any(|origin| crate::edition::HOME_URLS.contains(&origin.as_str()))
+        {
+            return;
+        }
+        self.domain_health = Some(link.clone());
+        let health = link.as_ref();
+        if let Some(active_origin) = health.active_origin_for_sub2api() {
+            let pinned = health.is_pinned_for_family("sub2api");
+            Self::apply_external_origin_state(
+                &self.origins,
+                &self.routing,
+                &self.active_index,
+                &active_origin,
+                pinned,
+            );
+        } else {
+            let current_idx = self.active_index.load(Ordering::Acquire);
+            if current_idx != 0 && current_idx < self.origins.len() {
+                health.sync_external_healthy_origin(
+                    self.origins.first().map(String::as_str),
+                    &self.origins[current_idx],
+                    Instant::now(),
+                );
+            }
+        }
+
+        let origins = self.origins.clone();
+        let routing_weak = Arc::downgrade(&self.routing);
+        let active_weak = Arc::downgrade(&self.active_index);
+        health.register_sub2api_switch_listener(Arc::new(move |new_origin| {
+            let (Some(routing), Some(active_index)) =
+                (routing_weak.upgrade(), active_weak.upgrade())
+            else {
+                return;
+            };
+            Self::apply_external_origin_state(&origins, &routing, &active_index, new_origin, false);
+        }));
+    }
+
+    fn apply_external_origin_state(
+        origins: &[String],
+        routing: &Mutex<RoutingState>,
+        active_index: &AtomicUsize,
+        new_origin: &str,
+        align_pin: bool,
+    ) {
+        let normalized = new_origin.trim().trim_end_matches('/');
+        let Some(target_idx) = origins
+            .iter()
+            .position(|cand| cand.eq_ignore_ascii_case(normalized))
+        else {
+            return;
+        };
+        if let Ok(mut state) = routing.lock() {
+            if align_pin {
+                state.pinned_index = Some(target_idx);
+            }
+            let primary_idx = state.pinned_index.unwrap_or(0);
+            let changed = state.active_index != target_idx;
+            if changed {
+                state.active_index = target_idx;
+                state.epoch = state.epoch.saturating_add(1);
+                state.switched_at = (target_idx != primary_idx).then(Instant::now);
+                active_index.store(target_idx, Ordering::Release);
+            } else if target_idx != primary_idx && state.switched_at.is_none() {
+                state.switched_at = Some(Instant::now());
+            } else if target_idx == primary_idx {
+                state.switched_at = None;
+            }
+        }
+    }
+
+    fn pull_active_origin_from_health(&self) {
+        let Some(health) = self.domain_health.as_ref() else {
+            return;
+        };
+        let Some(active_origin) = health.as_ref().active_origin_for_sub2api() else {
+            return;
+        };
+        Self::apply_external_origin_state(
+            &self.origins,
+            &self.routing,
+            &self.active_index,
+            &active_origin,
+            false,
+        );
+    }
+
+    fn sync_healthy_origin_to_health(&self, target_idx: usize) {
+        let Some(health) = self.domain_health.as_ref() else {
+            return;
+        };
+        let Some(healthy_origin) = self.origins.get(target_idx) else {
+            return;
+        };
+        health.as_ref().sync_external_healthy_origin(
+            self.origins.first().map(String::as_str),
+            healthy_origin,
+            Instant::now(),
+        );
+    }
+
+    pub(super) fn sync_failed_origin_to_health(&self, failed_idx: usize) {
+        let Some(health) = self.domain_health.as_ref() else {
+            return;
+        };
+        let Some(failed_origin) = self.origins.get(failed_idx) else {
+            return;
+        };
+        health
+            .as_ref()
+            .sync_external_failed_origin(failed_origin, Instant::now());
     }
 
     #[cfg(test)]
@@ -388,6 +551,7 @@ impl GatewayClient {
             routing: Arc::new(Mutex::new(RoutingState::default())),
             fallback_probe_lock: Arc::new(tokio::sync::Mutex::new(())),
             last_failed_probe_at: Arc::new(Mutex::new(None)),
+            domain_health: None,
             host: primary_host,
             hedge_delay_override: None,
         })
@@ -459,13 +623,23 @@ impl GatewayClient {
         if let Ok(mut guard) = self.last_failed_probe_at.lock() {
             *guard = None;
         }
-        Ok(self.origins[next_idx].clone())
+        let applied = self.origins[next_idx].clone();
+        if let Some(health) = self.domain_health.as_ref() {
+            health
+                .as_ref()
+                .switch_preferred_origin(target_idx.map(|_| applied.as_str()));
+        }
+        Ok(applied)
     }
 
     /// 冷启动或打开系统浏览器登录/下载前预探测：并发竞速全部候选域（单域 2.5s 超时），
     /// 取首个可达域并立即取消其余在途探测；若首达为备用域则提前固化粘性路由，避免用户撞上黑洞或 SNI RST。
     pub async fn ensure_preferred_origin(&self) {
-        if self.origins.len() <= 1 || self.active_index.load(Ordering::Acquire) != 0 {
+        if self.origins.len() <= 1 {
+            return;
+        }
+        self.pull_active_origin_from_health();
+        if self.active_index.load(Ordering::Acquire) != 0 {
             return;
         }
         if self
@@ -514,6 +688,9 @@ impl GatewayClient {
             let reachable = match outcome {
                 Ok(_) => true,
                 Err(err) => {
+                    if err.is_failover {
+                        self.sync_failed_origin_to_health(idx);
+                    }
                     !err.is_failover && err.http_status.is_some_and(Self::is_sticky_http_status)
                 }
             };
@@ -521,6 +698,8 @@ impl GatewayClient {
                 join_set.abort_all();
                 if idx != 0 {
                     self.commit_sticky_route(expected_epoch, idx);
+                } else {
+                    self.sync_healthy_origin_to_health(0);
                 }
                 return;
             }
@@ -582,6 +761,9 @@ impl GatewayClient {
         if let Ok(mut guard) = self.last_failed_probe_at.lock() {
             *guard = None;
         }
+        if let Some(health) = self.domain_health.as_ref() {
+            health.as_ref().reset();
+        }
     }
 
     #[cfg(test)]
@@ -605,24 +787,31 @@ impl GatewayClient {
         if target_idx >= self.origins.len() {
             return;
         }
-        if let Ok(mut state) = self.routing.lock() {
+        let committed = if let Ok(mut state) = self.routing.lock() {
             if state.epoch != expected_epoch {
-                return;
-            }
-            let primary_idx = state.pinned_index.unwrap_or(0);
-            if target_idx != primary_idx {
-                if let Ok(mut guard) = self.last_failed_probe_at.lock() {
-                    *guard = None;
+                false
+            } else {
+                let primary_idx = state.pinned_index.unwrap_or(0);
+                if target_idx != primary_idx {
+                    if let Ok(mut guard) = self.last_failed_probe_at.lock() {
+                        *guard = None;
+                    }
                 }
+                if state.active_index != target_idx {
+                    state.active_index = target_idx;
+                    state.epoch = state.epoch.saturating_add(1);
+                    state.switched_at = (target_idx != primary_idx).then(Instant::now);
+                    self.active_index.store(target_idx, Ordering::Release);
+                } else if target_idx != primary_idx {
+                    state.switched_at = Some(Instant::now());
+                }
+                true
             }
-            if state.active_index != target_idx {
-                state.active_index = target_idx;
-                state.epoch = state.epoch.saturating_add(1);
-                state.switched_at = (target_idx != primary_idx).then(Instant::now);
-                self.active_index.store(target_idx, Ordering::Release);
-            } else if target_idx != primary_idx {
-                state.switched_at = Some(Instant::now());
-            }
+        } else {
+            false
+        };
+        if committed {
+            self.sync_healthy_origin_to_health(target_idx);
         }
     }
 
@@ -779,6 +968,8 @@ impl GatewayClient {
                 Err(err) => {
                     if probe_primary_on_ttl && idx == configured_primary_idx {
                         self.refresh_fallback_timer();
+                    } else {
+                        self.sync_failed_origin_to_health(idx);
                     }
                     if err.http_status.is_some() {
                         if first_http_failover_err.is_none() {
@@ -902,6 +1093,9 @@ impl GatewayClient {
                 }
 
                 if first_err.is_failover && !alt_indices.is_empty() {
+                    if !(probe_primary_on_ttl && primary_idx == configured_primary_idx) {
+                        self.sync_failed_origin_to_health(primary_idx);
+                    }
                     let compute_routing = |target_idx: usize| {
                         let state = self.routing.lock().unwrap_or_else(|p| p.into_inner());
                         let latest_idx = state.active_index;
@@ -955,6 +1149,7 @@ impl GatewayClient {
                                     return Err(alt_err.err);
                                 }
                                 Err(alt_err) => {
+                                    self.sync_failed_origin_to_health(alt_idx);
                                     prev_connect_only &= alt_err.is_connect;
                                     probe_candidates_start = pos + 1;
                                 }
@@ -1139,6 +1334,8 @@ impl GatewayClient {
                 Err(err) => {
                     if probe_primary_on_ttl && idx == configured_primary_idx {
                         self.refresh_fallback_timer();
+                    } else {
+                        self.sync_failed_origin_to_health(idx);
                     }
                     if err.http_status.is_some() {
                         if first_http_failover_err.is_none() {
@@ -1307,6 +1504,9 @@ impl GatewayClient {
                 }
 
                 if first_err.is_failover && !alt_indices.is_empty() {
+                    if !(probe_primary_on_ttl && primary_idx == configured_primary_idx) {
+                        self.sync_failed_origin_to_health(primary_idx);
+                    }
                     let mut prev_connect_only = first_err.is_connect;
                     if is_idempotent_read || prev_connect_only {
                         for &alt_idx in &alt_indices {
@@ -1342,6 +1542,7 @@ impl GatewayClient {
                                     return Err(alt_err.err);
                                 }
                                 Err(alt_err) => {
+                                    self.sync_failed_origin_to_health(alt_idx);
                                     prev_connect_only &= alt_err.is_connect;
                                 }
                             }
@@ -3636,5 +3837,114 @@ mod tests {
 
         primary_task.abort();
         backup_task.abort();
+    }
+
+    #[test]
+    fn domain_health_bidirectional_sync_avoids_split_brain_and_feedback_loops() {
+        let health = Arc::new(crate::proxy::forwarder::LuchiKeyDomainHealth::new());
+        let mut client = GatewayClient::new(crate::edition::HOME_URL).unwrap();
+        client.attach_domain_health_for_test(Arc::clone(&health));
+
+        assert_eq!(client.effective_origin(), crate::edition::HOME_URL);
+        assert_eq!(health.active_origin_for_sub2api(), None);
+
+        // 1. Account API commits a sticky mirror winner (e.g. cold-start probe chose .org, idx 2)
+        //    -> Proxy health immediately routes to .org without pinning.
+        let (epoch, _, _) = client.candidate_origin_indices_and_epoch();
+        client.commit_sticky_route(epoch, 2);
+        assert_eq!(client.effective_origin(), crate::edition::HOME_ORG_URL);
+        assert_eq!(
+            health.active_origin_for_sub2api().as_deref(),
+            Some(crate::edition::HOME_ORG_URL)
+        );
+        assert!(!health.is_pinned_for_family("sub2api"));
+
+        // 2. Account API reports a failure on .org -> Proxy advances past .org to .cn (idx 3).
+        client.sync_failed_origin_to_health(2);
+        assert_eq!(
+            health.active_origin_for_sub2api().as_deref(),
+            Some(crate::edition::HOME_CN_URL)
+        );
+
+        // 3. Proxy HTTP/WS failover commits luchikeyai.com (idx 1)
+        //    -> Registered switch listener updates GatewayClient::effective_origin() immediately.
+        let t0 = Instant::now();
+        let plan = health.plan_order_at("sub2api", 0, t0);
+        health.commit_healthy_at("sub2api", 0, plan.start_epoch, 1, t0);
+        drop(plan);
+        assert_eq!(client.effective_origin(), crate::edition::HOME_AI_URL);
+        assert_eq!(client.preferred_origin(), None);
+
+        // 4. Manual pin via GatewayClient::set_preferred_origin(Some(.com)) pins BOTH sides
+        //    and blocks external auto-probe overrides.
+        let pinned = client
+            .set_preferred_origin(Some(crate::edition::HOME_FALLBACK_URL))
+            .unwrap();
+        assert_eq!(pinned, crate::edition::HOME_FALLBACK_URL);
+        assert_eq!(
+            client.preferred_origin(),
+            Some(crate::edition::HOME_FALLBACK_URL)
+        );
+        assert_eq!(
+            health.active_origin_for_sub2api().as_deref(),
+            Some(crate::edition::HOME_FALLBACK_URL)
+        );
+        assert!(health.is_pinned_for_family("sub2api"));
+
+        // External auto-probe sync cannot override the user's manual pin.
+        assert!(!health.sync_external_healthy_origin(
+            Some(crate::edition::HOME_URL),
+            crate::edition::HOME_ORG_URL,
+            t0,
+        ));
+        assert_eq!(
+            health.active_origin_for_sub2api().as_deref(),
+            Some(crate::edition::HOME_FALLBACK_URL)
+        );
+
+        // Temporary proxy failover while pinned updates active origin without dropping manual pin.
+        let pinned_plan = health.plan_order_at("sub2api", 0, t0);
+        health.commit_healthy_at("sub2api", 0, pinned_plan.start_epoch, 3, t0);
+        drop(pinned_plan);
+        assert_eq!(client.effective_origin(), crate::edition::HOME_CN_URL);
+        assert_eq!(
+            client.preferred_origin(),
+            Some(crate::edition::HOME_FALLBACK_URL)
+        );
+
+        // OS resume reset_fallback restores both sides to the user-pinned mirror.
+        client.reset_fallback();
+        assert_eq!(client.effective_origin(), crate::edition::HOME_FALLBACK_URL);
+        assert_eq!(
+            health.active_origin_for_sub2api().as_deref(),
+            Some(crate::edition::HOME_FALLBACK_URL)
+        );
+        assert!(health.is_pinned_for_family("sub2api"));
+
+        // 5. Clearing pin (Auto mode) unpins BOTH GatewayClient and LuchiKeyDomainHealth.
+        let reset = client.set_preferred_origin(None).unwrap();
+        assert_eq!(reset, crate::edition::HOME_URL);
+        assert_eq!(client.preferred_origin(), None);
+        assert!(!health.is_pinned_for_family("sub2api"));
+        assert_eq!(health.active_origin_for_sub2api(), None);
+
+        // 6. Late-attaching GatewayClient pulls pre-existing proxy active mirror on attach,
+        //    and dropping a client safely retires its Weak listener without panicking.
+        let plan2 = health.plan_order_at("sub2api", 0, t0);
+        health.commit_healthy_at("sub2api", 0, plan2.start_epoch, 2, t0);
+        drop(plan2);
+        let mut late_client = GatewayClient::new(crate::edition::HOME_URL).unwrap();
+        late_client.attach_domain_health_for_test(Arc::clone(&health));
+        assert_eq!(late_client.effective_origin(), crate::edition::HOME_ORG_URL);
+
+        drop(client);
+        drop(late_client);
+        let plan3 = health.plan_order_at("sub2api", 0, t0);
+        health.commit_healthy_at("sub2api", 0, plan3.start_epoch, 4, t0);
+        drop(plan3);
+        assert_eq!(
+            health.active_origin_for_sub2api().as_deref(),
+            Some(crate::edition::HOME_FALLBACK_URL)
+        );
     }
 }

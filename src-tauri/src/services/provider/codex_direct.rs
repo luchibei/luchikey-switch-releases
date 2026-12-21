@@ -456,6 +456,14 @@ fn outgoing_image_generation(owner: &Owner<'_>) -> bool {
     })
 }
 
+/// live 现在对应的那一家是否声明了远程 `model_catalog_url`（由投影自动写入过 `api_key_model_discovery`）。
+fn outgoing_api_key_model_discovery(owner: &Owner<'_>) -> bool {
+    owner.provider().is_some_and(|provider| {
+        !is_official(provider)
+            && project(provider).is_ok_and(|p| p.enables_api_key_model_discovery())
+    })
+}
+
 /// live 现在对应的那一家带进来的独有字段：切走时值还相同就删。
 pub(crate) fn outgoing_exclusive(owner: &Owner<'_>) -> Vec<(String, TomlValue)> {
     match owner {
@@ -869,6 +877,10 @@ pub(crate) fn plan(
         && projection
             .as_ref()
             .is_some_and(CodexProjection::enables_image_generation);
+    let features_api_key_model_discovery = !official
+        && projection
+            .as_ref()
+            .is_some_and(CodexProjection::enables_api_key_model_discovery);
     let config = CodexConfigPatch {
         top,
         nested,
@@ -879,6 +891,8 @@ pub(crate) fn plan(
         retired: facts.retired,
         features_image_generation,
         outgoing_features_image_generation: outgoing_image_generation(owner),
+        features_api_key_model_discovery,
+        outgoing_features_api_key_model_discovery: outgoing_api_key_model_discovery(owner),
     };
     let official_login = match &auth {
         AuthGoal::Official(row_auth) => codex_login::official_login_requirement(row_auth),
@@ -1251,6 +1265,9 @@ fn contract_of(
     if config.features_image_generation {
         parts["image_gen"] = Value::Bool(true);
     }
+    if config.features_api_key_model_discovery {
+        parts["api_key_model_discovery"] = Value::Bool(true);
+    }
     let key = digest(Some(
         &serde_json::to_vec(&parts).expect("contract parts serialize"),
     ))
@@ -1478,6 +1495,7 @@ pub(crate) fn run_with_edits(
             unified: false,
         };
         config.features_image_generation = false;
+        config.features_api_key_model_discovery = false;
     }
     if let (Some(kind), RouteWrite::Custom(table) | RouteWrite::Own { table, .. }) =
         (planned.stamp, &mut config.route)
@@ -2102,5 +2120,137 @@ mod tests {
             false,
             Some(&CodexKeychainLogin::Unknown),
         ));
+    }
+
+    #[test]
+    fn codex_direct_plan_projects_and_cleans_api_key_model_discovery_feature() {
+        use super::{plan, Owner, Prepared, Target};
+        use crate::app_config::AppType;
+        use crate::database::Database;
+        use crate::provider::Provider;
+        use crate::store::AppState;
+        use std::path::Path;
+        use toml_edit::DocumentMut;
+
+        let db = std::sync::Arc::new(Database::memory().expect("memory db"));
+        let _state = AppState::new(db.clone());
+        let prepared = Prepared::default();
+
+        let make_provider = |id: &str, extra: &str, category: &str| {
+            let mut p = Provider::with_id(
+                id.to_string(),
+                id.to_string(),
+                json!({
+                    "auth": { "OPENAI_API_KEY": "sk-relay" },
+                    "config": format!(
+                        "model_provider = \"custom\"\nmodel = \"gpt-6.2-sol\"\n\n[model_providers.custom]\nname = \"LuchiKey\"\nbase_url = \"https://sub2api.luchi.cc/v1\"\nwire_api = \"responses\"\n{extra}"
+                    )
+                }),
+                None,
+            );
+            p.category = Some(category.to_string());
+            p
+        };
+
+        let catalog_provider = make_provider(
+            "luchikey-codex",
+            "model_catalog_url = \"https://sub2api.luchi.cc/v1/models?format=codex\"\n",
+            "third_party",
+        );
+        let plain_provider = make_provider("plain-codex", "", "third_party");
+        let mut official_provider = Provider::with_id(
+            "official-codex".to_string(),
+            "OpenAI".to_string(),
+            json!({ "auth": {}, "config": "" }),
+            None,
+        );
+        official_provider.category = Some("official".to_string());
+
+        db.save_provider(&AppType::Codex, &catalog_provider)
+            .expect("save catalog provider");
+
+        // 1. Direct plan for a card with remote model_catalog_url enables api_key_model_discovery.
+        let direct_plan = plan(
+            &db,
+            &Owner::None,
+            &Target::Direct(Some(&catalog_provider)),
+            &prepared,
+        )
+        .expect("direct plan");
+        assert!(direct_plan.config.features_api_key_model_discovery);
+        assert!(!direct_plan.config.outgoing_features_api_key_model_discovery);
+
+        let mut doc = "[features]\nuser_flag = true\n"
+            .parse::<DocumentMut>()
+            .unwrap();
+        direct_plan
+            .config
+            .apply_to(Path::new("config.toml"), &mut doc)
+            .unwrap();
+        assert_eq!(doc["features"]["user_flag"].as_bool(), Some(true));
+        assert_eq!(
+            doc["features"]["api_key_model_discovery"].as_bool(),
+            Some(true)
+        );
+
+        // 2. Proxy plan also enables api_key_model_discovery and flips the contract key.
+        let proxy_with_catalog = plan(
+            &db,
+            &Owner::None,
+            &Target::Proxy {
+                route: &catalog_provider,
+                base_url: "http://127.0.0.1:15721/v1",
+                stack: &[],
+            },
+            &prepared,
+        )
+        .expect("proxy plan with catalog");
+        let proxy_without_catalog = plan(
+            &db,
+            &Owner::Provider(&catalog_provider),
+            &Target::Proxy {
+                route: &plain_provider,
+                base_url: "http://127.0.0.1:15721/v1",
+                stack: &[],
+            },
+            &prepared,
+        )
+        .expect("proxy plan without catalog");
+        assert!(proxy_with_catalog.config.features_api_key_model_discovery);
+        assert!(
+            !proxy_without_catalog
+                .config
+                .features_api_key_model_discovery
+        );
+        assert!(
+            proxy_without_catalog
+                .config
+                .outgoing_features_api_key_model_discovery
+        );
+        assert_ne!(
+            proxy_with_catalog.contract.key,
+            proxy_without_catalog.contract.key
+        );
+
+        // 3. Switching away to Official cleans api_key_model_discovery while keeping user_flag.
+        let official_plan = plan(
+            &db,
+            &Owner::Provider(&catalog_provider),
+            &Target::Direct(Some(&official_provider)),
+            &prepared,
+        )
+        .expect("official plan");
+        assert!(!official_plan.config.features_api_key_model_discovery);
+        assert!(
+            official_plan
+                .config
+                .outgoing_features_api_key_model_discovery
+        );
+        official_plan
+            .config
+            .apply_to(Path::new("config.toml"), &mut doc)
+            .unwrap();
+        assert_eq!(doc["features"]["user_flag"].as_bool(), Some(true));
+        assert!(doc["features"].get("api_key_model_discovery").is_none());
     }
 }

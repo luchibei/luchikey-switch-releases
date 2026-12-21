@@ -422,11 +422,13 @@ impl GatewayClient {
                     body,
                     latency_ms,
                 } => {
+                    self.sync_failed_origin_to_health(idx);
                     if first_failover_http.is_none() {
                         first_failover_http = Some((status, body, latency_ms));
                     }
                 }
                 ProbeOriginOutcome::TransportErr(err, latency_ms) => {
+                    self.sync_failed_origin_to_health(idx);
                     if first_transport_err.is_none() {
                         first_transport_err = Some((err, latency_ms));
                     }

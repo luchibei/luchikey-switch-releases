@@ -122,7 +122,8 @@ impl RelayAccount {
         if !crate::edition::HOME_URLS.contains(&origin.as_str()) {
             log::warn!("relay account: using the test gateway at {origin}");
         }
-        let client = GatewayClient::new(&origin)?;
+        let mut client = GatewayClient::new(&origin)?;
+        client.attach_global_domain_health();
         let saved_preferred = if requested
             .as_deref()
             .map(str::trim)
@@ -134,10 +135,7 @@ impl RelayAccount {
             None
         };
         if let Some(saved) = saved_preferred.as_deref() {
-            if let Ok(applied) = client.set_preferred_origin(Some(saved)) {
-                crate::proxy::forwarder::global_luchikey_domain_health()
-                    .apply_preferred_origin(Some(&applied));
-            }
+            let _ = client.set_preferred_origin(Some(saved));
         }
         let host = client.host().to_string();
         let store = SessionStore::new(None, secrets::system_store(&host), host);
@@ -368,5 +366,49 @@ mod origin_tests {
         account.mark_console_clear_needed();
         account.complete_console_clear(target);
         assert_eq!(account.pending_console_clear_target(), Some(4));
+    }
+
+    #[test]
+    fn relay_account_shares_mirror_state_with_proxy_domain_health() {
+        let dir = tempfile::tempdir().unwrap();
+        let health = std::sync::Arc::new(crate::proxy::forwarder::LuchiKeyDomainHealth::new());
+        let mut client = super::GatewayClient::new(HOME_URL).unwrap();
+        client.attach_domain_health_for_test(std::sync::Arc::clone(&health));
+        let store = super::SessionStore::new(
+            Some(dir.path().join("relay-account.json")),
+            Some(Box::new(super::secrets::memory::MemoryStore::default())),
+            client.host().to_string(),
+        );
+        let account = super::RelayAccount::new(client, store);
+
+        // Proxy failover updates RelayAccount::effective_origin() immediately.
+        let now = std::time::Instant::now();
+        let plan = health.plan_order_at("sub2api", 0, now);
+        health.commit_healthy_at("sub2api", 0, plan.start_epoch, 3, now);
+        drop(plan);
+        assert_eq!(account.effective_origin(), crate::edition::HOME_CN_URL);
+        assert_eq!(account.preferred_origin(), None);
+
+        // Manual pin via RelayAccount::set_preferred_origin() pins proxy health too.
+        let applied = account
+            .set_preferred_origin(Some(crate::edition::HOME_ORG_URL))
+            .unwrap();
+        assert_eq!(applied, crate::edition::HOME_ORG_URL);
+        assert_eq!(
+            account.preferred_origin().as_deref(),
+            Some(crate::edition::HOME_ORG_URL)
+        );
+        assert_eq!(
+            health.active_origin_for_sub2api().as_deref(),
+            Some(crate::edition::HOME_ORG_URL)
+        );
+        assert!(health.is_pinned_for_family("sub2api"));
+
+        // Switching back to Auto clears pin on both RelayAccount and proxy health.
+        let auto_origin = account.set_preferred_origin(None).unwrap();
+        assert_eq!(auto_origin, HOME_URL);
+        assert_eq!(account.preferred_origin(), None);
+        assert!(!health.is_pinned_for_family("sub2api"));
+        assert_eq!(health.active_origin_for_sub2api(), None);
     }
 }

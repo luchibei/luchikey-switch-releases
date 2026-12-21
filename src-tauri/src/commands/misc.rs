@@ -582,6 +582,7 @@ static TOOL_LIFECYCLE: LazyLock<ToolLifecycleCoordinator> =
     LazyLock::new(ToolLifecycleCoordinator::default);
 
 /// 向当前正在执行的工具生命周期子进程发送取消信号；若有活跃任务返回 `true`。
+#[tauri::command]
 pub fn cancel_active_tool_lifecycle() -> bool {
     TOOL_LIFECYCLE.cancel_active()
 }

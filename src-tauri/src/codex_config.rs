@@ -1067,7 +1067,6 @@ pub(crate) fn codex_config_feature_enabled(text: &str, key: &str) -> bool {
 }
 
 /// 路由表是否声明了有效的远程 `model_catalog_url`（`http://` 或 `https://`）。
-#[allow(dead_code)]
 pub(crate) fn codex_table_has_remote_model_catalog(table: &dyn toml_edit::TableLike) -> bool {
     table
         .get("model_catalog_url")
