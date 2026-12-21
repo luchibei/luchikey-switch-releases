@@ -4,10 +4,16 @@ import type {
   PricingModel,
   RelayGroupRates,
 } from "@/lib/api/relayPricing";
+import {
+  formatLocalizedGroupName,
+  groupSearchHaystack,
+} from "@/lib/luchikey/localizedGroupCopy";
 import { formatMultiplier, resolveBaseRate } from "@/lib/luchikey/modelPrice";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 
 const IMAGE_NAME_RE = /(image|dall-e|imagen|flux|grok-imagine|nano-banana)/i;
+const VIDEO_NAME_RE =
+  /(^|[-_/])(video|sora|veo|kling|runway|seedance|wanx?|grok-imagine-video)([-_./]|$)|(?:video|veo|sora|seedance)/i;
 
 export interface GroupOption {
   id: number;
@@ -25,13 +31,27 @@ export function rateKey(rate: number): string {
   return formatMultiplier(rate);
 }
 
+export function isVideoModel(model: PricingModel): boolean {
+  if (model.pricing?.billingMode === "video") return true;
+  return VIDEO_NAME_RE.test(model.name.trim());
+}
+
 export function isImageModel(model: PricingModel): boolean {
+  if (isVideoModel(model)) return false;
   const p = model.pricing;
   return (
     p?.billingMode === "image" ||
     (p?.imageOutputPrice !== null && p?.imageOutputPrice !== undefined) ||
     IMAGE_NAME_RE.test(model.name)
   );
+}
+
+/** 结合分组 `allowImageGeneration` 与模型判定，准确筛选「仅看生图」 */
+export function isGroupImageModel(
+  group: Pick<PricingGroup, "allowImageGeneration">,
+  model: PricingModel,
+): boolean {
+  return group.allowImageGeneration === true && isImageModel(model);
 }
 
 export function groupMatchesPlatform(
@@ -67,6 +87,7 @@ export function buildSearchText(
   group: PricingGroup,
   model: PricingModel,
   t: TFunction,
+  locale?: string,
 ): string {
   const gp = (group.platform ?? "").trim().toLowerCase();
   const mp = (model.platform ?? "").trim().toLowerCase();
@@ -74,8 +95,7 @@ export function buildSearchText(
     model.name,
     mp,
     mp ? formatPlatformName(mp, t) : "",
-    group.name,
-    group.description,
+    groupSearchHaystack(group, locale),
     gp,
     gp ? formatPlatformName(gp, t) : "",
     ...billingModeText(model.pricing?.billingMode, t),
@@ -92,21 +112,33 @@ export function buildGroupOptions(
   activeRate: string,
   groupRates: RelayGroupRates | undefined,
   t: TFunction,
+  locale?: string,
 ): GroupOption[] {
+  const displayNames = new Map<number, string>();
+  for (const g of groups) {
+    displayNames.set(g.id, formatLocalizedGroupName(g, locale) || g.name);
+  }
   const matched = groups
     .filter((g) => groupMatchesPlatform(g, platform))
     .slice()
-    .sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+    .sort((a, b) =>
+      (displayNames.get(a.id) ?? a.name).localeCompare(
+        displayNames.get(b.id) ?? b.name,
+        locale?.startsWith("en") ? "en" : "zh-CN",
+      ),
+    );
 
   const nameCounts = new Map<string, number>();
   for (const g of matched) {
-    nameCounts.set(g.name, (nameCounts.get(g.name) ?? 0) + 1);
+    const label = displayNames.get(g.id) ?? g.name;
+    nameCounts.set(label, (nameCounts.get(label) ?? 0) + 1);
   }
 
   return matched.map((g) => {
-    const dup = (nameCounts.get(g.name) ?? 0) > 1;
+    const baseLabel = displayNames.get(g.id) ?? g.name;
+    const dup = (nameCounts.get(baseLabel) ?? 0) > 1;
     const platName = g.platform ? formatPlatformName(g.platform, t) : "";
-    const label = dup && platName ? `${g.name} · ${platName}` : g.name;
+    const label = dup && platName ? `${baseLabel} · ${platName}` : baseLabel;
     const r = rateKey(resolveBaseRate(g, groupRates));
     return {
       id: g.id,

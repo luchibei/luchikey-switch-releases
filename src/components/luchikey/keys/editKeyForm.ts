@@ -1,6 +1,8 @@
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import {
   keyAllowedModels,
+  normalizeAllowedModels,
+  validateAllowedModels,
   type KeyDetail,
   type KeyUpdate,
 } from "@/lib/api/relayKeyEdit";
@@ -42,7 +44,10 @@ export type KeyFormProblem =
   | "badExpiry"
   | "badConcurrency"
   | "badRateLimit"
-  | "badIp";
+  | "badIp"
+  | "badAllowedModelsCount"
+  | "badAllowedModelLength"
+  | "badAllowedModelChars";
 
 export const MAX_KEY_NAME_LENGTH = 100;
 const MAX_IP_ENTRIES = 100;
@@ -224,9 +229,8 @@ const sameSet = <T>(a: readonly T[], b: readonly T[]) => {
   return left.size === right.size && [...left].every((item) => right.has(item));
 };
 
-const normalizeModels = (models: readonly string[] | undefined): string[] => [
-  ...new Set((models ?? []).map((item) => item.trim()).filter(Boolean)),
-];
+const normalizeModels = (models: readonly string[] | undefined): string[] =>
+  normalizeAllowedModels(models);
 
 /** 分组变了没有：主分组换了，或其余分组不是原来那些（不看顺序） */
 export function groupsChanged(
@@ -299,6 +303,19 @@ export function keyUpdateFromForm(
 
   const beforeModels = normalizeModels(initial.allowedModels);
   const nextModels = normalizeModels(values.allowedModels);
+  const modelsErr = !sameSet(nextModels, beforeModels)
+    ? validateAllowedModels(nextModels)
+    : null;
+  if (modelsErr) {
+    return {
+      problem:
+        modelsErr.kind === "tooMany"
+          ? "badAllowedModelsCount"
+          : modelsErr.kind === "tooLong"
+            ? "badAllowedModelLength"
+            : "badAllowedModelChars",
+    };
+  }
 
   const update: KeyUpdate = {
     ...(name !== initial.name.trim() && { name }),

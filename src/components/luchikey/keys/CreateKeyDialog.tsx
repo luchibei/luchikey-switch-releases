@@ -29,6 +29,12 @@ import {
   type RelayApiKey,
   type RelayGroup,
 } from "@/lib/api/relayAccount";
+import {
+  MAX_ALLOWED_MODEL_BYTES,
+  MAX_ALLOWED_MODELS,
+  normalizeAllowedModels,
+  validateAllowedModels,
+} from "@/lib/api/relayKeyEdit";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { toast } from "@/lib/toast";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -72,6 +78,7 @@ interface CreateKeyDialogProps {
   groupsLoading?: boolean;
   groupRates?: RelayGroupRates;
   initialGroupId?: number | null;
+  initialAllowedModels?: readonly string[] | null;
   /** 建好之后（刷新列表，同时传回刚创建的 Key） */
   onCreated: (created: RelayApiKey) => void;
   onUseElsewhere?: (apiKey: RelayApiKey) => void;
@@ -85,6 +92,7 @@ export function CreateKeyDialog({
   groupsLoading = false,
   groupRates,
   initialGroupId,
+  initialAllowedModels,
   onCreated,
   onUseElsewhere,
 }: CreateKeyDialogProps) {
@@ -145,6 +153,7 @@ export function CreateKeyDialog({
             groupsLoading={groupsLoading}
             groupRates={groupRates}
             initialGroupId={initialGroupId}
+            initialAllowedModels={initialAllowedModels}
             onCancel={closeDialog}
             onSubmittingChange={setSubmitting}
             onCreated={(key) => {
@@ -164,6 +173,7 @@ function FormStep({
   groupsLoading = false,
   groupRates,
   initialGroupId,
+  initialAllowedModels,
   onCancel,
   onSubmittingChange,
   onCreated,
@@ -172,6 +182,7 @@ function FormStep({
   groupsLoading?: boolean;
   groupRates?: RelayGroupRates;
   initialGroupId?: number | null;
+  initialAllowedModels?: readonly string[] | null;
   onCancel: () => void;
   onSubmittingChange?: (busy: boolean) => void;
   onCreated: (key: RelayApiKey) => void;
@@ -214,7 +225,9 @@ function FormStep({
   });
   // 「同时使用其他分组」（可选）
   const [extraGroupIds, setExtraGroupIds] = useState<number[]>([]);
-  const [allowedModels, setAllowedModels] = useState<string[]>([]);
+  const [allowedModels, setAllowedModels] = useState<string[]>(() =>
+    normalizeAllowedModels(initialAllowedModels),
+  );
   const [outOfGroupModels, setOutOfGroupModels] = useState<readonly string[]>(
     [],
   );
@@ -233,7 +246,9 @@ function FormStep({
   const [activeScenario, setActiveScenario] = useState<KeyScenario | null>(
     null,
   );
-  const [moreOpen, setMoreOpen] = useState(false);
+  const [moreOpen, setMoreOpen] = useState(
+    () => normalizeAllowedModels(initialAllowedModels).length > 0,
+  );
   // 整张表单的出错（没选分组、其他分组停用了、创建失败）：显示在按钮正上方
   const [error, setError] = useState<string | null>(null);
   // 只属于某个输入框的出错：显示在那个框下面，提交时聚焦第一个出错的框
@@ -434,6 +449,28 @@ function FormStep({
     ) {
       setMoreOpen(true);
       return setError(t("luchikey.extraGroups.unavailableHint"));
+    }
+    if (allowedModels.length > 0) {
+      const modelsErr = validateAllowedModels(allowedModels);
+      if (modelsErr) {
+        setMoreOpen(true);
+        if (modelsErr.kind === "tooMany") {
+          return setError(
+            t("luchikey.keyTools.allowedModels.tooMany", {
+              max: MAX_ALLOWED_MODELS,
+            }),
+          );
+        }
+        if (modelsErr.kind === "tooLong") {
+          return setError(
+            t("luchikey.keyTools.allowedModels.tooLong", {
+              model: modelsErr.model,
+              maxBytes: MAX_ALLOWED_MODEL_BYTES,
+            }),
+          );
+        }
+        return setError(t("luchikey.keyTools.allowedModels.invalidChars"));
+      }
     }
     if (allowedModels.length > 0 && outOfGroupModels.length > 0) {
       setMoreOpen(true);

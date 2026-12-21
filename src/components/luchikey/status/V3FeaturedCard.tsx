@@ -7,6 +7,7 @@ import { formatMultiplier } from "@/lib/luchikey/modelPrice";
 import { cn } from "@/lib/utils";
 import { V3ModelsLine } from "./V3ComponentRow";
 import { TONE_FOR_HEALTH } from "./statusFormat";
+import { ChannelImpactStrip, type GroupImpact } from "./statusImpact";
 import { buildV3Cells } from "./v3Cells";
 import {
   formatV3Availability,
@@ -33,12 +34,14 @@ export function V3FeaturedCard({
   live,
   locale,
   highlighted = false,
+  impact,
   onReportIssue,
 }: {
   featured: V3Component;
   live: V3StatusData;
   locale: string;
   highlighted?: boolean;
+  impact?: GroupImpact;
   onReportIssue?: (name: string) => void;
 }) {
   const { t } = useTranslation();
@@ -112,6 +115,13 @@ export function V3FeaturedCard({
         ariaLabel={featured.name}
         emptyText={t(`${P}.stripEmpty`)}
       />
+      {troubled && (
+        <ChannelImpactStrip
+          health={featured.health}
+          groupId={featured.groupId}
+          impact={impact}
+        />
+      )}
       <div className="lk-num mt-1 flex flex-wrap items-center justify-between gap-2 text-[12px] text-[var(--lk-ink-3)]">
         <span>
           {live.availabilitySince

@@ -18,6 +18,7 @@ import { V2StatusLine } from "./V2StatusLine";
 import { V2TrendView } from "./V2TrendView";
 import { V2UsersTable } from "./V2UsersTable";
 import { rangeLabel } from "./statusFormat";
+import type { GroupImpact } from "./statusImpact";
 import {
   DEFAULT_GROUP_BY,
   snapshotRefreshMs,
@@ -29,6 +30,7 @@ import {
   useV2Users,
   v2AnalysisMatrixParams,
   type V2GroupBy,
+  type V2TimelineMode,
 } from "./statusRangeQueries";
 import { useClearGoneGroups } from "./useClearGoneGroups";
 import { useV2Filters } from "./useV2Filters";
@@ -55,10 +57,14 @@ function scrollToTop(el: HTMLElement | null) {
 export function V2Section({
   liveMatrix,
   locale,
+  impactByGroupId,
+  highlightedGroupId,
   onReportIssue,
 }: {
   liveMatrix: V2MatrixData;
   locale: string;
+  impactByGroupId?: ReadonlyMap<number, GroupImpact>;
+  highlightedGroupId?: number | null;
   onReportIssue?: (name: string) => void;
 }) {
   const { t } = useTranslation();
@@ -67,6 +73,8 @@ export function V2Section({
   const [chosenView, setView] = useState<V2View>("groups");
   const [groupBy, setGroupBy] = useState<V2GroupBy>(DEFAULT_GROUP_BY);
   const [mode, setMode] = useState<V2HealthMode>("overall");
+  const [chosenTimelineMode, setChosenTimelineMode] =
+    useState<V2TimelineMode | null>(null);
   const settings = usePublicSettings();
   const showThroughput = settings.data?.channelMonitorHideThroughput === false;
   // 设置读到之前、或站点隐藏排行时没有这一页；停在排行时被隐藏就回到「按分组」
@@ -79,14 +87,25 @@ export function V2Section({
     Boolean(dims.data) && !dims.isPlaceholderData,
   );
   const filtered = hasV2Filters(settled);
-  const useLive = range === "90m" && groupBy === DEFAULT_GROUP_BY && !filtered;
-  const matrixParams = v2AnalysisMatrixParams(range, groupBy, settled);
+  const snapshot = useV2Snapshot(range, settled, true);
+  const timelineMode: V2TimelineMode =
+    chosenTimelineMode ??
+    (snapshot.data?.config.cardTimelineMode === "samples"
+      ? "samples"
+      : "windows");
+  const useLive =
+    range === "90m" &&
+    groupBy === DEFAULT_GROUP_BY &&
+    !filtered &&
+    timelineMode === "windows";
+  const matrixParams = v2AnalysisMatrixParams(range, groupBy, settled, {
+    recentSamples: timelineMode === "samples",
+  });
   const rangeMatrix = useV2RangeMatrix(
     range,
     matrixParams,
     view === "groups" && !useLive,
   );
-  const snapshot = useV2Snapshot(range, settled, true);
   const models = useV2Models(range, settled, view === "models");
   const errors = useV2Errors(range, settled, view === "errors");
   const users = useV2Users(range, settled, view === "users");
@@ -220,6 +239,10 @@ export function V2Section({
             onGroupByChange={setGroupBy}
             mode={mode}
             onModeChange={setMode}
+            timelineMode={timelineMode}
+            onTimelineModeChange={setChosenTimelineMode}
+            impactByGroupId={impactByGroupId}
+            highlightedGroupId={highlightedGroupId}
             ctx={ctx}
             locale={locale}
             onReportIssue={onReportIssue}

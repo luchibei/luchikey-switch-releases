@@ -13,6 +13,7 @@ import {
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { formatDateTime } from "@/lib/luchikey/format";
+import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import {
   isKnownKeyStatus,
   keyGroups,
@@ -103,16 +104,79 @@ export function keyGroupText(
   key: KeyGroupFields,
   groups: readonly RelayGroup[],
   groupRates?: RelayGroupRates,
+  locale = "zh",
 ): string {
   const resolved = keyGroups(key, groups);
   if (resolved.length === 0) return t("luchikey.keys.noGroup");
   return resolved
     .map((group) =>
-      [group.name, formatGroupRateLabel(t, group, groupRates)].join(
-        PART_SEPARATOR,
-      ),
+      [
+        formatLocalizedGroupName(group, locale),
+        formatGroupRateLabel(t, group, groupRates),
+      ].join(PART_SEPARATOR),
     )
     .join(GROUP_SEPARATOR);
+}
+
+const EXPIRING_SOON_MS = 7 * 86_400_000;
+const QUOTA_NEAR_LIMIT_PERCENT = 95;
+
+export interface KeyRiskSignals {
+  /** 距离过期剩余天数（0 表示 24 小时内，1..7 表示 7 天内）；否则为 null */
+  expiringSoonDays: number | null;
+  /** 总额度已用达到 >=95% 且未用满时返回显示百分比，否则为 null */
+  quotaNearLimitPercent: number | null;
+  /** Key 曾绑定分组，但该分组已不在可用分组列表中 */
+  groupRemoved: boolean;
+}
+
+export function keyRiskSignals(
+  key: Pick<
+    RelayApiKey,
+    | "status"
+    | "expiresAt"
+    | "quota"
+    | "quotaUsed"
+    | "groupId"
+    | "groupIds"
+    | "group"
+  >,
+  allGroups: readonly RelayGroup[],
+  now = Date.now(),
+): KeyRiskSignals {
+  let expiringSoonDays: number | null = null;
+  if (key.status === "active" && key.expiresAt) {
+    const expiresAtMs = Date.parse(key.expiresAt);
+    if (Number.isFinite(expiresAtMs)) {
+      const remaining = expiresAtMs - now;
+      if (remaining > 0 && remaining <= EXPIRING_SOON_MS) {
+        expiringSoonDays =
+          remaining < 86_400_000 ? 0 : Math.ceil(remaining / 86_400_000);
+      }
+    }
+  }
+
+  let quotaNearLimitPercent: number | null = null;
+  if (key.status === "active" && key.quota > 0) {
+    const pct = clampPercent((key.quotaUsed / key.quota) * FULL_PERCENT);
+    if (pct >= QUOTA_NEAR_LIMIT_PERCENT && pct < FULL_PERCENT) {
+      quotaNearLimitPercent = shownPercent(pct);
+    }
+  }
+
+  const boundIds =
+    key.groupIds && key.groupIds.length > 0
+      ? key.groupIds
+      : key.groupId !== null
+        ? [key.groupId]
+        : [];
+  const groupRemoved =
+    allGroups.length > 0 &&
+    boundIds.length > 0 &&
+    key.group === null &&
+    boundIds.every((id) => !allGroups.some((g) => g.id === id));
+
+  return { expiringSoonDays, quotaNearLimitPercent, groupRemoved };
 }
 
 /** 卡面右下角的小字：精确到分钟的到期时间 / 已过期，或「长期有效」 */

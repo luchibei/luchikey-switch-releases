@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import type { UseQueryResult } from "@tanstack/react-query";
+import { useQueryClient, type UseQueryResult } from "@tanstack/react-query";
 import {
   Activity,
   CircleDollarSign,
@@ -14,6 +14,7 @@ import {
   PillButton,
   StatTile,
 } from "@/components/luchikey/kit";
+import type { RelayModelPricing } from "@/lib/api/relayPricing";
 import type { UsageStats } from "@/lib/api/relayUsage";
 import { formatCount } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -24,7 +25,7 @@ import {
   formatPercent,
   formatTokens,
 } from "@/lib/luchikey/usageFormat";
-import { useRelayDashboard } from "../account/queries";
+import { relayQueryKeys, useRelayDashboard } from "../account/queries";
 
 const TILE_GRID_STYLE = {
   gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 240px), 1fr))",
@@ -40,11 +41,19 @@ export function UsageStatTiles({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
+  const queryClient = useQueryClient();
   const stats = query.data;
   const dashboard = useRelayDashboard();
   const rpm = dashboard.data?.rpm;
   const tpm = dashboard.data?.tpm;
   const showRate = rpm !== undefined || tpm !== undefined;
+  const cachedPricing = queryClient.getQueryData<RelayModelPricing>(
+    relayQueryKeys.pricing,
+  );
+  const currencyMeta = cachedPricing?.currency;
+  const showCnyParity =
+    currencyMeta?.walletCurrency?.trim().toUpperCase() === "CNY" &&
+    (currencyMeta.walletUnitValue === 1 || currencyMeta.walletUnitValue === 0);
 
   if (!stats) {
     if (query.isError) {
@@ -81,6 +90,14 @@ export function UsageStatTiles({
   const showStandard =
     stats.standardCost > 0 &&
     Math.abs(stats.standardCost - stats.actualCost) >= 0.00005;
+  const savedAmount = stats.standardCost - stats.actualCost;
+  const showSavings = showStandard && savedAmount >= 0.00005;
+  const savedPercent = showSavings
+    ? Math.max(
+        1,
+        Math.min(99, Math.round((savedAmount / stats.standardCost) * 100)),
+      )
+    : 0;
 
   return (
     <div className="flex flex-col gap-3">
@@ -131,22 +148,36 @@ export function UsageStatTiles({
           label={t("luchikey.usage.stats.cost")}
           value={formatCost(stats.actualCost, TOTAL_COST_DIGITS, locale)}
           hint={
-            showStandard ? (
+            showStandard || showCnyParity ? (
               <span className="flex flex-col gap-0.5">
-                <span>
-                  {t("luchikey.usage.stats.standardCost", {
-                    amount: formatCost(
-                      stats.standardCost,
-                      TOTAL_COST_DIGITS,
-                      locale,
-                    ),
-                  })}
-                </span>
-                <span>{t("luchikey.usage.stats.costParity")}</span>
+                {showStandard && (
+                  <span>
+                    {t("luchikey.usage.stats.standardCost", {
+                      amount: formatCost(
+                        stats.standardCost,
+                        TOTAL_COST_DIGITS,
+                        locale,
+                      ),
+                    })}
+                  </span>
+                )}
+                {showSavings && (
+                  <span className="font-semibold text-[var(--lk-status-ok-fg)]">
+                    {t("luchikey.usage.stats.costSaved", {
+                      amount: formatCost(
+                        savedAmount,
+                        TOTAL_COST_DIGITS,
+                        locale,
+                      ),
+                      percent: savedPercent,
+                    })}
+                  </span>
+                )}
+                {showCnyParity && (
+                  <span>{t("luchikey.usage.stats.costParity")}</span>
+                )}
               </span>
-            ) : (
-              t("luchikey.usage.stats.costParity")
-            )
+            ) : undefined
           }
         />
         <StatTile

@@ -1,7 +1,8 @@
-import { memo } from "react";
+import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Filter } from "lucide-react";
+import { Filter, Search } from "lucide-react";
 import { StatusPill } from "@/components/luchikey/kit";
+import { Input } from "@/components/ui/input";
 import type { V2ModelsData } from "@/lib/api/relayStatus";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { cn } from "@/lib/utils";
@@ -48,43 +49,81 @@ export const V2ModelsTable = memo(function V2ModelsTable({
   onDrill: (platform: string, model: string) => void;
 }) {
   const { t } = useTranslation();
+  const [search, setSearch] = useState("");
+  const needle = search.trim().toLowerCase();
   return (
     <QueryShell
       query={query}
       isEmpty={(d) => d.items.length === 0}
       empty={<V2EmptyState ctx={ctx} />}
     >
-      {(data) => (
-        <div className="lk-row overflow-x-auto rounded-[20px] p-2">
-          <table
-            className={cn(
-              "w-full border-collapse text-[12.5px]",
-              showThroughput ? "min-w-[680px]" : "min-w-[560px]",
-            )}
-          >
-            <caption className="sr-only">
-              {t("luchikey.statusV2.models.caption", {
-                range: rangeLabel(t, ctx.range),
-              })}
-            </caption>
-            <ModelsHead showThroughput={showThroughput} />
-            <tbody>
-              {data.items.map((row) => (
-                <ModelRowView
-                  key={`${row.platform}:${row.model}`}
-                  row={row}
-                  showThroughput={showThroughput}
-                  canDrill={
-                    modelSelectable(row.model) &&
-                    onlyModel !== `${row.platform}:${row.model}`
-                  }
-                  onDrill={onDrill}
-                />
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {(data) => {
+        const filteredItems = needle
+          ? data.items.filter((row) => {
+              const platformName = formatPlatformName(row.platform, t);
+              const modelName = modelDisplayName(t, row.model);
+              return (
+                row.model.toLowerCase().includes(needle) ||
+                row.platform.toLowerCase().includes(needle) ||
+                platformName.toLowerCase().includes(needle) ||
+                modelName.toLowerCase().includes(needle)
+              );
+            })
+          : data.items;
+        return (
+          <div className="flex flex-col gap-2">
+            <div className="relative max-w-xs">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lk-ink-3)]"
+              />
+              <Input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t("luchikey.statusV2.models.searchPlaceholder")}
+                aria-label={t("luchikey.statusV2.models.searchPlaceholder")}
+                className="h-8 rounded-full pl-8 text-[12.5px]"
+              />
+            </div>
+            <div className="lk-row overflow-x-auto rounded-[20px] p-2">
+              {filteredItems.length === 0 ? (
+                <p className="m-0 py-6 text-center text-[13px] text-[var(--lk-ink-3)]">
+                  {t("luchikey.statusV2.filters.noMatch")}
+                </p>
+              ) : (
+                <table
+                  className={cn(
+                    "w-full border-collapse text-[12.5px]",
+                    showThroughput ? "min-w-[680px]" : "min-w-[560px]",
+                  )}
+                >
+                  <caption className="sr-only">
+                    {t("luchikey.statusV2.models.caption", {
+                      range: rangeLabel(t, ctx.range),
+                    })}
+                  </caption>
+                  <ModelsHead showThroughput={showThroughput} />
+                  <tbody>
+                    {filteredItems.map((row) => (
+                      <ModelRowView
+                        key={`${row.platform}:${row.model}`}
+                        row={row}
+                        showThroughput={showThroughput}
+                        canDrill={
+                          modelSelectable(row.model) &&
+                          onlyModel !== `${row.platform}:${row.model}`
+                        }
+                        onDrill={onDrill}
+                      />
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+          </div>
+        );
+      }}
     </QueryShell>
   );
 });

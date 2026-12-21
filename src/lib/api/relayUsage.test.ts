@@ -150,4 +150,82 @@ describe("relayUsage", () => {
     });
     expect(stats.endpoints[0]?.standardCost).toBe(0.02);
   });
+
+  it("aligns wechat_oauth_enabled Web fallback and parses customEndpoints (P1-1 / P1-12)", async () => {
+    // Explicit open=false & mp=false overrides legacy wechat_oauth_enabled=true
+    invoke.mockResolvedValueOnce({
+      wechat_oauth_enabled: true,
+      wechat_oauth_open_enabled: false,
+      wechat_oauth_mp_enabled: false,
+      custom_endpoints: [
+        {
+          name: "US Direct",
+          endpoint: "https://us.luchikey.com/",
+          description: "Fastest US node",
+        },
+      ],
+    });
+    const explicitOff = await usageApi.publicSettings();
+    expect(explicitOff.otherOAuthProviders).not.toContain("wechat");
+    expect(explicitOff.customEndpoints).toEqual([
+      {
+        name: "US Direct",
+        endpoint: "https://us.luchikey.com",
+        description: "Fastest US node",
+      },
+    ]);
+
+    // When open/mp are omitted, falls back to legacy wechat_oauth_enabled=true
+    invoke.mockResolvedValueOnce({
+      wechat_oauth_enabled: true,
+    });
+    const legacyOn = await usageApi.publicSettings();
+    expect(legacyOn.otherOAuthProviders).toContain("wechat");
+
+    // Explicit mp=true enables wechat even if legacy flag is false
+    invoke.mockResolvedValueOnce({
+      wechat_oauth_enabled: false,
+      wechat_oauth_mp_enabled: true,
+    });
+    const mpOn = await usageApi.publicSettings();
+    expect(mpOn.otherOAuthProviders).toContain("wechat");
+  });
+
+  it("passes actual_cost sort and export_by_id / export_before_id cursor params on usage.list (P1-10 / P1-11)", async () => {
+    invoke.mockResolvedValueOnce({
+      items: [],
+      total: 0,
+      page: 1,
+      page_size: 100,
+      pages: 0,
+    });
+    await usageApi.list(
+      {
+        startDate: "2026-12-01",
+        endDate: "2026-12-02",
+        timezone: "UTC",
+        apiKeyId: null,
+        groupId: null,
+        model: null,
+        requestType: null,
+        billingMode: null,
+        nativeCompaction: false,
+      },
+      1,
+      100,
+      { by: "actual_cost", order: "desc" },
+      { exportById: true, exportBeforeId: 420 },
+    );
+    expect(invoke).toHaveBeenCalledWith("relay_call", {
+      endpoint: "usage.list",
+      args: {
+        query: expect.objectContaining({
+          sort_by: "actual_cost",
+          sort_order: "desc",
+          export_by_id: "true",
+          export_before_id: "420",
+        }),
+      },
+    });
+  });
 });

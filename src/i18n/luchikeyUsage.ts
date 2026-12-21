@@ -71,6 +71,7 @@ const zh: Messages = {
       searchModel: "搜索模型",
       searchGroup: "搜索分组",
       noMatch: "没有匹配的结果",
+      useCustomModel: "使用自定义模型「{{value}}」",
     },
     requestType: {
       sync: "同步",
@@ -93,6 +94,7 @@ const zh: Messages = {
         "输入 {{input}} · 输出 {{output}} · 读缓存 {{read}} · 写缓存 {{write}}",
       cost: "花费",
       standardCost: "标准价 {{amount}}",
+      costSaved: "已省 {{amount}}（约 {{percent}}%）",
       costParity: "¥1 = $1 平台美元",
       duration: "平均耗时",
       cacheRate: "缓存命中",
@@ -124,6 +126,7 @@ const zh: Messages = {
       empty: "没有数据",
       others: "其余 {{count}} 项",
       noGroup: "未分组",
+      filterByItem: "按「{{name}}」筛选明细",
     },
     chartFailed: "图表没加载出来：{{error}}",
     records: {
@@ -348,6 +351,7 @@ const zhTW: Messages = {
       searchModel: "搜尋模型",
       searchGroup: "搜尋分組",
       noMatch: "沒有符合的結果",
+      useCustomModel: "使用自訂模型「{{value}}」",
     },
     requestType: {
       sync: "同步",
@@ -370,6 +374,7 @@ const zhTW: Messages = {
         "輸入 {{input}} · 輸出 {{output}} · 讀快取 {{read}} · 寫快取 {{write}}",
       cost: "花費",
       standardCost: "標準價 {{amount}}",
+      costSaved: "已省 {{amount}}（約 {{percent}}%）",
       costParity: "¥1 = $1 平台美元",
       duration: "平均耗時",
       cacheRate: "快取命中",
@@ -401,6 +406,7 @@ const zhTW: Messages = {
       empty: "沒有資料",
       others: "其餘 {{count}} 項",
       noGroup: "未分組",
+      filterByItem: "依「{{name}}」篩選明細",
     },
     chartFailed: "圖表沒有載入：{{error}}",
     records: {
@@ -626,6 +632,7 @@ const en: Messages = {
       searchModel: "Search models",
       searchGroup: "Search groups",
       noMatch: "No matches",
+      useCustomModel: 'Use model "{{value}}"',
     },
     requestType: {
       sync: "Sync",
@@ -648,6 +655,7 @@ const en: Messages = {
         "Input {{input}} · Output {{output}} · Cache read {{read}} · Cache write {{write}}",
       cost: "Spent",
       standardCost: "List price {{amount}}",
+      costSaved: "Saved {{amount}} ({{percent}}% off)",
       costParity: "¥1 = $1 platform USD",
       duration: "Average time",
       cacheRate: "Cache hits",
@@ -680,6 +688,7 @@ const en: Messages = {
       empty: "No data",
       others: "{{count}} more",
       noGroup: "No group",
+      filterByItem: "Filter requests by {{name}}",
     },
     chartFailed: "The charts did not load: {{error}}",
     records: {

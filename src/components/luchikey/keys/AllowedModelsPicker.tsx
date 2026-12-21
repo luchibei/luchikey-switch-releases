@@ -1,11 +1,19 @@
 import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
-import { RotateCw, Search, TriangleAlert, X } from "lucide-react";
+import { Plus, RotateCw, Search, TriangleAlert, X } from "lucide-react";
 import { FIELD_CLASS, FIELD_LABEL_CLASS } from "@/components/luchikey/kit";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
-import { keyEditApi } from "@/lib/api/relayKeyEdit";
+import {
+  MAX_ALLOWED_MODEL_BYTES,
+  MAX_ALLOWED_MODELS,
+  globStarMatches,
+  isAllowedModelCompatibleWithGroup,
+  keyEditApi,
+  normalizeAllowedModels,
+  validateAllowedModels,
+} from "@/lib/api/relayKeyEdit";
 import { cn } from "@/lib/utils";
 
 const EMPTY_MODELS: string[] = [];
@@ -78,6 +86,7 @@ export function AllowedModelsPicker({
   const { t } = useTranslation();
   const searchId = useId();
   const [search, setSearch] = useState("");
+  const [inputError, setInputError] = useState<string | null>(null);
 
   const normalizedGroupIds = useMemo(
     () =>
@@ -108,13 +117,13 @@ export function AllowedModelsPicker({
       fetchedModels.length > 0,
   );
 
-  const availableSet = useMemo(() => new Set(fetchedModels), [fetchedModels]);
-
   const outOfGroupModels = useMemo(() => {
     if (!modelsAuthoritative || value.length === 0) return EMPTY_MODELS;
-    const invalid = value.filter((model) => !availableSet.has(model));
+    const invalid = value.filter(
+      (model) => !isAllowedModelCompatibleWithGroup(model, fetchedModels),
+    );
     return invalid.length > 0 ? invalid : EMPTY_MODELS;
-  }, [modelsAuthoritative, value, availableSet]);
+  }, [modelsAuthoritative, value, fetchedModels]);
 
   const outOfGroupSet = useMemo(
     () => new Set(outOfGroupModels),
@@ -125,34 +134,97 @@ export function AllowedModelsPicker({
     onOutOfGroupChange?.(outOfGroupModels, modelsAuthoritative);
   }, [onOutOfGroupChange, outOfGroupModels, modelsAuthoritative]);
 
-  const selectedSet = useMemo(() => new Set(value), [value]);
+  const selectedLowerSet = useMemo(
+    () => new Set(value.map((item) => item.trim().toLowerCase())),
+    [value],
+  );
 
   const allModels = useMemo(() => {
-    const merged = new Set([...fetchedModels, ...value]);
-    return [...merged].sort((a, b) => a.localeCompare(b));
+    const merged = normalizeAllowedModels([...fetchedModels, ...value]);
+    return merged.sort((a, b) => a.localeCompare(b));
   }, [fetchedModels, value]);
 
-  const queryLower = search.trim().toLowerCase();
+  const trimmedSearch = search.trim();
+  const queryLower = trimmedSearch.toLowerCase();
   const filteredModels = useMemo(
     () =>
       queryLower
-        ? allModels.filter((model) => model.toLowerCase().includes(queryLower))
+        ? allModels.filter(
+            (model) =>
+              model.toLowerCase().includes(queryLower) ||
+              (trimmedSearch.includes("*") &&
+                globStarMatches(trimmedSearch, model)),
+          )
         : allModels,
-    [allModels, queryLower],
+    [allModels, queryLower, trimmedSearch],
   );
+
+  const commitValue = (next: string[]) => {
+    const normalized = normalizeAllowedModels(next);
+    const problem = validateAllowedModels(normalized);
+    if (problem) {
+      if (problem.kind === "tooMany") {
+        setInputError(
+          t("luchikey.keyTools.allowedModels.tooMany", {
+            max: MAX_ALLOWED_MODELS,
+          }),
+        );
+      } else if (problem.kind === "tooLong") {
+        setInputError(
+          t("luchikey.keyTools.allowedModels.tooLong", {
+            model: problem.model,
+            maxBytes: MAX_ALLOWED_MODEL_BYTES,
+          }),
+        );
+      } else {
+        setInputError(t("luchikey.keyTools.allowedModels.invalidChars"));
+      }
+      return false;
+    }
+    setInputError(null);
+    onChange(normalized);
+    return true;
+  };
 
   const toggle = (model: string, checked: boolean) => {
     if (disabled) return;
     if (checked) {
-      if (!selectedSet.has(model)) onChange([...value, model]);
+      if (!selectedLowerSet.has(model.trim().toLowerCase())) {
+        commitValue([...value, model]);
+      }
     } else {
-      onChange(value.filter((item) => item !== model));
+      const target = model.trim().toLowerCase();
+      setInputError(null);
+      onChange(value.filter((item) => item.trim().toLowerCase() !== target));
     }
+  };
+
+  const canAddCustom =
+    trimmedSearch.length > 0 && !selectedLowerSet.has(queryLower);
+
+  const addCustomPattern = () => {
+    if (disabled || !canAddCustom) return;
+    if (commitValue([...value, trimmedSearch])) {
+      setSearch("");
+    }
+  };
+
+  const selectAllFiltered = () => {
+    if (disabled || filteredModels.length === 0) return;
+    const concreteFiltered = filteredModels.filter(
+      (model) => !outOfGroupSet.has(model),
+    );
+    commitValue([...value, ...concreteFiltered]);
   };
 
   const pruneOutOfGroup = () => {
     if (disabled) return;
-    onChange(value.filter((model) => availableSet.has(model)));
+    setInputError(null);
+    onChange(
+      value.filter((model) =>
+        isAllowedModelCompatibleWithGroup(model, fetchedModels),
+      ),
+    );
   };
 
   return (
@@ -186,13 +258,24 @@ export function AllowedModelsPicker({
       </div>
 
       <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-        {t("luchikey.keyTools.allowedModels.hint")}
+        {t("luchikey.keyTools.allowedModels.hint")}{" "}
+        {t("luchikey.keyTools.allowedModels.wildcardHint", {
+          max: MAX_ALLOWED_MODELS,
+          maxBytes: MAX_ALLOWED_MODEL_BYTES,
+        })}
       </p>
 
       {value.length > 0 && (
         <div className="flex flex-wrap gap-1.5">
           {value.map((model) => {
             const incompatible = outOfGroupSet.has(model);
+            const isWildcard = model.includes("*");
+            const wildcardCount =
+              isWildcard && modelsAuthoritative
+                ? fetchedModels.filter((candidate) =>
+                    globStarMatches(model, candidate),
+                  ).length
+                : null;
             return (
               <span
                 key={model}
@@ -212,6 +295,14 @@ export function AllowedModelsPicker({
                 <span className="max-w-[180px] truncate" title={model}>
                   {model}
                 </span>
+                {wildcardCount !== null && (
+                  <span className="font-sans text-[10.5px] text-[var(--lk-ink-3)]">
+                    ·{" "}
+                    {t("luchikey.keyTools.allowedModels.wildcardMatches", {
+                      count: wildcardCount,
+                    })}
+                  </span>
+                )}
                 <button
                   type="button"
                   disabled={disabled}
@@ -227,6 +318,15 @@ export function AllowedModelsPicker({
             );
           })}
         </div>
+      )}
+
+      {inputError && (
+        <p
+          role="alert"
+          className="m-0 text-[12px] font-medium text-[var(--lk-status-exhausted-fg)]"
+        >
+          {inputError}
+        </p>
       )}
 
       {outOfGroupModels.length > 0 && (
@@ -280,6 +380,9 @@ export function AllowedModelsPicker({
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
                   event.preventDefault();
+                  if (canAddCustom && trimmedSearch.includes("*")) {
+                    addCustomPattern();
+                  }
                 } else if (event.key === "Escape" && search) {
                   event.preventDefault();
                   event.stopPropagation();
@@ -303,6 +406,39 @@ export function AllowedModelsPicker({
               </button>
             )}
           </div>
+
+          {(canAddCustom || filteredModels.length > 0) && (
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[11.5px]">
+              {canAddCustom ? (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  data-testid="lk-allowed-models-add-custom"
+                  onClick={addCustomPattern}
+                  className="inline-flex items-center gap-1 font-semibold text-[var(--lk-link)] hover:underline disabled:opacity-50"
+                >
+                  <Plus aria-hidden="true" className="h-3 w-3" />
+                  <span>
+                    {t("luchikey.keyTools.allowedModels.addCustom", {
+                      pattern: trimmedSearch,
+                    })}
+                  </span>
+                </button>
+              ) : (
+                <span />
+              )}
+              {filteredModels.length > 0 && (
+                <button
+                  type="button"
+                  disabled={disabled}
+                  onClick={selectAllFiltered}
+                  className="font-semibold text-[var(--lk-ink-2)] hover:text-[var(--lk-link)] hover:underline disabled:opacity-50"
+                >
+                  {t("luchikey.keyTools.allowedModels.selectAllFiltered")}
+                </button>
+              )}
+            </div>
+          )}
 
           {!modelsQuery.isLoading && (allFailed || partialFailed) && (
             <div
@@ -330,7 +466,7 @@ export function AllowedModelsPicker({
                     aria-hidden="true"
                     className={cn(
                       "h-3 w-3",
-                      modelsQuery.isFetching && "animate-spin",
+                      modelsQuery.isFetching && "motion-safe:animate-spin",
                     )}
                   />
                   {t("luchikey.home.retry")}
@@ -361,7 +497,9 @@ export function AllowedModelsPicker({
           ) : (
             <div className="flex max-h-[144px] flex-col gap-1 overflow-y-auto pr-1">
               {filteredModels.map((model) => {
-                const checked = selectedSet.has(model);
+                const checked = selectedLowerSet.has(
+                  model.trim().toLowerCase(),
+                );
                 const incompatible = outOfGroupSet.has(model);
                 return (
                   <label

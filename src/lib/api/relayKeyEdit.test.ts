@@ -1,5 +1,17 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { keyEditApi, keyUpdateBody } from "./relayKeyEdit";
+import {
+  MAX_ALLOWED_MODELS,
+  MAX_ALLOWED_MODEL_BYTES,
+  globStarMatches,
+  isAllowedModelCompatibleWithGroup,
+  isModelAllowedByList,
+  keyEditApi,
+  keyUpdateBody,
+  normalizeAllowedModels,
+  resolveAllowedModelFallback,
+  utf8ByteLength,
+  validateAllowedModels,
+} from "./relayKeyEdit";
 
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
@@ -124,5 +136,64 @@ describe("keyEditApi", () => {
         body: { concurrency_limit: 0, ip_whitelist: ["10.0.0.0/24"] },
       },
     });
+  });
+});
+
+describe("allowed_models validation and wildcard matching (P0-1)", () => {
+  it("aligns backend limits (100 items / 200 UTF-8 bytes) and case-insensitive dedupe", () => {
+    expect(MAX_ALLOWED_MODELS).toBe(100);
+    expect(MAX_ALLOWED_MODEL_BYTES).toBe(200);
+    expect(
+      normalizeAllowedModels([
+        "  Claude-Sonnet-*  ",
+        "claude-sonnet-*",
+        "gpt-5.2",
+        "",
+      ]),
+    ).toEqual(["Claude-Sonnet-*", "gpt-5.2"]);
+
+    const hundred = Array.from({ length: 100 }, (_, i) => `model-${i}`);
+    expect(validateAllowedModels(hundred)).toBeNull();
+    expect(validateAllowedModels([...hundred, "model-100"])).toEqual({
+      kind: "tooMany",
+    });
+
+    // 67 CJK chars = 201 UTF-8 bytes (> 200 bytes)
+    const tooLongUtf8 = "测".repeat(67);
+    expect(utf8ByteLength(tooLongUtf8)).toBe(201);
+    expect(validateAllowedModels([tooLongUtf8])).toEqual({
+      kind: "tooLong",
+      model: tooLongUtf8,
+    });
+    expect(validateAllowedModels(["a".repeat(200)])).toBeNull();
+  });
+
+  it("matches * wildcards without blocking group save and resolves fallback model", () => {
+    expect(globStarMatches("claude-sonnet-*", "claude-sonnet-4-6")).toBe(true);
+    expect(globStarMatches("claude-*-4-6", "claude-opus-4-6")).toBe(true);
+    expect(globStarMatches("claude-sonnet-*", "gpt-5.2")).toBe(false);
+
+    // Wildcards must NEVER be flagged incompatible with group models
+    expect(
+      isAllowedModelCompatibleWithGroup("claude-sonnet-*", ["gpt-5.2"]),
+    ).toBe(true);
+    expect(
+      isAllowedModelCompatibleWithGroup("gpt-5.2", ["gpt-5.2", "gpt-5.4"]),
+    ).toBe(true);
+    expect(
+      isAllowedModelCompatibleWithGroup("unknown-model", ["gpt-5.2"]),
+    ).toBe(false);
+
+    expect(isModelAllowedByList("claude-sonnet-4-6", ["claude-sonnet-*"])).toBe(
+      true,
+    );
+    expect(isModelAllowedByList("gpt-5.2", ["claude-sonnet-*"])).toBe(false);
+    expect(
+      resolveAllowedModelFallback(
+        "claude-opus-4-6",
+        ["claude-sonnet-4-6", "claude-haiku-4-5"],
+        ["claude-sonnet-*"],
+      ),
+    ).toBe("claude-sonnet-4-6");
   });
 });

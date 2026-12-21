@@ -12,6 +12,7 @@ export const ELSEWHERE_CLIENT_IDS = [
   "cherryStudio",
   "openCode",
   "code",
+  "imageApi",
 ] as const;
 
 export type ElsewhereClientId = (typeof ELSEWHERE_CLIENT_IDS)[number];
@@ -41,11 +42,16 @@ export function keyPlatformEntries(
 
 export function clientTabsForGroup(
   group: RelayGroup | null | undefined,
+  options: { allowImageGeneration?: boolean } = {},
 ): ElsewhereClientId[] {
   if (!group) return [];
   const platform = group.platform.trim().toLowerCase();
   if (platform === "typesafe") return [];
   if (group.claudeCodeOnly) return ["claudeCode"];
+
+  const canImage =
+    options.allowImageGeneration ?? Boolean(group.allowImageGeneration);
+  const imageTail: ElsewhereClientId[] = canImage ? ["imageApi"] : [];
 
   switch (platform) {
     case "openai":
@@ -58,6 +64,7 @@ export function clientTabsForGroup(
         "cline",
         "cherryStudio",
         "code",
+        ...imageTail,
       ];
     case "gemini":
       return [
@@ -68,6 +75,7 @@ export function clientTabsForGroup(
         "cline",
         "cherryStudio",
         "code",
+        ...imageTail,
       ];
     case "antigravity":
       return [
@@ -79,9 +87,31 @@ export function clientTabsForGroup(
         "cline",
         "cherryStudio",
         "code",
+        ...imageTail,
       ];
     case "grok":
-      return ["grokCli", "openCode", "cursor", "cline", "cherryStudio", "code"];
+      return [
+        "grokCli",
+        "openCode",
+        "cursor",
+        "cline",
+        "cherryStudio",
+        "code",
+        ...imageTail,
+      ];
+    case "composite":
+      return [
+        "claudeCode",
+        "codex",
+        "geminiCli",
+        "openCode",
+        "cursor",
+        "windsurf",
+        "cline",
+        "cherryStudio",
+        "code",
+        ...imageTail,
+      ];
     default:
       return [
         "claudeCode",
@@ -91,6 +121,7 @@ export function clientTabsForGroup(
         "cline",
         "cherryStudio",
         "code",
+        ...imageTail,
       ];
   }
 }
@@ -107,6 +138,7 @@ export function defaultClientForPlatform(
     openai: "codex",
     gemini: "geminiCli",
     grok: "grokCli",
+    composite: "claudeCode",
   };
   const candidate = preferred[normalized] ?? "code";
   return tabs.includes(candidate) ? candidate : tabs[0];

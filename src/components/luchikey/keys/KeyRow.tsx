@@ -36,12 +36,17 @@ import {
   keyExpiryFullText,
   keyExpiryText,
   keyGroupText,
+  keyRiskSignals,
   keyStatusPillTone,
   resolveKeyGroupsById,
 } from "./keyRowModel";
 import { keyRowView, RECOVER_ICON } from "./keyRowView";
 import { KeyTestResultLine } from "./KeyTestResultLine";
-import { KEY_TEST_IDLE, type KeyTestState } from "./keyTestModel";
+import {
+  KEY_TEST_IDLE,
+  type KeyTestRepairAction,
+  type KeyTestState,
+} from "./keyTestModel";
 import type { ResetUsageKind } from "./useResetKeyUsage";
 
 /** 卡面宽度：照效果图 196；列表窄（窗口 1100 宽以下）时 168。高度按比例 */
@@ -94,6 +99,8 @@ export interface KeyRowProps {
   testState?: KeyTestState;
   onTest?: () => void;
   onDismissTest?: () => void;
+  onTestRepair?: (action: KeyTestRepairAction) => void;
+  accountBalance?: number;
   /** 在其他软件中使用 */
   onUseElsewhere?: () => void;
   /** 一键补救（额度用完 → 调整额度，已过期 → 续期）：打开编辑并聚焦那一项 */
@@ -154,6 +161,8 @@ function KeyRowBody({
     testState = KEY_TEST_IDLE,
     onTest,
     onDismissTest,
+    onTestRepair,
+    accountBalance,
     onRecover,
     onResetUsage,
     selection,
@@ -181,7 +190,8 @@ function KeyRowBody({
     recover,
     canResetQuota,
   } = keyRowView(t, apiKey, rowGroups, currentNow);
-  const groupText = keyGroupText(t, apiKey, rowGroups, groupRates);
+  const groupText = keyGroupText(t, apiKey, rowGroups, groupRates, locale);
+  const risks = keyRiskSignals(apiKey, groups, currentNow);
   const menu = keyMenuActions(props, currentNow);
 
   const shield = ipShieldLabel(
@@ -303,19 +313,64 @@ function KeyRowBody({
                 acknowledgedRiskCount > 0 ||
                 currentConcurrency > 0 ||
                 currentWaiting > 0 ||
-                allowedModels.length > 0) && (
+                allowedModels.length > 0 ||
+                risks.expiringSoonDays !== null ||
+                risks.quotaNearLimitPercent !== null ||
+                risks.groupRemoved) && (
                 <div className="mt-1.5 flex flex-wrap items-center gap-x-2 gap-y-1">
-                  {allowedModels.length > 0 && (
-                    <StatusPill tone="info" title={allowedModels.join(", ")}>
-                      {allowedModels.length === 1
-                        ? t("luchikey.keyTools.allowedModels.badgeSingle", {
-                            model: allowedModels[0],
-                          })
-                        : t("luchikey.keyTools.allowedModels.badge", {
-                            count: allowedModels.length,
+                  {risks.groupRemoved && (
+                    <StatusPill tone="warn">
+                      {t("luchikey.keyTools.riskBadge.groupRemoved")}
+                    </StatusPill>
+                  )}
+                  {risks.expiringSoonDays !== null && (
+                    <StatusPill tone="warn">
+                      {risks.expiringSoonDays === 0
+                        ? t("luchikey.keyTools.riskBadge.expiringToday")
+                        : t("luchikey.keyTools.riskBadge.expiringSoon", {
+                            days: risks.expiringSoonDays,
                           })}
                     </StatusPill>
                   )}
+                  {risks.quotaNearLimitPercent !== null && (
+                    <StatusPill tone="warn">
+                      {t("luchikey.keyTools.riskBadge.quotaNearLimit", {
+                        percent: risks.quotaNearLimitPercent,
+                      })}
+                    </StatusPill>
+                  )}
+                  {allowedModels.length > 0 &&
+                    (onRecover ? (
+                      <button
+                        type="button"
+                        aria-label={t(
+                          "luchikey.keyTools.allowedModels.clickToEdit",
+                        )}
+                        title={allowedModels.join(", ")}
+                        onClick={() => onRecover("models")}
+                        className="cursor-pointer rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
+                      >
+                        <StatusPill tone="info">
+                          {allowedModels.length === 1
+                            ? t("luchikey.keyTools.allowedModels.badgeSingle", {
+                                model: allowedModels[0],
+                              })
+                            : t("luchikey.keyTools.allowedModels.badge", {
+                                count: allowedModels.length,
+                              })}
+                        </StatusPill>
+                      </button>
+                    ) : (
+                      <StatusPill tone="info" title={allowedModels.join(", ")}>
+                        {allowedModels.length === 1
+                          ? t("luchikey.keyTools.allowedModels.badgeSingle", {
+                              model: allowedModels[0],
+                            })
+                          : t("luchikey.keyTools.allowedModels.badge", {
+                              count: allowedModels.length,
+                            })}
+                      </StatusPill>
+                    ))}
                   {currentConcurrency > 0 && (
                     <StatusPill
                       tone={
@@ -428,6 +483,8 @@ function KeyRowBody({
               className="mt-3"
               apiKey={apiKey}
               state={testState}
+              accountBalance={accountBalance}
+              onRepair={onTestRepair}
               onRetry={onTest}
               onDismiss={onDismissTest}
             />

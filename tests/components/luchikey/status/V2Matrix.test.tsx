@@ -147,15 +147,17 @@ describe("V2 matrix rows and health mode", () => {
     ]);
     const strip = await screen.findByRole("group", { name: "实时分组" });
     const cells = within(strip).getAllByRole("button");
-    // 颜色和高度都跟着 data-state 走（kit/StatusStrip 的测试管具体颜色和高度）
-    expect(cells[0]).toHaveAttribute("data-state", "ok");
-    expect(cells[1]).toHaveAttribute("data-state", "degraded");
-    expect(cells[2]).toHaveAttribute("data-state", "down");
-    expect(cells[0].getAttribute("aria-label")).toContain("健康分 85");
+    // coverage(300) 为 08:30–10:00 共 18 个 5 分钟槽，09:00 起对应下标 6/7/8，前 6 槽对齐补齐为 unknown (P1-15)
+    expect(cells).toHaveLength(18);
+    expect(cells[0]).toHaveAttribute("data-state", "unknown");
+    expect(cells[6]).toHaveAttribute("data-state", "ok");
+    expect(cells[7]).toHaveAttribute("data-state", "degraded");
+    expect(cells[8]).toHaveAttribute("data-state", "down");
+    expect(cells[6].getAttribute("aria-label")).toContain("健康分 85");
 
     fireEvent.click(screen.getByRole("button", { name: "首字" }));
     await waitFor(() =>
-      expect(within(strip).getAllByRole("button")[0]).toHaveAttribute(
+      expect(within(strip).getAllByRole("button")[6]).toHaveAttribute(
         "data-state",
         "unknown",
       ),

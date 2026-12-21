@@ -1,7 +1,8 @@
-import { memo } from "react";
+import { memo, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Medal } from "lucide-react";
+import { Medal, Search } from "lucide-react";
 import { StatusPill } from "@/components/luchikey/kit";
+import { Input } from "@/components/ui/input";
 import type { V2UsersData } from "@/lib/api/relayStatus";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
@@ -56,6 +57,8 @@ export const V2UsersTable = memo(function V2UsersTable({
   showThroughput: boolean;
 }) {
   const { t } = useTranslation();
+  const [search, setSearch] = useState("");
+  const needle = search.trim().toLowerCase();
   return (
     <QueryShell
       query={query}
@@ -71,48 +74,85 @@ export const V2UsersTable = memo(function V2UsersTable({
         )
       }
     >
-      {(data) => (
-        <div className="flex flex-col gap-2">
-          {query.isError && (
-            <p
-              role="status"
-              className="m-0 rounded-2xl bg-[var(--lk-notice-bg)] px-4 py-2 text-[12.5px] text-[var(--lk-ink-2)]"
-            >
-              {t("luchikey.statusV2.users.stale", {
-                error: relayErrorMessage(t, query.error),
-              })}
-            </p>
-          )}
-          <div className="lk-row overflow-x-auto rounded-[20px] p-2">
-            <table
-              className={cn(
-                "w-full border-collapse text-[12.5px]",
-                showThroughput ? "min-w-[640px]" : "min-w-[520px]",
-              )}
-            >
-              <caption className="sr-only">
-                {t("luchikey.statusV2.users.caption", {
-                  range: rangeLabel(t, ctx.range),
+      {(data) => {
+        const filteredRows = data.items
+          .map((row, index) => ({ row, index }))
+          .filter(({ row, index }) => {
+            if (!needle) return true;
+            const localizedName = row.isSelf
+              ? t("luchikey.statusV2.users.me")
+              : t("luchikey.statusV2.users.other", {
+                  n: anonymousNumber(row.displayLabel, index),
+                });
+            return (
+              String(row.rank).includes(needle) ||
+              row.displayLabel.toLowerCase().includes(needle) ||
+              localizedName.toLowerCase().includes(needle)
+            );
+          });
+        return (
+          <div className="flex flex-col gap-2">
+            {query.isError && (
+              <p
+                role="status"
+                className="m-0 rounded-2xl bg-[var(--lk-notice-bg)] px-4 py-2 text-[12.5px] text-[var(--lk-ink-2)]"
+              >
+                {t("luchikey.statusV2.users.stale", {
+                  error: relayErrorMessage(t, query.error),
                 })}
-              </caption>
-              <UsersHead showThroughput={showThroughput} />
-              <tbody>
-                {data.items.map((row, index) => (
-                  <UserRowView
-                    key={row.isSelf ? "self" : `${row.rank}:${index}`}
-                    row={row}
-                    index={index}
-                    showThroughput={showThroughput}
-                  />
-                ))}
-              </tbody>
-            </table>
+              </p>
+            )}
+            <div className="relative max-w-xs">
+              <Search
+                aria-hidden="true"
+                className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lk-ink-3)]"
+              />
+              <Input
+                type="search"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder={t("luchikey.statusV2.users.searchPlaceholder")}
+                aria-label={t("luchikey.statusV2.users.searchPlaceholder")}
+                className="h-8 rounded-full pl-8 text-[12.5px]"
+              />
+            </div>
+            <div className="lk-row overflow-x-auto rounded-[20px] p-2">
+              {filteredRows.length === 0 ? (
+                <p className="m-0 py-6 text-center text-[13px] text-[var(--lk-ink-3)]">
+                  {t("luchikey.statusV2.filters.noMatch")}
+                </p>
+              ) : (
+                <table
+                  className={cn(
+                    "w-full border-collapse text-[12.5px]",
+                    showThroughput ? "min-w-[640px]" : "min-w-[520px]",
+                  )}
+                >
+                  <caption className="sr-only">
+                    {t("luchikey.statusV2.users.caption", {
+                      range: rangeLabel(t, ctx.range),
+                    })}
+                  </caption>
+                  <UsersHead showThroughput={showThroughput} />
+                  <tbody>
+                    {filteredRows.map(({ row, index }) => (
+                      <UserRowView
+                        key={row.isSelf ? "self" : `${row.rank}:${index}`}
+                        row={row}
+                        index={index}
+                        showThroughput={showThroughput}
+                      />
+                    ))}
+                  </tbody>
+                </table>
+              )}
+            </div>
+            <p className="m-0 px-1 text-[12px] text-[var(--lk-ink-3)]">
+              {t("luchikey.statusV2.users.note")}
+            </p>
           </div>
-          <p className="m-0 px-1 text-[12px] text-[var(--lk-ink-3)]">
-            {t("luchikey.statusV2.users.note")}
-          </p>
-        </div>
-      )}
+        );
+      }}
     </QueryShell>
   );
 });

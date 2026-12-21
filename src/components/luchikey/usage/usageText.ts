@@ -1,5 +1,6 @@
 import type { TFunction } from "i18next";
 import type { ErrorRequestDetail, UsageLog } from "@/lib/api/relayUsage";
+import type { FocusKeyField } from "../keys/focusKeyIntent";
 
 /** 有文案的请求方式（网关还可能给别的值：归到「其他」） */
 const KNOWN_REQUEST_TYPES = [
@@ -43,9 +44,64 @@ export function errorRequestType(
   return null;
 }
 
+/** HTTP 499：客户端主动取消/连接提前断开（v2.30.5 新增） */
+export const CLIENT_DISCONNECTED_STATUS_CODE = 499;
+
+export function isClientDisconnectedStatus(code?: number | null): boolean {
+  return code === CLIENT_DISCONNECTED_STATUS_CODE;
+}
+
 /** 错误请求状态码的颜色：5xx 红、其余黄 */
 export function statusTone(code: number): "exhausted" | "warn" {
   return code >= 500 ? "exhausted" : "warn";
+}
+
+/**
+ * 格式化错误状态码展示文案（对齐 `sub2api/frontend/src/utils/errorBadges.ts`）。
+ * HTTP 499 显示专属「499 客户端断开」标签。
+ */
+export function formatErrorStatusLabel(
+  code: number | null | undefined,
+  t: TFunction,
+): string {
+  if (!code) return "—";
+  if (isClientDisconnectedStatus(code)) {
+    return t("luchikey.usageErrors.status499Badge");
+  }
+  return String(code);
+}
+
+const GENERIC_CLIENT_DISCONNECTED_MESSAGES = new Set([
+  "context canceled",
+  "request canceled",
+  "request cancelled",
+  "client canceled",
+  "client cancelled",
+  "client closed request",
+  "client disconnected",
+]);
+
+function isGenericClientDisconnectedMessage(message: string): boolean {
+  return GENERIC_CLIENT_DISCONNECTED_MESSAGES.has(message.toLowerCase());
+}
+
+/**
+ * 格式化错误消息：状态码 499 且消息为空或通用取消串（如 `context canceled`）时，
+ * 返回面向用户的清晰说明（对齐 `formatErrorMessageForStatus`）。
+ */
+export function formatErrorMessageForStatus(
+  statusCode: number | null | undefined,
+  message: string | null | undefined,
+  t: TFunction,
+): string {
+  const trimmed = (message ?? "").trim();
+  if (
+    isClientDisconnectedStatus(statusCode) &&
+    (!trimmed || isGenericClientDisconnectedMessage(trimmed))
+  ) {
+    return t("luchikey.usageErrors.status499Label");
+  }
+  return trimmed;
 }
 
 const KNOWN_ERROR_HINT_CODES = new Set([
@@ -59,7 +115,57 @@ const KNOWN_ERROR_HINT_CODES = new Set([
   "499",
 ]);
 
-/** 错误详情的排查建议 i18n key（按内容规则与状态码优先级匹配） */
+const IP_RESTRICTION_PATTERN =
+  /\bip\b|ip\s*(whitelist|blacklist|restrict|denied)|your ip is/i;
+
+/** 是否命中「分组/模型访问受限」错误（用于在详情页展示查看可用模型 / 切换分组引导） */
+export function isGroupRestrictedError(
+  detail: Pick<
+    ErrorRequestDetail,
+    "category" | "statusCode" | "message" | "errorBody"
+  >,
+): boolean {
+  const code = Number(detail.statusCode || 0);
+  const rawMsg = `${detail.message || ""} ${detail.errorBody || ""}`;
+  const msg = rawMsg.toLowerCase();
+  const isImageGen =
+    code === 403 &&
+    (msg.includes("image generation") || msg.includes("image_gen"));
+  const isBalance =
+    (code === 402 || code === 403 || code === 429) &&
+    (msg.includes("balance") ||
+      msg.includes("insufficient") ||
+      msg.includes("quota") ||
+      detail.category === "quota");
+  const isIp =
+    code === 403 &&
+    (IP_RESTRICTION_PATTERN.test(msg) ||
+      msg.includes("whitelist") ||
+      msg.includes("blacklist"));
+  const isConcurrency =
+    msg.includes("concurrency") || msg.includes("concurrent");
+  if (isImageGen || isBalance || isIp || isConcurrency) return false;
+  const mentionsGroupOrPolicy =
+    msg.includes("group") ||
+    msg.includes("分组") ||
+    msg.includes("not allowed") ||
+    msg.includes("not permitted") ||
+    msg.includes("access denied") ||
+    msg.includes("无权") ||
+    msg.includes("不允许") ||
+    msg.includes("not enabled for");
+  if (code === 403) return true;
+  if (code === 404 && mentionsGroupOrPolicy) return true;
+  return false;
+}
+
+/**
+ * 错误详情的排查建议 i18n key（按内容规则与状态码优先级匹配，对齐 `UserErrorDetailModal.vue:269-350`）：
+ * 1) 优先识别 `499` / `client_cancelled`（必须排在 `transport_error` 之前！）
+ * 2) 识别 `transport_error` 与第三方供应商泄露清洗
+ * 3) 覆盖 Key 过期、订阅异常、内容审核、上下文超长、流式必需、Key 额度耗尽、上游缺货 vs 欠费、
+ *    IP 限制、并发超限、分组/模型受限等 15+ 分支
+ */
 export function errorDiagnosisKey(
   detail: Pick<
     ErrorRequestDetail,
@@ -67,6 +173,13 @@ export function errorDiagnosisKey(
   >,
 ): string {
   const { category, statusCode } = detail;
+
+  if (
+    statusCode === CLIENT_DISCONNECTED_STATUS_CODE ||
+    category === "client_cancelled"
+  ) {
+    return "luchikey.usageErrors.diagnosis.clientCancelled";
+  }
 
   if (category === "transport_error") {
     return "luchikey.usageErrors.diagnosis.upstream";
@@ -79,7 +192,42 @@ export function errorDiagnosisKey(
     return "luchikey.usageErrors.diagnosis.upstream";
   }
 
-  const msg = `${detail.message} ${detail.errorBody}`.toLowerCase();
+  const rawMsg = `${detail.message || ""} ${detail.errorBody || ""}`;
+  const msg = rawMsg.toLowerCase();
+
+  if (msg.includes("api_key_expired")) {
+    return "luchikey.usageErrors.diagnosis.keyExpired";
+  }
+  if (statusCode === 401) {
+    return "luchikey.usage.errors.hint.401";
+  }
+  if (
+    msg.includes("subscription_expired") ||
+    msg.includes("subscription_inactive") ||
+    msg.includes("subscription_quota") ||
+    msg.includes("subscription_invalid")
+  ) {
+    return "luchikey.usageErrors.diagnosis.subscription";
+  }
+  if (
+    msg.includes("content_policy_violation") ||
+    msg.includes("moderation") ||
+    msg.includes("content safety")
+  ) {
+    return "luchikey.usageErrors.diagnosis.contentPolicy";
+  }
+  if (
+    msg.includes("context_length_exceeded") ||
+    msg.includes("maximum context length")
+  ) {
+    return "luchikey.usageErrors.diagnosis.contextLength";
+  }
+  if (msg.includes("stream_required")) {
+    return "luchikey.usageErrors.diagnosis.streamRequired";
+  }
+  if (msg.includes("api_key_quota_exhausted")) {
+    return "luchikey.usageErrors.diagnosis.keyQuota";
+  }
   if (
     statusCode === 400 &&
     (msg.includes("thinking") ||
@@ -94,6 +242,16 @@ export function errorDiagnosisKey(
   ) {
     return "luchikey.usageErrors.diagnosis.imageGen";
   }
+  const isUpstreamChannelUnavailable =
+    rawMsg.includes("生图渠道暂时不可用") ||
+    (/\binsufficient_balance\b/.test(rawMsg) &&
+      !/\bINSUFFICIENT_BALANCE\b/.test(rawMsg) &&
+      !msg.includes("your balance") &&
+      !msg.includes("account balance") &&
+      !msg.includes("账户余额"));
+  if (isUpstreamChannelUnavailable) {
+    return "luchikey.usageErrors.diagnosis.upstreamChannelUnavailable";
+  }
   if (
     (statusCode === 402 || statusCode === 403 || statusCode === 429) &&
     (msg.includes("balance") ||
@@ -102,6 +260,26 @@ export function errorDiagnosisKey(
       category === "quota")
   ) {
     return "luchikey.usageErrors.diagnosis.balance";
+  }
+  if (
+    statusCode === 403 &&
+    (IP_RESTRICTION_PATTERN.test(msg) ||
+      msg.includes("whitelist") ||
+      msg.includes("blacklist"))
+  ) {
+    return "luchikey.usageErrors.diagnosis.ipRestriction";
+  }
+  if (msg.includes("concurrency") || msg.includes("concurrent")) {
+    return "luchikey.usageErrors.diagnosis.concurrency";
+  }
+  if (statusCode === 400 && msg.includes("not supported")) {
+    return "luchikey.usageErrors.diagnosis.unsupported";
+  }
+  if (statusCode === 403) {
+    return "luchikey.usageErrors.diagnosis.groupRestricted";
+  }
+  if (statusCode === 404 && isGroupRestrictedError(detail)) {
+    return "luchikey.usageErrors.diagnosis.groupModel";
   }
   if (
     statusCode === 404 ||
@@ -124,6 +302,125 @@ export function errorDiagnosisKey(
     return `luchikey.usage.errors.hint.${code}`;
   }
   return "luchikey.usageErrors.diagnosis.generic";
+}
+
+export type ErrorSelfHealKind =
+  | "topUp"
+  | "manageKey"
+  | "viewPrices"
+  | "viewStatus";
+
+export interface ErrorSelfHealSpec {
+  kind: ErrorSelfHealKind;
+  focusField?: FocusKeyField;
+  openEdit?: boolean;
+}
+
+/** 按诊断结果与状态码推导一键自救主动作（对齐 UX-05 / P1-9） */
+export function errorSelfHealAction(
+  detail: Pick<ErrorRequestDetail, "statusCode" | "category">,
+  diagnosisKey: string,
+): ErrorSelfHealSpec | null {
+  if (
+    diagnosisKey === "luchikey.usageErrors.diagnosis.balance" ||
+    diagnosisKey === "luchikey.usageErrors.diagnosis.subscription"
+  ) {
+    return { kind: "topUp" };
+  }
+  if (diagnosisKey === "luchikey.usageErrors.diagnosis.keyExpired") {
+    return { kind: "manageKey", openEdit: true, focusField: "expiry" };
+  }
+  if (diagnosisKey === "luchikey.usageErrors.diagnosis.keyQuota") {
+    return { kind: "manageKey", openEdit: true, focusField: "quota" };
+  }
+  if (diagnosisKey === "luchikey.usageErrors.diagnosis.ipRestriction") {
+    return { kind: "manageKey", openEdit: true, focusField: "ip" };
+  }
+  if (
+    diagnosisKey === "luchikey.usageErrors.diagnosis.groupRestricted" ||
+    diagnosisKey === "luchikey.usageErrors.diagnosis.groupModel" ||
+    diagnosisKey === "luchikey.usageErrors.diagnosis.imageGen" ||
+    diagnosisKey === "luchikey.usageErrors.diagnosis.sessionBound"
+  ) {
+    return { kind: "manageKey", openEdit: true, focusField: "group" };
+  }
+  if (diagnosisKey === "luchikey.usageErrors.diagnosis.model") {
+    return { kind: "viewPrices" };
+  }
+  if (
+    diagnosisKey === "luchikey.usageErrors.diagnosis.rateLimit" ||
+    diagnosisKey === "luchikey.usageErrors.diagnosis.concurrency" ||
+    detail.statusCode === 401
+  ) {
+    return { kind: "manageKey" };
+  }
+  if (
+    diagnosisKey === "luchikey.usageErrors.diagnosis.upstream" ||
+    diagnosisKey ===
+      "luchikey.usageErrors.diagnosis.upstreamChannelUnavailable" ||
+    detail.statusCode >= 500 ||
+    detail.category === "transport_error"
+  ) {
+    return { kind: "viewStatus" };
+  }
+  if (detail.statusCode === 402) {
+    return { kind: "topUp" };
+  }
+  return null;
+}
+
+/**
+ * 脱敏安全诊断摘要（白名单字段，绝不含 error_body / 凭据 / IP / 请求头；对齐 `usageTroubleshooting.ts`）。
+ */
+export function buildSafeDiagnosticsSummary(
+  detail: Pick<
+    ErrorRequestDetail,
+    | "id"
+    | "requestId"
+    | "createdAt"
+    | "model"
+    | "groupName"
+    | "statusCode"
+    | "category"
+    | "upstreamStatusCode"
+  >,
+): string {
+  const singleLine = (value: string | null | undefined) =>
+    (value || "-").replace(/[\r\n\t]/g, " ").slice(0, 256);
+  const safeUpstream =
+    detail.upstreamStatusCode !== null &&
+    detail.upstreamStatusCode !== 401 &&
+    detail.upstreamStatusCode !== 402 &&
+    detail.upstreamStatusCode !== 403 &&
+    detail.upstreamStatusCode < 500
+      ? String(detail.upstreamStatusCode)
+      : "-";
+  return [
+    `Error record: ${detail.id}`,
+    `Gateway request ID: ${singleLine(detail.requestId)}`,
+    `Time: ${singleLine(detail.createdAt)}`,
+    `Model: ${singleLine(detail.model)}`,
+    `Group: ${singleLine(detail.groupName)}`,
+    `HTTP: ${detail.statusCode}`,
+    `Category: ${singleLine(detail.category)}`,
+    `Upstream HTTP: ${safeUpstream}`,
+  ].join("\n");
+}
+
+/** 完整诊断文本（含脱敏后消息与响应体，同样经过第三方供应商清洗） */
+export function buildFullDiagnostics(
+  detail: ErrorRequestDetail,
+  displayMessage: string,
+  safeErrorBody: string,
+): string {
+  const lines = [buildSafeDiagnosticsSummary(detail)];
+  if (detail.endpoint) lines.push(`Endpoint: ${detail.endpoint}`);
+  if (detail.keyName) lines.push(`API Key: ${detail.keyName}`);
+  const safePlatform = sanitizeClientVisiblePlatform(detail.platform);
+  if (safePlatform) lines.push(`Platform: ${safePlatform}`);
+  if (displayMessage) lines.push(`Message: ${displayMessage}`);
+  if (safeErrorBody) lines.push(`Body:\n${safeErrorBody}`);
+  return lines.join("\n");
 }
 
 const RESET_REASON_WHITELIST = new Set([

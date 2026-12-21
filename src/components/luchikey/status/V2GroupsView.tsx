@@ -4,7 +4,8 @@ import { cn } from "@/lib/utils";
 import { V2EmptyState, V2LoadError, type V2EmptyContext } from "./V2Breakdowns";
 import { V2HealthLegend, V2MatrixControls } from "./V2MatrixControls";
 import { V2MatrixView } from "./V2MatrixView";
-import type { V2GroupBy } from "./statusRangeQueries";
+import type { GroupImpact } from "./statusImpact";
+import type { V2GroupBy, V2TimelineMode } from "./statusRangeQueries";
 import type { V2HealthMode } from "./v2Health";
 
 interface MatrixQuery {
@@ -17,8 +18,8 @@ interface MatrixQuery {
 }
 
 /**
- * 按分组视图：上方「展示维度」「健康显示」和图例，下面是矩阵。90 分钟、默认维度、无筛选时
- * 直接用首页那份矩阵（`liveMatrix`），其余组合用 `query`。
+ * 按分组视图：上方「展示维度」「健康显示」「时间轴」和图例，下面是矩阵。90 分钟、默认维度、无筛选且
+ * 时间窗口模式时直接用首页那份矩阵（`liveMatrix`），其余组合用 `query`。
  */
 export function V2GroupsView({
   range,
@@ -28,6 +29,10 @@ export function V2GroupsView({
   onGroupByChange,
   mode,
   onModeChange,
+  timelineMode,
+  onTimelineModeChange,
+  impactByGroupId,
+  highlightedGroupId,
   ctx,
   locale,
   onReportIssue,
@@ -40,6 +45,10 @@ export function V2GroupsView({
   onGroupByChange: (value: V2GroupBy) => void;
   mode: V2HealthMode;
   onModeChange: (value: V2HealthMode) => void;
+  timelineMode?: V2TimelineMode;
+  onTimelineModeChange?: (value: V2TimelineMode) => void;
+  impactByGroupId?: ReadonlyMap<number, GroupImpact>;
+  highlightedGroupId?: number | null;
   ctx: V2EmptyContext;
   locale: string;
   onReportIssue?: (name: string) => void;
@@ -51,6 +60,8 @@ export function V2GroupsView({
         onGroupByChange={onGroupByChange}
         mode={mode}
         onModeChange={onModeChange}
+        timelineMode={timelineMode}
+        onTimelineModeChange={onTimelineModeChange}
       />
       <MatrixBody
         range={range}
@@ -58,6 +69,9 @@ export function V2GroupsView({
         query={query}
         groupBy={groupBy}
         mode={mode}
+        timelineMode={timelineMode}
+        impactByGroupId={impactByGroupId}
+        highlightedGroupId={highlightedGroupId}
         ctx={ctx}
         locale={locale}
         onReportIssue={onReportIssue}
@@ -72,6 +86,9 @@ function MatrixBody({
   query,
   groupBy,
   mode,
+  timelineMode,
+  impactByGroupId,
+  highlightedGroupId,
   ctx,
   locale,
   onReportIssue,
@@ -81,6 +98,9 @@ function MatrixBody({
   query: MatrixQuery;
   groupBy: V2GroupBy;
   mode: V2HealthMode;
+  timelineMode?: V2TimelineMode;
+  impactByGroupId?: ReadonlyMap<number, GroupImpact>;
+  highlightedGroupId?: number | null;
   ctx: V2EmptyContext;
   locale: string;
   onReportIssue?: (name: string) => void;
@@ -127,6 +147,9 @@ function MatrixBody({
         locale={locale}
         groupBy={groupBy}
         mode={mode}
+        timelineMode={timelineMode}
+        impactByGroupId={impactByGroupId}
+        highlightedGroupId={highlightedGroupId}
         empty={<V2EmptyState ctx={ctx} />}
         onReportIssue={onReportIssue}
       />

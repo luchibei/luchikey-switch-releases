@@ -35,16 +35,22 @@ export const V2_GROUP_BYS: readonly V2GroupBy[] = [
 
 export const DEFAULT_GROUP_BY: V2GroupBy = "platform_group";
 
+export type V2TimelineMode = "windows" | "samples";
+
 /**
- * 分组矩阵的参数：范围、筛选和展示维度。不带 recent_samples：那是网页卡片视图的「最近样本」
- * 小格（sample_buckets），应用的分组行只画所选范围的 buckets，带上只会让网关多查一次、多回一截。
+ * 分组矩阵的参数：范围、筛选、展示维度，以及可选的 `recent_samples=1`（仅在「最近样本」模式下开启）。
  */
 export function v2AnalysisMatrixParams(
   range: V2MonitorRange,
   groupBy: V2GroupBy,
   filters: V2Filters,
+  options?: { recentSamples?: boolean },
 ): Record<string, string> {
-  return { ...v2FilterQuery(range, filters), group_by: groupBy };
+  return {
+    ...v2FilterQuery(range, filters),
+    group_by: groupBy,
+    ...(options?.recentSamples ? { recent_samples: "1" } : {}),
+  };
 }
 
 /** 各范围多久自动刷新一次（越长的范围变得越慢；比网页的 5 分钟更勤的 90 分钟保留） */

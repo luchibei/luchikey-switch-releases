@@ -4,6 +4,7 @@ import { ChevronDown } from "lucide-react";
 import { HelpTip } from "@/components/ui/help-tip";
 import { cn } from "@/lib/utils";
 import { V3ComponentRow } from "./V3ComponentRow";
+import type { GroupImpact } from "./statusImpact";
 import type { V3CellContext } from "./v3Cells";
 import { formatV3Availability, type V3Category } from "./v3Format";
 
@@ -16,6 +17,7 @@ export function V3StatusView({
   cellContext,
   collapsed,
   highlightedId,
+  impactByGroupId,
   onToggle,
   onReportIssue,
 }: {
@@ -23,6 +25,7 @@ export function V3StatusView({
   cellContext: V3CellContext;
   collapsed: ReadonlySet<number>;
   highlightedId?: number | null;
+  impactByGroupId?: ReadonlyMap<number, GroupImpact>;
   onToggle: (categoryId: number) => void;
   onReportIssue?: (name: string) => void;
 }) {
@@ -35,6 +38,7 @@ export function V3StatusView({
           cellContext={cellContext}
           expanded={!collapsed.has(cat.id)}
           highlightedId={highlightedId}
+          impactByGroupId={impactByGroupId}
           onToggle={() => onToggle(cat.id)}
           onReportIssue={onReportIssue}
         />
@@ -48,6 +52,7 @@ function V3CategoryBlock({
   cellContext,
   expanded,
   highlightedId,
+  impactByGroupId,
   onToggle,
   onReportIssue,
 }: {
@@ -55,6 +60,7 @@ function V3CategoryBlock({
   cellContext: V3CellContext;
   expanded: boolean;
   highlightedId?: number | null;
+  impactByGroupId?: ReadonlyMap<number, GroupImpact>;
   onToggle: () => void;
   onReportIssue?: (name: string) => void;
 }) {
@@ -110,6 +116,11 @@ function V3CategoryBlock({
               comp={comp}
               cellContext={cellContext}
               highlighted={highlightedId === comp.id}
+              impact={
+                comp.groupId !== null
+                  ? impactByGroupId?.get(comp.groupId)
+                  : undefined
+              }
               onReportIssue={onReportIssue}
             />
           ))}

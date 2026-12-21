@@ -4,11 +4,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, History, RotateCw } from "lucide-react";
 import { PillButton, StatusPill, StatusStrip } from "@/components/luchikey/kit";
 import type { V1ListData } from "@/lib/api/relayStatus";
+import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { relayQueryKeys } from "../account/queries";
 import { useV1MonitorDetail } from "../account/statusQueries";
 import { TONE_FOR_HEALTH, formatLatency, formatRatio } from "./statusFormat";
+import { ChannelImpactStrip, type GroupImpact } from "./statusImpact";
 import { V1DegradationDialog } from "./V1DegradationDialog";
 import { buildV1Cells, v1HealthReasonText } from "./v1Format";
 
@@ -79,11 +81,15 @@ export function V1MonitorRow({
   item,
   locale,
   window,
+  groupId,
+  impact,
   onReportIssue,
 }: {
   item: V1Item;
   locale: string;
   window: V1Window;
+  groupId?: number | null;
+  impact?: GroupImpact;
   onReportIssue?: (name: string) => void;
 }) {
   const { t } = useTranslation();
@@ -171,12 +177,16 @@ export function V1MonitorRow({
   const cells = buildV1Cells(t, item.timeline, locale);
   const cache = item.todayCacheRate;
   const providerName = formatPlatformName(item.provider, t);
-  const groupName = item.groupName.trim();
+  const rawGroupName = item.groupName.trim();
+  const groupName = rawGroupName
+    ? formatLocalizedGroupName(rawGroupName, locale)
+    : "";
   const showGroup =
-    groupName !== "" &&
-    groupName.toLowerCase() !== item.provider.trim().toLowerCase() &&
-    groupName !== providerName;
+    rawGroupName !== "" &&
+    rawGroupName.toLowerCase() !== item.provider.trim().toLowerCase() &&
+    rawGroupName !== providerName;
   const reason = v1HealthReasonText(t, item.healthReason);
+  const unhealthy = item.health === "down" || item.health === "degraded";
 
   return (
     <section ref={rowRef} className="lk-row rounded-[20px] p-4">
@@ -265,24 +275,25 @@ export function V1MonitorRow({
               })}
             </span>
           )}
-          <PillButton
-            size="sm"
-            variant="ghost"
-            icon={History}
-            onClick={() => setDegradationOpen(true)}
-          >
-            {t("luchikey.status.degradation.open")}
-          </PillButton>
-          {onReportIssue &&
-            (item.health === "down" || item.health === "degraded") && (
-              <PillButton
-                size="sm"
-                variant="outline"
-                onClick={() => onReportIssue(item.name)}
-              >
-                {t("luchikey.status.reportIssue")}
-              </PillButton>
-            )}
+          {item.degradationCheckEnabled && (
+            <PillButton
+              size="sm"
+              variant="ghost"
+              icon={History}
+              onClick={() => setDegradationOpen(true)}
+            >
+              {t("luchikey.status.degradation.open")}
+            </PillButton>
+          )}
+          {onReportIssue && unhealthy && (
+            <PillButton
+              size="sm"
+              variant="outline"
+              onClick={() => onReportIssue(item.name)}
+            >
+              {t("luchikey.status.reportIssue")}
+            </PillButton>
+          )}
         </div>
       </div>
 
@@ -293,13 +304,24 @@ export function V1MonitorRow({
         emptyText={t("luchikey.status.unknownSummary")}
       />
 
+      {unhealthy && (
+        <ChannelImpactStrip
+          health={item.health}
+          groupId={groupId}
+          platform={item.provider}
+          impact={impact}
+        />
+      )}
+
       {expanded && <V1ModelDetail query={detailQuery} />}
-      <V1DegradationDialog
-        item={item}
-        open={degradationOpen}
-        locale={locale}
-        onOpenChange={setDegradationOpen}
-      />
+      {item.degradationCheckEnabled && (
+        <V1DegradationDialog
+          item={item}
+          open={degradationOpen}
+          locale={locale}
+          onOpenChange={setDegradationOpen}
+        />
+      )}
     </section>
   );
 }

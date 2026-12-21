@@ -28,7 +28,7 @@ import type { EditKeyFocusField } from "./EditKeyDialog";
 import { KeyDenseRow } from "./KeyDenseRow";
 import type { KeyQueuePolicy } from "./keyDetailsModel";
 import { KeyRow } from "./KeyRow";
-import type { KeyTestState } from "./keyTestModel";
+import type { KeyTestRepairAction, KeyTestState } from "./keyTestModel";
 import type { ApplyingKey } from "./useApplyKeyTo";
 import type { ResetUsageKind } from "./useResetKeyUsage";
 import { buildToolKeysIndex, type ToolKeyState } from "./useToolKeys";
@@ -44,6 +44,7 @@ interface KeyListHandlers {
   onToggleStatus: (key: RelayApiKey) => void;
   onTest?: (key: RelayApiKey) => void;
   onDismissTest?: (key: RelayApiKey) => void;
+  onTestRepair?: (key: RelayApiKey, action: KeyTestRepairAction) => void;
   onUseElsewhere?: (key: RelayApiKey) => void;
   onRecover?: (key: RelayApiKey, field: EditKeyFocusField) => void;
   onResetUsage?: (key: RelayApiKey, kind: ResetUsageKind) => void;
@@ -79,6 +80,7 @@ interface KeyListProps extends KeyListHandlers {
   onClearFilters?: () => void;
   /** 测试连接 */
   testStateOf?: (id: number) => KeyTestState;
+  accountBalance?: number;
   selecting?: boolean;
   selectedIds?: ReadonlySet<number>;
 }
@@ -114,8 +116,10 @@ export function KeyList({
   filtering = false,
   onClearFilters,
   testStateOf,
+  accountBalance,
   onTest,
   onDismissTest,
+  onTestRepair,
   onUseElsewhere,
   onRecover,
   onResetUsage,
@@ -151,6 +155,7 @@ export function KeyList({
     onToggleStatus,
     onTest,
     onDismissTest,
+    onTestRepair,
     onUseElsewhere,
     onRecover,
     onResetUsage,
@@ -165,6 +170,7 @@ export function KeyList({
     onToggleStatus,
     onTest,
     onDismissTest,
+    onTestRepair,
     onUseElsewhere,
     onRecover,
     onResetUsage,
@@ -174,6 +180,7 @@ export function KeyList({
   const hasShowPrices = Boolean(onShowPrices);
   const hasTest = Boolean(onTest);
   const hasDismissTest = Boolean(onDismissTest);
+  const hasTestRepair = Boolean(onTestRepair);
   const hasUseElsewhere = Boolean(onUseElsewhere);
   const hasRecover = Boolean(onRecover);
   const hasResetUsage = Boolean(onResetUsage);
@@ -205,12 +212,14 @@ export function KeyList({
       }
       now={renderNow}
       testState={testStateOf?.(key.id)}
+      accountBalance={accountBalance}
       canSelect={allowSelect && selecting && hasToggleSelect}
       selected={selectedIds?.has(key.id) ?? false}
       handlersRef={handlersRef}
       hasShowPrices={hasShowPrices}
       hasTest={hasTest}
       hasDismissTest={hasDismissTest}
+      hasTestRepair={hasTestRepair}
       hasUseElsewhere={hasUseElsewhere}
       hasRecover={hasRecover}
       hasResetUsage={hasResetUsage}
@@ -318,12 +327,14 @@ function KeyListItem({
   acknowledgedRiskCount,
   now,
   testState,
+  accountBalance,
   canSelect,
   selected,
   handlersRef,
   hasShowPrices,
   hasTest,
   hasDismissTest,
+  hasTestRepair,
   hasUseElsewhere,
   hasRecover,
   hasResetUsage,
@@ -347,12 +358,14 @@ function KeyListItem({
   acknowledgedRiskCount?: number;
   now: number;
   testState?: KeyTestState;
+  accountBalance?: number;
   canSelect: boolean;
   selected: boolean;
   handlersRef: MutableRefObject<KeyListHandlers>;
   hasShowPrices: boolean;
   hasTest: boolean;
   hasDismissTest: boolean;
+  hasTestRepair: boolean;
   hasUseElsewhere: boolean;
   hasRecover: boolean;
   hasResetUsage: boolean;
@@ -400,6 +413,14 @@ function KeyListItem({
         ? () => handlersRef.current.onDismissTest?.(apiKeyRef.current)
         : undefined,
     [hasDismissTest, handlersRef],
+  );
+  const handleTestRepair = useMemo(
+    () =>
+      hasTestRepair
+        ? (action: KeyTestRepairAction) =>
+            handlersRef.current.onTestRepair?.(apiKeyRef.current, action)
+        : undefined,
+    [hasTestRepair, handlersRef],
   );
   const handleUseElsewhere = useMemo(
     () =>
@@ -463,8 +484,10 @@ function KeyListItem({
       acknowledgedRiskCount={acknowledgedRiskCount}
       now={now}
       testState={testState}
+      accountBalance={accountBalance}
       onTest={handleTest}
       onDismissTest={handleDismissTest}
+      onTestRepair={handleTestRepair}
       onUseElsewhere={handleUseElsewhere}
       onRecover={handleRecover}
       onResetUsage={handleResetUsage}

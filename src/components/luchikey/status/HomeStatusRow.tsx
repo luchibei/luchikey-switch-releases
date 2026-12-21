@@ -15,6 +15,8 @@ import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { staleText } from "../account/staleText";
 import { useChannelStatusOverview } from "../account/statusQueries";
+import { navigateInApp } from "../appNavigation";
+import { requestUsageView } from "../usage/usageViewIntent";
 
 const TONE_FOR_HEALTH: Record<UnifiedChannelHealth, StatusTone> = {
   ok: "ok",
@@ -121,6 +123,16 @@ export function HomeDownBanner({
         )}
         <PillButton size="sm" variant="outline" onClick={onOpenStatus}>
           {t("luchikey.status.viewDetails")}
+        </PillButton>
+        <PillButton
+          size="sm"
+          variant="muted"
+          onClick={() => {
+            requestUsageView({ tab: "errors" });
+            navigateInApp("usage");
+          }}
+        >
+          {t("luchikey.status.openErrors")}
         </PillButton>
         {onOpenSupport && (
           <PillButton size="sm" variant="muted" onClick={onOpenSupport}>

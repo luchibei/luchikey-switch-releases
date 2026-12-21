@@ -273,11 +273,11 @@ describe("Keys P0/P1/P2 & HV-P1 regressions", () => {
     );
     expect(relayAccountApi.deleteKey).not.toHaveBeenCalledWith(1);
 
-    // Remaining 3 keys -> toolbar hides (<4) -> select mode exited cleanly
+    // Remaining 3 keys -> toolbar stays available (KEY_TOOLBAR_MIN_KEYS=1, P1-13) and bulk selection bar clears cleanly
+    expect(screen.getByTestId("lk-keys-toolbar")).toBeInTheDocument();
     await waitFor(() =>
-      expect(screen.queryByTestId("lk-keys-toolbar")).toBeNull(),
+      expect(screen.queryByTestId("lk-key-bulk-bar")).toBeNull(),
     );
-    expect(screen.queryByTestId("lk-key-bulk-bar")).toBeNull();
   });
 
   it("P0-18: KeyFacts does not put line-clamp-2 on dd wrapping GroupCapabilityTags and allowedModels", () => {

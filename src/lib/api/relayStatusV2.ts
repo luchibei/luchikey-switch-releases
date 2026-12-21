@@ -158,11 +158,15 @@ const V2CandyCheckSchema = z
           checked_at: str(),
           verdict: str(),
           latency_ms: num(),
+          reason: optionalStr(),
+          answer_preview: optionalStr(),
         })
         .transform((r) => ({
           checkedAt: r.checked_at,
           verdict: r.verdict,
           latencyMs: r.latency_ms,
+          ...(r.reason ? { reason: r.reason } : {}),
+          ...(r.answer_preview ? { answerPreview: r.answer_preview } : {}),
         })),
     ),
   })
@@ -189,6 +193,7 @@ const V2MatrixItemSchema = z
       .nullish()
       .transform((v) => v ?? []),
     candy_checks: list(V2CandyCheckSchema),
+    candy: V2CandyCheckSchema.nullish(),
   })
   .transform((i) => ({
     platform: i.platform,
@@ -200,7 +205,8 @@ const V2MatrixItemSchema = z
     health: i.health,
     buckets: i.buckets,
     sampleBuckets: i.sample_buckets,
-    candyChecks: i.candy_checks,
+    candyChecks:
+      i.candy_checks.length > 0 ? i.candy_checks : i.candy ? [i.candy] : [],
   }));
 
 const V2MatrixSchema = z
@@ -223,10 +229,21 @@ const V2SnapshotSchema = z
     health: V2HealthSchema,
     trend: list(V2BucketSchema),
     config: z
-      .object({ refresh_interval_seconds: optionalNum() })
+      .object({
+        refresh_interval_seconds: optionalNum(),
+        card_timeline_mode: optionalStr(),
+        health_thresholds: z.record(z.string(), z.unknown()).nullish(),
+      })
       .nullish()
       .transform((c) => ({
         refreshIntervalSeconds: c?.refresh_interval_seconds ?? null,
+        ...(c?.card_timeline_mode === "windows" ||
+        c?.card_timeline_mode === "samples"
+          ? { cardTimelineMode: c.card_timeline_mode }
+          : {}),
+        ...(c?.health_thresholds
+          ? { healthThresholds: c.health_thresholds }
+          : {}),
       })),
   })
   .transform((d) => ({
