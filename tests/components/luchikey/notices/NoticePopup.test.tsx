@@ -167,7 +167,9 @@ describe("NoticePopup", () => {
 
     const first = await screen.findByRole("dialog", { name: "第一条弹窗" });
     expect(within(first).getByText("请注意").tagName).toBe("STRONG");
-    expect(within(first).getByText(/还有 1 条公告/)).toBeInTheDocument();
+    expect(
+      within(first).getByText(/另有 1 条未读公告，可在右上角铃铛查看/),
+    ).toBeInTheDocument();
     // 焦点在「稍后再看」上：它只是关掉（不落在「我知道了」和正文的链接上）
     await waitFor(() =>
       expect(
@@ -235,6 +237,26 @@ describe("NoticePopup", () => {
     await pause(60);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(noticesApi.list).not.toHaveBeenCalled();
+  });
+
+  it("does not pop historical announcements when profile fetch fails (P2-1)", async () => {
+    signInAs(119);
+    profileApi.get.mockRejectedValueOnce({
+      kind: "unexpectedResponse",
+      status: 200,
+      message: "bad profile",
+    });
+    noticesApi.list.mockResolvedValue([
+      notice(52, {
+        title: "注册前旧公告",
+        popup: true,
+        createdAt: "2025-01-01T00:00:00Z",
+      }),
+    ]);
+    renderPopup();
+    await waitFor(() => expect(profileApi.get).toHaveBeenCalledTimes(1));
+    await pause(60);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("skips historical popups created at or before user.createdAt and pops newer/updated ones", async () => {
@@ -318,6 +340,26 @@ describe("NoticePopup", () => {
     await pause(40);
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(noticesApi.list).not.toHaveBeenCalled();
+  });
+
+  it("does not pop historical announcements when profile fetch fails (P2-1)", async () => {
+    signInAs(119);
+    profileApi.get.mockRejectedValueOnce({
+      kind: "unexpectedResponse",
+      status: 200,
+      message: "bad profile",
+    });
+    noticesApi.list.mockResolvedValue([
+      notice(52, {
+        title: "注册前旧公告",
+        popup: true,
+        createdAt: "2025-01-01T00:00:00Z",
+      }),
+    ]);
+    renderPopup();
+    await waitFor(() => expect(profileApi.get).toHaveBeenCalledTimes(1));
+    await pause(60);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
   it("waits until another dialog has closed", async () => {

@@ -345,7 +345,7 @@ describe("UnifiedSkillsPanel", () => {
       await waitFor(() =>
         expect(m.toastError).toHaveBeenCalledWith(
           expect.stringContaining("appMatrix.toast.partialFail"),
-          { closeButton: true },
+          expect.objectContaining({ closeButton: true }),
         ),
       );
       expect(m.bulkToggle).toHaveBeenCalledWith({
@@ -471,7 +471,7 @@ describe("UnifiedSkillsPanel", () => {
             outcome === "success"
               ? "Undone"
               : `Failed to update ${failedIds.length} item(s)`,
-            { closeButton: true },
+            expect.objectContaining({ closeButton: true }),
           ),
         );
         for (const other of [m.toastSuccess, m.toastWarning, m.toastError]) {
@@ -1042,9 +1042,12 @@ describe("UnifiedSkillsPanel", () => {
     renderPanel();
     await openMenu("skills.moreActions", "skillsPage.moreMenu.restore");
     await waitFor(() =>
-      expect(m.toastError).toHaveBeenCalledWith("common.error", {
-        description: "Error: refresh failed",
-      }),
+      expect(m.toastError).toHaveBeenCalledWith(
+        "common.error",
+        expect.objectContaining({
+          description: "Error: refresh failed",
+        }),
+      ),
     );
     expect(
       screen.queryByText("skills.restoreFromBackup.title"),

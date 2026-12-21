@@ -9,28 +9,68 @@ import { toast as sonnerToast, type ExternalToast } from "sonner";
 type Kind = "success" | "error" | "info" | "warning";
 type Message = Parameters<typeof sonnerToast.success>[0];
 
-/** 和 <Toaster duration> 一致 */
-const DEFAULT_DURATION = 2000;
+/** `<SonnerToaster>` 默认时长（`src/components/ui/sonner.tsx`），成功/提示直接沿用，不额外注入冗余 options */
+const TOASTER_DEFAULT_DURATION = 3000;
+
+/** 按语义分层默认时长：成功/提示利落（3s），警告（5s）与错误（6s）留足阅读与排障时间 */
+export const TOAST_DURATIONS: Readonly<Record<Kind, number>> = {
+  success: TOASTER_DEFAULT_DURATION,
+  info: TOASTER_DEFAULT_DURATION,
+  warning: 5000,
+  error: 6000,
+};
+
 const active = new Map<string, { id: string | number; until: number }>();
 
+function dedupeKeyOf(
+  kind: Kind,
+  message: Message,
+  options?: ExternalToast,
+): string | undefined {
+  if (typeof message !== "string") return undefined;
+  const description = options?.description;
+  if (description === undefined || description === null) {
+    return `${kind}:${message}\0`;
+  }
+  if (typeof description === "string" || typeof description === "number") {
+    return `${kind}:${message}\0${String(description)}`;
+  }
+  // 非纯文本 ReactNode / 工厂函数描述不去重，避免吞掉不同错误详情
+  return undefined;
+}
+
 function show(kind: Kind, message: Message, options?: ExternalToast) {
-  const key = typeof message === "string" ? `${kind}:${message}` : undefined;
+  const key = dedupeKeyOf(kind, message, options);
   const now = Date.now();
+  if (active.size > 64) {
+    for (const [entryKey, entry] of active) {
+      if (entry.until <= now) active.delete(entryKey);
+    }
+  }
   const previous = key ? active.get(key) : undefined;
-  const reuse =
+  const duration = options?.duration ?? TOAST_DURATIONS[kind];
+  const needsSemanticDefaults = kind === "error" || kind === "warning";
+  const mergedOptions: ExternalToast | undefined = needsSemanticDefaults
+    ? {
+        ...options,
+        duration,
+        closeButton: options?.closeButton ?? true,
+      }
+    : options;
+  const finalOptions: ExternalToast | undefined =
     previous &&
     previous.id !== undefined &&
     previous.until > now &&
     options?.id === undefined
-      ? { ...options, id: previous.id }
-      : options;
-  const id = reuse
-    ? sonnerToast[kind](message, reuse)
-    : sonnerToast[kind](message);
+      ? { ...mergedOptions, id: previous.id }
+      : mergedOptions;
+  const id =
+    finalOptions !== undefined
+      ? sonnerToast[kind](message, finalOptions)
+      : sonnerToast[kind](message);
   if (key) {
-    const duration = options?.duration ?? DEFAULT_DURATION;
     active.set(key, {
-      id: reuse?.id ?? id,
+      id: finalOptions?.id ?? id,
       until: Number.isFinite(duration) ? now + duration : Infinity,
     });
   }

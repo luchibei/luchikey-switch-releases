@@ -14,6 +14,8 @@ pub fn launch_terminal(
         return Err("Terminal resume is only supported on macOS".to_string());
     }
 
+    let cwd = normalize_cwd(cwd);
+
     match target {
         "terminal" => launch_macos_terminal(command, cwd),
         "iTerm" | "iterm" => launch_iterm(command, cwd),
@@ -402,7 +404,7 @@ fn build_wezterm_compatible_args_with_shell(
         "start".to_string(),
     ];
 
-    if let Some(dir) = cwd {
+    if let Some(dir) = normalize_cwd(cwd) {
         args.push("--cwd".to_string());
         args.push(dir.to_string());
     }
@@ -415,12 +417,91 @@ fn build_wezterm_compatible_args_with_shell(
     args
 }
 
-#[cfg(unix)]
-fn build_warp_script_body(cwd: &str, command: &str) -> String {
-    let escaped_cwd = shell_escape(cwd);
-    format!(
-        "#!/usr/bin/env sh\n\nrm -- \"$0\"\n\ncd -- {escaped_cwd} || exit 1\n\nexec {command}\n"
+fn normalize_cwd(cwd: Option<&str>) -> Option<&str> {
+    cwd.map(str::trim).filter(|dir| !dir.is_empty())
+}
+
+#[cfg(any(unix, test))]
+fn is_posix_env_assignment_prefix(command: &str) -> bool {
+    let Some(first_word) = command.split_whitespace().next() else {
+        return false;
+    };
+    let Some((name, _)) = first_word.split_once('=') else {
+        return false;
+    };
+    let mut chars = name.chars();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    (first.is_ascii_alphabetic() || first == '_')
+        && chars.all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+}
+
+#[cfg(any(unix, test))]
+fn has_unquoted_shell_control_syntax(command: &str) -> bool {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for ch in command.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            continue;
+        }
+        if in_double {
+            match ch {
+                '\\' => escaped = true,
+                '"' => in_double = false,
+                '`' => return true,
+                _ => {}
+            }
+            continue;
+        }
+        match ch {
+            '\\' => escaped = true,
+            '\'' => in_single = true,
+            '"' => in_double = true,
+            ';' | '&' | '|' | '\n' | '\r' | '(' | ')' | '`' => return true,
+            _ => {}
+        }
+    }
+    false
+}
+
+#[cfg(any(unix, test))]
+fn starts_with_shell_builtin(command: &str) -> bool {
+    matches!(
+        command.split_whitespace().next(),
+        Some("cd" | "export" | "unset" | "eval" | "." | ":")
     )
+}
+
+#[cfg(any(unix, test))]
+fn build_warp_script_body(cwd: Option<&str>, command: &str) -> String {
+    let trimmed_cmd = command.trim();
+    let cd_section = match normalize_cwd(cwd) {
+        Some(dir) => format!("cd -- {} || exit 1\n\n", shell_escape(dir)),
+        None => String::new(),
+    };
+    // POSIX `/bin/sh` does not allow `exec VAR=val cmd` (it treats `VAR=val` as the binary name).
+    // Route env-prefixed simple commands through `exec env ...`, and execute compound shell
+    // expressions / shell builtins directly without `exec`.
+    let exec_line = if has_unquoted_shell_control_syntax(trimmed_cmd)
+        || starts_with_shell_builtin(trimmed_cmd)
+    {
+        trimmed_cmd.to_string()
+    } else if is_posix_env_assignment_prefix(trimmed_cmd) {
+        format!("exec env {trimmed_cmd}")
+    } else {
+        format!("exec {trimmed_cmd}")
+    };
+    format!("#!/usr/bin/env sh\n\nrm -- \"$0\"\n\n{cd_section}{exec_line}\n")
 }
 
 #[cfg(unix)]
@@ -428,7 +509,7 @@ fn launch_warp(command: &str, cwd: Option<&str>) -> Result<(), String> {
     use std::io::Write;
     use std::os::unix::fs::PermissionsExt;
 
-    let cwd = cwd.ok_or("Failed to resume session without cwd")?;
+    let cwd = normalize_cwd(cwd);
     let temp_dir = std::env::temp_dir();
 
     let mut script_file = tempfile::Builder::new()
@@ -481,7 +562,7 @@ fn launch_alacritty(command: &str, cwd: Option<&str>) -> Result<(), String> {
 
     let mut args = vec!["-na", "Alacritty", "--args"];
 
-    if let Some(dir) = cwd {
+    if let Some(dir) = normalize_cwd(cwd) {
         args.push("--working-directory");
         args.push(dir);
     }
@@ -805,12 +886,43 @@ mod tests {
         );
     }
 
-    #[cfg(unix)]
     #[test]
     fn warp_script_body_escapes_cwd_and_self_cleans() {
-        let body = build_warp_script_body("/tmp/it's/$(work)", "claude --resume r1");
+        let body = build_warp_script_body(Some("/tmp/it's/$(work)"), "claude --resume r1");
         assert!(body.contains("rm -- \"$0\""));
         assert!(body.contains("cd -- '/tmp/it'\\''s/$(work)' || exit 1"));
         assert!(body.contains("exec claude --resume r1"));
+    }
+
+    #[test]
+    fn warp_script_body_supports_env_prefixed_commands_and_missing_or_blank_cwd() {
+        let env_cmd = "HTTP_PROXY='http://127.0.0.1:7890' HTTPS_PROXY='http://127.0.0.1:7890' NO_PROXY='127.0.0.1,localhost' claude --resume r1";
+        let body = build_warp_script_body(Some("/tmp/proj"), env_cmd);
+        assert!(body.contains("cd -- '/tmp/proj' || exit 1"));
+        assert!(body.contains(&format!("exec env {env_cmd}")));
+        assert!(!body.contains("exec HTTP_PROXY="));
+
+        let no_cwd = build_warp_script_body(None, "QODER_CONFIG_DIR='/tmp/q' qodercli --resume s1");
+        assert!(!no_cwd.contains("cd --"));
+        assert!(no_cwd.contains("exec env QODER_CONFIG_DIR='/tmp/q' qodercli --resume s1"));
+
+        let blank_cwd = build_warp_script_body(Some("   "), "claude --resume r1");
+        assert!(!blank_cwd.contains("cd --"));
+        assert!(blank_cwd.contains("exec claude --resume r1"));
+
+        let compound = build_warp_script_body(None, "FOO='1' cmd1 && cmd2");
+        assert!(!compound.contains("exec "));
+        assert!(compound.contains("FOO='1' cmd1 && cmd2\n"));
+    }
+
+    #[test]
+    fn wezterm_compatible_args_omit_blank_cwd() {
+        let args = build_wezterm_compatible_args_with_shell(
+            "WezTerm",
+            "claude --resume abc",
+            Some("   "),
+            "/bin/zsh",
+        );
+        assert!(!args.iter().any(|arg| arg == "--cwd"));
     }
 }

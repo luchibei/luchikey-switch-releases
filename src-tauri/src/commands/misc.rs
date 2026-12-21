@@ -472,6 +472,7 @@ pub async fn get_tool_versions(
 struct ToolLifecycleCoordinator {
     tools: HashMap<&'static str, Arc<tokio::sync::Mutex<()>>>,
     execution: Arc<tokio::sync::Mutex<()>>,
+    active_cancel: Arc<std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>>,
 }
 
 impl Default for ToolLifecycleCoordinator {
@@ -484,6 +485,19 @@ impl Default for ToolLifecycleCoordinator {
                 .map(|id| (id, Arc::new(tokio::sync::Mutex::new(()))))
                 .collect(),
             execution: Arc::new(tokio::sync::Mutex::new(())),
+            active_cancel: Arc::new(std::sync::Mutex::new(None)),
+        }
+    }
+}
+
+struct ActiveCancelGuard {
+    slot: Arc<std::sync::Mutex<Option<Arc<std::sync::atomic::AtomicBool>>>>,
+}
+
+impl Drop for ActiveCancelGuard {
+    fn drop(&mut self) {
+        if let Ok(mut guard) = self.slot.lock() {
+            *guard = None;
         }
     }
 }
@@ -494,7 +508,18 @@ impl ToolLifecycleCoordinator {
     where
         F: FnOnce(&[&str]) -> Result<(), String> + Send + 'static,
     {
-        self.run_with_queue_notice(tools, || {}, operation).await
+        self.run_with_queue_notice(tools, || {}, move |tools, _| operation(tools))
+            .await
+    }
+
+    pub(crate) fn cancel_active(&self) -> bool {
+        if let Ok(guard) = self.active_cancel.lock() {
+            if let Some(flag) = guard.as_ref() {
+                flag.store(true, std::sync::atomic::Ordering::Release);
+                return true;
+            }
+        }
+        false
     }
 
     /// 按工具加锁后串行执行 `operation`；要等前一个工具的写入结束时先调用
@@ -507,7 +532,9 @@ impl ToolLifecycleCoordinator {
     ) -> Result<(), String>
     where
         Q: FnOnce(),
-        F: FnOnce(&[&str]) -> Result<(), String> + Send + 'static,
+        F: FnOnce(&[&str], Arc<std::sync::atomic::AtomicBool>) -> Result<(), String>
+            + Send
+            + 'static,
     {
         let tool_guards = tools
             .iter()
@@ -528,6 +555,7 @@ impl ToolLifecycleCoordinator {
                 self.execution.clone().lock_owned().await
             }
         };
+        let active_cancel_slot = self.active_cancel.clone();
 
         // 必须把锁移进 blocking 任务：即使等待它的 IPC future 被取消，
         // 子进程仍会继续运行，直到它真正退出前都不能允许下一次写入。
@@ -536,7 +564,14 @@ impl ToolLifecycleCoordinator {
         tokio::task::spawn_blocking(move || {
             let _execution_guard = execution_guard;
             let _tool_guards = tool_guards;
-            operation(&tools)
+            let cancel_flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            if let Ok(mut slot) = active_cancel_slot.lock() {
+                *slot = Some(cancel_flag.clone());
+            }
+            let _active_cancel_guard = ActiveCancelGuard {
+                slot: active_cancel_slot,
+            };
+            operation(&tools, cancel_flag)
         })
         .await
         .map_err(|e| format!("tool lifecycle task join error: {e}"))?
@@ -545,6 +580,12 @@ impl ToolLifecycleCoordinator {
 
 static TOOL_LIFECYCLE: LazyLock<ToolLifecycleCoordinator> =
     LazyLock::new(ToolLifecycleCoordinator::default);
+
+/// 向当前正在执行的工具生命周期子进程发送取消信号；若有活跃任务返回 `true`。
+#[tauri::command]
+pub fn cancel_active_tool_lifecycle() -> bool {
+    TOOL_LIFECYCLE.cancel_active()
+}
 
 /// Display-only plan. Execution regenerates it under the lifecycle lock and rejects changes.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1048,7 +1089,7 @@ fn windows_powershell_batch(command: &str, launcher: &Path) -> Result<String, St
     // Scope ErrorAction Stop to the download so upstream install.ps1 non-terminating
     // errors keep their default behavior while network failures abort before iex.
     let script = windows_powershell_non_interactive_script(&format!(
-        "$__cc_switch_script = Invoke-RestMethod -Uri '{url}' -ErrorAction Stop; Invoke-Expression $__cc_switch_script"
+        "$__cc_switch_script = Invoke-RestMethod -Uri '{url}' -TimeoutSec 300 -ErrorAction Stop; Invoke-Expression $__cc_switch_script"
     ));
     let encoded = tool_lifecycle_command::powershell_encoded_command(&script);
     Ok(format!(
@@ -1101,7 +1142,7 @@ fn windows_cmd_batch(command: &str, curl_launcher: &Path) -> Result<String, Stri
     // Run inside the auto-cleaned temp script directory (%~dp0) rather than
     // System32, and tail-chain install.cmd without CALL.
     Ok(format!(
-        "@echo off\r\n@chcp 65001>nul\r\ncd /d \"%~dp0\" || exit /b %errorlevel%\r\n{curl_invocation} -fsSL \"{url}\" -o \"%~dp0install.cmd\"\r\nif errorlevel 1 exit /b %errorlevel%\r\n\"%~dp0install.cmd\"\r\n"
+        "@echo off\r\n@chcp 65001>nul\r\ncd /d \"%~dp0\" || exit /b %errorlevel%\r\n{curl_invocation} -fsSL --connect-timeout 30 --max-time 300 \"{url}\" -o \"%~dp0install.cmd\"\r\nif errorlevel 1 exit /b %errorlevel%\r\n\"%~dp0install.cmd\"\r\n"
     ))
 }
 
@@ -1515,7 +1556,8 @@ pub async fn run_tool_lifecycle_action(
             .run_with_queue_notice(
                 requested,
                 move || queued.queued(),
-                move |_| {
+                move |_, cancel| {
+                    let progress = progress.with_cancel_token(cancel);
                     progress.running();
                     let available = install_manager_availability(&[method], false);
                     let manager = match method {
@@ -1600,7 +1642,8 @@ pub async fn run_tool_lifecycle_action(
             .run_with_queue_notice(
                 requested,
                 move || queued.queued(),
-                move |tools| {
+                move |tools, cancel| {
+                    let progress = progress.with_cancel_token(cancel);
                     progress.running();
                     for tool in tools {
                         let pref = wsl_shell_by_tool
@@ -1674,7 +1717,8 @@ pub async fn run_tool_lifecycle_action(
         .run_with_queue_notice(
             requested,
             move || queued.queued(),
-            move |tools| {
+            move |tools, cancel| {
+                let progress = progress.with_cancel_token(cancel);
                 progress.running();
                 #[cfg(target_os = "windows")]
                 let opencode_wsl =
@@ -1737,6 +1781,13 @@ pub async fn run_tool_lifecycle_action(
     result
 }
 
+fn format_lifecycle_run_error(err: std::io::Error) -> String {
+    match err.kind() {
+        std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted => err.to_string(),
+        _ => format!("启动安装进程失败: {err}"),
+    }
+}
+
 /// 静默执行工具安装/更新脚本：直接捕获子进程输出并阻塞到命令真正结束，
 /// 不再弹出可见终端窗口（与 `launch_terminal_running` 的"开窗即返回"形成对比，
 /// 后者仍保留给 provider 切换等需要交互式终端的场景）。
@@ -1769,7 +1820,7 @@ fn run_tool_lifecycle_silently(
     // npm / 官方安装脚本只认 HTTPS_PROXY 这类变量，不读设置里的全局代理。
     crate::services::claude_account::login::apply_global_proxy_env(&mut cmd);
     let output = tool_lifecycle_progress::run_with_progress(cmd, progress)
-        .map_err(|e| format!("启动安装进程失败: {e}"))?;
+        .map_err(format_lifecycle_run_error)?;
     finish_lifecycle_output(&output)
 }
 
@@ -2204,7 +2255,7 @@ fn run_tool_lifecycle_silently(
     apply_windows_curl_revocation_env(&mut command, script_dir.path(), &effective_path);
     let output = tool_lifecycle_progress::run_with_progress(command, progress);
 
-    finish_lifecycle_output(&output.map_err(|e| format!("启动安装进程失败: {e}"))?)
+    finish_lifecycle_output(&output.map_err(format_lifecycle_run_error)?)
 }
 
 #[cfg(target_os = "windows")]
@@ -3568,7 +3619,9 @@ mod tests {
                 "{script}"
             );
             assert!(
-                script.contains("' -ErrorAction Stop; Invoke-Expression $__cc_switch_script"),
+                script.contains(
+                    "' -TimeoutSec 300 -ErrorAction Stop; Invoke-Expression $__cc_switch_script"
+                ),
                 "{script}"
             );
         }
@@ -3592,7 +3645,9 @@ mod tests {
                 "{batch}"
             );
             assert!(
-                batch.contains(r#""C:\Windows\System32\curl%%1.exe" -fsSL "https://"#),
+                batch.contains(
+                    r#""C:\Windows\System32\curl%%1.exe" -fsSL --connect-timeout 30 --max-time 300 "https://"#
+                ),
                 "{batch}"
             );
             assert!(batch.contains(r#"-o "%~dp0install.cmd""#), "{batch}");
@@ -3606,7 +3661,7 @@ mod tests {
             curl_shim,
         )
         .unwrap();
-        assert!(shim_batch.contains(r#"call "C:\tools\bin%%%%1\curl.cmd" -fsSL "https://claude.ai/install.cmd" -o "%~dp0install.cmd""#), "{shim_batch}");
+        assert!(shim_batch.contains(r#"call "C:\tools\bin%%%%1\curl.cmd" -fsSL --connect-timeout 30 --max-time 300 "https://claude.ai/install.cmd" -o "%~dp0install.cmd""#), "{shim_batch}");
         assert!(
             shim_batch.ends_with("\"%~dp0install.cmd\"\r\n"),
             "{shim_batch}"
@@ -3749,7 +3804,7 @@ mod tests {
 
         // 没有别的写入在跑时直接执行，不显示排队
         coordinator
-            .run_with_queue_notice(vec!["codex"], notice(&queued), |_| Ok(()))
+            .run_with_queue_notice(vec!["codex"], notice(&queued), |_, _| Ok(()))
             .await
             .unwrap();
         assert_eq!(queued.load(Ordering::SeqCst), 0);
@@ -3769,7 +3824,8 @@ mod tests {
             })
         };
         started_rx.await.unwrap();
-        let second = coordinator.run_with_queue_notice(vec!["claude"], notice(&queued), |_| Ok(()));
+        let second =
+            coordinator.run_with_queue_notice(vec!["claude"], notice(&queued), |_, _| Ok(()));
         tokio::pin!(second);
         assert!(futures::poll!(second.as_mut()).is_pending());
         assert_eq!(queued.load(Ordering::SeqCst), 1);
@@ -3839,6 +3895,45 @@ mod tests {
             .unwrap_err()
             .contains("tool lifecycle task join error"));
         coordinator.run(vec!["claude"], |_| Ok(())).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn lifecycle_coordinator_cancel_active_unblocks_execution_lock() {
+        let coordinator = Arc::new(ToolLifecycleCoordinator::default());
+        assert!(!coordinator.cancel_active());
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel();
+        let first = {
+            let coordinator = coordinator.clone();
+            tokio::spawn(async move {
+                coordinator
+                    .run_with_queue_notice(
+                        vec!["codex"],
+                        || {},
+                        move |_, cancel| {
+                            started_tx.send(()).unwrap();
+                            let deadline =
+                                std::time::Instant::now() + std::time::Duration::from_secs(5);
+                            while !cancel.load(std::sync::atomic::Ordering::Acquire) {
+                                if std::time::Instant::now() >= deadline {
+                                    return Err("never cancelled".to_string());
+                                }
+                                std::thread::sleep(std::time::Duration::from_millis(10));
+                            }
+                            Err("cancelled".to_string())
+                        },
+                    )
+                    .await
+            })
+        };
+
+        started_rx.await.unwrap();
+        assert!(coordinator.cancel_active());
+        assert_eq!(first.await.unwrap(), Err("cancelled".to_string()));
+        assert!(!coordinator.cancel_active());
+
+        // Subsequent operation acquires both per-tool and execution locks cleanly.
+        coordinator.run(vec!["codex"], |_| Ok(())).await.unwrap();
     }
 
     #[cfg(target_os = "windows")]

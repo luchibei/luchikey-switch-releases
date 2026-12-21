@@ -7,10 +7,26 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { Headset, LogIn, TriangleAlert, WifiOff, X } from "lucide-react";
+import {
+  ChevronDown,
+  Globe,
+  Headset,
+  LogIn,
+  TriangleAlert,
+  WifiOff,
+  X,
+} from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
 import { ChromePlacementContext } from "@/components/shell/AppPageHeader";
-import { formatSessionExpiredMessage } from "../account/RelayAccountProvider";
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu";
+import {
+  formatSessionExpiredMessage,
+  useOptionalRelayAccount,
+} from "../account/RelayAccountProvider";
 import type { SettingsSection } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import { useCommandPalette } from "../hub/useCommandPalette";
@@ -19,6 +35,15 @@ import { useContactSupport } from "../support/contact/ContactCenter";
 const CommandPalette = lazy(() =>
   import("../hub/CommandPalette").then((m) => ({ default: m.CommandPalette })),
 );
+const AnnouncementTicker = lazy(() =>
+  import("../notices/AnnouncementTicker").then((m) => ({
+    default: m.AnnouncementTicker,
+  })),
+);
+import {
+  MirrorOriginMenuItems,
+  useMirrorOriginSwitch,
+} from "./MirrorOriginMenu";
 import { ShellRailContext, useCollapsedWallet, useNarrowWindow } from "./rail";
 import { SettingsPane } from "./SettingsPane";
 import { SHELL_FLAG_VALUE, SHELL_ROOT_PROPS } from "./shellRoot";
@@ -84,6 +109,8 @@ export function LuchiKeyShell({
   // 窗口窄时一定收起；宽窗口里听用户的
   const rail = narrow || collapsed;
   const inSettings = pane.view === "settings";
+  const relayAccount = useOptionalRelayAccount();
+  const signedIn = Boolean(relayAccount?.signedIn);
   const palette = useCommandPalette();
   const [paletteEverOpened, setPaletteEverOpened] = useState(false);
   if (palette.open && !paletteEverOpened) {
@@ -97,7 +124,7 @@ export function LuchiKeyShell({
       <ShellRailContext.Provider value={rail}>
         <div
           {...SHELL_ROOT_PROPS}
-          className="lk-window relative flex h-screen flex-col overflow-hidden text-fg-1 selection:bg-action/25"
+          className="lk-window relative flex h-screen flex-col overflow-hidden text-fg-1 selection:bg-[color-mix(in_srgb,var(--action-bg)_25%,transparent)]"
         >
           {/* 跳到白纸：上游的跳转目标 #main-content 只有部分页面有，白纸每页都在 */}
           <a
@@ -113,6 +140,7 @@ export function LuchiKeyShell({
             onOpenInvoices={() => pane.onSelectPage("lkInvoices")}
             onOpenStatus={() => pane.onSelectPage("lkStatus")}
             onOpenSearch={palette.show}
+            gatewayOffline={Boolean(gatewayBanner)}
             walletToggle={
               narrow
                 ? undefined
@@ -144,6 +172,13 @@ export function LuchiKeyShell({
               tabIndex={-1}
               className="lk-sheet relative isolate flex min-w-0 flex-1 flex-col overflow-hidden focus:outline-none"
             >
+              {!inSettings && signedIn && (
+                <div className="mx-5 mt-3 shrink-0 empty:hidden">
+                  <Suspense fallback={null}>
+                    <AnnouncementTicker />
+                  </Suspense>
+                </div>
+              )}
               {!inSettings && gatewayBanner && (
                 <div
                   role="status"
@@ -159,7 +194,8 @@ export function LuchiKeyShell({
                       {gatewayBanner.error}
                     </span>
                   </div>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <OfflineMirrorButton />
                     <PillButton
                       size="sm"
                       variant="outline"
@@ -243,11 +279,51 @@ export function LuchiKeyShell({
                 onOpenChange={palette.setOpen}
                 onNavigate={pane.onSelectPage}
                 onSelectApp={pane.onSelectApp}
+                onSelectSettingsSection={onSelectSettingsSection}
+                visibleApps={pane.visibleApps}
               />
             </Suspense>
           )}
         </div>
       </ShellRailContext.Provider>
     </ChromePlacementContext.Provider>
+  );
+}
+
+/** 网关离线横幅内的一键镜像线路切换下拉，让用户在当前域名受阻时直接自救 */
+function OfflineMirrorButton() {
+  const { t } = useTranslation();
+  const {
+    availableOrigins,
+    preferredOrigin,
+    effectiveOrigin,
+    switching,
+    selectMirror,
+  } = useMirrorOriginSwitch(true);
+
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <PillButton
+          size="sm"
+          variant="primary"
+          icon={Globe}
+          trailingIcon={ChevronDown}
+          disabled={switching}
+          data-testid="lk-offline-switch-mirror"
+        >
+          {t("luchikey.shell.switchMirrorAction")}
+        </PillButton>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end" className="min-w-[220px]">
+        <MirrorOriginMenuItems
+          availableOrigins={availableOrigins}
+          preferredOrigin={preferredOrigin}
+          effectiveOrigin={effectiveOrigin}
+          switching={switching}
+          onSelect={(target) => void selectMirror(target)}
+        />
+      </DropdownMenuContent>
+    </DropdownMenu>
   );
 }

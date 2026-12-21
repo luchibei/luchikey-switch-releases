@@ -1408,16 +1408,17 @@ pub fn tray_panel_hide(app: AppHandle) {
 /// 必须是 async 命令：轻量模式下打开主窗口要新建窗口，Windows 上在同步命令里
 /// `WebviewWindowBuilder::build()` 会死锁（WebView2 限制）。原生菜单的事件回调没有这个问题。
 #[tauri::command]
-pub async fn tray_panel_action(app: AppHandle, id: String) {
+pub async fn tray_panel_action(app: AppHandle, id: String) -> Result<(), String> {
     let stays_open =
         id.starts_with("prov:") || id.starts_with("profile_") || id == "lightweight_mode";
     if !stays_open {
         hide_panel(&app);
     }
-    let _ = tauri::async_runtime::spawn_blocking(move || {
-        crate::tray::handle_tray_menu_event(&app, &id);
+    tauri::async_runtime::spawn_blocking(move || {
+        crate::tray::handle_tray_panel_action_blocking(&app, &id)
     })
-    .await;
+    .await
+    .map_err(|e| format!("tray action task failed: {e}"))?
 }
 
 #[cfg(test)]

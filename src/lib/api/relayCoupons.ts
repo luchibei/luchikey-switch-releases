@@ -212,6 +212,7 @@ interface CouponUsageQuery {
 interface CouponQuoteInput {
   amount: number;
   paymentType: string;
+  paymentSubtype?: string;
 }
 
 const clampPageSize = (size: number) =>
@@ -245,6 +246,12 @@ export const couponsApi = {
   quote: (couponId: number, input: CouponQuoteInput): Promise<CouponQuote> =>
     relayCall("payment.couponQuote", QuoteSchema, {
       path: { id: String(couponId) },
-      body: { amount: input.amount, payment_type: input.paymentType },
+      body: {
+        amount: input.amount,
+        payment_type: input.paymentType,
+        ...(input.paymentSubtype?.trim()
+          ? { payment_subtype: input.paymentSubtype.trim() }
+          : {}),
+      },
     }),
 };

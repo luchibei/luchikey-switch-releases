@@ -33,6 +33,7 @@ import {
   type SupportCenter,
 } from "./SupportCenterContext";
 import type { TicketPrefill } from "./ticketDraft";
+import { clearTicketDraftsForUser } from "./ticketDraftStorage";
 
 export { useSupportCenter };
 
@@ -125,6 +126,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     lastOwnerRef.current = currentOwner;
     const switchedAccount = prevOwner !== null && prevOwner !== currentOwner;
     if (!signedIn || switchedAccount) {
+      clearTicketDraftsForUser(prevOwner);
       lastUnreadCountRef.current = null;
       notifiedKeyRef.current = null;
       pendingReplyToastRef.current = null;
@@ -365,6 +367,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
             open={ticketsOpen}
             prefill={state.prefill}
             initialTicketId={state.ticketId}
+            userId={currentOwner}
             onOpenChange={(open) =>
               setState((current) => ({ ...current, open }))
             }

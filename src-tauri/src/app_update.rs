@@ -1018,7 +1018,19 @@ fn fallback_mirror_download_urls(url: &url::Url) -> Vec<url::Url> {
 
 /// 下载更新安装包（带 10s 建连 / 25s 无字节停滞看门狗 / 600s 总超时、`.cc`/`luchikeyai.com`/`.org`/`.cn`/`.com`
 /// 五域镜像环形回退、代理失败直连兜底与节流进度事件），并在插件完成 Ed25519 验签后返回。
+///
+/// 手动“立即更新”入口调用时会先独占 [`DownloadGuard`]，保证下载期间 `status().downloading == true`
+/// （防止 5 秒轮询清空前端进度条）并阻止后台 `download_latest` 并发重复下载。
 pub async fn download_update_bytes(
+    app: &AppHandle,
+    update: Update,
+) -> Result<(Update, Vec<u8>), String> {
+    let _download_guard =
+        acquire_manual_download_guard(&update.version, UPDATE_DOWNLOAD_TIMEOUT).await?;
+    download_update_bytes_inner(app, update).await
+}
+
+async fn download_update_bytes_inner(
     app: &AppHandle,
     mut update: Update,
 ) -> Result<(Update, Vec<u8>), String> {
@@ -1111,13 +1123,65 @@ pub async fn download_update_bytes(
     Ok((update, bytes))
 }
 
-struct DownloadingFlag;
+/// RAII 下载槽位守卫：持有期间 `DOWNLOADING == true` 且可选记录 `DOWNLOAD_VERSION`，
+/// Drop 时原子清理并唤醒所有等待者，避免错误/取消/panic 泄漏下载态。
+pub struct DownloadGuard {
+    _private: (),
+}
 
-impl Drop for DownloadingFlag {
+impl DownloadGuard {
+    pub fn set_version(&self, version: &str) {
+        *DOWNLOAD_VERSION.lock_recover() = Some(version.to_string());
+        download_notify().notify_waiters();
+    }
+}
+
+impl Drop for DownloadGuard {
     fn drop(&mut self) {
         *DOWNLOAD_VERSION.lock_recover() = None;
         DOWNLOADING.store(false, Ordering::SeqCst);
         download_notify().notify_waiters();
+    }
+}
+
+/// 尝试非阻塞独占全局更新下载槽位；已有下载进行中时返回 `None`。
+pub fn try_begin_download(version: Option<&str>) -> Option<DownloadGuard> {
+    if DOWNLOADING.swap(true, Ordering::SeqCst) {
+        return None;
+    }
+    if let Some(v) = version {
+        *DOWNLOAD_VERSION.lock_recover() = Some(v.to_string());
+        download_notify().notify_waiters();
+    }
+    Some(DownloadGuard { _private: () })
+}
+
+/// 手动“立即更新”获取独占下载槽位：若有其他版本的后台下载尚未结束，等待其释放后再接管，
+/// 保证任一时刻至多只有一个更新包下载在运行且 `status().downloading` 全程为 `true`。
+pub async fn acquire_manual_download_guard(
+    version: &str,
+    max_wait: Duration,
+) -> Result<DownloadGuard, String> {
+    let deadline = tokio::time::Instant::now() + max_wait;
+    loop {
+        let notified = download_notify().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        if let Some(guard) = try_begin_download(Some(version)) {
+            return Ok(guard);
+        }
+
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return Err("已有更新正在下载，等待超时，请稍后重试".to_string());
+        }
+        if tokio::time::timeout(deadline - now, notified.as_mut())
+            .await
+            .is_err()
+        {
+            return Err("已有更新正在下载，等待超时，请稍后重试".to_string());
+        }
     }
 }
 
@@ -1132,13 +1196,25 @@ fn next_poll_delay(consecutive_failures: u32) -> Duration {
     Duration::from_secs(secs.min(CHECK_INTERVAL.as_secs()))
 }
 
-/// 检查并下载最新版本，放进缓存，然后通知前端和托盘。已经下好同一版本就直接返回。
-/// 同时只跑一份：正在下载时再调用，返回当前缓存（可能为空）。
-pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, String> {
-    if DOWNLOADING.swap(true, Ordering::SeqCst) {
-        return Ok(ready());
+/// 后台自动更新获取下载槽位：手动安装进行中或已有下载在跑时返回 `None`。
+/// 在 `try_begin_download` 前后双重检查 `is_installing()` 关闭 check-then-swap 竞态窗口。
+fn try_acquire_background_download_slot() -> Option<DownloadGuard> {
+    if is_installing() {
+        return None;
     }
-    let _flag = DownloadingFlag;
+    let guard = try_begin_download(None)?;
+    if is_installing() {
+        return None;
+    }
+    Some(guard)
+}
+
+/// 检查并下载最新版本，放进缓存，然后通知前端和托盘。已经下好同一版本就直接返回。
+/// 同时只跑一份：正在下载或手动安装时再调用，直接返回当前缓存（可能为空），避免并发重复拉取。
+pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, String> {
+    let Some(download_guard) = try_acquire_background_download_slot() else {
+        return Ok(ready());
+    };
     let epoch = DOWNLOAD_EPOCH.load(Ordering::SeqCst);
 
     let Some(update) = check_for_update(app).await? else {
@@ -1154,11 +1230,10 @@ pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, Str
         return Ok(ready());
     }
 
-    *DOWNLOAD_VERSION.lock_recover() = Some(update.version.clone());
-    download_notify().notify_waiters();
+    download_guard.set_version(&update.version);
     log::info!("后台下载应用更新: {}", update.version);
-    // download_update_bytes 内部会经过插件 Ed25519 验签及版本绑定校验。
-    let (update, bytes) = download_update_bytes(app, update).await?;
+    // download_update_bytes_inner 内部会经过插件 Ed25519 验签及版本绑定校验。
+    let (update, bytes) = download_update_bytes_inner(app, update).await?;
 
     // 下载期间用户可能关闭了自动下载开关或取消了待装更新；此时放弃缓存，避免后台继续保留安装包。
     if !enabled() || DOWNLOAD_EPOCH.load(Ordering::SeqCst) != epoch {
@@ -1218,6 +1293,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[serial_test::serial]
     fn only_one_install_runs_at_a_time_and_failure_releases_it() {
         let first = begin_install().expect("first install gets the slot");
         assert!(is_installing());
@@ -1633,12 +1709,10 @@ mod tests {
     #[tokio::test]
     #[serial_test::serial]
     async fn wait_for_inflight_download_does_not_lose_wakeup_between_check_and_await() {
-        DOWNLOADING.store(true, Ordering::SeqCst);
-        *DOWNLOAD_VERSION.lock_recover() = Some("1.0.99".to_string());
-        let mut flag = Some(DownloadingFlag);
+        let mut flag = Some(try_begin_download(Some("1.0.99")).expect("acquire download guard"));
 
         let started = tokio::time::Instant::now();
-        // 精确复现竞态窗口：DownloadingFlag 在读取 DOWNLOADING 之后、进入 notified.await 之前被 drop，
+        // 精确复现竞态窗口：DownloadGuard 在读取 DOWNLOADING 之后、进入 notified.await 之前被 drop，
         // 触发 notify_waiters()。若未提前 pin + enable()，此处会丢唤醒并卡满 30 秒超时。
         wait_for_inflight_download_inner("1.0.99", Duration::from_secs(30), || {
             drop(flag.take());
@@ -1659,9 +1733,7 @@ mod tests {
         let started = tokio::time::Instant::now();
         for i in 0..80 {
             let version = format!("2.0.{i}");
-            DOWNLOADING.store(true, Ordering::SeqCst);
-            *DOWNLOAD_VERSION.lock_recover() = Some(version.clone());
-            let flag = DownloadingFlag;
+            let flag = try_begin_download(Some(&version)).expect("acquire download guard");
 
             let waiter = tokio::spawn({
                 let version = version.clone();
@@ -1669,7 +1741,7 @@ mod tests {
                     wait_for_inflight_download(&version, Duration::from_secs(10)).await;
                 }
             });
-            // 与 waiter 并发释放 DownloadingFlag，检验任意调度交错下都不丢唤醒
+            // 与 waiter 并发释放 DownloadGuard，检验任意调度交错下都不丢唤醒
             let releaser = tokio::spawn(async move {
                 tokio::task::yield_now().await;
                 drop(flag);
@@ -1682,5 +1754,57 @@ mod tests {
             "concurrent inflight download waits stalled (elapsed={:?})",
             started.elapsed()
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[serial_test::serial]
+    async fn manual_download_sets_downloading_flag_and_blocks_concurrent_background_download() {
+        // 1. Holding a manual DownloadGuard exposes downloading=true via status()
+        //    (so 5s UI polling never clears the progress bar) and blocks concurrent downloads.
+        let manual_guard = acquire_manual_download_guard("1.0.99", Duration::from_secs(2))
+            .await
+            .expect("manual download acquires slot");
+        assert!(status(false).downloading);
+        assert_eq!(DOWNLOAD_VERSION.lock_recover().as_deref(), Some("1.0.99"));
+        assert!(
+            try_begin_download(Some("1.0.99")).is_none(),
+            "concurrent background download must be blocked while manual download is active"
+        );
+
+        // 2. Another acquire_manual_download_guard waits cleanly until the first guard drops.
+        let waiter = tokio::spawn(async {
+            let next_guard = acquire_manual_download_guard("1.0.100", Duration::from_secs(5))
+                .await
+                .expect("second download acquires after release");
+            assert!(status(false).downloading);
+            assert_eq!(DOWNLOAD_VERSION.lock_recover().as_deref(), Some("1.0.100"));
+            drop(next_guard);
+        });
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert!(
+            !waiter.is_finished(),
+            "second download must not race concurrently"
+        );
+        drop(manual_guard);
+        waiter.await.expect("waiter finishes cleanly");
+        assert!(!status(false).downloading);
+        assert_eq!(DOWNLOAD_VERSION.lock_recover().as_deref(), None);
+
+        // 3. While begin_install() is active (manual "Update Now"), background download
+        //    must exit immediately without acquiring DOWNLOADING or hitting the network.
+        let install_guard = begin_install().expect("begin manual install");
+        assert!(
+            try_acquire_background_download_slot().is_none(),
+            "background download must not start while manual install is in progress"
+        );
+        assert!(!status(false).downloading);
+        drop(install_guard);
+
+        // Once manual install finishes, background download slot can be acquired again.
+        let bg_guard = try_acquire_background_download_slot()
+            .expect("background download allowed after install finishes");
+        assert!(status(false).downloading);
+        drop(bg_guard);
+        assert!(!status(false).downloading);
     }
 }

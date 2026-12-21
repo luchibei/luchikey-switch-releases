@@ -28,6 +28,10 @@ const PROBE_HEADER_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_PROBE_BYTES: usize = 4 * 1024 * 1024;
 /// 原因码最长多少字（和 `client.rs` 里取网关原因码的规则一样）
 const MAX_REASON_LEN: usize = 64;
+/// 返回给前端的发现模型列表上限（避免超大响应撑爆 IPC 载荷）
+const MAX_DISCOVERED_MODELS: usize = 200;
+/// 单个模型 ID 最长字节数（与网关 `api_key_allowed_models.go` 200 UTF-8 字节上限一致）
+const MAX_DISCOVERED_MODEL_BYTES: usize = 200;
 
 fn failed(status: Option<u16>, kind: KeyTestErrorKind, reason: Option<String>) -> KeyTestResult {
     KeyTestResult {
@@ -51,16 +55,38 @@ fn check_bearer(key: &str) -> Result<(), RelayError> {
     }
 }
 
-/// OpenAI 格式的模型列表（`{object: "list", data: [...]}`）里有几个模型
-fn model_count(body: Option<&Value>) -> Option<usize> {
-    body?.get("data")?.as_array().map(Vec::len)
+/// OpenAI 格式的模型列表（`{object: "list", data: [...]}`）：返回总数量以及安全裁剪去重后的模型 ID 列表。
+fn extract_models(body: Option<&Value>, key: &str) -> Option<(usize, Vec<String>)> {
+    let list = body?.get("data")?.as_array()?;
+    let total = list.len();
+    let mut seen = std::collections::HashSet::with_capacity(total.min(MAX_DISCOVERED_MODELS));
+    let mut models = Vec::with_capacity(total.min(MAX_DISCOVERED_MODELS));
+    for item in list {
+        if models.len() >= MAX_DISCOVERED_MODELS {
+            break;
+        }
+        let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim) else {
+            continue;
+        };
+        if id.is_empty()
+            || id.len() > MAX_DISCOVERED_MODEL_BYTES
+            || id.chars().any(|c| c.is_control() || c.is_whitespace())
+            || (!key.is_empty() && id.contains(key))
+        {
+            continue;
+        }
+        if seen.insert(id.to_ascii_lowercase()) {
+            models.push(id.to_string());
+        }
+    }
+    Some((total, models))
 }
 
-/// 错误回应里的原因码（`code` 或 `error.code`）。只留像代码的短串，并且绝不把 Key 带出去。
+/// 错误回应里的原因码（`reason`、`code` 或 `error.code`）。只留像代码的短串，并且绝不把 Key 带出去。
 fn reason_code(body: Option<&Value>, key: &str) -> Option<String> {
     let body = body?;
     let nested = body.get("error").and_then(|error| error.get("code"));
-    [body.get("code"), nested]
+    [body.get("reason"), body.get("code"), nested]
         .into_iter()
         .flatten()
         .filter_map(Value::as_str)
@@ -74,11 +100,14 @@ fn reason_code(body: Option<&Value>, key: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-fn failure_kind(status: u16) -> KeyTestErrorKind {
+fn failure_kind(status: u16, reason: Option<&str>) -> KeyTestErrorKind {
     match status {
         401 => KeyTestErrorKind::Unauthorized,
+        402 => KeyTestErrorKind::PaymentRequired,
         403 => KeyTestErrorKind::Forbidden,
         429 => KeyTestErrorKind::RateLimited,
+        499 => KeyTestErrorKind::ClientCancelled,
+        _ if reason == Some("CLIENT_CLOSED_REQUEST") => KeyTestErrorKind::ClientCancelled,
         500..=599 => KeyTestErrorKind::Server,
         _ => KeyTestErrorKind::UnexpectedResponse,
     }
@@ -89,17 +118,16 @@ fn judge(status: StatusCode, body: &[u8], key: &str) -> KeyTestResult {
     let parsed: Option<Value> = serde_json::from_slice(body).ok();
     let code = status.as_u16();
     if !status.is_success() {
-        return failed(
-            Some(code),
-            failure_kind(code),
-            reason_code(parsed.as_ref(), key),
-        );
+        let reason = reason_code(parsed.as_ref(), key);
+        let kind = failure_kind(code, reason.as_deref());
+        return failed(Some(code), kind, reason);
     }
-    match model_count(parsed.as_ref()) {
-        Some(count) => KeyTestResult {
+    match extract_models(parsed.as_ref(), key) {
+        Some((count, models)) => KeyTestResult {
             ok: true,
             status: Some(code),
             model_count: Some(count),
+            models: Some(models),
             ..KeyTestResult::default()
         },
         None => failed(Some(code), KeyTestErrorKind::UnexpectedResponse, None),
@@ -394,11 +422,13 @@ impl GatewayClient {
                     body,
                     latency_ms,
                 } => {
+                    self.sync_failed_origin_to_health(idx);
                     if first_failover_http.is_none() {
                         first_failover_http = Some((status, body, latency_ms));
                     }
                 }
                 ProbeOriginOutcome::TransportErr(err, latency_ms) => {
+                    self.sync_failed_origin_to_health(idx);
                     if first_transport_err.is_none() {
                         first_transport_err = Some((err, latency_ms));
                     }
@@ -459,14 +489,37 @@ mod tests {
     fn a_model_list_means_the_key_works() {
         let result = judged(
             200,
-            json!({"object": "list", "data": [{"id": "a"}, {"id": "b"}]}),
+            json!({"object": "list", "data": [{"id": "a"}, {"id": "b"}, {"id": "A"}]}),
         );
         assert!(result.ok);
         assert_eq!(result.status, Some(200));
-        assert_eq!(result.model_count, Some(2));
+        assert_eq!(result.model_count, Some(3));
+        assert_eq!(result.models, Some(vec!["a".to_string(), "b".to_string()]));
         assert_eq!(result.error_kind, None);
         // 空列表也是通的（分组里暂时没有模型）
-        assert_eq!(judged(200, json!({"data": []})).model_count, Some(0));
+        let empty = judged(200, json!({"data": []}));
+        assert_eq!(empty.model_count, Some(0));
+        assert_eq!(empty.models, Some(vec![]));
+    }
+
+    #[test]
+    fn discovered_models_are_bounded_sanitized_and_never_echo_key() {
+        let mut data: Vec<Value> = (0..220)
+            .map(|i| json!({"id": format!("model-{i:03}")}))
+            .collect();
+        data.insert(0, json!({"id": ""}));
+        data.insert(1, json!({"id": "bad model with space"}));
+        data.insert(2, json!({"id": "bad\nctrl"}));
+        data.insert(3, json!({"id": "x".repeat(MAX_DISCOVERED_MODEL_BYTES + 1)}));
+        data.insert(4, json!({"id": format!("prefix-{KEY}-suffix")}));
+        let result = judged(200, json!({"object": "list", "data": data}));
+        assert!(result.ok);
+        assert_eq!(result.model_count, Some(225));
+        let models = result.models.expect("models returned");
+        assert_eq!(models.len(), MAX_DISCOVERED_MODELS);
+        assert_eq!(models[0], "model-000");
+        assert_eq!(models[MAX_DISCOVERED_MODELS - 1], "model-199");
+        assert!(!models.iter().any(|m| m.contains(KEY)));
     }
 
     #[test]
@@ -475,14 +528,33 @@ mod tests {
         let cases = [
             (401, "INVALID_API_KEY", KeyTestErrorKind::Unauthorized),
             (401, "API_KEY_DISABLED", KeyTestErrorKind::Unauthorized),
+            (401, "USER_NOT_FOUND", KeyTestErrorKind::Unauthorized),
+            (
+                402,
+                "INSUFFICIENT_BALANCE",
+                KeyTestErrorKind::PaymentRequired,
+            ),
             (403, "API_KEY_EXPIRED", KeyTestErrorKind::Forbidden),
             (403, "INSUFFICIENT_BALANCE", KeyTestErrorKind::Forbidden),
+            (403, "GROUP_DISABLED", KeyTestErrorKind::Forbidden),
+            (403, "GROUP_DELETED", KeyTestErrorKind::Forbidden),
+            (
+                403,
+                "NO_ELIGIBLE_API_KEY_GROUP",
+                KeyTestErrorKind::Forbidden,
+            ),
             (
                 429,
                 "API_KEY_QUOTA_EXHAUSTED",
                 KeyTestErrorKind::RateLimited,
             ),
+            (
+                499,
+                "CLIENT_CLOSED_REQUEST",
+                KeyTestErrorKind::ClientCancelled,
+            ),
             (503, "API_KEY_AUTH_OVERLOADED", KeyTestErrorKind::Server),
+            (503, "MODEL_LISTING_UNAVAILABLE", KeyTestErrorKind::Server),
         ];
         for (status, code, kind) in cases {
             let result = judged(status, auth_error(code));
@@ -491,7 +563,27 @@ mod tests {
             assert_eq!(result.error_kind, Some(kind), "{code}");
             assert_eq!(result.reason.as_deref(), Some(code));
             assert_eq!(result.model_count, None, "{code}");
+            assert_eq!(result.models, None, "{code}");
         }
+        // Handler `response.ErrorFrom` 格式（数字 code + 字符串 reason，如 MODEL_LISTING_UNAVAILABLE）
+        let handler_unavailable = judged(
+            503,
+            json!({"code": 503, "message": "unavailable", "reason": "MODEL_LISTING_UNAVAILABLE"}),
+        );
+        assert_eq!(
+            handler_unavailable.error_kind,
+            Some(KeyTestErrorKind::Server)
+        );
+        assert_eq!(
+            handler_unavailable.reason.as_deref(),
+            Some("MODEL_LISTING_UNAVAILABLE")
+        );
+        let payment_402 = judged(402, json!({"message": "payment required"}));
+        assert_eq!(payment_402.status, Some(402));
+        assert_eq!(
+            payment_402.error_kind,
+            Some(KeyTestErrorKind::PaymentRequired)
+        );
         // OpenAI 格式的错误只有 error.code
         let quota = judged(
             429,

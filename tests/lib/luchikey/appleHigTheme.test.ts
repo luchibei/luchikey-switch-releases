@@ -1,4 +1,5 @@
 import { readdirSync, readFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { join, relative, resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 
@@ -403,11 +404,67 @@ describe("Apple HIG invariants (Desktop Switch)", () => {
     expect(indexCss).toMatch(
       /@media \(prefers-reduced-motion: reduce\)\s*\{\s*\.status-heartbeat\s*\{\s*animation:\s*none;/,
     );
+
+    // UX-20: .glass / .glass-card disable backdrop-filter and fall back to opaque surfaces under prefers-reduced-transparency
+    expect(indexCss).toContain("@media (prefers-reduced-transparency: reduce)");
+    expect(indexCss).toMatch(
+      /@media \(prefers-reduced-transparency: reduce\)[\s\S]*\.glass,\s*\.glass-card[\s\S]*backdrop-filter:\s*none;/,
+    );
+    expect(themeCss).toContain("@media (prefers-reduced-transparency: reduce)");
+    expect(themeCss).toMatch(
+      /@media \(prefers-reduced-transparency: reduce\)[\s\S]*\.glass,\s*\.glass-card[\s\S]*backdrop-filter:\s*none;/,
+    );
   });
 
-  it("forbids uncompiled Tailwind v3 [var(--...)]/<alpha> utility classes across src/", () => {
+  it("forbids uncompiled Tailwind v3 opacity utilities on raw var(--*) or nonexistent *-bg tokens across src/", () => {
     const srcRoot = resolve(repoRoot, "src");
-    const varOpacityRe = /\[var\(--[^\]]+\)\]\/(?:\d+|\[[^\]]+\])/g;
+    const require = createRequire(import.meta.url);
+    const tailwindConfig = require(
+      resolve(repoRoot, "tailwind.config.cjs"),
+    ) as {
+      theme?: { extend?: { colors?: Record<string, unknown> } };
+    };
+
+    const collectRawVarTokens = (
+      colors: Record<string, unknown>,
+      prefix = "",
+    ): string[] => {
+      const tokens: string[] = [];
+      for (const [key, value] of Object.entries(colors)) {
+        const name =
+          key === "DEFAULT" ? prefix : prefix ? `${prefix}-${key}` : key;
+        if (typeof value === "string") {
+          if (/^var\(--/.test(value.trim())) {
+            tokens.push(name);
+          }
+        } else if (value && typeof value === "object") {
+          tokens.push(
+            ...collectRawVarTokens(value as Record<string, unknown>, name),
+          );
+        }
+      }
+      return tokens;
+    };
+
+    const rawVarTokens = collectRawVarTokens(
+      tailwindConfig.theme?.extend?.colors ?? {},
+    ).sort((a, b) => b.length - a.length);
+    expect(rawVarTokens.length).toBeGreaterThan(20);
+
+    const escapedTokens = rawVarTokens
+      .map((token) => token.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"))
+      .join("|");
+    const colorPrefixes =
+      "(?:bg|text|border|border-[trblxyse]|ring|divide|outline|fill|stroke|from|via|to|decoration|caret|accent|placeholder|shadow)";
+    const rawVarTokenOpacityRe = new RegExp(
+      `(?<![\\w-])${colorPrefixes}-(?:${escapedTokens})/(?:\\d+|\\[[^\\]]+\\])(?![\\w-])`,
+      "g",
+    );
+    const arbitraryVarOpacityRe = /\[var\(--[^\]]+\)\]\/(?:\d+|\[[^\]]+\])/g;
+    const nonexistentBgTokenRe = new RegExp(
+      `(?<![\\w-])${colorPrefixes}-[a-z0-9-]+-bg/(?:\\d+|\\[[^\\]]+\\])(?![\\w-])`,
+      "g",
+    );
     const violations: string[] = [];
 
     const walk = (dir: string) => {
@@ -418,8 +475,12 @@ describe("Apple HIG invariants (Desktop Switch)", () => {
         } else if (/\.(?:ts|tsx|css)$/.test(entry.name)) {
           const lines = readFileSync(fullPath, "utf8").split(/\r?\n/);
           lines.forEach((line, index) => {
-            const matches = line.match(varOpacityRe);
-            if (matches) {
+            const matches = [
+              ...(line.match(arbitraryVarOpacityRe) ?? []),
+              ...(line.match(rawVarTokenOpacityRe) ?? []),
+              ...(line.match(nonexistentBgTokenRe) ?? []),
+            ];
+            if (matches.length > 0) {
               violations.push(
                 `${relative(repoRoot, fullPath)}:${index + 1}: ${matches.join(", ")}`,
               );

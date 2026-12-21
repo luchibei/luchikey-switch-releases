@@ -31,8 +31,8 @@ impl AutoSyncBackend for S3AutoSync {
     fn status_mut(settings: &mut S3SyncSettings) -> &mut WebDavSyncStatus {
         &mut settings.status
     }
-    fn store_status(status: WebDavSyncStatus) -> Result<(), AppError> {
-        settings::update_s3_sync_status(status)
+    fn store_error(error: String, source: String) -> Result<(), AppError> {
+        settings::update_s3_sync_error(error, source)
     }
     fn upload<'a>(
         db: &'a Database,

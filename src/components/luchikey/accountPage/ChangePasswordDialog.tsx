@@ -13,6 +13,7 @@ import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { usePublicSettings } from "../account/queries";
 import { useOpenGeneration, type DialogControl } from "./profile/dialogState";
+import { ForgotCurrentPasswordLink } from "./profile/ForgotCurrentPasswordLink";
 import { DialogForm, NoticeBox, PasswordField } from "./profile/formParts";
 import {
   useChangePasswordForm,
@@ -126,6 +127,7 @@ function ChangePasswordForm({
         label={t("luchikey.password.current")}
         autoComplete="current-password"
       />
+      <ForgotCurrentPasswordLink email={email} disabled={control.busy} />
       <PasswordField
         {...field("next")}
         label={t("luchikey.password.next")}

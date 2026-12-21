@@ -890,7 +890,7 @@ describe("PromptPanel", () => {
     await waitFor(() =>
       expect(mocks.toastError).toHaveBeenCalledWith(
         "prompts.openFolderFailed",
-        { description: "permission denied" },
+        expect.objectContaining({ description: "permission denied" }),
       ),
     );
   });

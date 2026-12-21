@@ -177,4 +177,49 @@ describe("ThirdPartyBindingsRow", () => {
     );
     expect(container).toBeEmptyDOMElement();
   });
+
+  it("keeps unbind ConfirmDialog open and pending until mutation settles (UX-07)", async () => {
+    const user = userEvent.setup();
+    let resolveUnbind!: () => void;
+    identityBindingApi.unbind.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveUnbind = resolve;
+        }),
+    );
+    const client = createTestQueryClient();
+    client.setQueryData(relayQueryKeys.publicSettings, {
+      googleOAuthEnabled: true,
+      githubOAuthEnabled: true,
+      qqOAuthEnabled: false,
+      otherOAuthProviders: [],
+      oidcProviderName: "OIDC",
+    });
+
+    render(
+      <QueryClientProvider client={client}>
+        <ThirdPartyBindingsRow profile={makeProfile()} />
+      </QueryClientProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "解绑" }));
+    const confirmBtn = await screen.findByRole("button", { name: "确认解绑" });
+    const cancelBtn = screen.getByRole("button", { name: "common.cancel" });
+    await user.click(confirmBtn);
+
+    // Dialog MUST stay open and buttons MUST be disabled while unbind is in-flight
+    await waitFor(() =>
+      expect(identityBindingApi.unbind).toHaveBeenCalledWith("github"),
+    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(confirmBtn).toBeDisabled();
+    expect(cancelBtn).toBeDisabled();
+
+    resolveUnbind();
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("button", { name: "确认解绑" }),
+      ).not.toBeInTheDocument(),
+    );
+  });
 });

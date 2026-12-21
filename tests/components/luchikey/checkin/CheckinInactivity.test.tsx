@@ -169,15 +169,46 @@ describe("CheckinDialog inactivity warnings", () => {
     expect(notice).toHaveTextContent("下次签到前请先用工具发一次请求");
   });
 
-  it("explains a locked check-in", async () => {
+  it("explains a locked check-in and disables the check-in CTA (P1-4)", async () => {
     checkinApi.status.mockResolvedValue({
       ...BASE,
       inactivity: { ...quiet, locked: true },
     });
     renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "每日签到" });
     expect(
-      await screen.findByTestId("lk-checkin-inactivity"),
+      await within(dialog).findByTestId("lk-checkin-inactivity"),
     ).toHaveTextContent("签到奖励暂时锁定");
+    const cta = within(dialog).getByRole("button", { name: "请先消费达标" });
+    expect(cta).toBeDisabled();
+    expect(checkinApi.checkIn).not.toHaveBeenCalled();
+  });
+
+  it("renders dynamic recentUsageMinUsd and recentUsageWindowDays in inactivity notices (P1-4)", async () => {
+    checkinApi.status.mockResolvedValue({
+      ...BASE,
+      inactivity: { ...quiet, locked: true },
+      policy: {
+        enforced: true,
+        hybridEnabled: true,
+        matchPercent: 50,
+        hybridRemainingCapUsd: 10,
+        netPaidCny: 50,
+        minNetPaidCny: 50,
+        lifetimeCapPercent: 0,
+        lifetimeCapUsd: 0,
+        lifetimeGrantedUsd: 0,
+        remainingLifetimeUsd: 0,
+        recentUsageUsd: 0.01,
+        recentUsageMinUsd: 0.05,
+        recentUsageWindowDays: 7,
+        recentUsageQualifies: false,
+        milestones: [],
+      },
+    });
+    renderDialog();
+    const notice = await screen.findByTestId("lk-checkin-inactivity");
+    expect(notice).toHaveTextContent("近 7 天 API 消费满 $0.05");
   });
 
   it("explains a reset instead of a generic failure and refreshes the balance", async () => {

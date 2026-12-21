@@ -222,6 +222,16 @@ impl CodexProjection {
     pub fn enables_image_generation(&self) -> bool {
         matches!(&self.route, Route::Custom { table, .. } if table_has_image_extension_marker(table))
     }
+
+    /// 该路由表是否显式声明了有效的远程 `model_catalog_url`（需同步开启
+    /// `[features] api_key_model_discovery = true`，见 `TP-M1-02`）。
+    pub fn enables_api_key_model_discovery(&self) -> bool {
+        matches!(
+            &self.route,
+            Route::Custom { table, .. }
+                if crate::codex_config::codex_table_has_remote_model_catalog(table)
+        )
+    }
 }
 
 /// 路由表是否携带 `http_headers["x-openai-actor-authorization"] = "local-image-extension"`。
@@ -632,6 +642,10 @@ pub struct CodexConfigPatch {
     pub features_image_generation: bool,
     /// 上一家由插件/预设带进了原生生图特性：切走且目标不启用时清理自己写过的 `image_generation = true`。
     pub outgoing_features_image_generation: bool,
+    /// 目标供应商声明了有效远程 `model_catalog_url` 时，同步写入 `[features] api_key_model_discovery = true`。
+    pub features_api_key_model_discovery: bool,
+    /// 上一家带进了远程模型目录发现特性：切走且目标不启用时清理自己写过的 `api_key_model_discovery = true`。
+    pub outgoing_features_api_key_model_discovery: bool,
 }
 
 impl TomlDocPatch for CodexConfigPatch {
@@ -880,6 +894,12 @@ impl CodexConfigPatch {
                 put_value(features, "image_generation", &TomlValue::from(true));
             }
         }
+        crate::codex_config::project_api_key_model_discovery_feature(
+            doc,
+            self.features_api_key_model_discovery,
+            self.outgoing_features_api_key_model_discovery,
+        )
+        .map_err(|_| shape_error(path, &["features".to_string()]))?;
 
         check_effective_route(doc, selector)
     }
@@ -1417,6 +1437,8 @@ mod tests {
             retired: Vec::new(),
             features_image_generation: false,
             outgoing_features_image_generation: false,
+            features_api_key_model_discovery: false,
+            outgoing_features_api_key_model_discovery: false,
         };
         let mut doc = live.parse::<DocumentMut>().unwrap();
         patch
@@ -1490,6 +1512,8 @@ command = "keep"
             retired: Vec::new(),
             features_image_generation: false,
             outgoing_features_image_generation: false,
+            features_api_key_model_discovery: false,
+            outgoing_features_api_key_model_discovery: false,
         };
         let mut doc = live.parse::<DocumentMut>().unwrap();
         patch.apply_to(config_path, &mut doc).expect("apply");
@@ -1772,6 +1796,8 @@ http_headers = { "x-openai-actor-authorization" = "other" }
             retired: Vec::new(),
             features_image_generation: true,
             outgoing_features_image_generation: false,
+            features_api_key_model_discovery: false,
+            outgoing_features_api_key_model_discovery: false,
         };
         let mut doc_with_goals = "[features]\ngoals = true\n".parse::<DocumentMut>().unwrap();
         patch_enable
@@ -1793,6 +1819,8 @@ http_headers = { "x-openai-actor-authorization" = "other" }
             retired: Vec::new(),
             features_image_generation: false,
             outgoing_features_image_generation: true,
+            features_api_key_model_discovery: false,
+            outgoing_features_api_key_model_discovery: false,
         };
         patch_disable
             .apply_to(Path::new("config.toml"), &mut doc_with_goals)
@@ -1832,5 +1860,124 @@ http_headers = { "x-openai-actor-authorization" = "other" }
             doc_table_enabled["features"]["image_generation"]["enabled"].as_bool(),
             Some(true)
         );
+    }
+
+    #[test]
+    fn api_key_model_discovery_projection_and_features_lifecycle() {
+        let remote_toml = r#"
+model_provider = "custom"
+[model_providers.custom]
+name = "LuchiKey"
+base_url = "https://sub2api.luchi.cc/v1"
+model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex"
+experimental_bearer_token = "sk-test"
+"#;
+        let remote_proj = project(&row(json!({}), remote_toml)).unwrap();
+        assert!(remote_proj.enables_api_key_model_discovery());
+
+        let no_catalog_toml = r#"
+model_provider = "custom"
+[model_providers.custom]
+name = "LuchiKey"
+base_url = "https://sub2api.luchi.cc/v1"
+experimental_bearer_token = "sk-test"
+"#;
+        assert!(!project(&row(json!({}), no_catalog_toml))
+            .unwrap()
+            .enables_api_key_model_discovery());
+
+        let invalid_catalog_toml = r#"
+model_provider = "custom"
+[model_providers.custom]
+name = "LuchiKey"
+base_url = "https://sub2api.luchi.cc/v1"
+model_catalog_url = "file:///etc/passwd"
+experimental_bearer_token = "sk-test"
+"#;
+        assert!(!project(&row(json!({}), invalid_catalog_toml))
+            .unwrap()
+            .enables_api_key_model_discovery());
+
+        let mut relay = Table::new();
+        relay.insert("name", toml_edit::value("LuchiKey"));
+        relay.insert("base_url", toml_edit::value("https://sub2api.luchi.cc/v1"));
+        relay.insert(
+            "model_catalog_url",
+            toml_edit::value("https://sub2api.luchi.cc/v1/models?format=codex"),
+        );
+
+        let patch_enable = CodexConfigPatch {
+            top: Vec::new(),
+            nested: Vec::new(),
+            exclusive: Vec::new(),
+            outgoing: Vec::new(),
+            route: RouteWrite::Custom(relay),
+            catalog: false,
+            retired: Vec::new(),
+            features_image_generation: true,
+            outgoing_features_image_generation: false,
+            features_api_key_model_discovery: true,
+            outgoing_features_api_key_model_discovery: false,
+        };
+        let mut doc = "[features]\ngoals = true\n".parse::<DocumentMut>().unwrap();
+        patch_enable
+            .apply_to(Path::new("config.toml"), &mut doc)
+            .unwrap();
+        assert_eq!(doc["features"]["goals"].as_bool(), Some(true));
+        assert_eq!(doc["features"]["image_generation"].as_bool(), Some(true));
+        assert_eq!(
+            doc["features"]["api_key_model_discovery"].as_bool(),
+            Some(true)
+        );
+
+        // Switching away cleans only our projected keys and preserves sibling user features.
+        let patch_disable = CodexConfigPatch {
+            top: Vec::new(),
+            nested: Vec::new(),
+            exclusive: Vec::new(),
+            outgoing: Vec::new(),
+            route: RouteWrite::Default,
+            catalog: false,
+            retired: Vec::new(),
+            features_image_generation: false,
+            outgoing_features_image_generation: true,
+            features_api_key_model_discovery: false,
+            outgoing_features_api_key_model_discovery: true,
+        };
+        patch_disable
+            .apply_to(Path::new("config.toml"), &mut doc)
+            .unwrap();
+        assert_eq!(doc["features"]["goals"].as_bool(), Some(true));
+        assert!(doc["features"].get("image_generation").is_none());
+        assert!(doc["features"].get("api_key_model_discovery").is_none());
+
+        // When [features] only held our projected keys, switching away removes the empty table.
+        let mut doc_only_projected =
+            "[features]\nimage_generation = true\napi_key_model_discovery = true\n"
+                .parse::<DocumentMut>()
+                .unwrap();
+        patch_disable
+            .apply_to(Path::new("config.toml"), &mut doc_only_projected)
+            .unwrap();
+        assert!(doc_only_projected.get("features").is_none());
+
+        // Non-table [features] returns a shape error when enabling api_key_model_discovery.
+        let mut bad_features = "features = \"invalid\"\n".parse::<DocumentMut>().unwrap();
+        let patch_only_discovery = CodexConfigPatch {
+            top: Vec::new(),
+            nested: Vec::new(),
+            exclusive: Vec::new(),
+            outgoing: Vec::new(),
+            route: RouteWrite::Default,
+            catalog: false,
+            retired: Vec::new(),
+            features_image_generation: false,
+            outgoing_features_image_generation: false,
+            features_api_key_model_discovery: true,
+            outgoing_features_api_key_model_discovery: false,
+        };
+        assert!(patch_only_discovery
+            .apply_to(Path::new("config.toml"), &mut bad_features)
+            .is_err());
     }
 }

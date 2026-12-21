@@ -37,6 +37,10 @@ pub enum RelayErrorKind {
     AccountDisabled,
     /// 网关拒绝（403，原因看 `reason`）
     Forbidden,
+    /// 余额或付费要求不足（HTTP 402）
+    PaymentRequired,
+    /// 客户端主动取消或连接提前关闭（HTTP 499 / `CLIENT_CLOSED_REQUEST`），不重试也不视为参数错
+    ClientCancelled,
     /// 输入不对（本地校验或网关回 400）
     InvalidRequest,
     /// 不存在（比如 Key 已被删）
@@ -238,6 +242,7 @@ fn classify(status: u16, reason: Option<&str>, message: &str) -> RelayErrorKind 
         }
         401 if reason == Some("INVALID_CREDENTIALS") => RelayErrorKind::InvalidCredentials,
         401 => RelayErrorKind::SessionExpired,
+        402 => RelayErrorKind::PaymentRequired,
         403 if matches!(reason, Some("USER_NOT_ACTIVE" | "USER_INACTIVE")) => {
             RelayErrorKind::AccountDisabled
         }
@@ -248,6 +253,8 @@ fn classify(status: u16, reason: Option<&str>, message: &str) -> RelayErrorKind 
         404 => RelayErrorKind::NotFound,
         408 => RelayErrorKind::Timeout,
         409 => RelayErrorKind::Conflict,
+        499 => RelayErrorKind::ClientCancelled,
+        _ if reason == Some("CLIENT_CLOSED_REQUEST") => RelayErrorKind::ClientCancelled,
         300..=399 => RelayErrorKind::UnexpectedResponse,
         500..=599 => RelayErrorKind::Server,
         _ => RelayErrorKind::InvalidRequest,
@@ -341,11 +348,39 @@ mod tests {
         );
         assert_eq!(kind(502, None, "HTTP 502"), RelayErrorKind::Server);
         assert_eq!(kind(408, None, "Request Timeout"), RelayErrorKind::Timeout);
+        assert_eq!(
+            kind(402, Some("INSUFFICIENT_BALANCE"), "payment required"),
+            RelayErrorKind::PaymentRequired
+        );
+        assert_eq!(
+            kind(499, Some("CLIENT_CLOSED_REQUEST"), "client closed request"),
+            RelayErrorKind::ClientCancelled
+        );
+        assert_eq!(kind(499, None, "HTTP 499"), RelayErrorKind::ClientCancelled);
         assert_eq!(kind(302, None, "Found"), RelayErrorKind::UnexpectedResponse);
         assert_eq!(
             kind(400, None, "Invalid request: name required"),
             RelayErrorKind::InvalidRequest
         );
+    }
+
+    #[test]
+    fn client_cancelled_and_payment_required_serialize_camel_case() {
+        let cancelled = RelayError::from_gateway(
+            499,
+            Some("CLIENT_CLOSED_REQUEST".into()),
+            "client closed request".into(),
+            None,
+        );
+        let value = serde_json::to_value(&cancelled).unwrap();
+        assert_eq!(value["kind"], "clientCancelled");
+        assert_eq!(value["reason"], "CLIENT_CLOSED_REQUEST");
+        assert_eq!(value["status"], 499);
+
+        let payment = RelayError::from_gateway(402, None, "payment required".into(), None);
+        let value = serde_json::to_value(&payment).unwrap();
+        assert_eq!(value["kind"], "paymentRequired");
+        assert_eq!(value["status"], 402);
     }
 
     #[test]

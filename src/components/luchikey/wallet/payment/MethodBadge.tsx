@@ -1,7 +1,9 @@
 import { CreditCard } from "lucide-react";
 import {
+  isBinanceMethod,
   isCardMethod,
   isCryptoMethod,
+  isOkxMethod,
   visibleMethod,
 } from "@/lib/luchikey/payment";
 import { cn } from "@/lib/utils";
@@ -26,6 +28,10 @@ export function MethodBadge({
       return { glyph: "支", className: "bg-[#1263d6] text-white" };
     if (name === "wxpay")
       return { glyph: "微", className: "bg-[#047c3d] text-white" };
+    if (isBinanceMethod(name))
+      return { glyph: "B", className: "bg-[#f0b90b] text-[#181a20]" };
+    if (isOkxMethod(name))
+      return { glyph: "O", className: "bg-[#111827] text-white" };
     if (isCryptoMethod(name))
       return { glyph: "₮", className: "bg-[#1a7d5e] text-white" };
     return null;

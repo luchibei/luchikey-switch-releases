@@ -27,6 +27,8 @@ export type RedeemKind =
 const KIND_OF_TYPE: Readonly<Record<RedeemType, RedeemKind>> = {
   balance: "balance",
   affiliate_balance: "balance",
+  invoice_fee: "balance",
+  auto_credit: "balance",
   admin_balance: "balance",
   concurrency: "concurrency",
   admin_concurrency: "concurrency",

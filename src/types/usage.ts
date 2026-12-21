@@ -118,6 +118,7 @@ export interface DailyStats {
   totalOutputTokens: number;
   totalCacheCreationTokens: number;
   totalCacheReadTokens: number;
+  archivedDailyFallback?: boolean;
 }
 
 export interface ProviderStats {

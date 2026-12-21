@@ -1673,11 +1673,13 @@ fn pi_install_conflict_is_rejected_before_persisting() {
 #[serial_test::serial]
 fn agy_and_kimi_skill_toggle_rolls_back_on_database_failure() {
     for app in [
+        AppType::Mcode,
         AppType::Agy,
         AppType::Kimi,
         AppType::Dsh,
         AppType::WorkBuddy,
         AppType::Codebuddy,
+        AppType::Qoder,
     ] {
         let temp = tempdir().unwrap();
         let _home = TestHomeGuard::set(temp.path());
@@ -5446,5 +5448,351 @@ fn deployment_hash_protects_user_files_dirs_and_symlinks_around_pycache() {
             "junction named *.pyc must be protected"
         );
         SkillService::remove_path(&pyc_junction).unwrap();
+    }
+}
+
+#[test]
+#[serial_test::serial]
+fn qoder_unmanaged_skill_survives_sync_resync_toggle_migration_and_uninstall() {
+    for native_content in ["same-content", "user-authored-qoder-skill"] {
+        let temp = tempdir().unwrap();
+        let _home = TestHomeGuard::set(temp.path());
+        let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+        let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
+        let db = Arc::new(Database::memory().unwrap());
+
+        let mut skill = poisoned_skill("owner/repo:qoder-test", "qoder-test");
+        skill.apps.claude = true;
+        skill.apps.qoder = false;
+        db.save_skill(&skill).unwrap();
+
+        let source = SkillService::get_ssot_dir().unwrap().join(&skill.directory);
+        let native = SkillService::get_app_skills_dir(&AppType::Qoder)
+            .unwrap()
+            .join(&skill.directory);
+        write_skill(&source, "same-content");
+        write_skill(&native, native_content);
+        let original = fs::read(native.join("SKILL.md")).unwrap();
+
+        // 1. sync_to_app & resync_all_apps must NEVER delete unmanaged ~/.qoder/skills/*
+        SkillService::sync_to_app(&db, &AppType::Qoder).unwrap();
+        assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
+
+        let outcomes = SkillService::resync_all_apps(&db);
+        assert!(
+            outcomes
+                .iter()
+                .find(|r| r.app == AppType::Qoder.as_str())
+                .unwrap()
+                .ok
+        );
+        assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
+
+        // 2. Disabling an already-disabled Qoder skill must leave unmanaged dir intact.
+        SkillService::toggle_app(&db, &skill.id, &AppType::Qoder, false).unwrap();
+        assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
+
+        // 3. When content differs, enabling/syncing/removing Qoder must refuse to overwrite or delete.
+        if native_content != "same-content" {
+            assert!(SkillService::toggle_app(&db, &skill.id, &AppType::Qoder, true).is_err());
+            assert!(SkillService::sync_to_app_dir(&skill.directory, &AppType::Qoder).is_err());
+            assert!(SkillService::remove_from_app(&skill.directory, &AppType::Qoder).is_err());
+            assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
+        }
+
+        // 4. Storage migration and uninstall must preserve unmanaged Qoder copy.
+        SkillService::migrate_storage(&db, SkillStorageLocation::Unified).unwrap();
+        assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
+        SkillService::uninstall(&db, &skill.id).unwrap();
+        assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original);
+    }
+}
+
+#[tokio::test]
+#[serial_test::serial]
+async fn qoder_update_skill_refuses_to_overwrite_modified_native_skill() {
+    let temp = tempdir().unwrap();
+    let _home = TestHomeGuard::set(temp.path());
+    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+    let remote = tempdir().unwrap();
+    write_skill(&remote.path().join("qoder-skill"), "remote-v2");
+
+    let db = Arc::new(Database::memory().unwrap());
+    let mut skill = poisoned_skill("owner/repo:qoder-skill", "qoder-skill");
+    skill.repo_owner = Some("owner".into());
+    skill.repo_name = Some("repo".into());
+    skill.repo_branch = Some("main".into());
+    skill.apps.qoder = true;
+    db.save_skill(&skill).unwrap();
+
+    let ssot = SkillService::get_ssot_dir().unwrap().join(&skill.directory);
+    let native = SkillService::get_app_skills_dir(&AppType::Qoder)
+        .unwrap()
+        .join(&skill.directory);
+    write_skill(&ssot, "v1");
+    write_skill(&native, "user-modified-v1");
+    let original_native = fs::read(native.join("SKILL.md")).unwrap();
+    let original_ssot = fs::read(ssot.join("SKILL.md")).unwrap();
+
+    let service = SkillService::with_repo_fixture(remote.path().to_path_buf());
+    let err = service
+        .update_skill(&db, &skill.id)
+        .await
+        .expect_err("update_skill must refuse to overwrite user-modified Qoder skill");
+    assert!(
+        err.to_string().contains("qoder-skill"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), original_native);
+    assert_eq!(fs::read(ssot.join("SKILL.md")).unwrap(), original_ssot);
+}
+
+#[test]
+#[serial_test::serial]
+fn migrate_storage_failure_keeps_location_rolls_back_moved_dirs_and_preserves_deployments() {
+    let temp = tempdir().unwrap();
+    let _home = TestHomeGuard::set(temp.path());
+    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
+
+    let db = Arc::new(Database::memory().unwrap());
+    let mut first = poisoned_skill("owner/repo:a-ok", "a-ok");
+    first.name = "a-ok".into();
+    first.apps.mcode = true;
+    db.save_skill(&first).unwrap();
+
+    let mut second = poisoned_skill("owner/repo:z-blocked", "z-blocked");
+    second.name = "z-blocked".into();
+    second.apps.mcode = true;
+    db.save_skill(&second).unwrap();
+
+    let old_dir = SkillService::get_ssot_dir().unwrap();
+    let new_dir = temp.path().join(".agents").join("skills");
+    write_skill(&old_dir.join("a-ok"), "ok-content");
+    write_skill(&old_dir.join("z-blocked"), "blocked-content");
+
+    SkillService::sync_to_app_dir("a-ok", &AppType::Mcode).unwrap();
+    SkillService::sync_to_app_dir("z-blocked", &AppType::Mcode).unwrap();
+
+    // Create a blocking regular file at new_dir/z-blocked so migrating z-blocked fails.
+    fs::create_dir_all(&new_dir).unwrap();
+    fs::write(new_dir.join("z-blocked"), "blocking file").unwrap();
+
+    let err = SkillService::migrate_storage(&db, SkillStorageLocation::Unified)
+        .expect_err("migration must fail when a skill cannot be moved");
+    assert!(err.to_string().contains("z-blocked"), "{err}");
+
+    // Storage location must remain CcSwitch (NEVER flipped on error).
+    assert_eq!(
+        crate::settings::get_skill_storage_location(),
+        SkillStorageLocation::CcSwitch
+    );
+    // Already-moved skill `a-ok` must be rolled back to old_dir and not left in new_dir.
+    assert!(old_dir.join("a-ok").join("SKILL.md").is_file());
+    assert!(!new_dir.join("a-ok").exists());
+    assert!(old_dir.join("z-blocked").join("SKILL.md").is_file());
+
+    // Mcode deployment for both skills must still be valid against old_dir.
+    let mcode_dir = SkillService::get_app_skills_dir(&AppType::Mcode).unwrap();
+    assert!(mcode_dir.join("a-ok").join("SKILL.md").is_file());
+    assert!(mcode_dir.join("z-blocked").join("SKILL.md").is_file());
+}
+
+#[test]
+fn copy_skill_dir_staged_cleans_up_partial_copy_on_error() {
+    let temp = tempdir().unwrap();
+    let missing_src = temp.path().join("nonexistent-src");
+    let dst_parent = temp.path().join("new-ssot");
+    fs::create_dir_all(&dst_parent).unwrap();
+    let dst = dst_parent.join("my-skill");
+
+    assert!(SkillService::copy_skill_dir_staged(&missing_src, &dst, &dst_parent).is_err());
+    assert!(!dst.exists(), "partial destination must not be created");
+    let leftover: Vec<_> = fs::read_dir(&dst_parent)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name())
+        .collect();
+    assert!(
+        leftover.is_empty(),
+        "staging temp dirs must be cleaned up on error: {leftover:?}"
+    );
+
+    // Also verify mid-stage failure (copy succeeds into staging, rename hits blocking file):
+    // staging temp dir with real copied bytes is cleaned up and source remains intact.
+    let valid_src = temp.path().join("valid-src");
+    write_skill(&valid_src, "real-skill");
+    let blocked_dst = dst_parent.join("blocked-skill");
+    fs::write(&blocked_dst, "blocker").unwrap();
+
+    assert!(SkillService::copy_skill_dir_staged(&valid_src, &blocked_dst, &dst_parent).is_err());
+    assert!(valid_src.join("SKILL.md").is_file());
+    assert!(blocked_dst.is_file());
+    let staging_leftover: Vec<_> = fs::read_dir(&dst_parent)
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with(".cc-switch-migrate-"))
+        .collect();
+    assert!(
+        staging_leftover.is_empty(),
+        "staging dir must be auto-cleaned on rename error: {staging_leftover:?}"
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn migrate_storage_rolls_back_moved_dirs_when_persisting_location_fails() {
+    let temp = tempdir().unwrap();
+    let _home = TestHomeGuard::set(temp.path());
+    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+    let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
+
+    let db = Arc::new(Database::memory().unwrap());
+    let mut first = poisoned_skill("owner/repo:alpha", "alpha");
+    first.name = "alpha".into();
+    first.apps.mcode = true;
+    db.save_skill(&first).unwrap();
+
+    let mut second = poisoned_skill("owner/repo:beta", "beta");
+    second.name = "beta".into();
+    second.apps.mcode = true;
+    db.save_skill(&second).unwrap();
+
+    let old_dir = SkillService::get_ssot_dir().unwrap();
+    let new_dir = temp.path().join(".agents").join("skills");
+    write_skill(&old_dir.join("alpha"), "alpha-content");
+    write_skill(&old_dir.join("beta"), "beta-content");
+    SkillService::sync_to_app_dir("alpha", &AppType::Mcode).unwrap();
+    SkillService::sync_to_app_dir("beta", &AppType::Mcode).unwrap();
+
+    // Simulate settings persistence failure (e.g. read-only settings.json / disk full)
+    // AFTER both directories were physically moved into `new_dir`.
+    let err =
+        SkillService::migrate_storage_with_persist(&db, SkillStorageLocation::Unified, |_| {
+            Err(crate::error::AppError::Config("disk full".into()))
+        })
+        .expect_err("persist failure must abort migration");
+    assert!(err.to_string().contains("disk full"), "{err}");
+
+    // Storage location must stay CcSwitch and BOTH moved skills must be rolled back to old_dir.
+    assert_eq!(
+        crate::settings::get_skill_storage_location(),
+        SkillStorageLocation::CcSwitch
+    );
+    assert!(old_dir.join("alpha").join("SKILL.md").is_file());
+    assert!(old_dir.join("beta").join("SKILL.md").is_file());
+    assert!(!new_dir.join("alpha").exists());
+    assert!(!new_dir.join("beta").exists());
+
+    // Mcode deployments pointing at old_dir must still resolve cleanly.
+    let mcode_dir = SkillService::get_app_skills_dir(&AppType::Mcode).unwrap();
+    assert!(mcode_dir.join("alpha").join("SKILL.md").is_file());
+    assert!(mcode_dir.join("beta").join("SKILL.md").is_file());
+}
+
+#[test]
+fn skill_directory_validators_enforce_cross_platform_portable_segments() {
+    // Valid portable single and multi-segment paths
+    assert_eq!(
+        SkillService::validate_skill_source_directory("skills/my-skill"),
+        Some(("skills/my-skill".to_string(), "my-skill".to_string()))
+    );
+    assert_eq!(
+        SkillService::validate_skill_source_directory("my.skill_v2"),
+        Some(("my.skill_v2".to_string(), "my.skill_v2".to_string()))
+    );
+    assert_eq!(
+        SkillService::sanitize_install_name("console"),
+        Some("console".to_string())
+    );
+    assert_eq!(
+        SkillService::sanitize_install_name("com10"),
+        Some("com10".to_string())
+    );
+    assert_eq!(
+        SkillService::sanitize_install_name("my skill"),
+        Some("my skill".to_string())
+    );
+
+    // Invalid paths must be rejected uniformly across Linux, macOS, and Windows:
+    // drive prefixes, collapsed slashes/dot-segments, Windows-illegal chars, trailing dot/space,
+    // and Windows reserved device names (with or without extensions, any case).
+    for bad_path in [
+        "C:foo",
+        "c:foo",
+        "skills/C:foo",
+        "skills//foo",
+        "skills/./foo",
+        "skills/../foo",
+        "./foo",
+        "skills/.hidden/foo",
+        "skills/foo<bar>",
+        "skills/foo>bar",
+        "skills/foo:bar",
+        "skills/foo\"bar",
+        "skills/foo|bar",
+        "skills/foo?bar",
+        "skills/foo*bar",
+        "skills/foo.",
+        "skills/foo /bar",
+        "skills/foo ",
+        " skills/foo",
+        "skills/CON",
+        "skills/con.txt",
+        "skills/PRN",
+        "skills/AUX.md",
+        "skills/nul",
+        "skills/COM1",
+        "skills/com9.json",
+        "skills/LPT1",
+        "skills/lpt9.yaml",
+        "CON/foo",
+    ] {
+        assert_eq!(
+            SkillService::validate_skill_source_directory(bad_path),
+            None,
+            "validate_skill_source_directory must reject {bad_path:?}"
+        );
+    }
+
+    for bad_name in [
+        "C:foo",
+        "foo:stream",
+        "foo<bar",
+        "foo>bar",
+        "foo\"bar",
+        "foo|bar",
+        "foo?bar",
+        "foo*bar",
+        "foo.",
+        "foo ",
+        " foo",
+        "CON",
+        "con",
+        "CON.txt",
+        "PRN",
+        "AUX",
+        "NUL",
+        "nul.md",
+        "COM1",
+        "COM9",
+        "com5.json",
+        "LPT1",
+        "LPT9",
+        "lpt3.bak",
+        ".hidden",
+        "a/b",
+        "a\\b",
+    ] {
+        assert_eq!(
+            SkillService::sanitize_install_name(bad_name),
+            None,
+            "sanitize_install_name must reject {bad_name:?}"
+        );
+        assert!(
+            SkillService::require_valid_directory(bad_name).is_err(),
+            "require_valid_directory must reject {bad_name:?}"
+        );
     }
 }

@@ -28,6 +28,7 @@ import {
 } from "@/components/ui/popover";
 import type { UsageLog, UsageSort } from "@/lib/api/relayUsage";
 import { formatCount, formatDateTime } from "@/lib/luchikey/format";
+import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import {
   formatCost,
@@ -386,12 +387,19 @@ const UsageTableRow = memo(function UsageTableRow({
             {log.apiKeyName ?? t("luchikey.usage.records.noKey")}
           </span>
         );
-      case "group":
+      case "group": {
+        const displayGroup = log.groupName
+          ? formatLocalizedGroupName(log.groupName, locale)
+          : "—";
         return (
-          <span className="block max-w-[120px] truncate text-[12px] text-[var(--lk-ink-2)]">
-            {log.groupName || "—"}
+          <span
+            title={displayGroup !== "—" ? displayGroup : undefined}
+            className="block max-w-[120px] truncate text-[12px] text-[var(--lk-ink-2)]"
+          >
+            {displayGroup}
           </span>
         );
+      }
       case "type": {
         const reqType = requestTypeOf(log);
         return (

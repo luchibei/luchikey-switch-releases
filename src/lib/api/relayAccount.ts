@@ -18,10 +18,12 @@ export type RelayErrorKind =
   | "notSignedIn"
   | "sessionExpired"
   | "accountDisabled"
+  | "paymentRequired"
   | "forbidden"
   | "invalidRequest"
   | "notFound"
   | "conflict"
+  | "clientCancelled"
   | "server"
   | "unexpectedResponse"
   | "local";
@@ -167,6 +169,32 @@ export interface RelayDashboardStats {
   tpm?: number;
   /** 按平台拆分（没有用量的平台网关不给） */
   byPlatform?: RelayPlatformStats[];
+  /** 昨日阶梯用量折扣排名（仅已发布快照时网关返回） */
+  usageDiscountRanks?: RelayPrivateUsageRank[];
+  /** 昨日个人全站消费排名（仅已发布快照时网关返回） */
+  yesterdaySiteRank?: RelayPersonalSiteRank | null;
+}
+
+/** 阶梯用量折扣排名迷你分布图（对齐后端 `PrivateRankChart`） */
+export interface RelayPrivateRankChart {
+  topPercent: number;
+  ownBin: number;
+  bars: number[];
+  points: number[];
+}
+
+/** 单个分组的昨日用量折扣排名（对齐后端 `PrivateUsageRank`） */
+export interface RelayPrivateUsageRank {
+  chart?: RelayPrivateRankChart | null;
+  groupId: number;
+  day: string;
+  rank: number;
+}
+
+/** 昨日个人全站消费排名（对齐后端 `PersonalSiteRank`） */
+export interface RelayPersonalSiteRank {
+  day: string;
+  rank: number;
 }
 
 /** 首页统计里一个平台的用量 */
@@ -370,10 +398,14 @@ export type RelayKeyTestErrorKind =
   | "timeout"
   /** 401：Key 不对、已停用，或账号有问题 */
   | "unauthorized"
+  /** 402：余额不足或需要付费 */
+  | "paymentRequired"
   /** 403：Key 过期、分组不让用、IP 不在白名单……（看 `reason`） */
   | "forbidden"
   /** 429：被限流 */
   | "rateLimited"
+  /** 499：客户端取消请求（`CLIENT_CLOSED_REQUEST`） */
+  | "clientCancelled"
   | "server"
   | "unexpectedResponse";
 
@@ -386,6 +418,8 @@ export interface RelayKeyTestResult {
   latencyMs: number;
   /** 这把 Key 能用的模型数（`ok` 时才有） */
   modelCount?: number;
+  /** 这把 Key 实际发现的模型 ID 列表（已去重并限制上限，仅 `ok` 时返回） */
+  models?: string[];
   /** 没通的话是哪一类（`ok` 时没有） */
   errorKind?: RelayKeyTestErrorKind;
   /** 网关的原因码，如 `INVALID_API_KEY`、`API_KEY_DISABLED`、`API_KEY_EXPIRED` */

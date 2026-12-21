@@ -368,7 +368,10 @@ impl StreamCheckService {
         }
     }
 
-    /// 将探测原始结果包装成 `StreamCheckResult`。
+    /// 将探测原始结果包装成 `StreamCheckResult`（`TP-M3-05`）。
+    /// - `5xx`（500/502/503/504/520..=530 等）：服务端或网关异常 -> `HealthStatus::Failed`（`success: false`），始终返回 `http_status`。
+    /// - `401` / `403`：端点可达但鉴权或权限被拒 -> `HealthStatus::Degraded`（绝不判绿 `Operational`），始终返回 `http_status`。
+    /// - 其余 2xx/3xx/4xx（如 200/301/404/405/429）：端点可达，按响应延迟判定 `Operational` 或 `Degraded`，并携带 `http_status`。
     fn build_result(
         result: Result<u16, ProbeFailure>,
         response_time: u64,
@@ -376,15 +379,37 @@ impl StreamCheckService {
     ) -> StreamCheckResult {
         let tested_at = chrono::Utc::now().timestamp();
         match result {
-            Ok(status) => StreamCheckResult {
-                status: Self::determine_status(response_time, degraded_threshold_ms),
-                success: true,
-                message: "Reachable".to_string(),
-                response_time_ms: Some(response_time),
-                http_status: Some(status),
-                tested_at,
-                retry_count: 0,
-                error_kind: None,
+            Ok(status) => match status {
+                500..=599 => StreamCheckResult {
+                    status: HealthStatus::Failed,
+                    success: false,
+                    message: format!("Upstream error (HTTP {status})"),
+                    response_time_ms: Some(response_time),
+                    http_status: Some(status),
+                    tested_at,
+                    retry_count: 0,
+                    error_kind: None,
+                },
+                401 | 403 => StreamCheckResult {
+                    status: HealthStatus::Degraded,
+                    success: false,
+                    message: format!("Authentication or permission required (HTTP {status})"),
+                    response_time_ms: Some(response_time),
+                    http_status: Some(status),
+                    tested_at,
+                    retry_count: 0,
+                    error_kind: None,
+                },
+                _ => StreamCheckResult {
+                    status: Self::determine_status(response_time, degraded_threshold_ms),
+                    success: true,
+                    message: "Reachable".to_string(),
+                    response_time_ms: Some(response_time),
+                    http_status: Some(status),
+                    tested_at,
+                    retry_count: 0,
+                    error_kind: None,
+                },
             },
             Err(failure) => StreamCheckResult {
                 status: HealthStatus::Failed,
@@ -609,13 +634,47 @@ mod tests {
     }
 
     #[test]
-    fn test_build_result_any_http_status_is_reachable() {
-        // 任何 HTTP 状态码都算可达（success=true）
-        for status in [200u16, 401, 403, 404, 429, 500, 503] {
+    fn test_build_result_classifies_http_statuses_and_never_marks_401_or_5xx_operational() {
+        for status in [200u16, 204, 301, 404, 405, 429] {
             let r = StreamCheckService::build_result(Ok(status), 100, 1500);
             assert!(r.success, "status {status} should be reachable");
             assert_eq!(r.status, HealthStatus::Operational);
             assert_eq!(r.http_status, Some(status));
+        }
+
+        // 401 / 403 must NEVER be green Operational and MUST return httpStatus.
+        for status in [401u16, 403] {
+            let r = StreamCheckService::build_result(Ok(status), 100, 1500);
+            assert_eq!(
+                r.status,
+                HealthStatus::Degraded,
+                "status {status} must be Degraded, not Operational"
+            );
+            assert!(!r.success, "status {status} must not report success=true");
+            assert_eq!(r.http_status, Some(status));
+            assert!(
+                r.message.contains(&format!("HTTP {status}")),
+                "message should include HTTP {status}: {}",
+                r.message
+            );
+        }
+
+        // 5xx (500/502/503/504/522) must NEVER be green Operational and MUST return Failed + httpStatus.
+        for status in [500u16, 502, 503, 504, 522] {
+            let r = StreamCheckService::build_result(Ok(status), 100, 1500);
+            assert_eq!(
+                r.status,
+                HealthStatus::Failed,
+                "status {status} must be Failed, not Operational"
+            );
+            assert!(!r.success);
+            assert_eq!(r.http_status, Some(status));
+            assert!(
+                r.message.contains(&format!("HTTP {status}")),
+                "message should include HTTP {status}: {}",
+                r.message
+            );
+            assert!(!StreamCheckService::should_retry(&r));
         }
     }
 

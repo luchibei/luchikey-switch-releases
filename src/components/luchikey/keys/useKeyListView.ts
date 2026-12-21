@@ -28,11 +28,13 @@ export function useKeyListView(
 ) {
   const [prefs, updatePrefs] = useKeyListPrefs();
   const [query, setQuery] = useState("");
+  const [groupId, setGroupId] = useState<number | null>(null);
   const showToolbar = keys.length >= KEY_TOOLBAR_MIN_KEYS;
   const showViewToggle = keys.length >= KEY_DENSE_MIN_KEYS;
   const filter: KeyListFilter = useMemo(
-    () => (showToolbar ? { query, status: prefs.status } : EMPTY_KEY_FILTER),
-    [showToolbar, query, prefs.status],
+    () =>
+      showToolbar ? { query, status: prefs.status, groupId } : EMPTY_KEY_FILTER,
+    [showToolbar, query, prefs.status, groupId],
   );
 
   const counts = useMemo(() => keyStatusCounts(keys, Date.now()), [keys]);
@@ -51,6 +53,7 @@ export function useKeyListView(
 
   const clearFilters = useCallback(() => {
     setQuery("");
+    setGroupId(null);
     updatePrefs({ status: "all" });
   }, [updatePrefs]);
 
@@ -59,6 +62,8 @@ export function useKeyListView(
     showViewToggle,
     query,
     setQuery,
+    groupId,
+    setGroupId,
     status: prefs.status,
     setStatus: (status: KeyListFilter["status"]) => updatePrefs({ status }),
     sort: prefs.sort,

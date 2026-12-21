@@ -471,7 +471,7 @@ describe("v1.0.54 Mirror switcher parity (TitleStrip, LoginTitleBar, AccountMenu
       screen.getByRole("button", { name: /tester@example\.com/ }),
     );
     const submenu = await screen.findByTestId("lk-account-mirror-submenu");
-    expect(submenu.className).toContain("min-[960px]:hidden");
+    expect(submenu.className).toContain("min-[980px]:hidden");
     expect(submenu).toHaveTextContent("luchikeyai.com");
   });
 });

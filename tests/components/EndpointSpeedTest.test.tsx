@@ -411,4 +411,55 @@ describe("EndpointSpeedTest", () => {
     expect(onChange).not.toHaveBeenCalledWith("https://fast.example.com");
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("displays localized speedtest error details and dead-proxy direct bypass hint (M3-03)", async () => {
+    vscodeApiMock.testApiEndpoints.mockResolvedValueOnce([
+      {
+        url: "https://ok.example.com",
+        latency: 48,
+        status: 200,
+        bypassedDeadProxy: true,
+      },
+      {
+        url: "https://broken.example.com",
+        latency: null,
+        error: "DNS 解析失败：无法解析域名 broken.example.com",
+      },
+    ]);
+
+    render(
+      <EndpointSpeedTest
+        appId="claude"
+        value="https://ok.example.com"
+        onChange={vi.fn()}
+        initialEndpoints={[
+          { url: "https://ok.example.com", isCustom: false },
+          { url: "https://broken.example.com", isCustom: false },
+        ]}
+        visible
+        onClose={vi.fn()}
+        autoSelect={false}
+        onAutoSelectChange={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "endpointTest.testSpeed" }),
+    );
+
+    expect(
+      await screen.findByTestId("endpoint-speedtest-dead-proxy-hint"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByTestId("endpoint-speedtest-direct-badge"),
+    ).toBeInTheDocument();
+    const errorBox = screen.getByTestId("endpoint-speedtest-error");
+    expect(errorBox).toHaveAttribute(
+      "title",
+      "DNS 解析失败：无法解析域名 broken.example.com",
+    );
+    expect(errorBox).toHaveTextContent(
+      "DNS 解析失败：无法解析域名 broken.example.com",
+    );
+  });
 });

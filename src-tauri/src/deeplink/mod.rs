@@ -29,7 +29,9 @@ use std::sync::Mutex;
 
 // Re-export public API
 pub use icon_fetch::fetch_deeplink_icon;
-pub use mcp::import_mcp_from_deeplink;
+#[cfg(test)]
+pub use mcp::McpImportError;
+pub use mcp::{format_mcp_import_failures, import_mcp_from_deeplink, McpImportResult};
 pub use parser::parse_deeplink_url;
 pub use prompt::import_prompt_from_deeplink;
 pub use provider::{import_provider_from_deeplink, parse_and_merge_config};

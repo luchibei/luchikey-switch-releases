@@ -125,6 +125,10 @@ const zh: Messages = {
       expiresSoon: "{{count}} 天后到期",
       expiresToday: "今天到期",
       noStack: "这张券不叠加充值赠送，用券时没有赠送",
+      autoApplied: "已自动选用当前最优惠券「{{name}}」（{{benefit}}）",
+      unlockHint: "再充 {{gap}} 即可解锁「{{name}}」（{{benefit}}）",
+      unlockFill: "一键填入 {{amount}}",
+      uidDisabled: "交易所 UID 转账不支持叠加充值优惠券",
     },
     quote: {
       original: "充值金额",
@@ -183,6 +187,7 @@ const zh: Messages = {
       couponBonus: "加赠 {{amount}}",
       refunded: "已退 {{amount}}",
       refundReason: "退款说明：{{reason}}",
+      failReason: "失败原因：{{reason}}",
       reviewHint: "付款已收到，优惠券冲突正在人工核对，请不要再付一次",
       contactDetail: "订单号 {{no}} · {{status}}",
     },
@@ -361,6 +366,10 @@ const zhTW: Messages = {
       expiresSoon: "{{count}} 天後到期",
       expiresToday: "今天到期",
       noStack: "這張券不疊加儲值贈送，用券時沒有贈送",
+      autoApplied: "已自動選用目前最優惠券「{{name}}」（{{benefit}}）",
+      unlockHint: "再儲值 {{gap}} 即可解鎖「{{name}}」（{{benefit}}）",
+      unlockFill: "一鍵填入 {{amount}}",
+      uidDisabled: "交易所 UID 轉帳不支援疊加儲值優惠券",
     },
     quote: {
       original: "儲值金額",
@@ -419,6 +428,7 @@ const zhTW: Messages = {
       couponBonus: "加贈 {{amount}}",
       refunded: "已退 {{amount}}",
       refundReason: "退款說明：{{reason}}",
+      failReason: "失敗原因：{{reason}}",
       reviewHint: "付款已收到，優惠券衝突正在人工核對，請不要再付一次",
       contactDetail: "訂單號 {{no}} · {{status}}",
     },
@@ -599,6 +609,10 @@ const en: Messages = {
       expiresToday: "Expires today",
       noStack:
         "This coupon doesn't combine with top-up bonuses; no bonus with it",
+      autoApplied: "Auto-selected best coupon “{{name}}” ({{benefit}})",
+      unlockHint: "Add {{gap}} more to unlock “{{name}}” ({{benefit}})",
+      unlockFill: "Fill {{amount}}",
+      uidDisabled: "Recharge coupons are not available for UID transfers",
     },
     quote: {
       original: "Top-up amount",
@@ -662,6 +676,7 @@ const en: Messages = {
       couponBonus: "+{{amount}} bonus",
       refunded: "Refunded {{amount}}",
       refundReason: "Refund note: {{reason}}",
+      failReason: "Failure reason: {{reason}}",
       reviewHint:
         "Payment received. A coupon conflict is being reviewed. Please don't pay again.",
       contactDetail: "Order {{no}} · {{status}}",

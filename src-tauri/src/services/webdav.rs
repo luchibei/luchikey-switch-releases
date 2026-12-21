@@ -11,11 +11,20 @@ use std::time::Duration;
 use crate::error::AppError;
 use crate::proxy::http_client;
 use crate::services::sync_protocol::{
-    transfer_timeout, transport_failure_reason, TRANSFER_IDLE_TIMEOUT,
+    extract_xml_elements, parse_http_or_iso_timestamp, transfer_timeout, transport_failure_reason,
+    unescape_xml_entities, TRANSFER_IDLE_TIMEOUT,
 };
 use futures::StreamExt;
 
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
+const MAX_PROPFIND_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
+
+/// A direct child entry under a WebDAV collection (e.g., `snapshots/<version_id>/`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WebDavCollectionEntry {
+    pub name: String,
+    pub last_modified: Option<i64>,
+}
 
 /// Auth pair: `(username, Some(password))`.
 pub type WebDavAuth = Option<(String, Option<String>)>;
@@ -411,6 +420,223 @@ pub async fn head_etag(url: &str, auth: &WebDavAuth) -> Result<Option<String>, A
         .map(|s| s.to_string()))
 }
 
+/// List direct child entries under a remote WebDAV directory via `PROPFIND Depth: 1`.
+/// Returns `Ok(Vec::new())` if the collection does not exist (404).
+pub async fn list_snapshot_prefixes(
+    base_url: &str,
+    snapshots_dir_segments: &[String],
+    auth: &WebDavAuth,
+) -> Result<Vec<WebDavCollectionEntry>, AppError> {
+    let url = build_remote_url(base_url, snapshots_dir_segments)?;
+    let dir_url = if url.ends_with('/') {
+        url
+    } else {
+        format!("{url}/")
+    };
+    let parsed_dir = Url::parse(&dir_url).map_err(|e| {
+        AppError::localized(
+            "webdav.base_url.invalid",
+            format!("WebDAV 地址无效: {e}"),
+            format!("Invalid WebDAV URL: {e}"),
+        )
+    })?;
+    let client = http_client::no_redirect_for_url(&dir_url).map_err(|e| {
+        AppError::localized(
+            "webdav.client_init_failed",
+            format!("创建 WebDAV HTTP 客户端失败: {e}"),
+            format!("Failed to initialize WebDAV HTTP client: {e}"),
+        )
+    })?;
+
+    const PROPFIND_BODY: &str = r#"<?xml version="1.0" encoding="utf-8"?>
+<D:propfind xmlns:D="DAV:">
+  <D:prop>
+    <D:getlastmodified/>
+    <D:resourcetype/>
+  </D:prop>
+</D:propfind>"#;
+
+    let resp = apply_auth(
+        client
+            .request(method_propfind(), &dir_url)
+            .header("Depth", "1")
+            .header("Content-Type", "application/xml; charset=utf-8")
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+            .body(PROPFIND_BODY),
+        auth,
+    )
+    .send()
+    .await
+    .map_err(|e| {
+        webdav_transport_error(
+            "webdav.propfind_failed",
+            "PROPFIND 请求",
+            "PROPFIND request",
+            &dir_url,
+            e,
+        )
+    })?;
+
+    if resp.status() == StatusCode::NOT_FOUND {
+        return Ok(Vec::new());
+    }
+    if !(resp.status().is_success() || resp.status() == StatusCode::MULTI_STATUS) {
+        return Err(webdav_status_error("PROPFIND", resp.status(), &dir_url));
+    }
+    ensure_content_length_within_limit(resp.headers(), MAX_PROPFIND_RESPONSE_BYTES, &dir_url)?;
+
+    let mut bytes = Vec::new();
+    let mut stream = resp.bytes_stream();
+    while let Some(chunk) = tokio::time::timeout(TRANSFER_IDLE_TIMEOUT, stream.next())
+        .await
+        .map_err(|_| {
+            webdav_stalled_error(
+                "webdav.response_read_failed",
+                "读取响应",
+                "response read",
+                &dir_url,
+            )
+        })?
+    {
+        let chunk = chunk.map_err(|e| {
+            AppError::localized(
+                "webdav.response_read_failed",
+                format!("读取 WebDAV 响应失败: {e}"),
+                format!("Failed to read WebDAV response: {e}"),
+            )
+        })?;
+        if bytes.len().saturating_add(chunk.len()) > MAX_PROPFIND_RESPONSE_BYTES {
+            return Err(response_too_large_error(
+                &dir_url,
+                MAX_PROPFIND_RESPONSE_BYTES,
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+
+    let xml = String::from_utf8_lossy(&bytes);
+    Ok(parse_propfind_snapshot_entries(&xml, parsed_dir.path()))
+}
+
+/// Delete a remote WebDAV directory/collection prefix (`DELETE <dir>/`).
+/// Treats `404 Not Found` as idempotent success.
+pub async fn delete_prefix(
+    base_url: &str,
+    segments: &[String],
+    auth: &WebDavAuth,
+) -> Result<(), AppError> {
+    let url = build_remote_url(base_url, segments)?;
+    let dir_url = if url.ends_with('/') {
+        url
+    } else {
+        format!("{url}/")
+    };
+    let client = http_client::no_redirect_for_url(&dir_url).map_err(|e| {
+        AppError::localized(
+            "webdav.client_init_failed",
+            format!("创建 WebDAV HTTP 客户端失败: {e}"),
+            format!("Failed to initialize WebDAV HTTP client: {e}"),
+        )
+    })?;
+
+    let resp = apply_auth(
+        client
+            .delete(&dir_url)
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS)),
+        auth,
+    )
+    .send()
+    .await
+    .map_err(|e| {
+        webdav_transport_error(
+            "webdav.delete_failed",
+            "DELETE 请求",
+            "DELETE request",
+            &dir_url,
+            e,
+        )
+    })?;
+
+    if resp.status().is_success() || resp.status() == StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    Err(webdav_status_error("DELETE", resp.status(), &dir_url))
+}
+
+fn percent_decode_segment(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn decoded_path_segments(path: &str) -> Vec<String> {
+    path.trim_matches('/')
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(percent_decode_segment)
+        .collect()
+}
+
+fn parse_propfind_snapshot_entries(xml: &str, parent_path: &str) -> Vec<WebDavCollectionEntry> {
+    let parent_segs = decoded_path_segments(parent_path);
+    let mut entries = Vec::new();
+    for response in extract_xml_elements(xml, "response") {
+        let Some(raw_href) = extract_xml_elements(response, "href").into_iter().next() else {
+            continue;
+        };
+        let href = unescape_xml_entities(raw_href.trim());
+        let href_path = if href.contains("://") {
+            Url::parse(&href)
+                .ok()
+                .map(|u| u.path().to_string())
+                .unwrap_or_default()
+        } else {
+            href.split(['?', '#']).next().unwrap_or("").to_string()
+        };
+        let child_segs = decoded_path_segments(&href_path);
+        if child_segs.len() != parent_segs.len() + 1
+            || child_segs[..parent_segs.len()] != parent_segs
+        {
+            continue;
+        }
+        let Some(name) = child_segs.last().cloned() else {
+            continue;
+        };
+        if name.is_empty() || name == "." || name == ".." {
+            continue;
+        }
+        let last_modified = extract_xml_elements(response, "getlastmodified")
+            .into_iter()
+            .find_map(|raw| parse_http_or_iso_timestamp(&unescape_xml_entities(raw)));
+        entries.push(WebDavCollectionEntry {
+            name,
+            last_modified,
+        });
+    }
+    entries
+}
+
 // ─── Internal helpers ────────────────────────────────────────
 
 /// PROPFIND Depth=0 to check if a remote resource exists.
@@ -655,6 +881,72 @@ mod tests {
         assert!(
             err.to_string().contains("too large") || err.to_string().contains("超过"),
             "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn parse_propfind_snapshot_entries_extracts_direct_children_and_timestamps() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:" xmlns:lp1="DAV:">
+  <D:response>
+    <D:href>/dav/cc%20switch/v2/db-v6/default/snapshots/</D:href>
+    <D:propstat><D:prop><lp1:getlastmodified>Thu, 15 Jan 2026 12:00:00 GMT</lp1:getlastmodified></D:prop></D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/cc%20switch/v2/db-v6/default/snapshots/abc-111/</D:href>
+    <D:propstat><D:prop><D:getlastmodified>Thu, 15 Jan 2026 12:30:45 GMT</D:getlastmodified></D:prop></D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>https://dav.example.com/dav/cc%20switch/v2/db-v6/default/snapshots/def-222</D:href>
+    <D:propstat><D:prop><getlastmodified>2026-01-16T00:00:00Z</getlastmodified></D:prop></D:propstat>
+  </D:response>
+  <D:response>
+    <D:href>/dav/cc%20switch/v2/db-v6/default/snapshots/abc-111/db.sql</D:href>
+    <D:propstat><D:prop><D:getlastmodified>Thu, 15 Jan 2026 12:30:45 GMT</D:getlastmodified></D:prop></D:propstat>
+  </D:response>
+</D:multistatus>"#;
+
+        let entries =
+            parse_propfind_snapshot_entries(xml, "/dav/cc%20switch/v2/db-v6/default/snapshots/");
+        assert_eq!(
+            entries,
+            vec![
+                WebDavCollectionEntry {
+                    name: "abc-111".to_string(),
+                    last_modified: Some(1_768_480_245),
+                },
+                WebDavCollectionEntry {
+                    name: "def-222".to_string(),
+                    last_modified: Some(1_768_521_600),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn parse_propfind_snapshot_entries_skips_empty_404_propstat_before_200_propstat() {
+        let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+<D:multistatus xmlns:D="DAV:">
+  <D:response>
+    <D:href>/dav/snapshots/ver-multi/</D:href>
+    <D:propstat>
+      <D:prop><D:getlastmodified></D:getlastmodified></D:prop>
+      <D:status>HTTP/1.1 404 Not Found</D:status>
+    </D:propstat>
+    <D:propstat>
+      <D:prop><D:getlastmodified>Thu, 15 Jan 2026 12:30:45 GMT</D:getlastmodified></D:prop>
+      <D:status>HTTP/1.1 200 OK</D:status>
+    </D:propstat>
+  </D:response>
+</D:multistatus>"#;
+
+        let entries = parse_propfind_snapshot_entries(xml, "/dav/snapshots/");
+        assert_eq!(
+            entries,
+            vec![WebDavCollectionEntry {
+                name: "ver-multi".to_string(),
+                last_modified: Some(1_768_480_245),
+            }]
         );
     }
 }

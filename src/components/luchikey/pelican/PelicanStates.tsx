@@ -1,14 +1,16 @@
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { Bird, LogIn, RotateCw } from "lucide-react";
+import { Bird, Lock, LogIn, RotateCw } from "lucide-react";
 import {
   FormErrorAlert,
   PillButton,
   RoundBadge,
 } from "@/components/luchikey/kit";
+import { isRelayError } from "@/lib/api/relayAccount";
 import type { GlobalPage } from "@/lib/navigation";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import { ContactSupportLink } from "../support/contact/ContactSupportLink";
 
 /* 作品页的整页状态：没登录、加载中、读取失败、没开放、没有作品（照抽奖页） */
 
@@ -68,7 +70,34 @@ export function PelicanAllFeaturesButton({
   );
 }
 
-/** 列表读取失败：说原因，加「重试」（已有旧列表时放在列表上面） */
+/** 403 无访问权限：不展示无效的重试按钮，引导联系客服或返回全部功能 */
+export function PelicanForbidden({
+  onNavigate,
+}: {
+  onNavigate: (page: GlobalPage) => void;
+}) {
+  const { t } = useTranslation();
+  return (
+    <div
+      data-testid="lk-pelican-forbidden"
+      className="lk-row flex flex-col items-center gap-2.5 px-6 py-10 text-center"
+    >
+      <RoundBadge icon={Lock} tone="amber" size={44} />
+      <p className="m-0 text-[15px] font-extrabold leading-[22px] text-[var(--lk-ink-1)]">
+        {t("luchikey.pelican.forbiddenTitle")}
+      </p>
+      <p className="m-0 max-w-[420px] text-[13px] leading-5 text-[var(--lk-ink-3)]">
+        {t("luchikey.pelican.forbiddenBody")}
+      </p>
+      <div className="mt-2 flex flex-wrap items-center justify-center gap-3">
+        <PelicanAllFeaturesButton onNavigate={onNavigate} />
+        <ContactSupportLink />
+      </div>
+    </div>
+  );
+}
+
+/** 列表读取失败：说原因，加「重试」（403 权限拒绝时不展示重试；已有旧列表时放在列表上面） */
 export function PelicanLoadFailed({
   error,
   retrying,
@@ -79,6 +108,7 @@ export function PelicanLoadFailed({
   onRetry: () => void;
 }) {
   const { t } = useTranslation();
+  const forbidden = isRelayError(error) && error.kind === "forbidden";
   return (
     <div className="flex flex-wrap items-center gap-3">
       <FormErrorAlert>
@@ -86,14 +116,16 @@ export function PelicanLoadFailed({
           error: relayErrorMessage(t, error),
         })}
       </FormErrorAlert>
-      <PillButton
-        variant="outline"
-        icon={RotateCw}
-        loading={retrying}
-        onClick={onRetry}
-      >
-        {t("luchikey.pelican.retry")}
-      </PillButton>
+      {!forbidden && (
+        <PillButton
+          variant="outline"
+          icon={RotateCw}
+          loading={retrying}
+          onClick={onRetry}
+        >
+          {t("luchikey.pelican.retry")}
+        </PillButton>
+      )}
     </div>
   );
 }

@@ -1041,4 +1041,46 @@ describe("useSettings hook", () => {
     expect(payload.skillStorageLocation).toBe("unified");
     expect(payload.skillSyncMethod).toBe("copy");
   });
+
+  it("queues saveSettings with autoSaveSettings and preserves custom dirs plus autoSyncConfirmed across back-to-back saves (M4-12/M4-13)", async () => {
+    serverSettings = {
+      ...serverSettings,
+      claudeConfigDir: "/old/claude",
+      autoSyncConfirmed: undefined,
+    };
+    useSettingsQueryMock.mockReturnValue({
+      data: serverSettings,
+      isLoading: false,
+    });
+    getQueryDataMock.mockReturnValue(serverSettings);
+    settingsFormMock = createSettingsFormMock({
+      settings: {
+        ...serverSettings,
+        claudeConfigDir: "/new/claude",
+        language: "zh",
+      },
+    });
+
+    const { result } = renderHook(() => useSettings());
+
+    await act(async () => {
+      await Promise.all([
+        result.current.saveSettings(undefined, { silent: true }),
+        result.current.autoSaveSettings({ autoSyncConfirmed: true }),
+      ]);
+    });
+
+    expect(mutateAsyncMock).toHaveBeenCalledTimes(2);
+    const firstPayload = mutateAsyncMock.mock.calls[0][0] as Settings;
+    const secondPayload = mutateAsyncMock.mock.calls[1][0] as Settings;
+    expect(firstPayload.claudeConfigDir).toBe("/new/claude");
+    // Follow-up autoSaveSettings reads latestPersistedRef updated by saveSettings,
+    // so it NEVER reverts /new/claude back to /old/claude and persists autoSyncConfirmed!
+    expect(secondPayload.claudeConfigDir).toBe("/new/claude");
+    expect(secondPayload.autoSyncConfirmed).toBe(true);
+    expect(setQueryDataMock).toHaveBeenCalledWith(
+      ["settings"],
+      expect.objectContaining({ claudeConfigDir: "/new/claude" }),
+    );
+  });
 });

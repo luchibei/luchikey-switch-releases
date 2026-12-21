@@ -39,7 +39,7 @@ const baseKey: RelayApiKey = {
 };
 
 function renderElsewhere(
-  apiKey: RelayApiKey,
+  apiKey: RelayApiKey & { allowedModels?: readonly string[] | null },
   groups: RelayGroup[] = [baseGroup],
 ) {
   const client = new QueryClient({
@@ -164,5 +164,52 @@ describe("ElsewhereSnippets", () => {
     // Switching platform tab to Anthropic hides the Codex fallback hint
     await user.click(within(dialog).getByRole("button", { name: "Anthropic" }));
     expect(within(dialog).queryByText(/跨分组生图：生图专用组/)).toBeNull();
+  });
+
+  it("gates OpenAI Codex image snippets via allowedModelsPermitCodexImage without Gemini/Grok cross-talk", async () => {
+    const openaiImgGroup: RelayGroup = {
+      ...baseGroup,
+      id: 3,
+      name: "OpenAI-Image",
+      platform: "openai",
+      allowImageGeneration: true,
+    };
+
+    const allowedOut = renderElsewhere(
+      {
+        ...baseKey,
+        groupId: 3,
+        groupIds: [3],
+        group: openaiImgGroup,
+        allowedModels: ["gpt-6.2-sol", "gpt-image-2.5-flare"],
+      },
+      [openaiImgGroup],
+    );
+    const allowedDialog = await screen.findByTestId("lk-key-elsewhere-dialog");
+    expect(
+      within(allowedDialog).getByRole("tab", { name: "生图 API" }),
+    ).toBeInTheDocument();
+    expect(
+      within(allowedDialog).getAllByTestId("lk-key-snippet")[0],
+    ).toHaveTextContent("image_generation = true");
+    allowedOut.unmount();
+
+    renderElsewhere(
+      {
+        ...baseKey,
+        groupId: 3,
+        groupIds: [3],
+        group: openaiImgGroup,
+        allowedModels: ["gpt-6.2-sol", "gemini-3.1-flash-image"],
+      },
+      [openaiImgGroup],
+    );
+    const blockedDialog = await screen.findByTestId("lk-key-elsewhere-dialog");
+    expect(
+      within(blockedDialog).queryByRole("tab", { name: "生图 API" }),
+    ).toBeNull();
+    expect(
+      within(blockedDialog).getAllByTestId("lk-key-snippet")[0],
+    ).not.toHaveTextContent("image_generation = true");
   });
 });

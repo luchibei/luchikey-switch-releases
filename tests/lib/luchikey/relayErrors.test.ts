@@ -357,6 +357,124 @@ describe("relayErrorMessage", () => {
       expect(taxLabelErr).not.toContain("tax_label");
     }
   });
+
+  it("localizes all 5 UX-08 Rust reason codes and new clientCancelled/paymentRequired kinds across zh, zh-TW, and en", () => {
+    const ux08Reasons = [
+      { kind: "local", reason: "SHOP_OPEN_FAILED" },
+      { kind: "local", reason: "FILE_OPEN_FAILED" },
+      { kind: "local", reason: "FILE_SAVE_FAILED" },
+      { kind: "unexpectedResponse", reason: "INVOICE_FILE_INVALID_MAGIC" },
+      { kind: "invalidRequest", reason: "INVALID_RELAY_ORIGIN" },
+    ] as const;
+    const rawDetail = "failed to write file: os error 5 (Access is denied)";
+
+    for (const language of ["zh", "zh-TW", "en"] as const) {
+      i18n.addResourceBundle(
+        language,
+        "translation",
+        EDITION_MESSAGES[language],
+        true,
+        true,
+      );
+      const local = i18n.getFixedT(language) as TFunction;
+
+      for (const { kind, reason } of ux08Reasons) {
+        const msg = relayErrorMessage(local, {
+          kind,
+          reason,
+          message: rawDetail,
+        });
+        expect(msg, `${language} ${reason}`).not.toContain(rawDetail);
+        expect(msg, `${language} ${reason}`).not.toContain("luchikey.");
+        expect(msg, `${language} ${reason}`).toMatch(
+          /请|請|try again|check|open|pick|retry|contact/i,
+        );
+      }
+
+      const cancelled = relayErrorMessage(local, {
+        kind: "clientCancelled" as never,
+        status: 499,
+        message: "client closed request",
+      });
+      expect(cancelled).not.toContain("luchikey.");
+      expect(cancelled).not.toContain("client closed request");
+
+      const paymentRequired = relayErrorMessage(local, {
+        kind: "paymentRequired" as never,
+        status: 402,
+        message: "payment required",
+      });
+      expect(paymentRequired).not.toContain("luchikey.");
+      expect(paymentRequired).not.toContain("payment required");
+    }
+  });
+
+  it("maps live money/payment/binance/okx/invoice/checkin/key backend reason codes across all 3 locales (P1-13)", () => {
+    const moneyAndKeyReasons = [
+      "REDEEM_RATE_LIMITED",
+      "REDEEM_CODE_DISABLED",
+      "PLAN_NOT_AVAILABLE",
+      "WECHAT_MERCHANT_RESTRICTED",
+      "INVALID_PAYMENT_SUBTYPE",
+      "PAYMENT_PROVIDER_MISCONFIGURED",
+      "PAYMENT_STATUS_VERIFY_FAILED",
+      "PAYMENT_REVIEW_REQUIRED",
+      "COUPON_REVIEW_REQUIRED",
+      "REFUND_FAILED",
+      "INVALID_ORDER_TYPE",
+      "AFFILIATE_DISABLED",
+      "INVOICE_REASON_REQUIRED",
+      "BINANCE_RATE_UNAVAILABLE",
+      "BINANCE_AMOUNT_BUSY",
+      "BINANCE_PAYMENT_AMBIGUOUS",
+      "BINANCE_RECEIPT_INVALID",
+      "BINANCE_ORDER_REQUIRED",
+      "BINANCE_CHECK_UNAVAILABLE",
+      "BINANCE_RECEIPT_NOT_MATCHED",
+      "BINANCE_PENDING_ORDER",
+      "BINANCE_ORDER_PREPARING",
+      "BINANCE_CREATE_RATE_LIMITED",
+      "BINANCE_INSTANCE_CHANGED",
+      "OKX_RATE_UNAVAILABLE",
+      "OKX_AMOUNT_BUSY",
+      "OKX_PAYMENT_AMBIGUOUS",
+      "OKX_PENDING_ORDER",
+      "OKX_ORDER_PREPARING",
+      "OKX_CREATE_RATE_LIMITED",
+      "OKX_INSTANCE_CHANGED",
+      "GROUP_DISABLED",
+      "GROUP_DELETED",
+      "NO_ELIGIBLE_API_KEY_GROUP",
+      "MODEL_LISTING_UNAVAILABLE",
+      "USER_NOT_FOUND",
+      "INSUFFICIENT_BALANCE",
+      "CLIENT_CLOSED_REQUEST",
+      "CHECKIN_POLICY_INVALID",
+    ];
+
+    for (const language of ["zh", "zh-TW", "en"] as const) {
+      i18n.addResourceBundle(
+        language,
+        "translation",
+        EDITION_MESSAGES[language],
+        true,
+        true,
+      );
+      const local = i18n.getFixedT(language) as TFunction;
+      const genericInvalid = local("luchikey.errors.invalidRequest");
+
+      for (const reason of moneyAndKeyReasons) {
+        const msg = relayErrorMessage(local, {
+          kind: "invalidRequest",
+          reason,
+          message: `raw-${reason}`,
+        });
+        expect(msg, `${language} ${reason}`).not.toContain(`raw-${reason}`);
+        expect(msg, `${language} ${reason}`).not.toMatch(/^luchikey\./);
+        expect(msg, `${language} ${reason}`).not.toBe(genericInvalid);
+      }
+    }
+  });
 });
 
 describe("error classes", () => {

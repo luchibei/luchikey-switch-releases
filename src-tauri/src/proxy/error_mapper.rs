@@ -72,7 +72,7 @@ pub fn map_proxy_error_to_status(error: &ProxyError) -> u16 {
 /// 将 ProxyError 转换为用户友好的错误消息
 pub fn get_error_message(error: &ProxyError) -> String {
     match error {
-        ProxyError::UpstreamError { status, body } => {
+        ProxyError::UpstreamError { status, body, .. } => {
             // 上游没给内容时要明说，否则用户会以为是 CC Switch 把错误内容吞了（#6895）
             let body = body
                 .as_deref()
@@ -99,10 +99,7 @@ mod tests {
 
     #[test]
     fn test_map_upstream_error() {
-        let error = ProxyError::UpstreamError {
-            status: 401,
-            body: Some("Unauthorized".to_string()),
-        };
+        let error = ProxyError::upstream_http(401, Some("Unauthorized".to_string()));
         assert_eq!(map_proxy_error_to_status(&error), 401);
     }
 
@@ -154,10 +151,7 @@ mod tests {
 
     #[test]
     fn test_get_error_message() {
-        let error = ProxyError::UpstreamError {
-            status: 500,
-            body: Some("Internal Server Error".to_string()),
-        };
+        let error = ProxyError::upstream_http(500, Some("Internal Server Error".to_string()));
         let msg = get_error_message(&error);
         assert!(msg.contains("上游错误"));
         assert!(msg.contains("500"));
@@ -166,19 +160,13 @@ mod tests {
 
     #[test]
     fn test_get_error_message_empty_body() {
-        let error_empty = ProxyError::UpstreamError {
-            status: 502,
-            body: Some("   ".to_string()),
-        };
+        let error_empty = ProxyError::upstream_http(502, Some("   ".to_string()));
         assert_eq!(
             get_error_message(&error_empty),
             "上游错误 (502): 上游未返回错误内容"
         );
 
-        let error_none = ProxyError::UpstreamError {
-            status: 502,
-            body: None,
-        };
+        let error_none = ProxyError::upstream_http(502, None);
         assert_eq!(
             get_error_message(&error_none),
             "上游错误 (502): 上游未返回错误内容"
@@ -202,10 +190,7 @@ mod tests {
             ProxyError::NoAvailableProvider,
             ProxyError::AllProvidersCircuitOpen,
             ProxyError::NoProvidersConfigured,
-            ProxyError::UpstreamError {
-                status: 429,
-                body: None,
-            },
+            ProxyError::upstream_http(429, None),
             ProxyError::MaxRetriesExceeded,
             ProxyError::DatabaseError("db".to_string()),
             ProxyError::ConfigError("config".to_string()),

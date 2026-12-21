@@ -11,9 +11,9 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import { Loader2 } from "lucide-react";
+import { AlertTriangle, Loader2, LogIn, RefreshCw } from "lucide-react";
 import { usageApi } from "@/lib/api";
-import { relayAccountApi } from "@/lib/api/relayAccount";
+import { isRelayError, relayAccountApi } from "@/lib/api/relayAccount";
 import { trayPanelApi } from "./api";
 import { formatUsd } from "@/lib/luchikey/format";
 import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
@@ -47,6 +47,21 @@ const METRIC_KEY = "cc-switch-tray-usage-metric";
 /** 柱子最多这么多根，再多就把相邻的几天并成一根 */
 const MAX_BARS = 31;
 const DAY_SECONDS = 24 * 60 * 60;
+const RELAY_REFRESH_THROTTLE_MS = 15_000;
+
+type UsageRelayErrorKind = "sessionExpired" | "credentialStoreBusy" | "generic";
+
+function classifyUsageRelayError(error: unknown): UsageRelayErrorKind {
+  if (isRelayError(error)) {
+    if (error.kind === "sessionExpired" || error.status === 401) {
+      return "sessionExpired";
+    }
+    if (error.reason === "credential_store_transient") {
+      return "credentialStoreBusy";
+    }
+  }
+  return "generic";
+}
 
 function remembered<T extends string>(
   key: string,
@@ -220,6 +235,12 @@ export function UsageTab({
   luchikeyAccountLabel = null,
   luchikeyUserId = null,
   luchikeyOrigin = null,
+  relayStatusReady = true,
+  relayStatusError = null,
+  relaySessionExpired = false,
+  onRelaySessionExpired,
+  onRetryRelayStatus,
+  onAction,
 }: {
   /** 每次弹出变一次：重新取数据 */
   refreshKey: number;
@@ -232,6 +253,15 @@ export function UsageTab({
   luchikeyUserId?: number | null;
   /** 当前有效镜像域，避免切换镜像后缓存碰撞 */
   luchikeyOrigin?: string | null;
+  /** 等待 relayStatusQuery 就绪后再发起中转站查询，避免冷开 key 跳变双发 */
+  relayStatusReady?: boolean;
+  /** relayStatusQuery 失败时的错误（如 credential_store_transient / 401） */
+  relayStatusError?: unknown;
+  /** 本次弹出内是否已触发 401 软过期，阻止重复发出第二条鉴权请求 */
+  relaySessionExpired?: boolean;
+  onRelaySessionExpired?: () => void;
+  onRetryRelayStatus?: () => void;
+  onAction?: (id: string) => void;
 }) {
   const { t, i18n } = useTranslation();
   const { money, moneyTick, rate } = useMoneyFormat();
@@ -263,6 +293,11 @@ export function UsageTab({
       : (luchikeyAccountLabel ?? "");
   const relayCacheOrigin = luchikeyOrigin ?? "";
 
+  const [localSessionExpired, setLocalSessionExpired] = useState(false);
+  const effectiveSessionExpired = relaySessionExpired || localSessionExpired;
+  const relayQueriesEnabled =
+    visible && luchikeySignedIn && relayStatusReady && !effectiveSessionExpired;
+
   const relayDashboard = useQuery({
     queryKey: [
       "tray-panel-relay-dashboard",
@@ -270,7 +305,7 @@ export function UsageTab({
       relayCacheOrigin,
     ],
     queryFn: () => relayAccountApi.dashboard(),
-    enabled: visible && luchikeySignedIn,
+    enabled: relayQueriesEnabled,
     staleTime: 60_000,
     retry: false,
   });
@@ -282,10 +317,30 @@ export function UsageTab({
       relayCacheOrigin,
     ],
     queryFn: () => trayPanelApi.relaySubscriptionsSummary(),
-    enabled: visible && luchikeySignedIn,
+    enabled: relayQueriesEnabled,
     staleTime: 60_000,
     retry: false,
   });
+
+  const activeRelayError =
+    relayStatusError ??
+    (relayDashboard.isError ? relayDashboard.error : null) ??
+    (relaySubscriptions.isError ? relaySubscriptions.error : null);
+  const relayErrorKind: UsageRelayErrorKind | null = effectiveSessionExpired
+    ? "sessionExpired"
+    : activeRelayError
+      ? classifyUsageRelayError(activeRelayError)
+      : null;
+
+  useEffect(() => {
+    if (
+      activeRelayError &&
+      classifyUsageRelayError(activeRelayError) === "sessionExpired"
+    ) {
+      setLocalSessionExpired(true);
+      onRelaySessionExpired?.();
+    }
+  }, [activeRelayError, onRelaySessionExpired]);
 
   const relaySubMeter = useMemo(
     () =>
@@ -296,12 +351,45 @@ export function UsageTab({
   );
 
   const lastRefreshKeyRef = useRef(refreshKey);
+  const lastRelayRefreshRef = useRef(0);
+  const refetchRelayDashboard = relayDashboard.refetch;
+  const refetchRelaySubscriptions = relaySubscriptions.refetch;
+
+  const handleManualRelayRefresh = () => {
+    setLocalSessionExpired(false);
+    lastRelayRefreshRef.current = Date.now();
+    onRetryRelayStatus?.();
+    void refetchRelayDashboard();
+    void refetchRelaySubscriptions();
+  };
+
   useEffect(() => {
     if (visible && refreshKey !== lastRefreshKeyRef.current) {
       lastRefreshKeyRef.current = refreshKey;
+      setLocalSessionExpired(false);
       void refetch();
+      const nowMs = Date.now();
+      if (
+        luchikeySignedIn &&
+        relayStatusReady &&
+        !relaySessionExpired &&
+        nowMs - lastRelayRefreshRef.current >= RELAY_REFRESH_THROTTLE_MS
+      ) {
+        lastRelayRefreshRef.current = nowMs;
+        void refetchRelayDashboard();
+        void refetchRelaySubscriptions();
+      }
     }
-  }, [visible, refreshKey, refetch]);
+  }, [
+    visible,
+    refreshKey,
+    refetch,
+    luchikeySignedIn,
+    relayStatusReady,
+    relaySessionExpired,
+    refetchRelayDashboard,
+    refetchRelaySubscriptions,
+  ]);
 
   const tickFormatter = useMemo(
     () => createUsageTrendTokenTickFormatter(locale),
@@ -367,9 +455,21 @@ export function UsageTab({
         ? fmtInt(point.requests, locale)
         : formatTokensCompact(point.tokens, locale);
 
+  const relaySubExhausted = Boolean(
+    relaySubMeter && relaySubMeter.remainingPercent <= 0,
+  );
+  const relayFetching =
+    relayDashboard.isFetching || relaySubscriptions.isFetching;
+  const relayErrorText =
+    relayErrorKind === "sessionExpired"
+      ? t("luchikey.shell.tray.sessionExpired")
+      : relayErrorKind === "credentialStoreBusy"
+        ? t("luchikey.shell.tray.credentialStoreBusy")
+        : t("luchikey.shell.tray.relayLoadFailed");
+
   return (
     <div className="flex flex-col gap-2.5 px-3 pb-3">
-      {luchikeySignedIn && relayDashboard.data && (
+      {luchikeySignedIn && (relayDashboard.data || relayErrorKind) && (
         <section
           data-testid="tray-relay-today-summary"
           aria-label={t("luchikey.shell.tray.relayTodayTitle")}
@@ -379,65 +479,141 @@ export function UsageTab({
             <span className="text-[11px] font-semibold text-foreground">
               {t("luchikey.shell.tray.relayTodayTitle")}
             </span>
-            <span className="text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
-              {t("luchikey.shell.tray.relayBalance", {
-                amount: formatUsd(relayDashboard.data.availableBalance, locale),
-              })}
-            </span>
-          </div>
-          <div className="mt-1 flex items-baseline justify-between gap-2">
-            <span
-              data-testid="tray-relay-today-cost"
-              className="text-[16px] font-semibold leading-5 tabular-nums text-foreground"
-            >
-              {formatUsd(relayDashboard.data.todayActualCost, locale)}
-            </span>
-            <span className="text-[11px] tabular-nums text-muted-foreground">
-              {t("luchikey.shell.tray.relayTodayRequests", {
-                n: fmtInt(relayDashboard.data.todayRequests, locale),
-              })}
-            </span>
-          </div>
-          {relaySubMeter && (
-            <div
-              data-testid="tray-relay-usage-sub-meter"
-              className="mt-1.5 flex items-center gap-2"
-            >
-              <span className="truncate text-[10.5px] text-muted-foreground">
-                {t("luchikey.shell.tray.subscriptionLeft", {
-                  group: relaySubMeter.groupName,
-                  percent: relaySubMeter.remainingPercent,
-                })}
-              </span>
-              <span
-                className={cn(
-                  "ms-auto h-1.5 w-16 shrink-0 overflow-hidden rounded-full",
-                  relaySubMeter.remainingPercent <= 0
-                    ? "bg-red-500/20 ring-1 ring-inset ring-red-500/45"
-                    : "bg-black/10 dark:bg-white/15",
-                )}
+            <div className="flex shrink-0 items-center gap-1.5">
+              {relayDashboard.data && (
+                <span className="text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                  {t("luchikey.shell.tray.relayBalance", {
+                    amount: formatUsd(
+                      relayDashboard.data.availableBalance,
+                      locale,
+                    ),
+                  })}
+                </span>
+              )}
+              <button
+                type="button"
+                data-testid="tray-relay-refresh"
+                aria-label={t("luchikey.shell.tray.refreshRelay")}
+                title={t("luchikey.shell.tray.refreshRelay")}
+                disabled={relayFetching}
+                onClick={handleManualRelayRefresh}
+                className="flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 dark:hover:bg-white/[0.1]"
               >
-                <span
-                  data-testid="tray-relay-usage-sub-bar"
-                  data-exhausted={
-                    relaySubMeter.remainingPercent <= 0 ? "true" : undefined
-                  }
+                <RefreshCw
                   className={cn(
-                    "block h-full rounded-full",
-                    relaySubMeter.remainingPercent <= 0
-                      ? "bg-red-500/55"
-                      : relaySubMeter.remainingPercent <= 20
-                        ? "bg-amber-500"
-                        : "bg-blue-500",
+                    "h-3 w-3",
+                    relayFetching && "motion-safe:animate-spin",
                   )}
-                  style={{
-                    width:
-                      relaySubMeter.remainingPercent <= 0
-                        ? "100%"
-                        : `${relaySubMeter.remainingPercent}%`,
-                  }}
+                  aria-hidden="true"
                 />
+              </button>
+            </div>
+          </div>
+          {relayDashboard.data && (
+            <>
+              <div className="mt-1 flex items-baseline justify-between gap-2">
+                <span
+                  data-testid="tray-relay-today-cost"
+                  className="text-[16px] font-semibold leading-5 tabular-nums text-foreground"
+                >
+                  {formatUsd(relayDashboard.data.todayActualCost, locale)}
+                </span>
+                <span className="text-[11px] tabular-nums text-muted-foreground">
+                  {t("luchikey.shell.tray.relayTodayRequests", {
+                    n: fmtInt(relayDashboard.data.todayRequests, locale),
+                  })}
+                </span>
+              </div>
+              {relaySubMeter && (
+                <div
+                  data-testid="tray-relay-usage-sub-meter"
+                  className="mt-1.5 flex items-center gap-2"
+                >
+                  <span
+                    className={cn(
+                      "truncate text-[10.5px]",
+                      relaySubExhausted
+                        ? "font-medium text-red-700 dark:text-red-400"
+                        : "text-muted-foreground",
+                    )}
+                  >
+                    {relaySubExhausted
+                      ? t("luchikey.shell.tray.subscriptionExhausted", {
+                          group: relaySubMeter.groupName,
+                        })
+                      : t("luchikey.shell.tray.subscriptionLeft", {
+                          group: relaySubMeter.groupName,
+                          percent: relaySubMeter.remainingPercent,
+                        })}
+                  </span>
+                  <span
+                    data-testid="tray-relay-usage-sub-track"
+                    data-exhausted={relaySubExhausted ? "true" : undefined}
+                    className={cn(
+                      "ms-auto h-1.5 w-16 shrink-0 overflow-hidden rounded-full",
+                      relaySubExhausted
+                        ? "bg-red-500/25 ring-1 ring-inset ring-red-500/50 dark:bg-red-500/30 dark:ring-red-400/50"
+                        : "bg-black/10 dark:bg-white/15",
+                    )}
+                  >
+                    <span
+                      data-testid="tray-relay-usage-sub-bar"
+                      data-exhausted={relaySubExhausted ? "true" : undefined}
+                      className={cn(
+                        "block h-full rounded-full",
+                        !relaySubExhausted && "min-w-[3px]",
+                        relaySubExhausted
+                          ? "bg-red-500"
+                          : relaySubMeter.remainingPercent <= 20
+                            ? "bg-amber-500"
+                            : "bg-blue-500",
+                      )}
+                      style={{
+                        width: relaySubExhausted
+                          ? "100%"
+                          : `${relaySubMeter.remainingPercent}%`,
+                      }}
+                    />
+                  </span>
+                </div>
+              )}
+            </>
+          )}
+          {relayErrorKind && (
+            <div
+              role="status"
+              data-testid="tray-usage-relay-error"
+              data-error-kind={relayErrorKind}
+              className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-300"
+            >
+              <span className="flex min-w-0 items-center gap-1">
+                <AlertTriangle
+                  className="h-3 w-3 shrink-0"
+                  aria-hidden="true"
+                />
+                <span className="truncate">{relayErrorText}</span>
               </span>
+              {relayErrorKind === "sessionExpired" ? (
+                <button
+                  type="button"
+                  data-testid="tray-usage-relay-relogin"
+                  onClick={() => onAction?.("nav:page:lkHome")}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white/80 px-1.5 py-0.5 text-[10.5px] font-semibold text-foreground shadow-sm hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-white/[0.14] dark:hover:bg-white/[0.22]"
+                >
+                  <LogIn className="h-3 w-3" aria-hidden="true" />
+                  <span>{t("luchikey.shell.tray.reSignIn")}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  data-testid="tray-usage-relay-retry"
+                  onClick={handleManualRelayRefresh}
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md bg-white/80 px-1.5 py-0.5 text-[10.5px] font-semibold text-foreground shadow-sm hover:bg-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-white/[0.14] dark:hover:bg-white/[0.22]"
+                >
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                  <span>{t("luchikey.shell.tray.retry")}</span>
+                </button>
+              )}
             </div>
           )}
         </section>

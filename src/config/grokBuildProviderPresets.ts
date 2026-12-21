@@ -27,6 +27,7 @@
 import type { ProviderCategory } from "../types";
 import type { CodexApiFormat } from "../types";
 import { GROK_BUILD_DEFAULT_MODEL } from "../utils/grokBuildConfig";
+import { EDITION, RELAY_ORIGINS } from "./editionCore";
 import type { PresetFamilyFields } from "./presetFamilies";
 
 export interface GrokBuildProviderPreset extends PresetFamilyFields {
@@ -838,5 +839,18 @@ export const grokBuildProviderPresets: GrokBuildProviderPreset[] = [
     config: grokPresetConfig("AIComing", "https://api.aicoming.top/v1"),
     category: "aggregator",
     icon: "aicoming",
+  },
+  // ===== LuchiKey 版：中转站自己的预设。放在末尾：预设 id 带数组下标，往前面插会让后面的全部错位 =====
+  {
+    name: EDITION.relayName,
+    websiteUrl: EDITION.consoleUrl,
+    apiKeyUrl: EDITION.apiKeysUrl,
+    auth: grokAuth(),
+    config: grokPresetConfig(EDITION.relayName, EDITION.relayCodexBaseUrl),
+    endpointCandidates: RELAY_ORIGINS.map((origin) => `${origin}/v1`),
+    category: "third_party",
+    isPartner: true,
+    partnerPromotionKey: "luchikey",
+    icon: "luchikey",
   },
 ];

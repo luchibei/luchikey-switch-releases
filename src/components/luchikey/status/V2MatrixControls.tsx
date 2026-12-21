@@ -9,7 +9,11 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
-import { V2_GROUP_BYS, type V2GroupBy } from "./statusRangeQueries";
+import {
+  V2_GROUP_BYS,
+  type V2GroupBy,
+  type V2TimelineMode,
+} from "./statusRangeQueries";
 import { V2_HEALTH_MODES, type V2HealthMode } from "./v2Health";
 
 const SELECT_CONTENT_CLASS = "rounded-2xl p-1 shadow-v7-lg";
@@ -22,17 +26,21 @@ const LEGEND_STATES: readonly UnifiedChannelHealth[] = [
   "unknown",
 ];
 
-/** 按分组视图上方：「展示维度」下拉、「健康显示」开关和图例 */
+/** 按分组视图上方：「展示维度」下拉、「健康显示」开关、「时间轴」模式切换和图例 */
 export function V2MatrixControls({
   groupBy,
   onGroupByChange,
   mode,
   onModeChange,
+  timelineMode,
+  onTimelineModeChange,
 }: {
   groupBy: V2GroupBy;
   onGroupByChange: (value: V2GroupBy) => void;
   mode: V2HealthMode;
   onModeChange: (value: V2HealthMode) => void;
+  timelineMode?: V2TimelineMode;
+  onTimelineModeChange?: (value: V2TimelineMode) => void;
 }) {
   const { t } = useTranslation();
   const labelId = useId();
@@ -82,6 +90,28 @@ export function V2MatrixControls({
           }))}
         />
       </div>
+      {timelineMode && onTimelineModeChange && (
+        <div className="flex items-center gap-2">
+          <span className="text-[12.5px] font-semibold text-[var(--lk-ink-3)]">
+            {t("luchikey.statusV2.matrix.timelineMode")}
+          </span>
+          <SegmentedSwitch<V2TimelineMode>
+            ariaLabel={t("luchikey.statusV2.matrix.timelineMode")}
+            value={timelineMode}
+            onChange={onTimelineModeChange}
+            options={[
+              {
+                value: "windows",
+                label: t("luchikey.statusV2.matrix.timelineWindows"),
+              },
+              {
+                value: "samples",
+                label: t("luchikey.statusV2.matrix.timelineSamples"),
+              },
+            ]}
+          />
+        </div>
+      )}
     </div>
   );
 }

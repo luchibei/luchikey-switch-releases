@@ -486,7 +486,7 @@ describe("Codex image extension marker helpers", () => {
 });
 
 describe("Codex relay model_catalog_url helpers and edit preservation", () => {
-  it("builds URL-encoded model_catalog_url for relay endpoints and skips non-relay origins", () => {
+  it("keeps bare ?format=codex by default, pins &model= for Astra or pinModel, and skips non-relay origins", () => {
     expect(
       buildRelayCodexCatalogUrl(
         "https://sub2api.luchi.cc/v1/",
@@ -495,17 +495,22 @@ describe("Codex relay model_catalog_url helpers and edit preservation", () => {
     ).toBe(
       "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.3-astra",
     );
+    // Default non-Astra model avoids unconditional &model= so multi-group aggregation stays intact
+    expect(
+      buildRelayCodexCatalogUrl("https://sub2api.luchi.cc/v1/", "gpt-6.2-sol"),
+    ).toBe("https://sub2api.luchi.cc/v1/models?format=codex");
     expect(
       buildRelayCodexCatalogUrl(
         "https://sub2api.luchikey.cn/v1///",
         "org/gpt-6.3+fast&v=1#top",
+        { pinModel: true },
       ),
     ).toBe(
       "https://sub2api.luchikey.cn/v1/models?format=codex&model=org%2Fgpt-6.3%2Bfast%26v%3D1%23top",
     );
     expect(
       buildRelayCodexCatalogUrl("https://sub2api.luchikey.com/v1", ""),
-    ).toBe("https://sub2api.luchikey.com/v1/models");
+    ).toBe("https://sub2api.luchikey.com/v1/models?format=codex");
     expect(
       buildRelayCodexCatalogUrl("https://example.org/v1", "gpt-6.3-astra"),
     ).toBeUndefined();
@@ -528,11 +533,12 @@ describe("Codex relay model_catalog_url helpers and edit preservation", () => {
       "image_generation = true",
     ].join("\n");
 
-    const updated = setCodexModelName(relayConfig, "vendor/gpt-6.3+astra");
+    // Switching to another regular model strips stale &model= so multi-group catalogs work
+    const updated = setCodexModelName(relayConfig, "vendor/gpt-6.3+custom");
     const parsedUpdated = parseToml(updated) as Record<string, any>;
-    expect(parsedUpdated.model).toBe("vendor/gpt-6.3+astra");
+    expect(parsedUpdated.model).toBe("vendor/gpt-6.3+custom");
     expect(parsedUpdated.model_providers.custom.model_catalog_url).toBe(
-      "https://sub2api.luchi.cc/v1/models?format=codex&model=vendor%2Fgpt-6.3%2Bastra",
+      "https://sub2api.luchi.cc/v1/models?format=codex",
     );
     expect(parsedUpdated.model_providers.custom.supports_websockets).toBe(true);
     expect(parsedUpdated.model_providers.custom.http_headers).toEqual({
@@ -540,15 +546,15 @@ describe("Codex relay model_catalog_url helpers and edit preservation", () => {
     });
     expect(parsedUpdated.features.image_generation).toBe(true);
 
-    // Clearing model resets managed catalog back to bare /v1/models
+    // Clearing model keeps ?format=codex without &model=
     const cleared = setCodexModelName(updated, "");
     const parsedCleared = parseToml(cleared) as Record<string, any>;
     expect(parsedCleared.model).toBeUndefined();
     expect(parsedCleared.model_providers.custom.model_catalog_url).toBe(
-      "https://sub2api.luchi.cc/v1/models",
+      "https://sub2api.luchi.cc/v1/models?format=codex",
     );
 
-    // Upgrading a legacy bare relay catalog URL when changing model
+    // Switching to Astra pins &model=gpt-6.3-astra; switching back removes it
     const upgraded = setCodexModelName(cleared, "gpt-6.3-astra");
     expect(
       (parseToml(upgraded) as Record<string, any>).model_providers.custom
@@ -556,6 +562,11 @@ describe("Codex relay model_catalog_url helpers and edit preservation", () => {
     ).toBe(
       "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.3-astra",
     );
+    const backToSol = setCodexModelName(upgraded, "gpt-6.2-sol");
+    expect(
+      (parseToml(backToSol) as Record<string, any>).model_providers.custom
+        .model_catalog_url,
+    ).toBe("https://sub2api.luchi.cc/v1/models?format=codex");
 
     // Custom path or extra query params are never clobbered
     const customCatalog = relayConfig.replace(

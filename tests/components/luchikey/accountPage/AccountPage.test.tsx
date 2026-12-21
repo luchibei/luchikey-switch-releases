@@ -15,6 +15,7 @@ const profileApi = vi.hoisted(() => ({ get: vi.fn(), update: vi.fn() }));
 const securityRecordsApi = vi.hoisted(() => ({ summary: vi.fn() }));
 const qqBotApi = vi.hoisted(() => ({ binding: vi.fn() }));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
+const fetchAutoCredit = vi.hoisted(() => vi.fn());
 const actions = vi.hoisted(() => ({
   openLogin: vi.fn(),
   reportError: vi.fn(),
@@ -49,6 +50,10 @@ vi.mock("@/lib/api/relayQqBot", async (importOriginal) => ({
 vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
   usageApi,
+}));
+vi.mock("@/lib/api/relayBilling", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayBilling")>()),
+  fetchAutoCredit,
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account.current,
@@ -136,6 +141,13 @@ beforeEach(() => {
   qqBotApi.binding.mockReset().mockResolvedValue({
     enabled: false,
     binding: null,
+  });
+  fetchAutoCredit.mockReset().mockResolvedValue({
+    enabled: false,
+    outstanding: 0,
+    entries: [],
+    hasMore: false,
+    nextBeforeId: null,
   });
   actions.openLogin.mockReset();
   actions.reportError.mockReset();
@@ -255,5 +267,35 @@ describe("AccountPage", () => {
     ).toBeInTheDocument();
     await user.click(within(alert).getByRole("button", { name: "重试" }));
     await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+  });
+
+  it("surfaces auto-credit card with outstanding balance and expandable history when enabled (P2-3)", async () => {
+    const user = userEvent.setup();
+    fetchAutoCredit.mockResolvedValue({
+      enabled: true,
+      outstanding: 3.5,
+      entries: [
+        {
+          id: 91,
+          amount: 3.5,
+          status: "pending",
+          createdAt: "2026-12-20T08:00:00Z",
+          settledAt: null,
+        },
+      ],
+      hasMore: false,
+      nextBeforeId: null,
+    });
+    renderPage();
+
+    const card = await screen.findByTestId("lk-account-auto-credit");
+    expect(card).toHaveTextContent("自动信用额度");
+    expect(card).toHaveTextContent("已启用自动抵扣");
+    expect(card).toHaveTextContent("当前待抵扣 $3.50");
+
+    await user.click(within(card).getByRole("button", { name: "查看记录" }));
+    const list = within(card).getByTestId("lk-account-auto-credit-list");
+    expect(list).toHaveTextContent("$3.50");
+    expect(list).toHaveTextContent("待抵扣");
   });
 });

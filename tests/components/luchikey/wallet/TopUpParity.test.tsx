@@ -211,10 +211,8 @@ describe("TopUp Batch 2 parity features", () => {
       ),
     ).toBeInTheDocument();
 
-    // #17: 开票/售后跳转订单列表
-    await user.click(
-      within(dialog).getByRole("button", { name: "到「我的订单」里提交" }),
-    );
+    // #17: 售后跳转订单列表（不再误导用户提交工单开票）
+    await user.click(within(dialog).getByRole("button", { name: "售后工单" }));
     expect(onOpenOrders).toHaveBeenCalledTimes(1);
   });
 

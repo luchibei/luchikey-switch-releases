@@ -1,5 +1,6 @@
 import type { ProviderCategory, OpenCodeProviderConfig } from "../types";
 import type { PresetTheme, TemplateValueConfig } from "./claudeProviderPresets";
+import { EDITION } from "./editionCore";
 import type { PresetFamilyFields } from "./presetFamilies";
 
 export interface OpenCodeProviderPreset extends PresetFamilyFields {
@@ -4826,5 +4827,32 @@ export const opencodeProviderPresets: OpenCodeProviderPreset[] = [
       },
     },
     icon: "aicoming",
+  },
+  // ===== LuchiKey 版：中转站自己的预设。放在末尾：预设 id 带数组下标，往前面插会让后面的全部错位 =====
+  {
+    name: EDITION.relayName,
+    websiteUrl: EDITION.consoleUrl,
+    apiKeyUrl: EDITION.apiKeysUrl,
+    settingsConfig: {
+      npm: "@ai-sdk/anthropic",
+      name: EDITION.relayName,
+      options: {
+        baseURL: `${EDITION.relayBaseUrl}/v1`,
+        apiKey: "",
+        setCacheKey: true,
+      },
+      models: openModelModels(),
+    },
+    category: "third_party",
+    isPartner: true,
+    partnerPromotionKey: "luchikey",
+    templateValues: {
+      apiKey: {
+        label: "API Key",
+        placeholder: "",
+        editorValue: "",
+      },
+    },
+    icon: "luchikey",
   },
 ];

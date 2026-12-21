@@ -339,6 +339,7 @@ describe("AppsPage concurrent CLI upgrades", () => {
     await waitFor(() =>
       expect(mocks.warning).toHaveBeenCalledWith(
         "appsPage.installPrereleaseUpdate",
+        expect.objectContaining({ closeButton: true }),
       ),
     );
     expect(mocks.runToolLifecycleAction).not.toHaveBeenCalled();
@@ -752,10 +753,13 @@ describe("AppsPage concurrent CLI upgrades", () => {
       expect(updateButton("Claude Code")).toBeDisabled();
       await act(async () => running.reject(new Error("installer failed")));
       expect(updateButton("Claude Code")).toBeEnabled();
-      expect(mocks.error).toHaveBeenCalledWith("settings.toolActionFailed", {
-        description: "installer failed",
-        closeButton: true,
-      });
+      expect(mocks.error).toHaveBeenCalledWith(
+        "settings.toolActionFailed",
+        expect.objectContaining({
+          description: "installer failed",
+          closeButton: true,
+        }),
+      );
       fireEvent.click(updateButton("Claude Code"));
       await waitFor(() => expect(isReady("Claude Code")).toBe(true));
     } finally {
@@ -807,7 +811,10 @@ describe("AppsPage concurrent CLI upgrades", () => {
       await waitFor(() =>
         expect(mocks.warning).toHaveBeenCalledWith(
           "settings.toolActionPartial",
-          { description: "Codex: installer failed", closeButton: true },
+          expect.objectContaining({
+            description: "Codex: installer failed",
+            closeButton: true,
+          }),
         ),
       );
       expect(mocks.info).toHaveBeenCalledTimes(1);

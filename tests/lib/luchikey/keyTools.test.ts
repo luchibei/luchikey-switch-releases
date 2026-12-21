@@ -2,9 +2,14 @@ import { describe, expect, it } from "vitest";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { EDITION } from "@/config/edition";
 import {
+  allowedModelsPermitCodexImage,
   codexAllowsImageGeneration,
+  codexImageGenerationInfo,
+  codexImageGroupSelection,
+  computeNextCodexImageGroupIds,
   groupAllowsImageGeneration,
   groupTools,
+  isModelAllowedByList,
   keyGroups,
   keyToolSupport,
   maskKey,
@@ -59,6 +64,12 @@ describe("groupTools", () => {
     expect(groupTools(group({ platform: "gemini" }))).toEqual(["gemini"]);
     expect(groupTools(group({ platform: "antigravity" }))).toEqual([
       "claude",
+      "gemini",
+    ]);
+    // composite 聚合平台原生支持三个工具 (M1-05)
+    expect(groupTools(group({ platform: "composite" }))).toEqual([
+      "claude",
+      "codex",
       "gemini",
     ]);
     // 其余平台：控制台给的是标准的 Claude Code 配置
@@ -217,5 +228,153 @@ describe("display helpers", () => {
     expect(
       codexAllowsImageGeneration(key({ groupIds: [10, 13] }), [gImg, gUnknown]),
     ).toBe(true);
+  });
+
+  it("never strips the sole OpenAI group on [Anthropic + OpenAI(image)] keys and deduplicates fallback options (M1-04)", () => {
+    const anthropic = group({
+      id: 1,
+      name: "Claude-Pro",
+      platform: "anthropic",
+      allowImageGeneration: false,
+    });
+    const openaiText = group({
+      id: 2,
+      name: "OpenAI-Codex",
+      platform: "openai",
+      allowImageGeneration: false,
+    });
+    const openaiImgA = group({
+      id: 3,
+      name: "OpenAI-Image-A",
+      platform: "openai",
+      allowImageGeneration: true,
+      imagePrice1k: 0.05,
+    });
+    const openaiImgB = group({
+      id: 4,
+      name: "OpenAI-Image-B",
+      platform: "openai",
+      allowImageGeneration: true,
+      imagePrice1k: 0.08,
+    });
+    const allGroups = [anthropic, openaiText, openaiImgA, openaiImgB];
+    const fallback = {
+      enabled: true,
+      groupName: "OpenAI-Image-A",
+      price: 0.05,
+    };
+
+    // [Anthropic + OpenAI(image)]: stripping the image group would leave NO OpenAI group!
+    const crossPlatformKey = key({ groupId: 1, groupIds: [1, 3] });
+    const crossSelection = codexImageGroupSelection(
+      crossPlatformKey,
+      allGroups,
+      fallback,
+    );
+    expect(crossSelection?.canSwitch).toBe(false);
+    expect(
+      computeNextCodexImageGroupIds(crossPlatformKey, allGroups, "default"),
+    ).toBeNull();
+    expect(
+      computeNextCodexImageGroupIds(crossPlatformKey, allGroups, 4),
+    ).toBeNull();
+
+    // Only 1 real image group matching fallback -> deduplicated to 1 option, canSwitch=false
+    const singleImgGroups = [openaiText, openaiImgA];
+    const singleSelection = codexImageGroupSelection(
+      key({ groupId: 2, groupIds: [2] }),
+      singleImgGroups,
+      fallback,
+    );
+    expect(singleSelection?.options).toHaveLength(1);
+    expect(singleSelection?.options[0]?.id).toBe("default");
+    expect(singleSelection?.canSwitch).toBe(false);
+
+    // 2 distinct image groups -> fallback merged with OpenAI-Image-A (no duplicates!), canSwitch=true
+    const multiKey = key({ groupId: 1, groupIds: [1, 2, 3] });
+    const multiSelection = codexImageGroupSelection(
+      multiKey,
+      allGroups,
+      fallback,
+    );
+    expect(multiSelection?.canSwitch).toBe(true);
+    expect(multiSelection?.options.map((o) => o.name)).toEqual([
+      "OpenAI-Image-A",
+      "OpenAI-Image-B",
+    ]);
+    expect(multiSelection?.currentId).toBe("default");
+    expect(
+      computeNextCodexImageGroupIds(multiKey, allGroups, "default"),
+    ).toEqual({ groupId: 1, groupIds: [1, 2] });
+    expect(computeNextCodexImageGroupIds(multiKey, allGroups, 4)).toEqual({
+      groupId: 1,
+      groupIds: [1, 2, 4],
+    });
+  });
+
+  it("enforces allowedModels wildcards uniformly on both direct and fallback Codex image generation (M1-04)", () => {
+    const openaiImg = group({
+      id: 10,
+      platform: "openai",
+      allowImageGeneration: true,
+    });
+    const openaiText = group({
+      id: 11,
+      platform: "openai",
+      allowImageGeneration: false,
+    });
+    const fallback = { enabled: true, groupName: "OpenAI-Image", price: 0.05 };
+
+    expect(isModelAllowedByList("gpt-image-1", ["gpt-*"])).toBe(true);
+    expect(isModelAllowedByList("gpt-image-1.5", ["*image*"])).toBe(true);
+    expect(isModelAllowedByList("gpt-image-2", ["*"])).toBe(true);
+    expect(isModelAllowedByList("gpt-image-1", ["gpt-6.2-sol"])).toBe(false);
+
+    // Direct image group with text-only allowlist MUST be disallowed
+    expect(
+      codexImageGenerationInfo(
+        { ...key({ groupId: 10 }), allowedModels: ["gpt-6.2-sol"] },
+        [openaiImg],
+      ).allowed,
+    ).toBe(false);
+    // Direct image group with wildcard allowlist MUST be allowed
+    expect(
+      codexImageGenerationInfo(
+        { ...key({ groupId: 10 }), allowedModels: ["gpt-*"] },
+        [openaiImg],
+      ).allowed,
+    ).toBe(true);
+    // Fallback branch with wildcard allowlists (`gpt-*`, `*image*`, `*`) MUST be allowed
+    for (const patterns of [["gpt-*"], ["*image*"], ["*"]]) {
+      expect(
+        codexImageGenerationInfo(
+          { ...key({ groupId: 11 }), allowedModels: patterns },
+          [openaiText],
+          fallback,
+        ),
+      ).toMatchObject({ allowed: true, viaFallback: true });
+    }
+    // Fallback branch with text-only allowlist MUST be disallowed
+    expect(
+      codexImageGenerationInfo(
+        { ...key({ groupId: 11 }), allowedModels: ["gpt-6.3-astra"] },
+        [openaiText],
+        fallback,
+      ).allowed,
+    ).toBe(false);
+
+    // Exported allowedModelsPermitCodexImage includes flare probes and rejects Gemini/Grok cross-talk
+    expect(allowedModelsPermitCodexImage([])).toBe(true);
+    expect(allowedModelsPermitCodexImage(null)).toBe(true);
+    expect(allowedModelsPermitCodexImage(["gpt-image-2"])).toBe(true);
+    expect(allowedModelsPermitCodexImage(["gpt-image-2.5-flare"])).toBe(true);
+    expect(allowedModelsPermitCodexImage(["gpt-image-2.6-flare"])).toBe(true);
+    expect(allowedModelsPermitCodexImage(["*flare*"])).toBe(true);
+    expect(
+      allowedModelsPermitCodexImage(["gpt-6.2-sol", "gemini-3.1-flash-image"]),
+    ).toBe(false);
+    expect(
+      allowedModelsPermitCodexImage(["gpt-6.2-sol", "grok-imagine-image-2.0"]),
+    ).toBe(false);
   });
 });

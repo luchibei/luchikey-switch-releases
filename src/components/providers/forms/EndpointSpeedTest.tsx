@@ -65,6 +65,7 @@ interface EndpointEntry extends EndpointCandidate {
   latency: number | null;
   status?: number;
   error?: string | null;
+  bypassedDeadProxy?: boolean;
 }
 
 const randomId = () => `ep_${Math.random().toString(36).slice(2, 9)}`;
@@ -370,6 +371,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
         latency: null,
         status: undefined,
         error: null,
+        bypassedDeadProxy: false,
       })),
     );
 
@@ -402,6 +404,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
                 : null,
             status: match.status,
             error: match.error ?? null,
+            bypassedDeadProxy: match.bypassedDeadProxy === true,
           };
         }),
       );
@@ -651,6 +654,26 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
           )}
         </div>
 
+        {/* 死代理回退提示 */}
+        {entries.some((entry) => entry.bypassedDeadProxy) && (
+          <div
+            role="status"
+            data-testid="endpoint-speedtest-dead-proxy-hint"
+            className="flex items-start gap-2 rounded-lg border border-[color-mix(in_srgb,var(--warning)_30%,transparent)] bg-warning-soft px-3 py-2 text-xs text-fg-2"
+          >
+            <AlertCircle
+              aria-hidden="true"
+              className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-text"
+            />
+            <span>
+              {t("luchikey.tools.speedtestBypassedDeadProxy", {
+                defaultValue:
+                  "检测到本机代理无法连接，已自动回退直连完成测速（请检查代理工具是否运行）。",
+              })}
+            </span>
+          </div>
+        )}
+
         {/* 端点列表 */}
         {hasEndpoints ? (
           <div className="space-y-2">
@@ -696,25 +719,46 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
                   <div className="flex items-center gap-2">
                     {latency !== null ? (
                       <div className="text-right">
-                        <div
-                          className={`font-mono text-sm font-medium ${
-                            latency < 300
-                              ? "text-success-text"
-                              : latency < 500
-                                ? "text-warning-text"
-                                : latency < 800
+                        <div className="flex items-center justify-end gap-1.5">
+                          {entry.bypassedDeadProxy && (
+                            <span
+                              data-testid="endpoint-speedtest-direct-badge"
+                              className="rounded bg-warning-soft px-1.5 py-0.5 text-[10px] font-medium text-warning-text"
+                            >
+                              {t("luchikey.tools.speedtestDirectBadge", {
+                                defaultValue: "直连回退",
+                              })}
+                            </span>
+                          )}
+                          <div
+                            className={`font-mono text-sm font-medium ${
+                              latency < 300
+                                ? "text-success-text"
+                                : latency < 500
                                   ? "text-warning-text"
-                                  : "text-danger-text"
-                          }`}
-                        >
-                          {latency}ms
+                                  : latency < 800
+                                    ? "text-warning-text"
+                                    : "text-danger-text"
+                            }`}
+                          >
+                            {latency}ms
+                          </div>
                         </div>
                       </div>
                     ) : isTesting ? (
                       <Loader2 className="h-4 w-4 animate-spin text-fg-3" />
                     ) : entry.error ? (
-                      <div className="text-xs text-fg-3">
-                        {t("endpointTest.failed")}
+                      <div
+                        className="max-w-[240px] text-right"
+                        title={entry.error}
+                        data-testid="endpoint-speedtest-error"
+                      >
+                        <div className="text-xs font-medium text-danger-text">
+                          {t("endpointTest.failed")}
+                        </div>
+                        <div className="truncate text-[11px] text-fg-2">
+                          {entry.error}
+                        </div>
                       </div>
                     ) : (
                       <div className="text-xs text-fg-3">—</div>

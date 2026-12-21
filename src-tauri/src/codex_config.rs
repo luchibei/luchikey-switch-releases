@@ -1049,6 +1049,9 @@ pub(crate) fn codex_config_forces_multi_agent_v2(text: &str) -> bool {
     codex_config_feature_enabled(text, "multi_agent_v2")
 }
 
+/// `[features]` 键：允许 Codex CLI 对 API Key 自定义供应商发起远程模型目录发现（`model_catalog_url`）。
+pub const CODEX_FEATURE_API_KEY_MODEL_DISCOVERY: &str = "api_key_model_discovery";
+
 /// `config.toml` 的 `[features] <key>` 是否开启：写成 `true`，或写成带 `enabled = true`
 /// 的表（codex-rs `features` 的 `FeatureToml`）。解析不了时按没开。
 pub(crate) fn codex_config_feature_enabled(text: &str, key: &str) -> bool {
@@ -1061,6 +1064,122 @@ pub(crate) fn codex_config_feature_enabled(text: &str, key: &str) -> bool {
     item.as_bool()
         .or_else(|| item.get("enabled").and_then(toml_edit::Item::as_bool))
         .unwrap_or(false)
+}
+
+/// 路由表是否声明了有效的远程 `model_catalog_url`（`http://` 或 `https://`）。
+pub(crate) fn codex_table_has_remote_model_catalog(table: &dyn toml_edit::TableLike) -> bool {
+    table
+        .get("model_catalog_url")
+        .and_then(toml_edit::Item::as_str)
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .and_then(|value| url::Url::parse(value).ok())
+        .is_some_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.has_host())
+}
+
+/// 从 Codex `config.toml` 提取当前活跃 provider 的 `model_catalog_url`（优先活跃
+/// `[model_providers.<model_provider>].model_catalog_url`，其次顶层 `model_catalog_url`）。
+pub fn extract_codex_model_catalog_url(config_text: &str) -> Option<String> {
+    let doc = config_text.parse::<toml::Value>().ok()?;
+    active_provider_str(&doc, "model_catalog_url")
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string)
+}
+
+/// `config.toml` 当前活跃 provider 是否声明了合法的远程 `model_catalog_url`。
+#[allow(dead_code)]
+pub(crate) fn codex_config_has_remote_model_catalog(config_text: &str) -> bool {
+    extract_codex_model_catalog_url(config_text)
+        .and_then(|value| url::Url::parse(&value).ok())
+        .is_some_and(|parsed| matches!(parsed.scheme(), "http" | "https") && parsed.has_host())
+}
+
+/// 维护 Codex `config.toml` 中 `[features] api_key_model_discovery = true` 的生命周期（`TP-M1-02`）：
+/// - `enable == true` 时原位写入 `api_key_model_discovery = true`（若用户已写成
+///   `[features.api_key_model_discovery] enabled = true` 表则保留原样，不碰其他 `[features]` 项）。
+/// - `outgoing_enabled && !enable` 时仅清理自己写过的布尔 `true`（不动用户手写的 `false` 或子表），
+///   若清理后 `[features]` 变空则移除整个空表。
+pub(crate) fn project_api_key_model_discovery_feature(
+    doc: &mut DocumentMut,
+    enable: bool,
+    outgoing_enabled: bool,
+) -> Result<(), AppError> {
+    if outgoing_enabled && !enable {
+        let root = doc.as_table_mut();
+        let empty_after = if let Some(features) = root
+            .get_mut("features")
+            .and_then(toml_edit::Item::as_table_like_mut)
+        {
+            if features
+                .get(CODEX_FEATURE_API_KEY_MODEL_DISCOVERY)
+                .and_then(toml_edit::Item::as_bool)
+                == Some(true)
+            {
+                features.remove(CODEX_FEATURE_API_KEY_MODEL_DISCOVERY);
+            }
+            features.is_empty()
+        } else {
+            false
+        };
+        if empty_after {
+            root.remove("features");
+        }
+    }
+
+    if enable {
+        let root = doc.as_table_mut();
+        if !root.contains_key("features") {
+            root.insert("features", toml_edit::Item::Table(toml_edit::Table::new()));
+        }
+        let features = root
+            .get_mut("features")
+            .and_then(toml_edit::Item::as_table_like_mut)
+            .ok_or_else(|| {
+                AppError::Message(
+                    "Codex config.toml has a non-table [features] entry; cannot project api_key_model_discovery".to_string(),
+                )
+            })?;
+        let already_enabled_table = features
+            .get(CODEX_FEATURE_API_KEY_MODEL_DISCOVERY)
+            .and_then(toml_edit::Item::as_table_like)
+            .and_then(|table| table.get("enabled"))
+            .and_then(toml_edit::Item::as_bool)
+            == Some(true);
+        if !already_enabled_table {
+            let value = toml_edit::Value::from(true);
+            match features.get_mut(CODEX_FEATURE_API_KEY_MODEL_DISCOVERY) {
+                Some(toml_edit::Item::Value(slot)) => {
+                    let decor = slot.decor().clone();
+                    *slot = value;
+                    *slot.decor_mut() = decor;
+                }
+                Some(slot) => *slot = toml_edit::Item::Value(value),
+                None => {
+                    features.insert(
+                        CODEX_FEATURE_API_KEY_MODEL_DISCOVERY,
+                        toml_edit::Item::Value(value),
+                    );
+                }
+            }
+        }
+    }
+
+    Ok(())
+}
+
+/// 字符串封装：按 `enable` / `outgoing_enabled` 投影或清理 `[features] api_key_model_discovery = true`。
+#[allow(dead_code)]
+pub fn sync_codex_api_key_model_discovery_feature(
+    config_text: &str,
+    enable: bool,
+    outgoing_enabled: bool,
+) -> Result<String, AppError> {
+    let mut doc = config_text
+        .parse::<DocumentMut>()
+        .map_err(|e| AppError::Message(format!("Invalid Codex config.toml: {e}")))?;
+    project_api_key_model_discovery_feature(&mut doc, enable, outgoing_enabled)?;
+    Ok(doc.to_string())
 }
 
 /// 对非空的 TOML 文本进行语法校验
@@ -1486,20 +1605,11 @@ fn is_luchikey_responses(config: &str, profile: CodexCatalogToolProfile) -> bool
     else {
         return false;
     };
-    // Keep aligned with CODEX_COMPRESSION_HOSTS in localRoutingOffer.ts.
+    // Single source of truth for all 5 LuchiKey mirrors (including luchikeyai.com & app.luchikey.org).
     url.scheme() == "https"
-        && matches!(
-            url.host_str(),
-            Some(
-                "sub2api.luchi.cc"
-                    | "api.luchi.cc"
-                    | "app.luchikey.org"
-                    | "sub2api.luchikey.com"
-                    | "api.luchikey.com"
-                    | "sub2api.luchikey.cn"
-                    | "api.luchikey.cn"
-            )
-        )
+        && url
+            .host_str()
+            .is_some_and(crate::proxy::request_compression::is_luchikey_gateway_host)
 }
 
 // Persistent is a Codex mode, not an ordinary effort or a default candidate.
@@ -4481,3 +4591,128 @@ pub fn strip_codex_unified_session_bucket_from_settings(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod campaign2_tests {
+    use super::*;
+
+    #[test]
+    fn is_luchikey_responses_recognizes_all_five_mirrors_including_luchikeyai_com() {
+        for base_url in [
+            "https://sub2api.luchi.cc/v1",
+            "https://api.luchi.cc/v1",
+            "https://luchikeyai.com/v1",
+            "https://www.luchikeyai.com/v1",
+            "https://api.luchikeyai.com/v1",
+            "https://app.luchikey.org/v1",
+            "https://sub2api.luchikey.cn/v1",
+            "https://api.luchikey.cn/v1",
+            "https://sub2api.luchikey.com/v1",
+            "https://api.luchikey.com/v1",
+        ] {
+            let config = format!(
+                "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"{base_url}\"\nwire_api = \"responses\"\n"
+            );
+            assert!(
+                is_luchikey_responses(&config, CodexCatalogToolProfile::NativeResponses),
+                "expected is_luchikey_responses=true for {base_url}"
+            );
+        }
+
+        for rejected in [
+            "http://luchikeyai.com/v1",
+            "https://api.openai.com/v1",
+            "https://luchi.cc/v1",
+            "https://evil-luchikeyai.com/v1",
+        ] {
+            let config = format!(
+                "model_provider = \"custom\"\n[model_providers.custom]\nbase_url = \"{rejected}\"\nwire_api = \"responses\"\n"
+            );
+            assert!(
+                !is_luchikey_responses(&config, CodexCatalogToolProfile::NativeResponses),
+                "expected is_luchikey_responses=false for {rejected}"
+            );
+        }
+    }
+
+    #[test]
+    fn api_key_model_discovery_feature_projects_and_cleans_without_touching_user_settings() {
+        // 1. Projecting onto config with existing [features] preserves sibling keys.
+        let base = "model = \"gpt-6.2-sol\"\n[features]\nmulti_agent_v2 = true\n";
+        let enabled = sync_codex_api_key_model_discovery_feature(base, true, false).unwrap();
+        assert!(codex_config_feature_enabled(
+            &enabled,
+            CODEX_FEATURE_API_KEY_MODEL_DISCOVERY
+        ));
+        assert!(codex_config_feature_enabled(&enabled, "multi_agent_v2"));
+
+        // 2. Switching away removes only api_key_model_discovery = true and preserves sibling keys.
+        let cleaned = sync_codex_api_key_model_discovery_feature(&enabled, false, true).unwrap();
+        assert!(!codex_config_feature_enabled(
+            &cleaned,
+            CODEX_FEATURE_API_KEY_MODEL_DISCOVERY
+        ));
+        assert!(codex_config_feature_enabled(&cleaned, "multi_agent_v2"));
+
+        // 3. When api_key_model_discovery = true was the only key in [features], switching away removes empty [features].
+        let only_discovery =
+            sync_codex_api_key_model_discovery_feature("model = \"gpt-6.2-sol\"\n", true, false)
+                .unwrap();
+        assert!(only_discovery.contains("api_key_model_discovery = true"));
+        let empty_cleaned =
+            sync_codex_api_key_model_discovery_feature(&only_discovery, false, true).unwrap();
+        assert!(!empty_cleaned.contains("[features]"));
+
+        // 4. User explicit false is never deleted on outgoing cleanup.
+        let user_false = "[features]\napi_key_model_discovery = false\n";
+        let kept_false =
+            sync_codex_api_key_model_discovery_feature(user_false, false, true).unwrap();
+        let doc = kept_false.parse::<DocumentMut>().unwrap();
+        assert_eq!(
+            doc["features"]["api_key_model_discovery"].as_bool(),
+            Some(false)
+        );
+
+        // 5. User table `[features.api_key_model_discovery] enabled = true` is preserved verbatim.
+        let user_table = "[features.api_key_model_discovery]\nenabled = true\n";
+        let kept_table =
+            sync_codex_api_key_model_discovery_feature(user_table, true, false).unwrap();
+        let doc_table = kept_table.parse::<DocumentMut>().unwrap();
+        assert_eq!(
+            doc_table["features"]["api_key_model_discovery"]["enabled"].as_bool(),
+            Some(true)
+        );
+    }
+
+    #[test]
+    fn extract_codex_model_catalog_url_reads_active_provider_only() {
+        let cfg = r#"
+model_provider = "custom"
+
+[model_providers.other]
+base_url = "https://other.example/v1"
+model_catalog_url = "https://other.example/v1/models?format=codex"
+
+[model_providers.custom]
+base_url = "https://luchikeyai.com/v1"
+model_catalog_url = "https://luchikeyai.com/v1/models?format=codex"
+"#;
+        assert_eq!(
+            extract_codex_model_catalog_url(cfg).as_deref(),
+            Some("https://luchikeyai.com/v1/models?format=codex")
+        );
+        assert!(codex_config_has_remote_model_catalog(cfg));
+
+        let no_active = r#"
+model_provider = "custom"
+
+[model_providers.other]
+model_catalog_url = "https://other.example/v1/models?format=codex"
+
+[model_providers.custom]
+base_url = "https://luchikeyai.com/v1"
+"#;
+        assert_eq!(extract_codex_model_catalog_url(no_active), None);
+        assert!(!codex_config_has_remote_model_catalog(no_active));
+    }
+}

@@ -3,7 +3,8 @@ import { useTranslation } from "react-i18next";
 import { LayoutGrid, LogIn, Search, X } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { Input } from "@/components/ui/input";
-import type { RelayAppId } from "@/config/edition";
+import type { AppId } from "@/lib/api";
+import type { SettingsSection } from "@/lib/navigation";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { matchesSearch } from "./hubSearch";
 import { HUB_GROUPS, type HubGroup } from "./hubTypes";
@@ -40,14 +41,16 @@ function groupItems(items: readonly HubItem[]): GroupSection[] {
 export function AllFeaturesPage({
   onNavigate,
   onSelectApp,
+  onSelectSettingsSection,
 }: {
   onNavigate: HubNavigate;
-  onSelectApp?: (app: RelayAppId) => void;
+  onSelectApp?: (app: AppId) => void;
+  onSelectSettingsSection?: (section: SettingsSection) => void;
 }) {
   const { t } = useTranslation();
   const { signedIn, openLogin } = useRelayAccount();
   const items = useHubItems();
-  const runner = useHubRunner(onNavigate, onSelectApp);
+  const runner = useHubRunner(onNavigate, onSelectApp, onSelectSettingsSection);
   const [search, setSearch] = useState("");
   const shown = items.filter((item) => matchesSearch(item.searchText, search));
   const sections = groupItems(shown);

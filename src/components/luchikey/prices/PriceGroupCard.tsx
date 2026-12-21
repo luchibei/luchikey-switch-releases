@@ -9,8 +9,14 @@ import type {
   RelayGroupRates,
 } from "@/lib/api/relayPricing";
 import {
+  formatLocalizedGroupDescription,
+  formatLocalizedGroupName,
+} from "@/lib/luchikey/localizedGroupCopy";
+import {
   formatMultiplier,
+  primaryComparisonCost,
   resolveBaseRate,
+  resolveComparisonPricing,
   resolvePeakMultiplier,
   type PriceDisplayCurrency,
 } from "@/lib/luchikey/modelPrice";
@@ -23,6 +29,8 @@ import {
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { GroupPerformanceStrip } from "./GroupPerformanceStrip";
 import { PriceModelRow } from "./PriceModelRow";
+import type { PriceTokenUnit } from "./priceLines";
+import type { PriceSortOption } from "./pricePrefs";
 
 const SECTION_ORDER: readonly BillingSection[] = [
   "token",
@@ -57,13 +65,20 @@ interface PriceGroupCardProps {
   bindableGroupIds?: ReadonlySet<number>;
   serverTimezone?: string;
   serverUtcOffset?: string;
+  now?: Date;
+  tokenUnit?: PriceTokenUnit;
+  sortBy?: PriceSortOption;
   defaultExpanded?: boolean;
   forceExpanded?: boolean;
   forceExpandKey?: string;
+  expandAllSignal?: { seq: number; expanded: boolean } | null;
   performanceEnabled?: boolean;
+  favorites?: ReadonlySet<string>;
+  onToggleFavorite?: (name: string) => void;
   copiedModel: string | null;
   onCopyModel: (name: string) => void;
   onCreateKeyForGroup?: (groupId: number) => void;
+  onCreateKeyWithModel?: (groupId: number, modelName: string) => void;
 }
 
 export const PriceGroupCard = memo(function PriceGroupCard({
@@ -71,35 +86,47 @@ export const PriceGroupCard = memo(function PriceGroupCard({
   models,
   usdToCnyRate,
   currencyMeta,
-  displayCurrency = "CNY",
+  displayCurrency = "USD",
   groupRates,
   bindableGroupIds,
   serverTimezone,
   serverUtcOffset,
+  now,
+  tokenUnit = "1M",
+  sortBy = "default",
   defaultExpanded = true,
   forceExpanded = false,
   forceExpandKey = "",
+  expandAllSignal = null,
   performanceEnabled = false,
+  favorites,
+  onToggleFavorite,
   copiedModel,
   onCopyModel,
   onCreateKeyForGroup,
+  onCreateKeyWithModel,
 }: PriceGroupCardProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [collapsedWhileForced, setCollapsedWhileForced] = useState(false);
   useEffect(() => {
     setCollapsedWhileForced(false);
   }, [forceExpanded, forceExpandKey]);
+  useEffect(() => {
+    if (!expandAllSignal) return;
+    setExpanded(expandAllSignal.expanded);
+    setCollapsedWhileForced(!expandAllSignal.expanded);
+  }, [expandAllSignal]);
   const isOpen = forceExpanded ? !collapsedWhileForced : expanded;
 
-  const displayDescription = useMemo(() => {
-    const raw = group.description;
-    if (!raw) return "";
-    return raw
-      .replace(/\s*--+\s*/g, " · ")
-      .replace(/\s{2,}/g, " ")
-      .trim();
-  }, [group.description]);
+  const displayName = useMemo(
+    () => formatLocalizedGroupName(group, i18n.language) || group.name,
+    [group, i18n.language],
+  );
+  const displayDescription = useMemo(
+    () => formatLocalizedGroupDescription(group, i18n.language),
+    [group, i18n.language],
+  );
 
   const baseRate = resolveBaseRate(group, groupRates);
   const personalOverride = groupRates?.[group.id] ?? group.userRateMultiplier;
@@ -113,11 +140,18 @@ export const PriceGroupCard = memo(function PriceGroupCard({
   const bindable = bindableGroupIds ? bindableGroupIds.has(group.id) : true;
   const showcaseOnly = isSubscription && !bindable;
 
-  const peak = resolvePeakMultiplier(group, serverTimezone, serverUtcOffset);
+  const peak = resolvePeakMultiplier(
+    group,
+    serverTimezone,
+    serverUtcOffset,
+    now,
+  );
   const peakValid = groupPeakWindow(group) !== null;
   const showLongContextDisabled =
     group.longContextPricingEnabled === false &&
-    models.some((m) => (m.officialPricing?.intervals.length ?? 0) > 1);
+    models.some(
+      (m) => (resolveComparisonPricing(m).pricing?.intervals.length ?? 0) > 1,
+    );
 
   const sections = useMemo(() => {
     const buckets = new Map<BillingSection, PricingModel[]>();
@@ -125,17 +159,57 @@ export const PriceGroupCard = memo(function PriceGroupCard({
     for (const m of models) {
       buckets.get(billingSectionOf(m))?.push(m);
     }
+    const sortModels = (list: PricingModel[]): PricingModel[] => {
+      const sorted = list.slice();
+      const costOf = (m: PricingModel) =>
+        primaryComparisonCost(group, m, {
+          groupRates,
+          serverTimezone,
+          serverUtcOffset,
+          now,
+        });
+      sorted.sort((a, b) => {
+        const aFav = favorites?.has(a.name) ? 1 : 0;
+        const bFav = favorites?.has(b.name) ? 1 : 0;
+        if (aFav !== bFav) return bFav - aFav;
+        if (sortBy === "priceAsc") {
+          return costOf(a) - costOf(b) || a.name.localeCompare(b.name);
+        }
+        if (sortBy === "priceDesc") {
+          const ca = costOf(a);
+          const cb = costOf(b);
+          const aInf = !Number.isFinite(ca);
+          const bInf = !Number.isFinite(cb);
+          if (aInf !== bInf) return aInf ? 1 : -1;
+          return cb - ca || a.name.localeCompare(b.name);
+        }
+        if (sortBy === "name") {
+          return a.name.localeCompare(b.name);
+        }
+        return 0;
+      });
+      return sorted;
+    };
     return SECTION_ORDER.map((section) => {
       const list = buckets.get(section) ?? [];
       if (list.length === 0) return null;
-      const priced = list.filter(modelHasPrice);
-      const unpriced = list.filter((m) => !modelHasPrice(m));
+      const priced = sortModels(list.filter(modelHasPrice));
+      const unpriced = sortModels(list.filter((m) => !modelHasPrice(m)));
       return { section, models: [...priced, ...unpriced] };
     }).filter(
       (entry): entry is { section: BillingSection; models: PricingModel[] } =>
         Boolean(entry),
     );
-  }, [models]);
+  }, [
+    models,
+    group,
+    groupRates,
+    serverTimezone,
+    serverUtcOffset,
+    now,
+    sortBy,
+    favorites,
+  ]);
 
   return (
     <section
@@ -159,8 +233,8 @@ export const PriceGroupCard = memo(function PriceGroupCard({
               ) : (
                 <ChevronRight className="h-4 w-4 shrink-0" />
               )}
-              <span title={group.name} className="truncate">
-                {group.name}
+              <span title={displayName} className="truncate">
+                {displayName}
               </span>
             </button>
             <StatusPill tone="off">
@@ -283,8 +357,15 @@ export const PriceGroupCard = memo(function PriceGroupCard({
                   groupRates={groupRates}
                   serverTimezone={serverTimezone}
                   serverUtcOffset={serverUtcOffset}
+                  now={now}
+                  tokenUnit={tokenUnit}
                   copiedModel={copiedModel === model.name ? copiedModel : null}
                   onCopyModel={onCopyModel}
+                  favorited={favorites?.has(model.name) ?? false}
+                  onToggleFavorite={onToggleFavorite}
+                  onCreateKeyWithModel={
+                    bindable ? onCreateKeyWithModel : undefined
+                  }
                 />
               ))}
             </div>

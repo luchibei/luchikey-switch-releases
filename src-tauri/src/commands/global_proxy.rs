@@ -163,11 +163,14 @@ pub struct ProxyTestResult {
 
 const PROXY_TEST_TIMEOUT_SECS: u64 = 10;
 
-/// 代理探测目标：优先包含中转站域名，再附公共端点，全部并发发起、首个成功即返回。
+/// 代理探测目标：优先包含全部 5 个中转站镜像域名（含 `luchikeyai.com` 与 `app.luchikey.org`），
+/// 再附公共端点，全部并发发起、首个成功即返回。
 const PROXY_TEST_TARGETS: &[&str] = &[
-    "https://sub2api.luchi.cc",
-    "https://sub2api.luchikey.cn",
-    "https://sub2api.luchikey.com",
+    crate::edition::HOME_URL,
+    crate::edition::HOME_AI_URL,
+    crate::edition::HOME_ORG_URL,
+    crate::edition::HOME_CN_URL,
+    crate::edition::HOME_FALLBACK_URL,
     "https://api.anthropic.com",
     "https://httpbin.org/get",
     "https://www.google.com",
@@ -521,9 +524,14 @@ mod tests {
             classify_proxy_error_text("something completely unknown"),
             "all_failed"
         );
-        assert!(PROXY_TEST_TARGETS.contains(&"https://sub2api.luchi.cc"));
-        assert!(PROXY_TEST_TARGETS.contains(&"https://sub2api.luchikey.cn"));
-        assert!(PROXY_TEST_TARGETS.contains(&"https://sub2api.luchikey.com"));
+        for home_url in crate::edition::HOME_URLS {
+            assert!(
+                PROXY_TEST_TARGETS.contains(home_url),
+                "PROXY_TEST_TARGETS missing LuchiKey mirror {home_url}"
+            );
+        }
+        assert!(PROXY_TEST_TARGETS.contains(&"https://luchikeyai.com"));
+        assert!(PROXY_TEST_TARGETS.contains(&"https://app.luchikey.org"));
     }
 
     #[test]

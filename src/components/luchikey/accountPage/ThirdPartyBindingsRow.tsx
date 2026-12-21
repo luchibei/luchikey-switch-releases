@@ -275,12 +275,16 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
         confirmText={t("luchikey.profile.bindings.unbindConfirm")}
         cancelText={t("common.cancel")}
         variant="destructive"
-        onConfirm={() => {
+        pending={busyProvider !== null}
+        onConfirm={async () => {
           const target = confirmUnbind;
-          setConfirmUnbind(null);
-          if (target) void runUnbind(target);
+          if (!target) return;
+          await runUnbind(target);
+          if (mountedRef.current) setConfirmUnbind(null);
         }}
-        onCancel={() => setConfirmUnbind(null)}
+        onCancel={() => {
+          if (busyProvider === null) setConfirmUnbind(null);
+        }}
       />
     </>
   );

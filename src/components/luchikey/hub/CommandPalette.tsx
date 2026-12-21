@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
   ArrowLeft,
@@ -7,10 +8,17 @@ import {
   ChevronRight,
   Globe,
   House,
+  KeyRound,
+  Languages,
+  Monitor,
+  Moon,
+  SlidersHorizontal,
   Sparkles,
+  Sun,
 } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { RoundBadge, isImeComposing } from "@/components/luchikey/kit";
+import { useOptionalTheme } from "@/components/theme-provider";
 import {
   Command,
   CommandEmpty,
@@ -25,7 +33,15 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
-import type { RelayAppId } from "@/config/edition";
+import { orderAppIds } from "@/config/appConfig";
+import { isRelayApp } from "@/config/edition";
+import { LANGUAGES } from "@/i18n/languages";
+import type { AppId } from "@/lib/api";
+import type { RelayApiKey } from "@/lib/api/relayAccount";
+import type { SettingsSection } from "@/lib/navigation";
+import type { VisibleApps } from "@/types";
+import { relayQueryKeys } from "../account/queries";
+import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
 import {
   formatMirrorDomain,
   useQuickModelOptions,
@@ -34,6 +50,7 @@ import {
 } from "../home/toolQuickActions";
 import { useToolRelayState } from "../home/useToolTile";
 import { useMirrorOriginSwitch } from "../shell/MirrorOriginMenu";
+import { useQuickLanguage } from "../shell/useQuickLanguage";
 import {
   matchesSearch,
   readRecentFeatures,
@@ -62,18 +79,23 @@ const DIALOG_OPENING_ACTIONS: ReadonlySet<HubAction> = new Set([
 type SubPickerState =
   | { kind: "model"; appId: QuickModelAppId }
   | { kind: "mirror" }
+  | { kind: "theme" }
+  | { kind: "language" }
   | null;
 
 interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onNavigate: HubNavigate;
-  onSelectApp?: (app: RelayAppId) => void;
+  onSelectApp?: (app: AppId) => void;
+  onSelectSettingsSection?: (section: SettingsSection) => void;
+  visibleApps?: VisibleApps;
 }
 
 /**
  * 快捷搜索（Ctrl K / ⌘K、标题条的搜索钮）：和全部功能页同一份入口，加上快捷操作（充值、
- * 兑换码、签到、新建 Key、订单、联系客服、切换主题、切换镜像线路、网络自检、退出登录）。
+ * 兑换码、签到、新建 Key、订单、联系客服、原地切换主题/语言/镜像线路、网络自检、退出登录）
+ * 以及动态实体搜索（我的 API Key、已启用工具、设置子页）。
  * 最近用过的排在最前；回车打开，Esc 关。
  * 第一次打开前什么都不挂（不取数据）；打开过以后一直挂着，好让它打开的对话框留下来。
  */
@@ -82,6 +104,8 @@ export function CommandPalette({
   onOpenChange,
   onNavigate,
   onSelectApp,
+  onSelectSettingsSection,
+  visibleApps,
 }: CommandPaletteProps) {
   const [activated, setActivated] = useState(open);
   useEffect(() => {
@@ -94,6 +118,8 @@ export function CommandPalette({
       onOpenChange={onOpenChange}
       onNavigate={onNavigate}
       onSelectApp={onSelectApp}
+      onSelectSettingsSection={onSelectSettingsSection}
+      visibleApps={visibleApps}
     />
   );
 }
@@ -103,9 +129,11 @@ function PaletteRoot({
   onOpenChange,
   onNavigate,
   onSelectApp,
+  onSelectSettingsSection,
+  visibleApps,
 }: CommandPaletteProps) {
   const { t } = useTranslation();
-  const runner = useHubRunner(onNavigate, onSelectApp);
+  const runner = useHubRunner(onNavigate, onSelectApp, onSelectSettingsSection);
   const quickModelSwitch = useQuickModelSwitch();
   const [subPicker, setSubPicker] = useState<SubPickerState>(null);
   // 选了一个会开对话框的动作：关掉搜索时焦点别跳回原处（新的对话框自己管焦点）
@@ -137,6 +165,22 @@ function PaletteRoot({
       setSubPicker({ kind: "mirror" });
       return;
     }
+    if (
+      feature.target.type === "action" &&
+      feature.target.action === "toggleTheme"
+    ) {
+      rememberRecentFeature(feature.id);
+      setSubPicker({ kind: "theme" });
+      return;
+    }
+    if (
+      feature.target.type === "action" &&
+      feature.target.action === "switchLanguage"
+    ) {
+      rememberRecentFeature(feature.id);
+      setSubPicker({ kind: "language" });
+      return;
+    }
     rememberRecentFeature(feature.id);
     skipFocusRestore.current =
       feature.target.type === "action" &&
@@ -144,6 +188,19 @@ function PaletteRoot({
     onOpenChange(false);
     // 等搜索框关掉再打开：两个对话框不在同一帧里抢焦点
     window.setTimeout(() => runner.run(feature), 0);
+  };
+
+  const chooseDynamicApp = (appId: AppId) => {
+    onOpenChange(false);
+    window.setTimeout(() => {
+      if (onSelectApp) onSelectApp(appId);
+      else onNavigate("lkHome");
+    }, 0);
+  };
+
+  const chooseDynamicKey = () => {
+    onOpenChange(false);
+    window.setTimeout(() => onNavigate("lkKeys"), 0);
   };
 
   const chooseModel = (appId: QuickModelAppId, model: string) => {
@@ -194,8 +251,23 @@ function PaletteRoot({
                 onBack={() => setSubPicker(null)}
                 onDone={() => onOpenChange(false)}
               />
+            ) : subPicker?.kind === "theme" ? (
+              <ThemePickerBody
+                onBack={() => setSubPicker(null)}
+                onDone={() => onOpenChange(false)}
+              />
+            ) : subPicker?.kind === "language" ? (
+              <LanguagePickerBody
+                onBack={() => setSubPicker(null)}
+                onDone={() => onOpenChange(false)}
+              />
             ) : (
-              <PaletteBody onChoose={choose} />
+              <PaletteBody
+                visibleApps={visibleApps}
+                onChoose={choose}
+                onChooseApp={chooseDynamicApp}
+                onChooseKey={chooseDynamicKey}
+              />
             ))}
         </DialogContent>
       </Dialog>
@@ -473,6 +545,221 @@ function MirrorPickerBody({
   );
 }
 
+const THEME_OPTIONS = [
+  {
+    id: "system",
+    icon: Monitor,
+    tone: "slate",
+    labelKey: "settings.themeSystem",
+    fallback: "跟随系统",
+    keywords: ["system", "auto", "跟随系统", "跟隨系統", "自动"],
+  },
+  {
+    id: "light",
+    icon: Sun,
+    tone: "amber",
+    labelKey: "settings.themeLight",
+    fallback: "浅色",
+    keywords: ["light", "day", "浅色", "淺色", "亮色", "日间"],
+  },
+  {
+    id: "dark",
+    icon: Moon,
+    tone: "navy",
+    labelKey: "settings.themeDark",
+    fallback: "深色",
+    keywords: ["dark", "night", "深色", "暗色", "夜间"],
+  },
+] as const;
+
+function ThemePickerBody({
+  onBack,
+  onDone,
+}: {
+  onBack: () => void;
+  onDone: () => void;
+}) {
+  const { t } = useTranslation();
+  const themeCtx = useOptionalTheme();
+  const [search, setSearch] = useState("");
+  const title = t("luchikey.hub.palette.themePickerTitle", {
+    defaultValue: "选择外观主题",
+  });
+
+  const handleSelect = (next: "system" | "light" | "dark") => {
+    themeCtx?.setTheme(next);
+    onDone();
+  };
+
+  return (
+    <Command
+      loop
+      vimBindings={false}
+      label={title}
+      className="rounded-none bg-transparent"
+      onKeyDown={(event) => {
+        if (isImeComposing(event)) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (search !== "") setSearch("");
+          else onBack();
+        } else if (event.key === "Backspace" && search === "") {
+          event.preventDefault();
+          onBack();
+        }
+      }}
+    >
+      <CommandInput
+        autoFocus
+        value={search}
+        onValueChange={setSearch}
+        aria-label={title}
+        placeholder={title}
+        className="h-12 text-[14px]"
+      />
+      <CommandList className="max-h-[min(440px,62vh)] p-1.5">
+        <CommandEmpty className="py-8 text-center text-[13px] text-[var(--lk-ink-3)]">
+          {t("luchikey.hub.empty")}
+        </CommandEmpty>
+        <CommandGroup heading={title}>
+          <CommandItem
+            value="back"
+            onSelect={onBack}
+            className="gap-3 rounded-[12px] px-2 py-1.5 data-[selected=true]:bg-[var(--lk-fill-hover)] data-[selected=true]:text-[var(--lk-ink-1)]"
+          >
+            <RoundBadge tone="slate" size={28} icon={ArrowLeft} />
+            <span className="truncate text-[13.5px] font-semibold leading-[18px] text-[var(--lk-ink-2)]">
+              {t("luchikey.hub.palette.modelPickerBack")}
+            </span>
+          </CommandItem>
+          {THEME_OPTIONS.map((option) => {
+            const label = t(option.labelKey, { defaultValue: option.fallback });
+            const isCurrent = themeCtx?.theme === option.id;
+            return (
+              <CommandItem
+                key={option.id}
+                value={`theme:${option.id}`}
+                keywords={[label, ...option.keywords]}
+                onSelect={() => handleSelect(option.id)}
+                className="gap-3 rounded-[12px] px-2 py-1.5 data-[selected=true]:bg-[var(--lk-fill-hover)] data-[selected=true]:text-[var(--lk-ink-1)]"
+              >
+                <RoundBadge tone={option.tone} size={28} icon={option.icon} />
+                <span className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-[var(--lk-ink-1)]">
+                  {label}
+                </span>
+                {isCurrent && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lk-ink-2)]">
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                    {t("luchikey.hub.palette.modelCurrent")}
+                  </span>
+                )}
+              </CommandItem>
+            );
+          })}
+        </CommandGroup>
+      </CommandList>
+    </Command>
+  );
+}
+
+function LanguagePickerBody({
+  onBack,
+  onDone,
+}: {
+  onBack: () => void;
+  onDone: () => void;
+}) {
+  const { t } = useTranslation();
+  const { language, changing, change } = useQuickLanguage();
+  const [search, setSearch] = useState("");
+  const title = t("luchikey.hub.palette.languagePickerTitle", {
+    defaultValue: "选择界面语言",
+  });
+
+  const handleSelect = (next: (typeof LANGUAGES)[number]["id"]) => {
+    onDone();
+    window.setTimeout(() => {
+      void change(next);
+    }, 0);
+  };
+
+  return (
+    <Command
+      loop
+      vimBindings={false}
+      label={title}
+      className="rounded-none bg-transparent"
+      onKeyDown={(event) => {
+        if (isImeComposing(event)) return;
+        if (event.key === "Escape") {
+          event.preventDefault();
+          event.stopPropagation();
+          if (search !== "") setSearch("");
+          else onBack();
+        } else if (event.key === "Backspace" && search === "") {
+          event.preventDefault();
+          onBack();
+        }
+      }}
+    >
+      <CommandInput
+        autoFocus
+        value={search}
+        onValueChange={setSearch}
+        aria-label={title}
+        placeholder={title}
+        className="h-12 text-[14px]"
+      />
+      <CommandList className="max-h-[min(440px,62vh)] p-1.5">
+        <CommandEmpty className="py-8 text-center text-[13px] text-[var(--lk-ink-3)]">
+          {t("luchikey.hub.empty")}
+        </CommandEmpty>
+        <CommandGroup heading={title}>
+          <CommandItem
+            value="back"
+            onSelect={onBack}
+            className="gap-3 rounded-[12px] px-2 py-1.5 data-[selected=true]:bg-[var(--lk-fill-hover)] data-[selected=true]:text-[var(--lk-ink-1)]"
+          >
+            <RoundBadge tone="slate" size={28} icon={ArrowLeft} />
+            <span className="truncate text-[13.5px] font-semibold leading-[18px] text-[var(--lk-ink-2)]">
+              {t("luchikey.hub.palette.modelPickerBack")}
+            </span>
+          </CommandItem>
+          {LANGUAGES.map((entry) => {
+            const label = t(entry.labelKey, { defaultValue: entry.id });
+            const isCurrent = language === entry.id;
+            return (
+              <CommandItem
+                key={entry.id}
+                value={`lang:${entry.id}`}
+                keywords={[label, entry.id, entry.locale]}
+                disabled={changing}
+                onSelect={() => handleSelect(entry.id)}
+                className="gap-3 rounded-[12px] px-2 py-1.5 data-[selected=true]:bg-[var(--lk-fill-hover)] data-[selected=true]:text-[var(--lk-ink-1)]"
+              >
+                <RoundBadge tone="blue" size={28} icon={Languages} />
+                <span
+                  lang={entry.locale}
+                  className="min-w-0 flex-1 truncate text-[13.5px] font-semibold text-[var(--lk-ink-1)]"
+                >
+                  {label}
+                </span>
+                {isCurrent && (
+                  <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lk-ink-2)]">
+                    <Check className="h-3 w-3" aria-hidden="true" />
+                    {t("luchikey.hub.palette.modelCurrent")}
+                  </span>
+                )}
+              </CommandItem>
+            );
+          })}
+        </CommandGroup>
+      </CommandList>
+    </Command>
+  );
+}
+
 /** 名字里有搜索词的排前面，只在说明或搜索词里有的排后面 */
 const LABEL_MATCH_SCORE = 1;
 const TEXT_MATCH_SCORE = 0.5;
@@ -487,12 +774,26 @@ function searchFilter(
   return matchesSearch(rest.join(" "), search) ? TEXT_MATCH_SCORE : 0;
 }
 
+function maskKeyTail(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length <= 10) return trimmed;
+  return `${trimmed.slice(0, 6)}…${trimmed.slice(-4)}`;
+}
+
 function PaletteBody({
+  visibleApps,
   onChoose,
+  onChooseApp,
+  onChooseKey,
 }: {
+  visibleApps?: VisibleApps;
   onChoose: (feature: HubFeature) => void;
+  onChooseApp: (appId: AppId) => void;
+  onChooseKey: () => void;
 }) {
   const { t } = useTranslation();
+  const queryClient = useContext(QueryClientContext);
+  const relayAccount = useOptionalRelayAccount();
   const items = useHubItems({ includePaletteOnly: true });
   const [search, setSearch] = useState("");
   const recentIds = useMemo(() => readRecentFeatures(), []);
@@ -508,6 +809,20 @@ function PaletteBody({
       (item) => item.feature.group === group && !item.feature.quick,
     ),
   })).filter((entry) => entry.items.length > 0);
+
+  // 动态工具入口：索引所有已启用的非中转主 CLI/IDE 工具（opencode/openclaw/agy/qoder/copilot 等）
+  const dynamicTools = useMemo(() => {
+    if (!visibleApps) return [];
+    return orderAppIds(undefined).filter(
+      (app) => Boolean(visibleApps[app]) && !isRelayApp(app),
+    );
+  }, [visibleApps]);
+
+  // 动态 API Key 实体搜索：被动读取已缓存的 Key 列表，零额外网络请求
+  const cachedKeys = useMemo(() => {
+    if (!relayAccount?.signedIn || !queryClient) return [];
+    return queryClient.getQueryData<RelayApiKey[]>(relayQueryKeys.keys) ?? [];
+  }, [queryClient, relayAccount?.signedIn]);
 
   return (
     <Command
@@ -552,6 +867,103 @@ function PaletteBody({
             onChoose={onChoose}
           />
         ))}
+        {dynamicTools.length > 0 && (
+          <CommandGroup
+            heading={t("luchikey.hub.palette.enabledToolsGroup", {
+              defaultValue: "已启用工具",
+            })}
+          >
+            {dynamicTools.map((appId) => {
+              const displayName = APP_DISPLAY_NAME[appId] ?? appId;
+              const hint = t("luchikey.hub.palette.toolHint", {
+                app: displayName,
+                defaultValue: `管理 ${displayName} 供应商与配置`,
+              });
+              return (
+                <CommandItem
+                  key={appId}
+                  value={`tool:${appId}`}
+                  keywords={[
+                    displayName,
+                    `${appId} ${hint} 工具 配置 provider tool`,
+                  ]}
+                  onSelect={() => onChooseApp(appId)}
+                  className="gap-3 rounded-[12px] px-2 py-1.5 data-[selected=true]:bg-[var(--lk-fill-hover)] data-[selected=true]:text-[var(--lk-ink-1)]"
+                >
+                  <RoundBadge tone="slate" size={28} icon={SlidersHorizontal} />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-[13.5px] font-semibold leading-[18px] text-[var(--lk-ink-1)]">
+                      {displayName}
+                    </span>
+                    <span className="truncate text-[12px] leading-4 text-[var(--lk-ink-3)]">
+                      {hint}
+                    </span>
+                  </span>
+                  <ChevronRight
+                    aria-hidden="true"
+                    className="lk-icon h-4 w-4 shrink-0 text-[var(--lk-ink-3)]"
+                  />
+                </CommandItem>
+              );
+            })}
+          </CommandGroup>
+        )}
+        {searching && cachedKeys.length > 0 && (
+          <CommandGroup
+            heading={t("luchikey.hub.palette.apiKeysGroup", {
+              defaultValue: "我的 API Key",
+            })}
+          >
+            {cachedKeys.map((apiKey) => {
+              const groupName = apiKey.group?.name ?? "";
+              const masked = maskKeyTail(apiKey.key);
+              const detail = [groupName, masked].filter(Boolean).join(" · ");
+              const statusNote =
+                apiKey.status === "disabled"
+                  ? t("luchikey.hub.palette.keyStatusDisabled", {
+                      defaultValue: "已停用",
+                    })
+                  : apiKey.status === "expired"
+                    ? t("luchikey.hub.palette.keyStatusExpired", {
+                        defaultValue: "已过期",
+                      })
+                    : null;
+              return (
+                <CommandItem
+                  key={apiKey.id}
+                  value={`apikey:${apiKey.id}`}
+                  keywords={[
+                    apiKey.name,
+                    `${groupName} ${masked} api key 密钥`,
+                  ]}
+                  onSelect={onChooseKey}
+                  className="gap-3 rounded-[12px] px-2 py-1.5 data-[selected=true]:bg-[var(--lk-fill-hover)] data-[selected=true]:text-[var(--lk-ink-1)]"
+                >
+                  <RoundBadge tone="blue" size={28} icon={KeyRound} />
+                  <span className="flex min-w-0 flex-1 flex-col">
+                    <span className="truncate text-[13.5px] font-semibold leading-[18px] text-[var(--lk-ink-1)]">
+                      {apiKey.name}
+                    </span>
+                    {detail && (
+                      <span className="truncate font-mono text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                        {detail}
+                      </span>
+                    )}
+                  </span>
+                  {statusNote && (
+                    <span className="shrink-0 rounded-full bg-[var(--lk-status-warn-bg)] px-2 py-0.5 text-[11px] font-semibold text-[var(--lk-status-warn-fg)]">
+                      {statusNote}
+                    </span>
+                  )}
+                  <ChevronRight
+                    aria-hidden="true"
+                    className="lk-icon h-4 w-4 shrink-0 text-[var(--lk-ink-3)]"
+                  />
+                </CommandItem>
+              );
+            })}
+          </CommandGroup>
+        )}
       </CommandList>
       <p className="m-0 border-t border-[var(--lk-line)] px-4 py-2 text-[11.5px] text-[var(--lk-ink-3)]">
         {t("luchikey.hub.palette.footer", { shortcut: paletteShortcutLabel() })}

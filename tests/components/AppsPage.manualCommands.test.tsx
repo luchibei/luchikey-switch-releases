@@ -1177,6 +1177,7 @@ describe("AppsPage install commands", () => {
     await user.click(codexRow.getByRole("button"));
     expect(mocks.error).toHaveBeenCalledWith(
       "settings.uninstallCommandCopyFailed",
+      expect.objectContaining({ closeButton: true }),
     );
     expect(
       codexRow.getByText("npm uninstall -g @openai/codex"),

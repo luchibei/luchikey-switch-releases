@@ -1,8 +1,99 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { CouponQuote, UserCoupon } from "@/lib/api/relayCoupons";
+import {
+  currencyDigits,
+  normalizeCurrency,
+  roundAmount,
+} from "@/lib/luchikey/payment";
 import { useCouponQuote, useUsableCoupons } from "../coupons/couponQueries";
 import { couponUnusable, sortByExpiry } from "../coupons/couponText";
 import type { CouponQuoteState } from "./CouponPicker";
+
+export interface NextUnlockCoupon {
+  coupon: UserCoupon;
+  gap: number;
+  minAmount: number;
+}
+
+/** 估算一张券在指定充值金额下带来的优惠价值（折算到支付币种以便横向比较） */
+export function estimateCouponBenefit(
+  coupon: UserCoupon,
+  amount: number,
+): number {
+  if (!Number.isFinite(amount) || amount <= 0) return 0;
+  const tpl = coupon.template;
+  if (tpl.kind === "fixed") {
+    return Math.max(0, Math.min(tpl.value, amount));
+  }
+  if (tpl.kind === "percent") {
+    const raw = (amount * tpl.value) / 100;
+    const capped = tpl.maxDiscount > 0 ? Math.min(raw, tpl.maxDiscount) : raw;
+    return Math.max(0, Math.min(capped, amount));
+  }
+  if (tpl.kind === "bonus") {
+    const raw = (amount * tpl.value) / 100;
+    const capped = tpl.maxDiscount > 0 ? Math.min(raw, tpl.maxDiscount) : raw;
+    return Math.max(0, capped);
+  }
+  return 0;
+}
+
+/** 挑选当前金额与币种下优惠最大的可用券（同值按更快到期优先） */
+export function findBestEligibleCoupon(
+  coupons: readonly UserCoupon[],
+  amount: number | null,
+  currency: string,
+): UserCoupon | null {
+  if (amount === null || !Number.isFinite(amount) || amount <= 0) return null;
+  let best: UserCoupon | null = null;
+  let bestBenefit = -1;
+  for (const coupon of coupons) {
+    if (couponUnusable(coupon, amount, currency) !== null) continue;
+    const benefit = estimateCouponBenefit(coupon, amount);
+    if (benefit > bestBenefit) {
+      bestBenefit = benefit;
+      best = coupon;
+    }
+  }
+  return best;
+}
+
+/** 当没有立即可用的券时，找出同币种门槛最近的一张券（用于“再多充 X 即可使用”一键凑单） */
+export function findNextUnlockCoupon(
+  coupons: readonly UserCoupon[],
+  amount: number | null,
+  currency: string,
+): NextUnlockCoupon | null {
+  if (amount === null || !Number.isFinite(amount) || amount <= 0) return null;
+  const targetCurrency = normalizeCurrency(currency);
+  const digits = currencyDigits(targetCurrency);
+  let chosen: NextUnlockCoupon | null = null;
+  let chosenBenefit = -1;
+
+  for (const coupon of coupons) {
+    if (couponUnusable(coupon, amount, targetCurrency) === null) {
+      // 已经有可直接使用的券，不提示凑单
+      return null;
+    }
+    if (normalizeCurrency(coupon.template.currency) !== targetCurrency) {
+      continue;
+    }
+    const min = coupon.template.minAmount;
+    if (min <= amount) continue;
+    const gap = roundAmount(min - amount, digits);
+    if (gap <= 0) continue;
+    const benefit = estimateCouponBenefit(coupon, min);
+    if (
+      !chosen ||
+      gap < chosen.gap - 1e-9 ||
+      (Math.abs(gap - chosen.gap) <= 1e-9 && benefit > chosenBenefit)
+    ) {
+      chosen = { coupon, gap, minAmount: min };
+      chosenBenefit = benefit;
+    }
+  }
+  return chosen;
+}
 
 interface TopUpCoupon {
   /** 现在能挑的券（可用的，快到期的在前） */
@@ -11,8 +102,12 @@ interface TopUpCoupon {
   loading: boolean;
   loadFailed: boolean;
   reload: () => void;
-  /** 用户选的券（或从券卡「去使用」带进来的） */
+  /** 用户选的券（或从券卡「去使用」带进来的 / 自动择优的） */
   selectedId: number | null;
+  /** 是否由系统自动择优选中的（用户手动选或清空后变为 false） */
+  autoApplied: boolean;
+  /** 无可用券时的最近门槛凑单推荐 */
+  nextUnlock: NextUnlockCoupon | null;
   select: (id: number | null) => void;
   /**
    * 选中（或预选）的券取到列表后发现已经不在了，自动换成「不用券」：记下它的名字，
@@ -30,6 +125,7 @@ interface TopUpCouponInput {
   enabled: boolean;
   amount: number | null;
   method: string | null;
+  paymentSubtype?: string | null;
   currency: string;
   /** 从券卡「去使用」打开时预选的券 */
   initialCoupon?: UserCoupon | null;
@@ -58,19 +154,22 @@ function useResetWhenGone(
 }
 
 /**
- * 充值对话框里的券：取可用的券，选中的这次能用时请网关试算。金额、方式一变就重新试算；
- * 用不了时不自动取消选择（金额改回来又能用上），只是这一单不带它。
+ * 充值对话框里的券：取可用的券，未手动清空时自动择优勾选优惠最大的一张；选中的这次能用时请网关试算。
+ * 金额、方式一变就重新试算；手动选中的券用不了时不自动取消选择（金额改回来又能用上），只是这一单不带它。
  */
 export function useTopUpCoupon({
   enabled,
   amount,
   method,
+  paymentSubtype,
   currency,
   initialCoupon = null,
 }: TopUpCouponInput): TopUpCoupon {
   const usable = useUsableCoupons(enabled);
   const initialId = initialCoupon?.id ?? null;
   const [selectedId, setSelectedId] = useState<number | null>(initialId);
+  const [autoApplied, setAutoApplied] = useState(false);
+  const [userManuallyCleared, setUserManuallyCleared] = useState(false);
   const [goneName, setGoneName] = useState<string | null>(null);
   // 选中那张的名字：它从列表里消失后还要能说出是哪一张
   const chosenRef = useRef<UserCoupon | null>(initialCoupon);
@@ -114,8 +213,50 @@ export function useTopUpCoupon({
     () => {
       setGoneName(chosenRef.current?.name ?? "");
       setSelectedId(null);
+      setAutoApplied(false);
     },
   );
+
+  const bestEligible = useMemo(
+    () => (enabled ? findBestEligibleCoupon(coupons, amount, currency) : null),
+    [enabled, coupons, amount, currency],
+  );
+  const nextUnlock = useMemo(
+    () => (enabled ? findNextUnlockCoupon(coupons, amount, currency) : null),
+    [enabled, coupons, amount, currency],
+  );
+
+  // 自动择优：用户未手动选「不用券」、无券卡预选、且当前未手动指定特定券时，自动应用最优券
+  useEffect(() => {
+    if (
+      !enabled ||
+      usable.isError ||
+      !initialRefetchSettled ||
+      userManuallyCleared ||
+      initialId !== null ||
+      goneName !== null
+    ) {
+      return;
+    }
+    if (selectedId !== null && !autoApplied) return;
+    const nextId = bestEligible?.id ?? null;
+    if (nextId !== selectedId) {
+      chosenRef.current = bestEligible;
+      setSelectedId(nextId);
+      setAutoApplied(nextId !== null);
+    }
+  }, [
+    enabled,
+    usable.isError,
+    initialRefetchSettled,
+    userManuallyCleared,
+    initialId,
+    goneName,
+    selectedId,
+    autoApplied,
+    bestEligible,
+  ]);
+
   const selected = coupons.find((coupon) => coupon.id === selectedId) ?? null;
   const usableNow =
     enabled &&
@@ -124,12 +265,19 @@ export function useTopUpCoupon({
   const activeId = usableNow && selected ? selected.id : null;
   const quote = useCouponQuote(
     activeId !== null && amount !== null && method
-      ? { couponId: activeId, amount, method }
+      ? {
+          couponId: activeId,
+          amount,
+          method,
+          ...(paymentSubtype ? { paymentSubtype } : {}),
+        }
       : null,
   );
   const select = (id: number | null) => {
     chosenRef.current = coupons.find((coupon) => coupon.id === id) ?? null;
     setGoneName(null);
+    setAutoApplied(false);
+    setUserManuallyCleared(id === null);
     setSelectedId(id);
   };
   return {
@@ -139,6 +287,8 @@ export function useTopUpCoupon({
     loadFailed: usable.isError && !usable.data,
     reload: () => void usable.refetch(),
     selectedId,
+    autoApplied,
+    nextUnlock,
     select,
     goneName,
     activeId,

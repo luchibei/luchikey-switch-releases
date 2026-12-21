@@ -50,6 +50,8 @@ export const USAGE_TABLE_COLUMNS: readonly UsageColumnDef[] = [
     id: "cost",
     labelKey: "luchikey.usageDetail.table.cost",
     fixed: true,
+    sortField: "actual_cost",
+    defaultOrder: "desc",
     align: "end",
   },
   { id: "latency", labelKey: "luchikey.usageDetail.table.latency" },

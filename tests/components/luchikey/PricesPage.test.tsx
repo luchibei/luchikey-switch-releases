@@ -661,7 +661,7 @@ describe("PricesPage", () => {
       ).toBeInTheDocument();
     });
 
-    it("shows ContactSupportLink on load error and skips plaza description when require_auth=true", async () => {
+    it("shows ContactSupportLink on load error and fetches plaza description for signed-in users even when require_auth=true (P1-6)", async () => {
       mockInvoke.mockImplementation(
         async (cmd: string, args?: { endpoint?: string }) => {
           if (cmd === "relay_account_status") {
@@ -684,6 +684,13 @@ describe("PricesPage", () => {
               kind: "forbidden",
               reason: "BACKEND_MODE_ADMIN_ONLY",
               message: "admin only",
+            };
+          }
+          if (cmd === "relay_call" && args?.endpoint === "pricing.plaza") {
+            return {
+              description: "## 会员说明",
+              usd_to_cny_rate: 7.2,
+              groups: [],
             };
           }
           return null;
@@ -714,7 +721,7 @@ describe("PricesPage", () => {
             cmd === "relay_call" &&
             (args as { endpoint?: string })?.endpoint === "pricing.plaza",
         ),
-      ).toBe(false);
+      ).toBe(true);
     });
 
     it("supports group, rate, image-only filters, expanded search, allow_image_generation badge, and reset", async () => {
@@ -1047,7 +1054,7 @@ describe("PricesPage", () => {
       expect(
         await screen.findByText(/最划算：恒定平价组（1×）/),
       ).toBeInTheDocument();
-      expect(screen.getByText(/输入 ¥3\.00/)).toBeInTheDocument();
+      expect(screen.getByText(/输入 \$3\.00/)).toBeInTheDocument();
     });
 
     it("hides Available Channels tab when available_channels_enabled is absent and loads V2 performance on expanded group", async () => {

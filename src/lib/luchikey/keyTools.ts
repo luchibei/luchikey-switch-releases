@@ -42,11 +42,13 @@ export function groupTools(group: GroupRule): RelayAppId[] {
       return ["gemini"];
     case "antigravity":
       return ["claude", "gemini"];
+    case "composite":
+      return ["claude", "codex", "gemini"];
     // Grok 的 Claude Code 要另配模型名；typesafe 只给 SystemOne
     case "grok":
     case "typesafe":
       return [];
-    // anthropic，以及 deepseek、minimax、composite、kimi 等其余平台：标准的 Claude Code 配置
+    // anthropic，以及 deepseek、minimax、kimi 等其余平台：标准的 Claude Code 配置
     default:
       return ["claude"];
   }
@@ -144,16 +146,74 @@ export interface CodexImageGroupSelection {
   options: CodexImageGroupOption[];
 }
 
+function isOpenAiGroup(group: Pick<RelayGroup, "platform">): boolean {
+  return group.platform.trim().toLowerCase() === "openai";
+}
+
 function isOpenAiImageGroup(group: RelayGroup): boolean {
+  return isOpenAiGroup(group) && group.allowImageGeneration === true;
+}
+
+const CODEX_IMAGE_PROBE_MODELS = [
+  "gpt-image-1",
+  "gpt-image-1.5",
+  "gpt-image-2",
+  "gpt-image-2.5-flare",
+  "gpt-image-2.6-flare",
+] as const;
+
+/**
+ * 与线上 Sub2API `constants/models.ts` (`isModelAllowedByList`) 一致的通配符模型匹配：
+ * 支持 `*` 锚定通配（如 `gpt-*`、`*image*`、`*`）并剥离 `models/` 前缀。
+ */
+export function isModelAllowedByList(
+  model: string,
+  allowedModels?: readonly string[] | null,
+): boolean {
+  const list = (allowedModels ?? []).map((m) => m.trim()).filter(Boolean);
+  if (list.length === 0) return true;
+  const target = model
+    .trim()
+    .replace(/^models\//i, "")
+    .toLowerCase();
+  if (!target) return false;
+  return list.some((pattern) => {
+    const parts = pattern
+      .replace(/^models\//i, "")
+      .toLowerCase()
+      .split("*");
+    if (parts.length === 1) return target === parts[0];
+    if (!target.startsWith(parts[0])) return false;
+    let offset = parts[0].length;
+    for (const part of parts.slice(1, -1)) {
+      const index = target.indexOf(part, offset);
+      if (index < 0) return false;
+      offset = index + part.length;
+    }
+    return target.slice(offset).endsWith(parts[parts.length - 1]);
+  });
+}
+
+export function allowedModelsPermitCodexImage(
+  allowedModels?: readonly string[] | null,
+): boolean {
+  const list = (allowedModels ?? []).map((m) => m.trim()).filter(Boolean);
+  if (list.length === 0) return true;
   return (
-    group.platform.trim().toLowerCase() === "openai" &&
-    group.allowImageGeneration === true
+    CODEX_IMAGE_PROBE_MODELS.some((m) => isModelAllowedByList(m, list)) ||
+    list.some((m) =>
+      m
+        .replace(/^models\//i, "")
+        .toLowerCase()
+        .startsWith("gpt-image"),
+    )
   );
 }
 
 /**
  * 计算首页 Codex 卡片「生图分组」切换器可选项与当前选中态：
- * 仅在 Key 至少绑定了一个非生图主分组（避免改坏单分组纯生图 Key）且可选生图分组 > 1 时允许切换。
+ * 仅在剥离可替换 OpenAI 生图分组后仍至少保留 1 个活跃的 `openai` 文本主分组（避免改坏
+ * 单分组纯生图 Key 或 `[Anthropic + 唯一 OpenAI(生图)]` 跨平台 Key）且去重后可选生图分组 > 1 时允许切换。
  */
 export function codexImageGroupSelection(
   key: Pick<RelayApiKey, "groupId" | "groupIds" | "group"> & {
@@ -165,9 +225,8 @@ export function codexImageGroupSelection(
   const resolved = keyGroups(key, groups);
   if (resolved.length === 0) return undefined;
 
-  const nonImageGroups = resolved.filter(
-    (g) => g.allowImageGeneration !== true,
-  );
+  const baseGroups = resolved.filter((g) => !isOpenAiImageGroup(g));
+  const hasOpenAiBaseGroup = baseGroups.some(isOpenAiGroup);
   const boundImageGroups = resolved.filter(isOpenAiImageGroup);
 
   const imageGroups = groups
@@ -186,16 +245,31 @@ export function codexImageGroupSelection(
       return a.id - b.id;
     });
 
+  const fallbackName = fallback?.groupName?.trim() || "";
+  const fallbackNameNorm = fallbackName.toLowerCase();
   const options: CodexImageGroupOption[] = [];
   if (fallback?.enabled === true) {
+    const matchedFallbackGroup = fallbackNameNorm
+      ? imageGroups.find(
+          (g) => g.name.trim().toLowerCase() === fallbackNameNorm,
+        )
+      : undefined;
     options.push({
       id: "default",
-      name: fallback.groupName?.trim() || "",
-      price: fallback.price ?? null,
+      name: fallbackName,
+      price: fallback.price ?? matchedFallbackGroup?.imagePrice1k ?? null,
       isDefault: true,
     });
   }
   for (const g of imageGroups) {
+    // 站点默认回退分组必然出现在公开 OpenAI 生图分组列表里：按名称合并去重，避免下拉重复列出同名选项
+    if (
+      fallback?.enabled === true &&
+      fallbackNameNorm &&
+      g.name.trim().toLowerCase() === fallbackNameNorm
+    ) {
+      continue;
+    }
     options.push({
       id: g.id,
       name: g.name,
@@ -203,19 +277,22 @@ export function codexImageGroupSelection(
     });
   }
 
-  const canSwitch = nonImageGroups.length > 0 && options.length > 1;
+  const canSwitch = hasOpenAiBaseGroup && options.length > 1;
   if (boundImageGroups.length > 0) {
     const active = boundImageGroups[0];
+    const matchesDefault =
+      fallback?.enabled === true &&
+      Boolean(fallbackNameNorm) &&
+      active.name.trim().toLowerCase() === fallbackNameNorm;
     return {
       canSwitch,
-      currentId: active.id,
+      currentId: matchesDefault ? "default" : active.id,
       currentName: active.name,
       currentPrice: active.imagePrice1k ?? null,
       options,
     };
   }
 
-  const fallbackName = fallback?.groupName?.trim() || "";
   return {
     canSwitch,
     currentId: "default",
@@ -228,6 +305,7 @@ export function codexImageGroupSelection(
 /**
  * 计算切换 Codex 生图分组后的 `groupId` / `groupIds`：
  * 保留原有非生图主分组（顺序不变），将旧的 OpenAI 生图分组替换为 `target`（`"default"` 则仅保留主分组，走站点默认回退）。
+ * 强制校验剥离生图分组后仍至少保留 1 个 `openai` 编码主分组，防止误删唯一 OpenAI 分组导致 Codex 彻底瘫痪。
  */
 export function computeNextCodexImageGroupIds(
   key: Pick<RelayApiKey, "groupId" | "groupIds" | "group">,
@@ -243,11 +321,21 @@ export function computeNextCodexImageGroupIds(
   pushId(key.groupId ?? key.group?.id);
   for (const id of key.groupIds ?? []) pushId(id);
 
+  const byId = new Map<number, RelayGroup>(groups.map((g) => [g.id, g]));
+  if (key.group && !byId.has(key.group.id)) {
+    byId.set(key.group.id, key.group);
+  }
   const imageGroupIdSet = new Set(
-    groups.filter(isOpenAiImageGroup).map((g) => g.id),
+    [...byId.values()].filter(isOpenAiImageGroup).map((g) => g.id),
   );
   const baseIds = orderedIds.filter((id) => !imageGroupIdSet.has(id));
   if (baseIds.length === 0) return null;
+
+  const hasOpenAiBase = baseIds.some((id) => {
+    const group = byId.get(id);
+    return group != null && isOpenAiGroup(group);
+  });
+  if (!hasOpenAiBase) return null;
 
   if (target === "default") {
     return { groupId: baseIds[0], groupIds: baseIds };
@@ -260,9 +348,7 @@ export function computeNextCodexImageGroupIds(
 
 /**
  * 判断这把 Key 用于 Codex 时是否允许原生生图扩展（含跨分组生图回退）：
- * 优先看绑定的 OpenAI 分组，任一分组允许即直接允许；
- * 全部明确为 false 时，若站点启用了 Codex 跨分组生图回退且 Key 为 OpenAI 分组、
- * 模型白名单未排除 `gpt-image*`，则通过回退允许。
+ * 直连生图分组与跨分组回退均通过 `allowedModels` 通配符匹配校验是否放行 `gpt-image-*`。
  */
 export function codexImageGenerationInfo(
   key: Pick<RelayApiKey, "groupId" | "groupIds" | "group"> & {
@@ -275,9 +361,13 @@ export function codexImageGenerationInfo(
   if (resolved.length === 0) {
     return { allowed: undefined, viaFallback: false };
   }
-  const matching = resolved.filter(
-    (group) => group.platform.trim().toLowerCase() === "openai",
-  );
+  const allowedModels = keyAllowedModels(key);
+  const modelListAllowsImage = allowedModelsPermitCodexImage(allowedModels);
+  if (!modelListAllowsImage) {
+    return { allowed: false, viaFallback: false };
+  }
+
+  const matching = resolved.filter(isOpenAiGroup);
   const target = matching.length > 0 ? matching : resolved;
   if (target.some((group) => group.allowImageGeneration === true)) {
     return { allowed: true, viaFallback: false };
@@ -285,23 +375,15 @@ export function codexImageGenerationInfo(
   if (target.some((group) => group.allowImageGeneration === undefined)) {
     return { allowed: undefined, viaFallback: false };
   }
-  const isOpenAi = target.some(
-    (group) => group.platform.trim().toLowerCase() === "openai",
-  );
+  const isOpenAi = target.some(isOpenAiGroup);
   if (isOpenAi && fallback?.enabled === true) {
-    const allowedModels = keyAllowedModels(key);
-    const allowsGptImage =
-      allowedModels.length === 0 ||
-      allowedModels.some((m) => m.trim().toLowerCase().startsWith("gpt-image"));
-    if (allowsGptImage) {
-      const groupName = fallback.groupName?.trim() || undefined;
-      return {
-        allowed: true,
-        viaFallback: true,
-        ...(groupName ? { fallbackGroupName: groupName } : {}),
-        fallbackPrice: fallback.price ?? null,
-      };
-    }
+    const groupName = fallback.groupName?.trim() || undefined;
+    return {
+      allowed: true,
+      viaFallback: true,
+      ...(groupName ? { fallbackGroupName: groupName } : {}),
+      fallbackPrice: fallback.price ?? null,
+    };
   }
   return { allowed: false, viaFallback: false };
 }

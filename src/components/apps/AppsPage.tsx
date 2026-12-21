@@ -1709,6 +1709,15 @@ function ToolRow({
             {progress.line}
           </span>
         )}
+        <button
+          type="button"
+          className="shrink-0 text-caption font-medium text-danger hover:underline"
+          onClick={() =>
+            void settingsApi.cancelActiveToolLifecycle().catch(() => {})
+          }
+        >
+          {t("common.cancel")}
+        </button>
       </>
     ) : null;
   const wslControls =

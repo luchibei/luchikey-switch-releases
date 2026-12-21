@@ -169,7 +169,10 @@ describe("useImportExport Hook", () => {
     expect(result.current.status).toBe("error");
     expect(result.current.errorMessage).toBe("Config corrupted");
     expect(result.current.selectedFile).toBe("/config.json");
-    expect(toastErrorMock).toHaveBeenCalledWith("Config corrupted");
+    expect(toastErrorMock).toHaveBeenCalledWith(
+      "Config corrupted",
+      expect.objectContaining({ closeButton: true }),
+    );
   });
 
   it("should catch and display error when import process throws exception", async () => {
@@ -190,6 +193,7 @@ describe("useImportExport Hook", () => {
     expect(result.current.errorMessage).toBe("Import failed");
     expect(toastErrorMock).toHaveBeenCalledWith(
       expect.stringContaining("导入配置失败:"),
+      expect.objectContaining({ closeButton: true }),
     );
   });
 
@@ -229,6 +233,7 @@ describe("useImportExport Hook", () => {
 
     expect(toastErrorMock).toHaveBeenCalledWith(
       expect.stringContaining("Write failed"),
+      expect.objectContaining({ closeButton: true }),
     );
   });
 
@@ -244,6 +249,7 @@ describe("useImportExport Hook", () => {
 
     expect(toastErrorMock).toHaveBeenCalledWith(
       expect.stringContaining("Disk read-only"),
+      expect.objectContaining({ closeButton: true }),
     );
   });
 

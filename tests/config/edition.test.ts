@@ -29,6 +29,11 @@ import { providerPresets } from "@/config/claudeProviderPresets";
 import { codexProviderPresets } from "@/config/codexProviderPresets";
 import { geminiProviderPresets } from "@/config/geminiProviderPresets";
 import { universalProviderPresets } from "@/config/universalProviderPresets";
+import { opencodeProviderPresets } from "@/config/opencodeProviderPresets";
+import { openclawProviderPresets } from "@/config/openclawProviderPresets";
+import { claudeDesktopProviderPresets } from "@/config/claudeDesktopProviderPresets";
+import { grokBuildProviderPresets } from "@/config/grokBuildProviderPresets";
+import { qoderProviderPresets } from "@/config/qoderProviderPresets";
 
 const entriesOf = <T>(prefix: string, presets: T[]) =>
   presets.map((preset, index) => ({ id: `${prefix}-${index}`, preset }));
@@ -239,13 +244,44 @@ describe("preset filter", () => {
     expect(filterEditionPresetEntries(all)).toBe(all);
   });
 
-  it("hides third-party universal presets and competitor relay icons in LuchiKey edition", () => {
-    expect(
-      filterEditionUniversalPresets(universalProviderPresets, true),
-    ).toEqual([]);
+  it("keeps LuchiKey universal preset while hiding third-party universal presets and competitor relay icons", () => {
+    const visibleUniversal = filterEditionUniversalPresets(
+      universalProviderPresets,
+      true,
+    );
+    expect(visibleUniversal.map((preset) => preset.name)).toEqual([
+      EDITION.relayName,
+    ]);
+    expect(visibleUniversal[0]?.providerType).toBe("luchikey");
     expect(
       filterEditionUniversalPresets(universalProviderPresets, false).length,
-    ).toBeGreaterThan(0);
+    ).toBeGreaterThan(visibleUniversal.length);
+
+    // Additional tools also expose LuchiKey official presets in LuchiKey edition
+    for (const presets of [
+      opencodeProviderPresets,
+      openclawProviderPresets,
+      claudeDesktopProviderPresets,
+      grokBuildProviderPresets,
+      qoderProviderPresets,
+    ]) {
+      const visible = filterEditionPresetEntries(
+        entriesOf("tool", presets as unknown[]),
+        true,
+      );
+      expect(
+        visible.some((entry) => isRelayPreset(entry.preset as never)),
+      ).toBe(true);
+    }
+
+    // Gemini LuchiKey preset provides agyModels for AGY effort variants
+    const geminiRelay = geminiProviderPresets[geminiProviderPresets.length - 1];
+    expect(geminiRelay.agyModels).toEqual([
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-4-argon",
+    ]);
 
     for (const hidden of [
       "newapi",
@@ -292,8 +328,7 @@ describe("relay Codex config", () => {
     expect(config.model_providers.custom).toEqual({
       name: "LuchiKey",
       base_url: "https://sub2api.luchi.cc/v1",
-      model_catalog_url:
-        "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.2-sol",
+      model_catalog_url: "https://sub2api.luchi.cc/v1/models?format=codex",
       wire_api: "responses",
       supports_websockets: true,
       requires_openai_auth: true,
@@ -315,7 +350,7 @@ describe("relay Codex config", () => {
     expect(config.model_reasoning_effort).toBe("high");
   });
 
-  it("normalizes trailing slashes and /v1 and URL-encodes special model names in model_catalog_url", () => {
+  it("normalizes trailing slashes and /v1 and URL-encodes pinned model names in model_catalog_url", () => {
     const model = "vendor/gpt-6.3+astra&tier=pro#fast v2";
     const encoded = encodeURIComponent(model);
     for (const baseUrl of [
@@ -326,10 +361,18 @@ describe("relay Codex config", () => {
       "https://sub2api.luchi.cc/v1/",
       "https://sub2api.luchi.cc/antigravity/",
     ]) {
-      const config = parseToml(buildRelayCodexConfig(model, baseUrl)) as Record<
-        string,
-        any
-      >;
+      // Unpinned non-Astra models stay on bare ?format=codex so multi-group aggregation works
+      const unpinned = parseToml(
+        buildRelayCodexConfig(model, baseUrl),
+      ) as Record<string, any>;
+      expect(unpinned.model_providers.custom.model_catalog_url).toBe(
+        "https://sub2api.luchi.cc/v1/models?format=codex",
+      );
+
+      // Explicitly pinned restricted models encode safely into &model=
+      const config = parseToml(
+        buildRelayCodexConfig(model, baseUrl, { pinCatalogModel: true }),
+      ) as Record<string, any>;
       expect(config.model).toBe(model);
       expect(config.model_providers.custom.base_url).toBe(
         "https://sub2api.luchi.cc/v1",
@@ -349,7 +392,7 @@ describe("relay Codex config", () => {
       any
     >;
     expect(emptyModel.model_providers.custom.model_catalog_url).toBe(
-      "https://sub2api.luchi.cc/v1/models",
+      "https://sub2api.luchi.cc/v1/models?format=codex",
     );
   });
 
@@ -357,7 +400,7 @@ describe("relay Codex config", () => {
     const other =
       '\n[model_providers.other]\nmodel_catalog_url = "https://sub2api.luchi.cc/v1/models"';
     const original = buildRelayCodexConfig() + other;
-    const expectedQuery = `?format=codex&model=${encodeURIComponent(RELAY_DEFAULT_MODELS.codex)}`;
+    const expectedQuery = "?format=codex";
     for (const url of [
       "",
       "https://example.org/v1",
@@ -416,10 +459,9 @@ describe("relay Codex config", () => {
 
   it("escapes model names so they cannot break out of the TOML string", () => {
     const hostile = 'x"\nmodel_provider = "openai';
-    const config = parseToml(buildRelayCodexConfig(hostile)) as Record<
-      string,
-      any
-    >;
+    const config = parseToml(
+      buildRelayCodexConfig(hostile, undefined, { pinCatalogModel: true }),
+    ) as Record<string, any>;
     expect(config.model).toBe(hostile);
     expect(config.model_provider).toBe("custom");
     const catalogUrl = new URL(config.model_providers.custom.model_catalog_url);
@@ -435,7 +477,7 @@ describe("relay Codex config", () => {
     ) as Record<string, any>;
     expect(offConfig.model_providers.custom.http_headers).toBeUndefined();
     expect(offConfig.model_providers.custom.model_catalog_url).toBe(
-      "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.2-sol",
+      "https://sub2api.luchi.cc/v1/models?format=codex",
     );
 
     const offProvider = buildRelayProvider(

@@ -24,6 +24,8 @@ export const AFFILIATE_INVITEES_LIMIT = 100;
 export const INVITER_RECHARGE_THRESHOLD_USD = 50;
 /** 单名受邀好友累计返利上限（美元） */
 export const INVITEE_REBATE_CAP_USD = 200;
+/** 代理商对外售价倍率上限（对齐后端 `AgentRateMultiplierMax`） */
+export const AGENT_MAX_SELL_MULTIPLIER = 100;
 
 const InviteeCouponRuleSchema = z
   .object({
@@ -71,6 +73,7 @@ const AffiliateSchema = z
   .object({
     aff_code: str(),
     inviter_id: optionalNum(),
+    is_agent: bool(),
     aff_count: num(),
     aff_quota: num(),
     aff_frozen_quota: num(),
@@ -81,10 +84,13 @@ const AffiliateSchema = z
     effective_invitee_signup_balance_granted: optionalNum(),
     effective_invitee_signup_balance_remaining: optionalNum(),
     effective_invitee_coupon: InviteeCouponRuleSchema.nullish(),
+    inviter_recharge_threshold_usd: optionalNum(),
+    invitee_rebate_cap_usd: optionalNum(),
     invitees: list(InviteeSchema),
   })
   .transform((detail) => ({
     code: detail.aff_code,
+    isAgent: detail.is_agent,
     invitedCount: detail.aff_count,
     /** 现在能转入余额的（美元） */
     available: detail.aff_quota,
@@ -118,10 +124,114 @@ const AffiliateSchema = z
     ...(detail.effective_invitee_coupon
       ? { inviteeCoupon: detail.effective_invitee_coupon }
       : {}),
+    ...(detail.inviter_recharge_threshold_usd !== null &&
+    detail.inviter_recharge_threshold_usd > 0
+      ? { inviterRechargeThresholdUsd: detail.inviter_recharge_threshold_usd }
+      : {}),
+    ...(detail.invitee_rebate_cap_usd !== null &&
+    detail.invitee_rebate_cap_usd > 0
+      ? { inviteeRebateCapUsd: detail.invitee_rebate_cap_usd }
+      : {}),
     invitees: detail.invitees,
   }));
 
-export type AffiliateDetail = z.output<typeof AffiliateSchema>;
+type ParsedAffiliateDetail = z.output<typeof AffiliateSchema>;
+export type AffiliateDetail = Omit<ParsedAffiliateDetail, "isAgent"> & {
+  isAgent?: boolean;
+};
+
+export const AgentGroupRateSchema = z
+  .object({
+    group_id: num(),
+    group_name: str(),
+    purchase_multiplier: num(),
+    sell_multiplier: num(),
+    enabled: bool(true),
+  })
+  .transform((row) => ({
+    groupId: row.group_id,
+    groupName: row.group_name,
+    purchaseMultiplier: row.purchase_multiplier,
+    sellMultiplier: row.sell_multiplier,
+    enabled: row.enabled,
+  }));
+
+export type AgentGroupRate = z.output<typeof AgentGroupRateSchema>;
+
+export const AgentSettlementSchema = z
+  .object({
+    id: num(),
+    kind: str("usage"),
+    original_id: optionalNum(),
+    settlement_batch_id: optionalNum(),
+    request_id: str(),
+    user_id: num(),
+    user_email: str(),
+    group_id: num(),
+    group_name: str(),
+    actual_cost: num(),
+    purchase_multiplier: num(),
+    sell_multiplier: num(),
+    purchase_amount: num(),
+    commission_amount: num(),
+    settlement_status: str("pending"),
+    created_at: str(),
+    settled_at: optionalStr(),
+  })
+  .transform((row) => ({
+    id: row.id,
+    kind: row.kind,
+    originalId: row.original_id,
+    settlementBatchId: row.settlement_batch_id,
+    requestId: row.request_id,
+    userId: row.user_id,
+    userEmail: row.user_email,
+    groupId: row.group_id,
+    groupName: row.group_name,
+    actualCost: row.actual_cost,
+    purchaseMultiplier: row.purchase_multiplier,
+    sellMultiplier: row.sell_multiplier,
+    purchaseAmount: row.purchase_amount,
+    commissionAmount: row.commission_amount,
+    status: row.settlement_status,
+    createdAt: row.created_at,
+    settledAt: row.settled_at,
+  }));
+
+export type AgentSettlement = z.output<typeof AgentSettlementSchema>;
+
+export const AgentTotalsSchema = z
+  .object({
+    commission: num(),
+    pending: num(),
+    settled: num(),
+  })
+  .transform((totals) => ({
+    commission: totals.commission,
+    pending: totals.pending,
+    settled: totals.settled,
+  }));
+
+export type AgentTotals = z.output<typeof AgentTotalsSchema>;
+
+const AgentRateUpdateSchema = z
+  .object({
+    group_id: num(),
+    sell_multiplier: num(),
+  })
+  .transform((res) => ({
+    groupId: res.group_id,
+    sellMultiplier: res.sell_multiplier,
+  }));
+
+export interface AgentSettlementsQuery {
+  limit?: number;
+  beforeId?: number;
+  userId?: number;
+  groupId?: number;
+  startAt?: string;
+  endAt?: string;
+}
 
 const TransferSchema = z
   .object({ transferred_quota: num(), balance: optionalNum() })
@@ -143,6 +253,50 @@ export const affiliateApi = {
   /** 可转的全部转入余额；没有可转的时网关回 `AFFILIATE_QUOTA_EMPTY` */
   transfer: (): Promise<AffiliateTransfer> =>
     relayCall("affiliate.transfer", TransferSchema),
+  /** 代理商：查询各分组进价与当前对外售价倍率 */
+  agentGroups: (): Promise<AgentGroupRate[]> =>
+    relayCall("affiliate.agentGroups", list(AgentGroupRateSchema)),
+  /** 代理商：更新指定分组的对外售价倍率 */
+  agentUpdateRate: (
+    groupId: number,
+    sellMultiplier: number,
+  ): Promise<{ groupId: number; sellMultiplier: number }> =>
+    relayCall("affiliate.agentUpdateRate", AgentRateUpdateSchema, {
+      path: { id: String(groupId) },
+      body: { sell_multiplier: sellMultiplier },
+    }),
+  /** 代理商：按游标分页查询客户用量分润与退款冲正流水 */
+  agentSettlements: (
+    query: AgentSettlementsQuery = {},
+  ): Promise<AgentSettlement[]> => {
+    const limit =
+      query.limit !== undefined
+        ? Math.min(500, Math.max(1, Math.floor(query.limit)))
+        : undefined;
+    return relayCall(
+      "affiliate.agentSettlements",
+      list(AgentSettlementSchema),
+      {
+        query: {
+          ...(limit !== undefined ? { limit: String(limit) } : {}),
+          ...(query.beforeId && query.beforeId > 0
+            ? { before_id: String(query.beforeId) }
+            : {}),
+          ...(query.userId && query.userId > 0
+            ? { user_id: String(query.userId) }
+            : {}),
+          ...(query.groupId && query.groupId > 0
+            ? { group_id: String(query.groupId) }
+            : {}),
+          ...(query.startAt?.trim() ? { start_at: query.startAt.trim() } : {}),
+          ...(query.endAt?.trim() ? { end_at: query.endAt.trim() } : {}),
+        },
+      },
+    );
+  },
+  /** 代理商：查询分销佣金汇总（总佣金 / 待结算 / 已结算） */
+  agentTotals: (): Promise<AgentTotals> =>
+    relayCall("affiliate.agentTotals", AgentTotalsSchema),
 };
 
 /** 转入时网关说「没有可转入的额度」 */

@@ -1569,7 +1569,7 @@ export function PiProviderForm({
           <div
             role="alert"
             aria-live="assertive"
-            className="rounded-lg border border-danger-text/30 bg-danger-soft px-4 py-3 text-sm text-danger-text"
+            className="rounded-lg border border-[color-mix(in_srgb,var(--danger-text)_30%,transparent)] bg-danger-soft px-4 py-3 text-sm text-danger-text"
           >
             {formError}
           </div>

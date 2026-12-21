@@ -573,17 +573,10 @@ impl SkillService {
 
         let dest = ssot_dir.join(&skill.directory);
         let mut deployments = Vec::new();
-        for app in [
-            AppType::Pi,
-            AppType::Mcode,
-            AppType::Agy,
-            AppType::Kimi,
-            AppType::Dsh,
-            AppType::Omp,
-            AppType::Copilot,
-            AppType::WorkBuddy,
-            AppType::Codebuddy,
-        ] {
+        for app in [AppType::Pi, AppType::Omp]
+            .into_iter()
+            .chain(Self::PROTECTED_MANAGED_APPS)
+        {
             if skill.apps.is_enabled_for(&app) {
                 let destination =
                     Self::get_distinct_app_skills_dir(&ssot_dir, &app)?.join(&skill.directory);
@@ -600,26 +593,13 @@ impl SkillService {
             log::warn!("更新前备份 Skill {} 失败: {e}", skill.directory);
         }
 
-        if !(skill.apps.mcode
-            || skill.apps.agy
-            || skill.apps.kimi
-            || skill.apps.dsh
-            || skill.apps.copilot
-            || skill.apps.workbuddy
-            || skill.apps.codebuddy)
-        {
+        let has_protected_managed = Self::has_any_protected_managed_app(&skill.apps);
+        if !has_protected_managed {
             Self::replace_dir_staged(&source, &dest)?;
         }
 
         // 计算新哈希 + 解析新元数据
-        let metadata_source = if skill.apps.mcode
-            || skill.apps.agy
-            || skill.apps.kimi
-            || skill.apps.dsh
-            || skill.apps.copilot
-            || skill.apps.workbuddy
-            || skill.apps.codebuddy
-        {
+        let metadata_source = if has_protected_managed {
             &source
         } else {
             &dest
@@ -659,35 +639,20 @@ impl SkillService {
             updated_at: chrono::Utc::now().timestamp(),
         };
 
-        let mut updated_skill = if skill.apps.mcode
-            || skill.apps.agy
-            || skill.apps.kimi
-            || skill.apps.dsh
-            || skill.apps.copilot
-            || skill.apps.workbuddy
-            || skill.apps.codebuddy
-        {
+        let mut updated_skill = if has_protected_managed {
             Self::update_managed_skill_files(
                 &source,
                 &dest,
                 &skill.directory,
                 &deployments,
-                &[
-                    AppType::Mcode,
-                    AppType::Agy,
-                    AppType::Kimi,
-                    AppType::Dsh,
-                    AppType::Copilot,
-                    AppType::WorkBuddy,
-                    AppType::Codebuddy,
-                ]
-                .iter()
-                .filter(|app| skill.apps.is_enabled_for(app))
-                .map(|app| {
-                    Self::get_app_skills_dir(app)
-                        .map(|dir| (dir.join(&skill.directory), app.clone()))
-                })
-                .collect::<Result<Vec<_>>>()?,
+                &Self::PROTECTED_MANAGED_APPS
+                    .iter()
+                    .filter(|app| skill.apps.is_enabled_for(app))
+                    .map(|app| {
+                        Self::get_app_skills_dir(app)
+                            .map(|dir| (dir.join(&skill.directory), app.clone()))
+                    })
+                    .collect::<Result<Vec<_>>>()?,
                 || {
                     if !db.update_skill_metadata(&updated_metadata)? {
                         return Err(anyhow!("Skill no longer installed: {}", skill.id));
@@ -712,18 +677,7 @@ impl SkillService {
 
         // 同步到所有已启用的应用目录
         for app in updated_skill.apps.enabled_apps() {
-            if matches!(
-                app,
-                AppType::Pi
-                    | AppType::Mcode
-                    | AppType::Agy
-                    | AppType::Kimi
-                    | AppType::Dsh
-                    | AppType::Omp
-                    | AppType::Copilot
-                    | AppType::WorkBuddy
-                    | AppType::Codebuddy
-            ) {
+            if Self::is_protected_native_app(&app) {
                 continue;
             }
             if let Err(e) = Self::sync_to_app_dir(&updated_skill.directory, &app) {

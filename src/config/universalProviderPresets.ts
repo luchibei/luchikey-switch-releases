@@ -10,6 +10,7 @@ import type {
   UniversalProviderApps,
   UniversalProviderModels,
 } from "@/types";
+import { EDITION, RELAY_DEFAULT_MODELS } from "./editionCore";
 import { deepClone } from "@/utils/deepClone";
 
 /**
@@ -90,6 +91,34 @@ export const universalProviderPresets: UniversalProviderPreset[] = [
     iconColor: "#6366F1",
     description: "自定义配置的 API 网关",
     isCustomTemplate: true,
+  },
+  // ===== LuchiKey 版：官方统一供应商预设 =====
+  {
+    name: EDITION.relayName,
+    providerType: "luchikey",
+    defaultApps: {
+      claude: true,
+      codex: true,
+      gemini: true,
+    },
+    defaultModels: {
+      claude: {
+        model: "claude-sonnet-5-5",
+        haikuModel: "claude-haiku-5-5",
+        sonnetModel: "claude-sonnet-5-5",
+        opusModel: "claude-opus-5-5",
+      },
+      codex: {
+        model: RELAY_DEFAULT_MODELS.codex,
+        reasoningEffort: "high",
+      },
+      gemini: {
+        model: RELAY_DEFAULT_MODELS.gemini,
+      },
+    },
+    websiteUrl: EDITION.consoleUrl,
+    icon: "luchikey",
+    description: `${EDITION.relayName}（支持 Anthropic / OpenAI Responses / Gemini 原生多协议）`,
   },
 ];
 

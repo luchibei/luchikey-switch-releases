@@ -134,7 +134,13 @@ export type RelayEndpoint =
   | "user.balanceEvents"
   | "user.autoCredit"
   | "pricing.performance"
-  | "network.preferredEndpoint";
+  | "network.preferredEndpoint"
+  // 第 8 批（v2.30.5 补齐）：代理商分销与币安 UID 回执核验
+  | "affiliate.agentGroups"
+  | "affiliate.agentUpdateRate"
+  | "affiliate.agentSettlements"
+  | "affiliate.agentTotals"
+  | "payment.binanceClaim";
 
 export interface RelayCallArgs {
   /** 路径参数：`id`（正整数）、`trade`（订单号）、`grant`（43 位 MCP 授权 ID） */

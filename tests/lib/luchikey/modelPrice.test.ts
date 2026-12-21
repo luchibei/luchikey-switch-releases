@@ -662,8 +662,71 @@ describe("modelPrice schemas and calculations", () => {
         walletUnitValue: 2,
       }),
     ).toBe("¥6.00");
-    // Default (null currencyMeta) preserves 1:1 CNY semantics
-    expect(formatSiteAmount(7.2, "CNY", 7.2, null)).toBe("¥7.20");
-    expect(formatSiteAmount(7.2, "USD", 7.2, null)).toBe("$1.00");
+    // Default (null currencyMeta) aligns with live plazaCurrency.ts USD default (P1-3)
+    expect(formatSiteAmount(7.2, "USD", 7.2, null)).toBe("$7.20");
+    expect(formatSiteAmount(1, "CNY", 7.2, null)).toBe("¥7.20");
+    expect(
+      formatSiteAmount(7.2, "USD", 7.2, {
+        ...usdWallet,
+        walletCurrency: "CNY",
+      }),
+    ).toBe("$1.00");
+  });
+
+  it("P0-2: parses V2 default_pricing and default_long_context_basis for comparison pricing", () => {
+    const parsed = ModelPricingSchema.parse({
+      description: "",
+      mode: "v2",
+      performance_enabled: true,
+      usd_to_cny_rate: 7.2,
+      usd_to_cny_rate_defaulted: false,
+      currency: {
+        wallet_currency: "USD",
+        wallet_unit_value: 1,
+        customer_currency: "USD",
+        official_currency: "USD",
+      },
+      groups: [
+        {
+          id: 1,
+          name: "Claude 标准",
+          platform: "anthropic",
+          rate_multiplier: 0.5,
+          models: [
+            {
+              name: "claude-sonnet-4-6",
+              platform: "anthropic",
+              pricing: {
+                billing_mode: "token",
+                input_price: 0.000003,
+                output_price: 0.000015,
+              },
+              official_pricing: null,
+              default_pricing: {
+                currency: "USD",
+                billing_mode: "token",
+                input_price: 0.000003,
+                output_price: 0.000015,
+              },
+              default_long_context_basis: "input_tokens",
+            },
+          ],
+        },
+      ],
+    });
+    const row = parsed.groups[0].models[0];
+    expect(row.officialPricing).toBeNull();
+    expect(row.defaultPricing?.inputPrice).toBe(0.000003);
+    expect(row.defaultLongContextBasis).toBe("input_tokens");
+    // 0.5x of $3/M vs default_pricing $3/M => 5折
+    expect(
+      officialDiscountLabel(
+        1.5,
+        row.defaultPricing!.inputPrice!,
+        parsed.currency,
+        7.2,
+        "USD",
+      ),
+    ).toBe(5);
   });
 });

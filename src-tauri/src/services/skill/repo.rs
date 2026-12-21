@@ -3,6 +3,80 @@
 use super::*;
 
 impl SkillService {
+    fn is_windows_reserved_device_name(segment: &str) -> bool {
+        let stem = segment.split('.').next().unwrap_or("");
+        matches!(
+            stem.to_ascii_uppercase().as_str(),
+            "CON"
+                | "PRN"
+                | "AUX"
+                | "NUL"
+                | "COM1"
+                | "COM2"
+                | "COM3"
+                | "COM4"
+                | "COM5"
+                | "COM6"
+                | "COM7"
+                | "COM8"
+                | "COM9"
+                | "LPT1"
+                | "LPT2"
+                | "LPT3"
+                | "LPT4"
+                | "LPT5"
+                | "LPT6"
+                | "LPT7"
+                | "LPT8"
+                | "LPT9"
+        )
+    }
+
+    fn is_valid_portable_skill_segment(segment: &str) -> bool {
+        if segment.is_empty()
+            || segment == "."
+            || segment == ".."
+            || segment.starts_with('.')
+            || segment.ends_with('.')
+            || segment.starts_with(char::is_whitespace)
+            || segment.ends_with(char::is_whitespace)
+            || segment.contains('/')
+            || segment.contains('\\')
+            || segment
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '|' | '?' | '*'))
+        {
+            return false;
+        }
+        !Self::is_windows_reserved_device_name(segment)
+    }
+
+    /// 校验深链接或外部传入的技能目录路径（允许 POSIX 多级相对路径如 `skills/foo`），
+    /// 显式按 `'/'` 分段并做跨平台校验：拒绝空段（`//`）、`.`/`..`、隐藏段、驱动器前缀（`C:foo`）、
+    /// 反斜杠、控制字符、Windows 非法字符（`<>:"|?*`）、末尾 `.`/空格及 Windows 保留设备名；
+    /// 返回 `(规范相对路径, 安装目录名)`。
+    pub(crate) fn validate_skill_source_directory(raw: &str) -> Option<(String, String)> {
+        if raw.is_empty()
+            || raw.contains('\\')
+            || raw.starts_with('/')
+            || raw.ends_with('/')
+            || raw.chars().any(char::is_control)
+        {
+            return None;
+        }
+        let segments: Vec<&str> = raw.split('/').collect();
+        if segments.is_empty()
+            || !segments
+                .iter()
+                .all(|segment| Self::is_valid_portable_skill_segment(segment))
+        {
+            return None;
+        }
+        let last = *segments.last()?;
+        let install_name = Self::sanitize_install_name(last)?;
+        Some((segments.join("/"), install_name))
+    }
+
     /// 校验并规范化技能源路径（允许多级目录），拒绝路径穿越和绝对路径
     pub(super) fn sanitize_skill_source_path(raw: &str) -> Option<PathBuf> {
         let trimmed = raw.trim();
@@ -35,36 +109,15 @@ impl SkillService {
         has_component.then_some(normalized)
     }
 
-    /// 校验并规范化安装目录名（最终落盘目录名，仅单段）
+    /// 校验并规范化安装目录名（最终落盘目录名，仅单段，严格跨平台一致）
     pub(super) fn sanitize_install_name(raw: &str) -> Option<String> {
-        let trimmed = raw.trim();
-        if trimmed.is_empty() {
-            return None;
-        }
-
-        // 显式拒绝两种分隔符，不能依赖 components() 的平台语义：
-        // `\` 在 Linux/macOS 上不是分隔符，会被当成合法单段名放行，
-        // 但同一个值同步/还原到 Windows 上就变成了嵌套路径。
-        if trimmed.contains('/') || trimmed.contains('\\') {
-            return None;
-        }
-
-        let path = Path::new(trimmed);
-        let mut components = path.components();
-        match (components.next(), components.next()) {
-            (Some(Component::Normal(name)), None) => {
-                let normalized = name.to_string_lossy().trim().to_string();
-                if normalized.is_empty()
-                    || normalized == "."
-                    || normalized == ".."
-                    || normalized.starts_with('.')
-                {
-                    None
-                } else {
-                    Some(normalized)
-                }
-            }
-            _ => None,
+        // 不依赖 Path::components() 的平台语义，统一在所有 OS 上拒绝分隔符、驱动器前缀（`C:foo`）、
+        // Windows 非法字符（`<>:"|?*`）、控制字符、末尾 `.`/空格与 Windows 保留设备名，
+        // 避免 macOS/Linux 合法目录名经云同步还原到 Windows 时出现越界或 NTFS 静默截断漂移。
+        if Self::is_valid_portable_skill_segment(raw) {
+            Some(raw.to_string())
+        } else {
+            None
         }
     }
 

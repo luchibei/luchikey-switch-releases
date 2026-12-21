@@ -1,5 +1,6 @@
 import { memo, useCallback, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { KeyRound, Star } from "lucide-react";
 import { StatusPill } from "@/components/luchikey/kit";
 import type {
   PricingCurrency,
@@ -12,6 +13,8 @@ import {
   formatMultiplier,
   formatSiteAmount,
   officialDiscountLabel,
+  resolveBasePriceMultipliers,
+  resolveComparisonPricing,
   resolveEffectiveRates,
   resolveOfficialDisplayCurrency,
   resolveOfficialSourceCurrency,
@@ -21,8 +24,13 @@ import { isInputOnlyModel } from "@/lib/luchikey/priceTiers";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { cn } from "@/lib/utils";
 import { CopyModelButton } from "./PriceFilters";
+import { PriceHintPill } from "./PriceHintPill";
 import { PriceModelMeta } from "./PriceModelMeta";
-import { buildPrimaryLines } from "./priceLines";
+import {
+  buildPrimaryLines,
+  tokenScaleForUnit,
+  type PriceTokenUnit,
+} from "./priceLines";
 
 interface PriceModelRowProps {
   group: PricingGroup;
@@ -33,8 +41,13 @@ interface PriceModelRowProps {
   groupRates?: RelayGroupRates;
   serverTimezone?: string;
   serverUtcOffset?: string;
+  now?: Date;
+  tokenUnit?: PriceTokenUnit;
   copiedModel: string | null;
   onCopyModel: (name: string) => void;
+  favorited?: boolean;
+  onToggleFavorite?: (name: string) => void;
+  onCreateKeyWithModel?: (groupId: number, modelName: string) => void;
 }
 
 export const PriceModelRow = memo(function PriceModelRow({
@@ -42,12 +55,17 @@ export const PriceModelRow = memo(function PriceModelRow({
   model,
   usdToCnyRate,
   currencyMeta,
-  displayCurrency = "CNY",
+  displayCurrency = "USD",
   groupRates,
   serverTimezone,
   serverUtcOffset,
+  now,
+  tokenUnit = "1M",
   copiedModel,
   onCopyModel,
+  favorited = false,
+  onToggleFavorite,
+  onCreateKeyWithModel,
 }: PriceModelRowProps) {
   const { t } = useTranslation();
   const [intervalsOpen, setIntervalsOpen] = useState(false);
@@ -63,35 +81,61 @@ export const PriceModelRow = memo(function PriceModelRow({
     groupRates,
     serverTimezone,
     serverUtcOffset,
+    now,
   });
+  const liveDiffersFromStandard =
+    (rates.peakActive || rates.periodActive) &&
+    Math.abs(rates.liveTokenRate - rates.standardRate) > 1e-9;
+  const effectiveDisplayRates = liveDiffersFromStandard
+    ? { ...rates, standardRate: rates.liveTokenRate }
+    : rates;
 
   const fmtSite = (amount: number) =>
     formatSiteAmount(amount, displayCurrency, usdToCnyRate, currencyMeta);
 
   const pricing = model.pricing;
-  const official = model.officialPricing;
+  const comparison = resolveComparisonPricing(model);
+  const official = comparison.pricing;
   const {
     lines: primaryLines,
     tiers,
     specialBadge,
-  } = buildPrimaryLines(group, model, rates, t, fmtSite);
+  } = buildPrimaryLines(
+    group,
+    model,
+    effectiveDisplayRates,
+    t,
+    fmtSite,
+    tokenUnit,
+  );
   const inputOnly = isInputOnlyModel(model);
+  const basePriceAdjustments = resolveBasePriceMultipliers(model);
+  const scale = tokenScaleForUnit(tokenUnit);
 
   const ourInputPerM =
     pricing && pricing.billingMode === "token" && pricing.inputPrice !== null
-      ? pricing.inputPrice * 1e6 * rates.standardRate
+      ? pricing.inputPrice * 1e6 * effectiveDisplayRates.standardRate
       : null;
   const platformKey = (model.platform || group.platform || "")
     .trim()
     .toLowerCase();
-  const officialSourceCurrency = resolveOfficialSourceCurrency(official);
-  const officialDisplayCurrency = resolveOfficialDisplayCurrency(
-    official,
-    model.name,
-    platformKey,
-    currencyMeta,
-    usdToCnyRate,
-  );
+  const officialSourceCurrency =
+    comparison.isDefaultPricing && !official?.currency
+      ? currencyMeta?.walletCurrency
+        ? resolveOfficialSourceCurrency({
+            currency: currencyMeta.walletCurrency,
+          })
+        : "USD"
+      : resolveOfficialSourceCurrency(official);
+  const officialDisplayCurrency = comparison.isDefaultPricing
+    ? displayCurrency
+    : resolveOfficialDisplayCurrency(
+        official,
+        model.name,
+        platformKey,
+        currencyMeta,
+        usdToCnyRate,
+      );
   const discount = officialDiscountLabel(
     ourInputPerM,
     official?.inputPrice ?? null,
@@ -101,25 +145,34 @@ export const PriceModelRow = memo(function PriceModelRow({
   );
 
   const fmtOfficial = (perToken: number) =>
-    formatModelAmount(
-      perToken * 1e6,
-      officialDisplayCurrency,
-      usdToCnyRate,
-      officialSourceCurrency,
-    );
+    comparison.isDefaultPricing
+      ? fmtSite(perToken * scale)
+      : formatModelAmount(
+          perToken * scale,
+          officialDisplayCurrency,
+          usdToCnyRate,
+          officialSourceCurrency,
+        );
+
+  const formatUnitLine = (key: string, price: string) => {
+    const text = t(key, { price });
+    return tokenUnit === "1K" ? text.replace(/\/\s*1M\b/g, "/ 1K") : text;
+  };
 
   const officialSummary =
     official && (official.inputPrice !== null || official.outputPrice !== null)
       ? [
           official.inputPrice !== null
-            ? t("luchikey.pricing.inputPerM", {
-                price: fmtOfficial(official.inputPrice),
-              })
+            ? formatUnitLine(
+                "luchikey.pricing.inputPerM",
+                fmtOfficial(official.inputPrice),
+              )
             : null,
           official.outputPrice !== null
-            ? t("luchikey.pricing.outputPerM", {
-                price: fmtOfficial(official.outputPrice),
-              })
+            ? formatUnitLine(
+                "luchikey.pricing.outputPerM",
+                fmtOfficial(official.outputPrice),
+              )
             : null,
         ]
           .filter(Boolean)
@@ -132,12 +185,14 @@ export const PriceModelRow = memo(function PriceModelRow({
                 ? "luchikey.pricing.videoPrice"
                 : "luchikey.pricing.perRequestPrice",
             {
-              price: formatModelAmount(
-                official.perRequestPrice,
-                officialDisplayCurrency,
-                usdToCnyRate,
-                officialSourceCurrency,
-              ),
+              price: comparison.isDefaultPricing
+                ? fmtSite(official.perRequestPrice)
+                : formatModelAmount(
+                    official.perRequestPrice,
+                    officialDisplayCurrency,
+                    usdToCnyRate,
+                    officialSourceCurrency,
+                  ),
             },
           )
         : null;
@@ -163,6 +218,8 @@ export const PriceModelRow = memo(function PriceModelRow({
 
   const intervals = pricing?.billingMode === "token" ? pricing.intervals : [];
   const officialIntervals = official?.intervals ?? [];
+  const effectiveLongContextBasis =
+    model.longContextBasis ?? comparison.longContextBasis;
 
   return (
     <div className="rounded-2xl border border-[var(--lk-line)] bg-[var(--lk-page)] px-3.5 py-2.5">
@@ -178,6 +235,46 @@ export const PriceModelRow = memo(function PriceModelRow({
             copied={copiedModel === model.name}
             onCopy={() => onCopyModel(model.name)}
           />
+          {onToggleFavorite && (
+            <button
+              type="button"
+              aria-pressed={favorited}
+              aria-label={t(
+                favorited
+                  ? "luchikey.pricing.favoriteRemove"
+                  : "luchikey.pricing.favoriteAdd",
+                { name: model.name },
+              )}
+              title={t(
+                favorited
+                  ? "luchikey.pricing.favoriteRemove"
+                  : "luchikey.pricing.favoriteAdd",
+                { name: model.name },
+              )}
+              onClick={() => onToggleFavorite(model.name)}
+              className={cn(
+                "inline-flex h-7 w-7 items-center justify-center rounded-md motion-safe:transition-colors hover:bg-[var(--lk-fill)]",
+                favorited
+                  ? "text-[var(--lk-status-warn-fg)]"
+                  : "text-[var(--lk-ink-3)] hover:text-[var(--lk-ink-1)]",
+              )}
+            >
+              <Star
+                className={cn("h-3.5 w-3.5", favorited && "fill-current")}
+              />
+            </button>
+          )}
+          {onCreateKeyWithModel && (
+            <button
+              type="button"
+              aria-label={`${t("luchikey.pricing.createKeyWithModel")}: ${model.name}`}
+              title={t("luchikey.pricing.createKeyWithModel")}
+              onClick={() => onCreateKeyWithModel(group.id, model.name)}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-link)]"
+            >
+              <KeyRound className="h-3.5 w-3.5" />
+            </button>
+          )}
           {model.platform && model.platform !== group.platform && (
             <StatusPill tone="off">
               {formatPlatformName(model.platform, t)}
@@ -188,11 +285,25 @@ export const PriceModelRow = memo(function PriceModelRow({
               {t("luchikey.pricing.inputOnlyTag")}
             </StatusPill>
           )}
-          {model.longContextBasis === "marginal" && (
+          {effectiveLongContextBasis === "marginal" && (
             <StatusPill tone="off" size="sm" dot={false}>
               {t("luchikey.pricing.marginalBadge")}
             </StatusPill>
           )}
+          {pricing?.imageMinimumCharge != null &&
+            pricing.imageMinimumCharge > 0 && (
+              <PriceHintPill
+                hint={t("luchikey.pricing.imageMinChargeHint", {
+                  price: fmtSite(pricing.imageMinimumCharge),
+                })}
+              >
+                <StatusPill tone="warn" size="sm" dot={false}>
+                  {t("luchikey.pricing.imageMinCharge", {
+                    price: fmtSite(pricing.imageMinimumCharge),
+                  })}
+                </StatusPill>
+              </PriceHintPill>
+            )}
           {specialBadge && <StatusPill tone="info">{specialBadge}</StatusPill>}
           {rates.periodActive && (
             <StatusPill tone="warn">
@@ -208,6 +319,19 @@ export const PriceModelRow = memo(function PriceModelRow({
                 percent: Math.round(discount * 10),
               })}
             </StatusPill>
+          )}
+          {basePriceAdjustments.length > 0 && (
+            <PriceHintPill hint={t("luchikey.pricing.separatePricingHint")}>
+              <StatusPill tone="warn" size="sm" dot={false}>
+                {t("luchikey.pricing.separatePricing")} ·{" "}
+                {basePriceAdjustments
+                  .map(
+                    (adj) =>
+                      `${t(`luchikey.pricing.basePriceFields.${adj.field}`)} ${formatMultiplier(adj.multiplier)}×`,
+                  )
+                  .join(" / ")}
+              </StatusPill>
+            </PriceHintPill>
           )}
         </div>
 
@@ -231,16 +355,37 @@ export const PriceModelRow = memo(function PriceModelRow({
               ),
             )}
           </div>
+          {liveDiffersFromStandard && (
+            <span className="text-[11px] text-[var(--lk-status-warn-fg)]">
+              {t("luchikey.pricing.liveRateStandardNote", {
+                rate: formatMultiplier(rates.standardRate),
+              })}
+            </span>
+          )}
           {officialSummary && (
             <span className="text-[11px] text-[var(--lk-ink-3)]">
-              {t("luchikey.pricing.officialPrice", { price: officialSummary })}
+              {t(
+                comparison.isDefaultPricing
+                  ? "luchikey.pricing.defaultPrice"
+                  : "luchikey.pricing.officialPrice",
+                { price: officialSummary },
+              )}
             </span>
           )}
           {officialCacheItems && (
             <span className="text-[11px] text-[var(--lk-ink-3)]">
-              {t("luchikey.pricing.officialCachePrice", {
-                items: officialCacheItems,
-              })}
+              {comparison.isDefaultPricing
+                ? t("luchikey.pricing.defaultCachePrice", {
+                    items: officialCacheItems,
+                    unit: tokenUnit,
+                  })
+                : tokenUnit === "1K"
+                  ? t("luchikey.pricing.officialCachePrice", {
+                      items: officialCacheItems,
+                    }).replace(/\/\s*1M\b/g, "/ 1K")
+                  : t("luchikey.pricing.officialCachePrice", {
+                      items: officialCacheItems,
+                    })}
             </span>
           )}
         </div>
@@ -264,6 +409,9 @@ export const PriceModelRow = memo(function PriceModelRow({
         displayCurrency={displayCurrency}
         usdToCnyRate={usdToCnyRate}
         serverTimezone={serverTimezone}
+        tokenUnit={tokenUnit}
+        comparisonIsDefault={comparison.isDefaultPricing}
+        comparisonLongContextBasis={comparison.longContextBasis}
       />
     </div>
   );

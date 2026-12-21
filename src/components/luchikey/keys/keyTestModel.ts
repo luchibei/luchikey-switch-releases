@@ -11,7 +11,16 @@ const KNOWN_REASONS = [
   "API_KEY_DISABLED",
   "API_KEY_EXPIRED",
   "USER_INACTIVE",
+  "USER_NOT_FOUND",
+  "API_KEY_REQUIRED",
   "GROUP_NOT_ALLOWED",
+  "GROUP_DISABLED",
+  "GROUP_DELETED",
+  "NO_ELIGIBLE_API_KEY_GROUP",
+  "MODEL_LISTING_UNAVAILABLE",
+  "INSUFFICIENT_BALANCE",
+  "API_KEY_QUOTA_EXHAUSTED",
+  "insufficient_quota",
   "ACCESS_DENIED",
   "API_KEY_AUTH_OVERLOADED",
 ] as const;
@@ -21,10 +30,21 @@ const KNOWN_KINDS: readonly RelayKeyTestErrorKind[] = [
   "timeout",
   "unauthorized",
   "forbidden",
+  "paymentRequired",
+  "clientCancelled",
   "rateLimited",
   "server",
   "unexpectedResponse",
 ];
+
+export type KeyTestRepairAction =
+  | "enableKey"
+  | "renewExpiry"
+  | "switchGroup"
+  | "editIp"
+  | "topUp"
+  | "adjustQuota"
+  | "checkNetwork";
 
 /** 测试的状态：还没测、在测、测完（结果），或者根本没测成（登录失效、Key 找不到……） */
 export type KeyTestState =
@@ -48,31 +68,86 @@ export function keyTestOkText(
   result: RelayKeyTestResult,
 ): string {
   const latency = roundMs(result.latencyMs);
-  return typeof result.modelCount === "number"
+  const count =
+    typeof result.modelCount === "number"
+      ? result.modelCount
+      : Array.isArray(result.models)
+        ? result.models.length
+        : undefined;
+  return typeof count === "number"
     ? t("luchikey.keyTools.test.okModels", {
         latency,
-        count: result.modelCount,
+        count,
       })
     : t("luchikey.keyTools.test.ok", { latency });
 }
 
-/** 没通的原因：先看网关的原因码，认不出再按错误类别；带上 HTTP 状态码 */
+/** 没通的原因：先看网关的原因码，认不出再按错误类别（含 402/499 兜底）；带上 HTTP 状态码 */
 export function keyTestFailureReason(
   t: TFunction,
   result: RelayKeyTestResult,
 ): string {
   const reason = result.reason?.trim();
   const known = KNOWN_REASONS.find((item) => item === reason);
-  const kind =
-    result.errorKind && KNOWN_KINDS.includes(result.errorKind)
-      ? result.errorKind
-      : "unexpectedResponse";
+  let kind: RelayKeyTestErrorKind = "unexpectedResponse";
+  if (result.errorKind && KNOWN_KINDS.includes(result.errorKind)) {
+    kind = result.errorKind;
+  } else if (result.status === 402) {
+    kind = "paymentRequired";
+  } else if (result.status === 499) {
+    kind = "clientCancelled";
+  }
   const text = known
     ? t(`luchikey.keyTools.test.reasons.${known}`)
     : t(`luchikey.keyTools.test.kinds.${kind}`);
   return typeof result.status === "number"
     ? `${text}${t("luchikey.keyTools.test.httpStatus", { status: result.status })}`
     : text;
+}
+
+/** 根据测试结果给出最直接的 1-click 修复动作 */
+export function keyTestRepairAction(
+  result: RelayKeyTestResult,
+): KeyTestRepairAction | null {
+  if (result.ok) {
+    const count =
+      typeof result.modelCount === "number"
+        ? result.modelCount
+        : Array.isArray(result.models)
+          ? result.models.length
+          : undefined;
+    return count === 0 ? "switchGroup" : null;
+  }
+  const reason = result.reason?.trim();
+  switch (reason) {
+    case "API_KEY_DISABLED":
+      return "enableKey";
+    case "API_KEY_EXPIRED":
+      return "renewExpiry";
+    case "GROUP_NOT_ALLOWED":
+    case "GROUP_DISABLED":
+    case "GROUP_DELETED":
+    case "NO_ELIGIBLE_API_KEY_GROUP":
+    case "MODEL_LISTING_UNAVAILABLE":
+      return "switchGroup";
+    case "ACCESS_DENIED":
+      return "editIp";
+    case "INSUFFICIENT_BALANCE":
+    case "insufficient_quota":
+      return "topUp";
+    case "API_KEY_QUOTA_EXHAUSTED":
+      return "adjustQuota";
+  }
+  if (result.errorKind === "paymentRequired" || result.status === 402) {
+    return "topUp";
+  }
+  if (result.errorKind === "network" || result.errorKind === "timeout") {
+    return "checkNetwork";
+  }
+  if (result.errorKind === "forbidden") {
+    return "switchGroup";
+  }
+  return null;
 }
 
 /** 测完 / 出错时给用户看的一句话（在测、没测时是 null） */

@@ -1,15 +1,25 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ExternalLink } from "lucide-react";
+import { Download, ExternalLink, TriangleAlert } from "lucide-react";
 import { PillButton, SegmentedSwitch } from "@/components/luchikey/kit";
+import { Checkbox } from "@/components/ui/checkbox";
 import { EDITION, mapEditionUrlForHost } from "@/config/edition";
-import { getPreferredRelayOrigin } from "@/lib/luchikey/relay";
+import { isModelAllowedByList } from "@/lib/api/relayKeyEdit";
 import { settingsApi } from "@/lib/api/settings";
+import { copyText } from "@/lib/clipboard";
 import { groupAllowsImageGeneration } from "@/lib/luchikey/keyTools";
+import { getPreferredRelayOrigin } from "@/lib/luchikey/relay";
+import { toast } from "@/lib/toast";
 import type { RelayGroup } from "@/lib/api/relayAccount";
 import { cn } from "@/lib/utils";
 import { CopyValueButton } from "./CopyValueButton";
-import { buildClientBlocks } from "./keySnippetBlocks";
+import {
+  CODEX_ASTRA_MODEL,
+  buildClientBlocks,
+  buildCodexCatalogJson,
+  type CodexCatalogMode,
+  type CodexTransportMode,
+} from "./keySnippetBlocks";
 import {
   clientTabsForGroup,
   defaultClientForPlatform,
@@ -31,8 +41,14 @@ interface ElsewhereSnippetsProps {
   fullKey: string;
   /** 显示的 Key（打码的或完整的） */
   shownKey: string;
-  /** 是否允许 Codex 原生生图（不传时按 group.allowImageGeneration 推算） */
+  /** 是否允许 Codex / Image API 生图（不传时按 group.allowImageGeneration 推算） */
   allowImageGeneration?: boolean;
+  /** Key 的模型白名单（用于过滤默认示例模型与 OpenCode 目录） */
+  allowedModels?: readonly string[];
+  /** 已实测返回的可用模型列表（如有） */
+  verifiedModels?: readonly string[];
+  /** WebSocket 探测结果（false 时提示切换 HTTP 模式） */
+  wsProbeOk?: boolean | null;
   /** Cherry Studio 页签顶部的一键导入横幅 */
   cherryBanner?: ReactNode;
   /** 当前生效的中转站镜像域名 */
@@ -46,17 +62,29 @@ export function ElsewhereSnippets({
   fullKey,
   shownKey,
   allowImageGeneration,
+  allowedModels = [],
+  verifiedModels,
+  wsProbeOk,
   cherryBanner,
   effectiveOrigin,
 }: ElsewhereSnippetsProps) {
   const { t } = useTranslation();
-  const tabs = clientTabsForGroup(group);
+  const resolvedAllowImage =
+    allowImageGeneration ?? groupAllowsImageGeneration(group);
+  const tabs = clientTabsForGroup(group, {
+    allowImageGeneration: resolvedAllowImage,
+  });
   const [client, setClient] = useState<ElsewhereClientId>(() =>
     defaultClientForPlatform(platform, tabs),
   );
   const [shell, setShell] = useState<SnippetShell>(() =>
     defaultShell(typeof navigator === "undefined" ? "" : navigator.userAgent),
   );
+  const [codexTransport, setCodexTransport] =
+    useState<CodexTransportMode>("ws");
+  const [preferAstra, setPreferAstra] = useState(false);
+  const [codexCatalogMode, setCodexCatalogMode] =
+    useState<CodexCatalogMode>("remote");
 
   useEffect(() => {
     setClient((current) =>
@@ -104,8 +132,37 @@ export function ElsewhereSnippets({
   const activeClient = tabs.includes(client)
     ? client
     : defaultClientForPlatform(platform, tabs);
-  const resolvedAllowImage =
-    allowImageGeneration ?? groupAllowsImageGeneration(group);
+  const astraAllowed =
+    platform === "openai" &&
+    isModelAllowedByList(CODEX_ASTRA_MODEL, allowedModels);
+
+  const handleDownloadCatalog = async () => {
+    const content = buildCodexCatalogJson(
+      verifiedModels && verifiedModels.length > 0 ? verifiedModels : undefined,
+    );
+    try {
+      if (
+        typeof Blob !== "undefined" &&
+        typeof URL !== "undefined" &&
+        typeof URL.createObjectURL === "function"
+      ) {
+        const blob = new Blob([content], { type: "application/json" });
+        const url = URL.createObjectURL(blob);
+        const anchor = document.createElement("a");
+        anchor.href = url;
+        anchor.download = "codex-models.json";
+        anchor.click();
+        URL.revokeObjectURL(url);
+      } else {
+        await copyText(content);
+      }
+      toast.success(t("luchikey.keyTools.elsewhere.catalogDownloaded"));
+    } catch {
+      await copyText(content).catch(() => {});
+      toast.success(t("luchikey.keyTools.elsewhere.catalogDownloaded"));
+    }
+  };
+
   const blocks = buildClientBlocks(
     activeClient,
     platform,
@@ -115,6 +172,11 @@ export function ElsewhereSnippets({
     shell,
     {
       allowImageGeneration: resolvedAllowImage,
+      allowedModels,
+      verifiedModels,
+      codexTransport,
+      codexModel: preferAstra && astraAllowed ? CODEX_ASTRA_MODEL : undefined,
+      codexCatalogMode,
       labels: {
         envVars: t("luchikey.keyTools.elsewhere.blockLabels.envVars", {
           defaultValue: "环境变量",
@@ -143,6 +205,13 @@ export function ElsewhereSnippets({
         nodeSdk: t("luchikey.keyTools.elsewhere.blockLabels.nodeSdk", {
           defaultValue: "Node.js（openai SDK）",
         }),
+        codexQuickSetup: t(
+          "luchikey.keyTools.elsewhere.blockLabels.codexQuickSetup",
+        ),
+        imageSummary: t("luchikey.keyTools.elsewhere.blockLabels.imageSummary"),
+        imageCurl: t("luchikey.keyTools.elsewhere.blockLabels.imageCurl"),
+        imagePython: t("luchikey.keyTools.elsewhere.blockLabels.imagePython"),
+        imageNode: t("luchikey.keyTools.elsewhere.blockLabels.imageNode"),
       },
     },
   );
@@ -197,6 +266,75 @@ export function ElsewhereSnippets({
           );
         })}
       </div>
+
+      {activeClient === "codex" && (
+        <div
+          data-testid="lk-codex-options"
+          className="flex flex-col gap-2 rounded-[14px] border border-[var(--lk-line)] bg-[var(--lk-page)] p-3"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <SegmentedSwitch<CodexTransportMode>
+              ariaLabel={t("luchikey.keyTools.elsewhere.codexTransportLabel")}
+              value={codexTransport}
+              onChange={setCodexTransport}
+              options={[
+                {
+                  value: "ws",
+                  label: t("luchikey.keyTools.elsewhere.codexWs"),
+                },
+                {
+                  value: "http",
+                  label: t("luchikey.keyTools.elsewhere.codexHttp"),
+                },
+              ]}
+            />
+            <div className="flex flex-wrap items-center gap-2">
+              <SegmentedSwitch<CodexCatalogMode>
+                ariaLabel={t("luchikey.keyTools.elsewhere.codexCatalogRemote")}
+                value={codexCatalogMode}
+                onChange={setCodexCatalogMode}
+                options={[
+                  {
+                    value: "remote",
+                    label: t("luchikey.keyTools.elsewhere.codexCatalogRemote"),
+                  },
+                  {
+                    value: "file",
+                    label: t("luchikey.keyTools.elsewhere.codexCatalogLocal"),
+                  },
+                ]}
+              />
+              <PillButton
+                type="button"
+                variant="outline"
+                size="sm"
+                icon={Download}
+                onClick={() => void handleDownloadCatalog()}
+              >
+                {t("luchikey.keyTools.elsewhere.downloadCatalog")}
+              </PillButton>
+            </div>
+          </div>
+          {astraAllowed && (
+            <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium text-[var(--lk-ink-2)]">
+              <Checkbox
+                checked={preferAstra}
+                onCheckedChange={(checked) => setPreferAstra(checked === true)}
+              />
+              <span>{t("luchikey.keyTools.elsewhere.codexAstraToggle")}</span>
+            </label>
+          )}
+          {wsProbeOk === false && codexTransport === "ws" && (
+            <p className="m-0 flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--lk-status-warn-fg)]">
+              <TriangleAlert
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0"
+              />
+              <span>{t("luchikey.keyTools.elsewhere.wsUnavailable")}</span>
+            </p>
+          )}
+        </div>
+      )}
 
       {usesShell && (
         <SegmentedSwitch

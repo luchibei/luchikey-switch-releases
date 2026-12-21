@@ -3,6 +3,8 @@ import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   Clock,
+  Copy,
+  Download,
   ExternalLink,
   RefreshCw,
   RotateCcw,
@@ -17,12 +19,16 @@ import {
 } from "@/components/luchikey/kit";
 import { paymentApi, type CreatedOrder } from "@/lib/api/relayPayment";
 import { settingsApi } from "@/lib/api/settings";
+import { copyText } from "@/lib/clipboard";
 import { formatUsd } from "@/lib/luchikey/format";
 import {
   formatPayAmount,
+  isBinanceMethod,
   isCryptoMethod,
+  isUidTransferMethod,
   type OrderPhase,
 } from "@/lib/luchikey/payment";
+import { getCalibratedNowMs } from "@/lib/luchikey/paymentClock";
 import { forgetPayment } from "@/lib/luchikey/paymentStore";
 import { safePaymentUrl } from "@/lib/luchikey/safeUrl";
 import { stopSubscriptionWatch } from "@/lib/luchikey/subscriptionWatch";
@@ -40,6 +46,7 @@ import { alreadyPaidMessage } from "./orderStatus";
 import { PaidPanel, useCreditedRefresh } from "./PaidPanel";
 import { QrCode } from "./QrCode";
 import { ReviewPanel, useReviewEffects } from "./ReviewPanel";
+import { BinanceClaimForm, UidTransferDetails } from "./UidTransferPayment";
 import { methodLabel, paymentErrorText } from "./paymentText";
 import { useOrderWatch } from "./useOrderWatch";
 import { useTopUpState } from "./useTopUpState";
@@ -47,11 +54,12 @@ import { useTopUpState } from "./useTopUpState";
 const QR_SIZE = 208;
 const SECOND_MS = 1000;
 
-type PayKind = "qr" | "crypto" | "browser" | "none";
+type PayKind = "qr" | "crypto" | "uid" | "browser" | "none";
 
 /** `payUrl`：已经过 https 检查的付款页（本机早先记下的订单也再查一次） */
 function payKind(order: CreatedOrder, payUrl: string | null): PayKind {
   if (order.cryptoAddress) return "crypto";
+  if (isUidTransferMethod(order.paymentType)) return "uid";
   const mode = order.paymentMode?.trim().toLowerCase() ?? "";
   const prefersBrowser = mode === "redirect" || mode === "popup";
   if (payUrl && (prefersBrowser || !order.qrCode)) return "browser";
@@ -59,14 +67,14 @@ function payKind(order: CreatedOrder, payUrl: string | null): PayKind {
   return payUrl ? "browser" : "none";
 }
 
-/** 还剩多久（毫秒）；没给到期时间时 null；页面隐藏时暂停 1 秒定时，切回前台立刻同步 */
+/** 还剩多久（毫秒）；使用服务端校准时钟避免本机时钟偏差；页面隐藏时暂停 1 秒定时，切回前台立刻同步 */
 function useRemaining(expiresAt: string | null): number | null {
   const deadline = expiresAt ? Date.parse(expiresAt) : Number.NaN;
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => getCalibratedNowMs());
   useEffect(() => {
     if (!Number.isFinite(deadline)) return;
-    if (Date.now() >= deadline) {
-      setNow(Date.now());
+    if (getCalibratedNowMs() >= deadline) {
+      setNow(getCalibratedNowMs());
       return;
     }
     let timer: number | null = null;
@@ -76,12 +84,18 @@ function useRemaining(expiresAt: string | null): number | null {
       timer = null;
     };
     const sync = () => {
-      const current = Date.now();
+      const current = getCalibratedNowMs();
       setNow(current);
       if (current >= deadline) stop();
     };
     const start = () => {
-      if (timer !== null || document.hidden || Date.now() >= deadline) return;
+      if (
+        timer !== null ||
+        document.hidden ||
+        getCalibratedNowMs() >= deadline
+      ) {
+        return;
+      }
       timer = window.setInterval(sync, SECOND_MS);
     };
     const onVisibility = () => {
@@ -100,6 +114,47 @@ function useRemaining(expiresAt: string | null): number | null {
     };
   }, [deadline]);
   return Number.isFinite(deadline) ? Math.max(0, deadline - now) : null;
+}
+
+/** 把页面上的黑白二维码 SVG 渲染到 Canvas 并导出 PNG 下载 */
+async function saveQrSvgAsPng(
+  container: HTMLElement | null,
+  fileName: string,
+): Promise<boolean> {
+  const svg = container?.querySelector("svg.lk-qr");
+  if (!svg || typeof document === "undefined") return false;
+  const xml = new XMLSerializer().serializeToString(svg);
+  const svgBlob = new Blob([xml], { type: "image/svg+xml;charset=utf-8" });
+  const blobUrl = URL.createObjectURL(svgBlob);
+  try {
+    const img = new Image();
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error("qr image decode failed"));
+      img.src = blobUrl;
+    });
+    const canvas = document.createElement("canvas");
+    const size = 480;
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return false;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, size, size);
+    ctx.drawImage(img, 0, 0, size, size);
+    const pngUrl = canvas.toDataURL("image/png");
+    const link = document.createElement("a");
+    link.href = pngUrl;
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    URL.revokeObjectURL(blobUrl);
+  }
 }
 
 function formatCountdown(ms: number): string {
@@ -145,6 +200,7 @@ export function PayStep({
   const [cancelling, setCancelling] = useState(false);
   const [confirmCancel, setConfirmCancel] = useState(false);
   const [cancelled, setCancelled] = useState(false);
+  const qrWrapRef = useRef<HTMLDivElement>(null);
   const mountedRef = useRef(true);
   const cancellingRef = useRef(false);
   useEffect(() => {
@@ -171,6 +227,18 @@ export function PayStep({
   const expiredCrypto =
     phase === "expired" &&
     (kind === "crypto" || isCryptoMethod(order.paymentType));
+  const isBinance = isBinanceMethod(order.paymentType);
+  const uidDetails =
+    kind === "uid"
+      ? isBinance
+        ? (watch.order?.binancePay ?? order.binancePay ?? null)
+        : (watch.order?.okxPay ?? order.okxPay ?? null)
+      : null;
+  const endedBinanceClaimable =
+    isBinance && (phase === "expired" || phase === "cancelled");
+  const canRecheckEnded =
+    Boolean(order.outTradeNo.trim()) &&
+    (phase === "expired" || phase === "failed" || endedBinanceClaimable);
 
   // 付款页在浏览器里：进这一步时打开一次（已过期或非待支付订单不再外跳）
   const opened = useRef(false);
@@ -359,6 +427,15 @@ export function PayStep({
             />
           </div>
         )}
+        {endedBinanceClaimable && (
+          <div className="min-h-0 flex-auto overflow-y-auto px-7 py-2">
+            <BinanceClaimForm
+              order={order}
+              defaultOpen
+              onClaimed={() => void watch.checkNow().catch(() => undefined)}
+            />
+          </div>
+        )}
         <div className="px-7 pb-1">
           {/* 扣了钱没到账、退款有问题：订单号和状态一起带给客服 */}
           <ContactSupportLink
@@ -373,7 +450,7 @@ export function PayStep({
           <PillButton variant="muted" onClick={onClose}>
             {t("common.close")}
           </PillButton>
-          {expiredCrypto && (
+          {(expiredCrypto || canRecheckEnded) && (
             <PillButton
               variant="outline"
               icon={RefreshCw}
@@ -385,7 +462,9 @@ export function PayStep({
                 });
               }}
             >
-              {t("luchikey.pay.checkNow")}
+              {expiredCrypto
+                ? t("luchikey.pay.checkNow")
+                : t("luchikey.walletMoney.payExtra.checkPaidNow")}
             </PillButton>
           )}
           {!refund && canTopUpAgain && (
@@ -410,12 +489,20 @@ export function PayStep({
         icon={Clock}
         tone="blue"
         title={t("luchikey.pay.waitingTitle", { method })}
-        description={t(
-          isCryptoCheckout
-            ? "luchikey.pay.waitingHint.cryptoCheckout"
-            : `luchikey.pay.waitingHint.${kind}`,
-          { method },
-        )}
+        description={
+          kind === "uid"
+            ? t(
+                isBinance
+                  ? "luchikey.walletMoney.uidPay.binanceHint"
+                  : "luchikey.walletMoney.uidPay.okxHint",
+              )
+            : t(
+                isCryptoCheckout
+                  ? "luchikey.pay.waitingHint.cryptoCheckout"
+                  : `luchikey.pay.waitingHint.${kind}`,
+                { method },
+              )
+        }
       />
       {/* 窗口矮时只滚这一块（USDT 有地址二维码和哈希输入，最高）：标题和底下的按钮一直看得见 */}
       <div className="min-h-0 flex-auto overflow-y-auto">
@@ -425,7 +512,9 @@ export function PayStep({
             <span className="lk-num text-[24px] font-extrabold leading-8 tracking-[-0.01em] text-[var(--lk-ink-1)]">
               {kind === "crypto" && order.cryptoAmount
                 ? `${order.cryptoAmount} ${order.cryptoToken ?? "USDT"}`
-                : payAmount}
+                : kind === "uid" && uidDetails?.exactAmount
+                  ? `${uidDetails.exactAmount} USDT`
+                  : payAmount}
             </span>
           </div>
           {timedOut ? (
@@ -439,15 +528,70 @@ export function PayStep({
                   }
                 />
               )}
+              {kind === "uid" && isBinance && (
+                <BinanceClaimForm
+                  order={order}
+                  defaultOpen
+                  onClaimed={() => void watch.checkNow().catch(() => undefined)}
+                />
+              )}
             </div>
           ) : (
             <>
               {kind === "qr" && order.qrCode && (
-                <QrCode
-                  text={order.qrCode}
-                  size={QR_SIZE}
-                  label={t("luchikey.pay.qrLabel", { method })}
-                />
+                <div
+                  ref={qrWrapRef}
+                  className="flex flex-col items-center gap-2.5"
+                >
+                  <QrCode
+                    text={order.qrCode}
+                    size={QR_SIZE}
+                    label={t("luchikey.pay.qrLabel", { method })}
+                  />
+                  <div className="flex flex-wrap items-center justify-center gap-2">
+                    <PillButton
+                      size="sm"
+                      variant="outline"
+                      icon={Copy}
+                      onClick={() => {
+                        const link = payUrl || order.qrCode;
+                        if (!link) return;
+                        void copyText(link).then(
+                          () =>
+                            toast.success(
+                              t("luchikey.walletMoney.payExtra.payLinkCopied"),
+                            ),
+                          () => toast.error(t("luchikey.affiliate.copyFailed")),
+                        );
+                      }}
+                    >
+                      {t("luchikey.walletMoney.payExtra.copyPayLink")}
+                    </PillButton>
+                    <PillButton
+                      size="sm"
+                      variant="outline"
+                      icon={Download}
+                      onClick={() => {
+                        void saveQrSvgAsPng(
+                          qrWrapRef.current,
+                          `luchikey-qr-${order.outTradeNo || order.orderId}.png`,
+                        ).then((ok) => {
+                          if (ok) {
+                            toast.success(
+                              t("luchikey.walletMoney.payExtra.qrSaved"),
+                            );
+                          } else {
+                            toast.error(
+                              t("luchikey.walletMoney.payExtra.qrSaveFailed"),
+                            );
+                          }
+                        });
+                      }}
+                    >
+                      {t("luchikey.walletMoney.payExtra.saveQrPng")}
+                    </PillButton>
+                  </div>
+                </div>
               )}
               {kind === "crypto" && (
                 <CryptoDetails
@@ -455,6 +599,16 @@ export function PayStep({
                   onCheckNow={() =>
                     void watch.checkNow().catch(() => undefined)
                   }
+                />
+              )}
+              {kind === "uid" && (
+                <UidTransferDetails
+                  order={order}
+                  details={uidDetails}
+                  isBinance={isBinance}
+                  loading={watch.checking && !uidDetails}
+                  consoleUrl={payUrl}
+                  onClaimed={() => void watch.checkNow().catch(() => undefined)}
                 />
               )}
               {kind === "browser" && payUrl && (
@@ -568,11 +722,14 @@ export function PayStep({
         cancelText={t("luchikey.orders.keepOrder")}
         variant="destructive"
         zIndex="top"
-        onConfirm={() => {
-          setConfirmCancel(false);
-          void cancel();
+        pending={cancelling}
+        onConfirm={async () => {
+          await cancel();
+          if (mountedRef.current) setConfirmCancel(false);
         }}
-        onCancel={() => setConfirmCancel(false)}
+        onCancel={() => {
+          if (!cancelling) setConfirmCancel(false);
+        }}
       />
     </>
   );

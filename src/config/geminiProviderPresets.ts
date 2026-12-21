@@ -1346,6 +1346,12 @@ export const geminiProviderPresets: GeminiProviderPreset[] = [
     },
     baseURL: EDITION.relayBaseUrl,
     model: RELAY_DEFAULT_MODELS.gemini,
+    agyModels: [
+      "gemini-4-hydrogen",
+      "gemini-4-neon",
+      "gemini-4-carbon",
+      "gemini-4-argon",
+    ],
     description: EDITION.relayName,
     category: "third_party",
     isPartner: true,

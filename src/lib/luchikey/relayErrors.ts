@@ -191,6 +191,87 @@ const REASON_KEYS: Record<string, string> = {
   CHECKIN_ALREADY_COMPLETED: "luchikey.checkin.alreadyDone",
   CHECKIN_UNAVAILABLE: "luchikey.checkin.unavailable",
   CHECKIN_INACTIVITY_RESET: "luchikey.errors.checkinInactivityReset",
+  // UX-08: 5 个原未映射的 Rust RelayError 原因码（不再透出英文或 OS 报错）
+  SHOP_OPEN_FAILED: "luchikey.relayErrors.shopOpenFailed",
+  FILE_OPEN_FAILED: "luchikey.relayErrors.fileOpenFailed",
+  FILE_SAVE_FAILED: "luchikey.relayErrors.fileSaveFailed",
+  INVOICE_FILE_INVALID_MAGIC: "luchikey.relayErrors.invoiceFileInvalidMagic",
+  INVALID_RELAY_ORIGIN: "luchikey.relayErrors.invalidRelayOrigin",
+  // Wave 1 / v2.30.5 取消与余额不足原因码
+  CLIENT_CLOSED_REQUEST: "luchikey.relayErrors.clientCancelled",
+  INSUFFICIENT_BALANCE: "luchikey.relayErrors.insufficientBalance",
+  BALANCE_NOT_ENOUGH: "luchikey.relayErrors.insufficientBalance",
+  // b1-money P1-13: 兑换 / 订阅 / 支付 / 币安 / OKX / 返利 / 开票 / 签到 / 分组与 Key 原因码
+  REDEEM_RATE_LIMITED: "luchikey.relayErrors.redeemRateLimited",
+  REDEEM_CODE_DISABLED: "luchikey.relayErrors.redeemCodeDisabled",
+  REDEEM_CODE_UNSUPPORTED_TYPE:
+    "luchikey.relayErrors.redeemCodeUnsupportedType",
+  PLAN_NOT_AVAILABLE: "luchikey.relayErrors.planNotAvailable",
+  PLAN_NOT_FOUND: "luchikey.relayErrors.planNotFound",
+  WECHAT_MERCHANT_RESTRICTED: "luchikey.relayErrors.wechatMerchantRestricted",
+  INVALID_PAYMENT_SUBTYPE: "luchikey.relayErrors.invalidPaymentSubtype",
+  PAYMENT_PROVIDER_MISCONFIGURED:
+    "luchikey.relayErrors.paymentProviderMisconfigured",
+  PAYMENT_STATUS_VERIFY_FAILED:
+    "luchikey.relayErrors.paymentStatusVerifyFailed",
+  PAYMENT_REVIEW_REQUIRED: "luchikey.relayErrors.paymentReviewRequired",
+  COUPON_REVIEW_REQUIRED: "luchikey.relayErrors.couponReviewRequired",
+  COUPON_QUOTE_CHANGED: "luchikey.relayErrors.couponQuoteChanged",
+  REFUND_FAILED: "luchikey.relayErrors.refundFailed",
+  USER_REFUND_DISABLED: "luchikey.relayErrors.userRefundDisabled",
+  INVALID_ORDER_TYPE: "luchikey.relayErrors.invalidOrderType",
+  PAYMENT_NOT_CANCELLABLE: "luchikey.relayErrors.paymentNotCancellable",
+  PAYMENT_GATEWAY_ERROR: "luchikey.relayErrors.paymentGatewayError",
+  CANCEL_RATE_LIMITED: "luchikey.relayErrors.cancelRateLimited",
+  TRANSACTION_HASH_RATE_LIMITED: "luchikey.relayErrors.txHashRateLimited",
+  TRANSACTION_HASH_REJECTED: "luchikey.relayErrors.txHashRejected",
+  INVALID_TRANSACTION_HASH: "luchikey.relayErrors.txHashInvalid",
+  ORDER_NOT_FOUND: "luchikey.relayErrors.orderNotFound",
+  BINANCE_RATE_UNAVAILABLE: "luchikey.relayErrors.binanceRateUnavailable",
+  BINANCE_AMOUNT_BUSY: "luchikey.relayErrors.binanceAmountBusy",
+  BINANCE_PAYMENT_AMBIGUOUS: "luchikey.relayErrors.binancePaymentAmbiguous",
+  BINANCE_RECEIPT_INVALID: "luchikey.relayErrors.binanceReceiptInvalid",
+  BINANCE_ORDER_REQUIRED: "luchikey.relayErrors.binanceOrderRequired",
+  BINANCE_CHECK_UNAVAILABLE: "luchikey.relayErrors.binanceCheckUnavailable",
+  BINANCE_RECEIPT_NOT_MATCHED: "luchikey.relayErrors.binanceReceiptNotMatched",
+  BINANCE_PENDING_ORDER: "luchikey.relayErrors.binancePendingOrder",
+  BINANCE_ORDER_PREPARING: "luchikey.relayErrors.binanceOrderPreparing",
+  BINANCE_CREATE_RATE_LIMITED: "luchikey.relayErrors.binanceCreateRateLimited",
+  BINANCE_INSTANCE_CHANGED: "luchikey.relayErrors.binanceInstanceChanged",
+  OKX_RATE_UNAVAILABLE: "luchikey.relayErrors.okxRateUnavailable",
+  OKX_AMOUNT_BUSY: "luchikey.relayErrors.okxAmountBusy",
+  OKX_PAYMENT_AMBIGUOUS: "luchikey.relayErrors.okxPaymentAmbiguous",
+  OKX_PENDING_ORDER: "luchikey.relayErrors.okxPendingOrder",
+  OKX_ORDER_PREPARING: "luchikey.relayErrors.okxOrderPreparing",
+  OKX_CREATE_RATE_LIMITED: "luchikey.relayErrors.okxCreateRateLimited",
+  OKX_INSTANCE_CHANGED: "luchikey.relayErrors.okxInstanceChanged",
+  AFFILIATE_DISABLED: "luchikey.relayErrors.affiliateDisabled",
+  AFFILIATE_CODE_INVALID: "luchikey.relayErrors.affiliateCodeInvalid",
+  AFFILIATE_CODE_TAKEN: "luchikey.relayErrors.affiliateCodeTaken",
+  AFFILIATE_ALREADY_BOUND: "luchikey.relayErrors.affiliateAlreadyBound",
+  AFFILIATE_INVITE_SELF: "luchikey.relayErrors.affiliateInviteSelf",
+  AFFILIATE_INVITE_CYCLE: "luchikey.relayErrors.affiliateInviteCycle",
+  AFFILIATE_QUOTA_INSUFFICIENT:
+    "luchikey.relayErrors.affiliateQuotaInsufficient",
+  AFFILIATE_QUOTA_EMPTY: "luchikey.relayErrors.affiliateQuotaInsufficient",
+  AGENT_PRICING_UNAVAILABLE: "luchikey.relayErrors.agentPricingUnavailable",
+  INVOICE_REASON_REQUIRED: "luchikey.relayErrors.invoiceReasonRequired",
+  INVOICE_FILE_INVALID: "luchikey.relayErrors.invoiceFileInvalid",
+  INVOICE_FILE_TOO_LARGE: "luchikey.relayErrors.invoiceFileTooLarge",
+  CHECKIN_POLICY_INVALID: "luchikey.relayErrors.checkinPolicyInvalid",
+  GROUP_DISABLED: "luchikey.relayErrors.groupDisabled",
+  GROUP_DELETED: "luchikey.relayErrors.groupDeleted",
+  GROUP_NOT_FOUND: "luchikey.relayErrors.groupNotFound",
+  NO_ELIGIBLE_API_KEY_GROUP: "luchikey.relayErrors.noEligibleApiKeyGroup",
+  NO_AVAILABLE_API_KEY_GROUP: "luchikey.relayErrors.noAvailableApiKeyGroup",
+  MODEL_LISTING_UNAVAILABLE: "luchikey.relayErrors.modelListingUnavailable",
+  USER_NOT_FOUND: "luchikey.relayErrors.userNotFound",
+  API_KEY_DISABLED: "luchikey.relayErrors.apiKeyDisabled",
+  API_KEY_INACTIVE: "luchikey.relayErrors.apiKeyInactive",
+  API_KEY_NOT_FOUND: "luchikey.relayErrors.apiKeyNotFound",
+  API_KEY_REQUIRED: "luchikey.relayErrors.apiKeyRequired",
+  MODEL_NOT_ALLOWED: "luchikey.relayErrors.modelNotAllowed",
+  AUTO_CREDIT_UNAVAILABLE: "luchikey.relayErrors.autoCreditUnavailable",
 };
 
 const INVOICE_FIELD_LABELS: Record<string, { key: string; fallback: string }> =
@@ -333,7 +414,7 @@ function resolveMetadataReason(
   if (reason === "INVOICE_BALANCE_NOT_ENOUGH" && fee) {
     return t("luchikey.invoices.errors.INVOICE_BALANCE_NOT_ENOUGH_FEE", {
       fee,
-      defaultValue: `可用余额不足以支付 $${fee} 开票手续费，请先充值`,
+      defaultValue: `可用余额不足以支付 ¥${fee}（按 ¥1 = $1 扣减站内余额）开票手续费，请先充值`,
     });
   }
   if (reason === "INVOICE_ORDER_UNAVAILABLE" && order) {
@@ -480,6 +561,14 @@ export function relayErrorMessage(t: TFunction, error: unknown): string {
       : t(byReason, params);
   }
   switch (error.kind) {
+    case "clientCancelled":
+      return t("luchikey.relayErrors.clientCancelled", {
+        defaultValue: "请求已取消，请需要时重试",
+      });
+    case "paymentRequired":
+      return t("luchikey.relayErrors.paymentRequired", {
+        defaultValue: "账户余额不足，请先充值后再试",
+      });
     case "rateLimited":
       return error.retryAfter
         ? t("luchikey.errors.rateLimited", {

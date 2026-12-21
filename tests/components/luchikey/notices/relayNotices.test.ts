@@ -9,7 +9,12 @@ vi.mock("@/lib/api/relayGateway", async (importOriginal) => ({
   relayCall,
 }));
 
-import { markAllRead, noticesApi, popupQueue } from "@/lib/api/relayNotices";
+import {
+  headerAnnouncements,
+  markAllRead,
+  noticesApi,
+  popupQueue,
+} from "@/lib/api/relayNotices";
 
 /** 网关原样回的数据：按接口自己的格式校验（和真的 relayCall 一样） */
 function respondWith(data: unknown) {
@@ -30,6 +35,7 @@ describe("noticesApi", () => {
         title: "维护通知",
         content: "**今晚**维护",
         notify_mode: "popup",
+        show_in_header: true,
         starts_at: "2026-11-24T00:00:00Z",
         ends_at: "2026-12-01T00:00:00Z",
         created_at: "2026-11-24T01:00:00Z",
@@ -67,6 +73,7 @@ describe("noticesApi", () => {
         title: "维护通知",
         content: "**今晚**维护",
         popup: true,
+        showInHeader: true,
         readAt: null,
         createdAt: "2026-11-24T01:00:00Z",
         updatedAt: "2026-11-24T02:00:00Z",
@@ -78,6 +85,7 @@ describe("noticesApi", () => {
         title: "已读的",
         content: "x",
         popup: false,
+        showInHeader: false,
         readAt: "2026-11-24T03:00:00Z",
         createdAt: "2026-11-23T01:00:00Z",
         updatedAt: null,
@@ -89,12 +97,26 @@ describe("noticesApi", () => {
         title: "",
         content: "y",
         popup: false,
+        showInHeader: false,
         readAt: null,
         createdAt: "2026-11-22T01:00:00Z",
         updatedAt: null,
         startsAt: null,
         endsAt: null,
       },
+    ]);
+  });
+
+  it("filters show_in_header announcements, excludes expired ones, and sorts descending by id (P1-6)", () => {
+    const now = Date.parse("2026-12-21T12:00:00Z");
+    const items = [
+      notice(1, { showInHeader: true, endsAt: "2026-12-22T00:00:00Z" }),
+      notice(5, { showInHeader: true, endsAt: null }),
+      notice(3, { showInHeader: true, endsAt: "2026-12-20T00:00:00Z" }),
+      notice(8, { showInHeader: false, endsAt: null }),
+    ];
+    expect(headerAnnouncements(items, now).map((item) => item.id)).toEqual([
+      5, 1,
     ]);
   });
 

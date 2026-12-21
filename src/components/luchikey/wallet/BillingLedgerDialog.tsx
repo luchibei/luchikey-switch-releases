@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   useInfiniteQuery,
@@ -39,7 +39,7 @@ const BALANCE_EVENT_TYPES = [
 ] as const;
 
 type BalanceEventFilter = (typeof BALANCE_EVENT_TYPES)[number];
-type LedgerTab = "balance" | "autoCredit";
+export type LedgerTab = "balance" | "autoCredit";
 
 const TYPE_DEFAULTS: Record<string, string> = {
   "": "全部",
@@ -60,6 +60,8 @@ function isConcurrencyEventType(type: string): boolean {
 interface BillingLedgerDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** 打开时默认定位的页签（例如从 Auto-Credit 欠款提示条直达「信用额 / 自动抵扣」） */
+  initialTab?: LedgerTab;
 }
 
 /**
@@ -69,9 +71,13 @@ interface BillingLedgerDialogProps {
 export function BillingLedgerDialog({
   open,
   onOpenChange,
+  initialTab = "balance",
 }: BillingLedgerDialogProps) {
   const { t } = useTranslation();
-  const [tab, setTab] = useState<LedgerTab>("balance");
+  const [tab, setTab] = useState<LedgerTab>(initialTab);
+  useEffect(() => {
+    if (open) setTab(initialTab);
+  }, [open, initialTab]);
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -284,6 +290,25 @@ function BalanceEventsPane() {
                     >
                       {typeLabel(ev.type)}
                     </StatusPill>
+                    {ev.status && (
+                      <StatusPill
+                        tone={
+                          ev.status.toLowerCase() === "failed" ||
+                          ev.status.toLowerCase() === "cancelled"
+                            ? "exhausted"
+                            : ev.status.toLowerCase() === "pending"
+                              ? "warn"
+                              : "off"
+                        }
+                        dot={false}
+                        size="sm"
+                      >
+                        {t(
+                          `luchikey.walletMoney.billingStatus.${ev.status.toLowerCase()}`,
+                          { defaultValue: ev.status },
+                        )}
+                      </StatusPill>
+                    )}
                     {ev.groupName && (
                       <span className="truncate text-[12px] font-medium text-[var(--lk-ink-2)]">
                         {ev.groupName}

@@ -21,6 +21,9 @@ const zh: Messages = {
     disabledBody: "管理员开启后，这里会展示各分组定时生成的作品。",
     emptyTitle: "暂无作品",
     emptyBody: "管理员还没有选择要展示的分组。",
+    forbiddenTitle: "暂无访问权限",
+    forbiddenBody:
+      "当前账号暂无查看鹈鹕测智作品的权限，如有疑问请联系客服或返回全部功能。",
     notice:
       "测智任务限制了模型的输出长度，有的鹈鹕可能缺腿、轮子不转，这是正常的；整体风格对得上，就说明模型没有降智。",
     itemCount_one: "共 {{count}} 个作品",
@@ -126,6 +129,9 @@ const zhTW: Messages = {
     disabledBody: "管理員開啟後，這裡會展示各分組定時生成的作品。",
     emptyTitle: "暫無作品",
     emptyBody: "管理員還沒有選擇要展示的分組。",
+    forbiddenTitle: "暫無存取權限",
+    forbiddenBody:
+      "目前帳號暫無檢視鵜鶘測智作品的權限，如有疑問請聯絡客服或返回全部功能。",
     notice:
       "測智任務限制了模型的輸出長度，有的鵜鶘可能缺腿、輪子不轉，這是正常的；整體風格對得上，就說明模型沒有降智。",
     itemCount_one: "共 {{count}} 個作品",
@@ -232,6 +238,9 @@ const en: Messages = {
       "Once an administrator turns it on, the works each group generates on schedule appear here.",
     emptyTitle: "No works yet",
     emptyBody: "The administrator has not chosen any groups to show.",
+    forbiddenTitle: "No access permission",
+    forbiddenBody:
+      "Your account does not have permission to view the Pelican showcase. Contact support if you need access.",
     notice:
       "The benchmark caps the model's output length, so some pelicans may miss legs or have wheels that don't turn. That's normal: if the overall style matches, the model has not been downgraded.",
     itemCount_one: "{{count}} work",

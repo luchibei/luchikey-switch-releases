@@ -159,8 +159,13 @@ pub async fn handle_models(
             }
         }
     } else {
+        let (listen_address, listen_port) = {
+            let status = state.status.read().await;
+            (status.address.clone(), status.port)
+        };
+        let listen = (listen_port > 0).then_some((listen_address.as_str(), listen_port));
         if let Some(response) =
-            super::codex_models_passthrough::forward_if_official_route(&state.db, &uri, &headers)
+            super::codex_models_passthrough::forward_codex_models(&state.db, &uri, &headers, listen)
                 .await
         {
             return Ok(response);
@@ -2904,20 +2909,29 @@ fn build_codex_proxy_error_response(
         ProxyError::Internal(format!("Failed to serialize proxy error: {e}"))
     })?;
 
-    let mut builder = axum::response::Response::builder().status(status).header(
+    let builder = axum::response::Response::builder().status(status).header(
         axum::http::header::CONTENT_TYPE,
         axum::http::HeaderValue::from_static("application/json"),
     );
-    if status == axum::http::StatusCode::SERVICE_UNAVAILABLE {
-        builder = builder.header(
-            axum::http::header::RETRY_AFTER,
-            axum::http::HeaderValue::from_static(super::error::DEFAULT_503_RETRY_AFTER_SECS),
-        );
-    }
-    builder.body(axum::body::Body::from(body)).map_err(|e| {
+    let mut response = builder.body(axum::body::Body::from(body)).map_err(|e| {
         log::error!("[Codex] 构建代理错误响应失败: {e}");
         ProxyError::Internal(format!("Failed to build proxy error response: {e}"))
-    })
+    })?;
+    let (retry_after, should_retry) = match error {
+        ProxyError::UpstreamError {
+            retry_after,
+            should_retry,
+            ..
+        } => (retry_after.as_deref(), should_retry.as_deref()),
+        _ => (None, None),
+    };
+    super::error::apply_upstream_retry_headers(
+        response.headers_mut(),
+        status,
+        retry_after,
+        should_retry,
+    );
+    Ok(response)
 }
 
 /// Codex recognizes context-budget failures in `response.failed` SSE events.
@@ -2964,8 +2978,13 @@ fn codex_proxy_error_json(
     endpoint: &str,
     error: &ProxyError,
 ) -> Value {
-    let (mut body, upstream_status) = match error {
-        ProxyError::UpstreamError { status, body } => {
+    let (mut body, upstream_status, from_luchikey_gateway) = match error {
+        ProxyError::UpstreamError {
+            status,
+            body,
+            from_luchikey_gateway,
+            ..
+        } => {
             let parsed_body = body.as_deref().map(|raw| {
                 serde_json::from_str::<Value>(raw)
                     .ok()
@@ -2978,6 +2997,7 @@ fn codex_proxy_error_json(
             (
                 transform_codex_chat::chat_error_to_response_error(parsed_body.as_ref()),
                 Some(*status),
+                *from_luchikey_gateway,
             )
         }
         _ => (
@@ -2990,6 +3010,7 @@ fn codex_proxy_error_json(
                 }
             }),
             None,
+            false,
         ),
     };
 
@@ -3029,9 +3050,16 @@ fn codex_proxy_error_json(
             .unwrap_or_else(|| {
                 super::error::sanitize_client_error_message(&get_error_message(error))
             });
-        if upstream_status.is_some() && super::error::is_luchikey_gateway_message(&cause) {
-            // The gateway already says what is wrong and what to do. "Local proxy failed" in
-            // front of it sends the user looking for a fault in this app.
+        let is_clean_upstream_codex_error = upstream_status.is_some_and(|status| {
+            super::error::is_luchikey_gateway_message(&cause)
+                || from_luchikey_gateway
+                || (matches!(status, 400..=499)
+                    && cause != super::error::UPSTREAM_UNAVAILABLE_FALLBACK
+                    && !cause.starts_with("Upstream error (HTTP "))
+        });
+        if is_clean_upstream_codex_error {
+            // The upstream/gateway already gave a clean customer error. Wrapping it in
+            // "LuchiKey local proxy failed" sends the user looking for a fault in this app.
             cause
         } else {
             let status_fragment = upstream_status
@@ -5597,13 +5625,13 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
 
     #[test]
     fn codex_proxy_upstream_error_normalizes_nonstandard_body() {
-        let error = ProxyError::UpstreamError {
-            status: 502,
-            body: Some(
+        let error = ProxyError::upstream_http(
+            502,
+            Some(
                 r#"{"base_resp":{"status_code":2013,"status_msg":"upstream gateway failed"}}"#
                     .to_string(),
             ),
-        };
+        );
         let body = codex_proxy_error_json("MiniMax", "abab6.5s", "/responses", &error);
 
         let message = body["error"]["message"].as_str().unwrap();
@@ -5615,13 +5643,13 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
 
     #[test]
     fn codex_proxy_upstream_error_sanitizes_supplier_leaks_and_uses_luchikey_code() {
-        let error = ProxyError::UpstreamError {
-            status: 400,
-            body: Some(
+        let error = ProxyError::upstream_http(
+            400,
+            Some(
                 r#"{"error":{"type":"insufficient_quota","message":"new-api 余额不足 https://api2.cicadas.top","channel":"ch-42"}}"#
                     .to_string(),
             ),
-        };
+        );
         let body = codex_proxy_error_json("LuchiKey", "gpt-5.4", "/responses", &error);
         let text = body.to_string();
         assert!(
@@ -5643,10 +5671,13 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
     #[test]
     fn codex_sees_the_gateway_balance_message_itself() {
         let message = "账户余额不足，请充值后重试。充值地址：https://sub2api.luchi.cc/purchase（Insufficient user balance. Please top up your user balance.）";
-        let error = ProxyError::UpstreamError {
-            status: 403,
-            body: Some(serde_json::json!({"code": "INSUFFICIENT_BALANCE", "message": message, "error": {"code": "INSUFFICIENT_BALANCE", "message": message}}).to_string()),
-        };
+        let error = ProxyError::upstream_http(
+            403,
+            Some(
+                serde_json::json!({"code": "INSUFFICIENT_BALANCE", "message": message, "error": {"code": "INSUFFICIENT_BALANCE", "message": message}})
+                    .to_string(),
+            ),
+        );
         let body = codex_proxy_error_json("LuchiKey", "gpt-6.2-sol", "/responses", &error);
         assert_eq!(
             body["error"]["message"], message,
@@ -5658,10 +5689,10 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
     #[test]
     fn codex_sees_the_upload_timeout_hint_without_a_local_proxy_prefix() {
         let gateway = serde_json::json!({"error": {"type": "invalid_request_error", "message": "Timed out reading request body（读取请求体超时，大上下文建议开启压缩/换用国内镜像域名或切换 WebSocket 后重试）"}}).to_string();
-        let error = ProxyError::UpstreamError {
-            status: 408,
-            body: crate::proxy::error::rewrite_upload_stall_error_body(408, &gateway),
-        };
+        let error = ProxyError::upstream_http(
+            408,
+            crate::proxy::error::rewrite_upload_stall_error_body(408, &gateway),
+        );
         let body = codex_proxy_error_json("LuchiKey", "gpt-6.2-sol", "/responses", &error);
         assert_eq!(
             body["error"]["message"],
@@ -5675,15 +5706,15 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
     fn codex_proxy_413_points_to_upstream_not_local_proxy() {
         // 模拟上游渠道商 nginx 因 client_max_body_size 返回的 413 HTML 页面
         // （见 issue #666：长上下文 / 大图 / 大日志撞上游体积上限）
-        let error = ProxyError::UpstreamError {
-            status: 413,
-            body: Some(
+        let error = ProxyError::upstream_http(
+            413,
+            Some(
                 "<html>\r\n<head><title>413 Request Entity Too Large</title></head>\r\n\
                  <body>\r\n<center><h1>413 Request Entity Too Large</h1></center>\r\n\
                  <hr><center>nginx/1.29.6</center>\r\n</body>\r\n</html>"
                     .to_string(),
             ),
-        };
+        );
         let body = codex_proxy_error_json("HCAI", "gpt-5.5", "/responses", &error);
 
         let message = body["error"]["message"].as_str().unwrap();
@@ -5701,6 +5732,88 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         assert_eq!(body["error"]["provider"], "HCAI");
         assert_eq!(body["error"]["model"], "gpt-5.5");
         assert_eq!(body["error"]["endpoint"], "/responses");
+    }
+
+    #[test]
+    fn codex_proxy_preserves_clean_gateway_errors_without_local_proxy_prefix() {
+        let quota_msg =
+            "API key 额度已用完（API key quota exhausted；请前往控制台 /keys 提高配额或重置用量）";
+        let quota_err = ProxyError::UpstreamError {
+            status: 429,
+            body: Some(
+                serde_json::json!({
+                    "error": {
+                        "type": "insufficient_quota",
+                        "code": "insufficient_quota",
+                        "message": quota_msg,
+                        "param": null
+                    }
+                })
+                .to_string(),
+            ),
+            retry_after: None,
+            should_retry: Some("false".to_string()),
+            from_luchikey_gateway: true,
+        };
+        let quota_body =
+            codex_proxy_error_json("LuchiKey", "gpt-6.2-sol", "/responses", &quota_err);
+        assert_eq!(quota_body["error"]["message"], quota_msg);
+        assert_eq!(quota_body["error"]["code"], "insufficient_quota");
+        assert!(!quota_body["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("LuchiKey local proxy failed"));
+
+        let multigroup_msg =
+            "当前 API Key 绑定的分组都无法处理本次请求：分组A：模型受限；分组B：账户余额不足";
+        let multigroup_err = ProxyError::UpstreamError {
+            status: 403,
+            body: Some(
+                serde_json::json!({
+                    "code": "NO_ELIGIBLE_API_KEY_GROUP",
+                    "message": multigroup_msg,
+                    "error": {
+                        "type": "permission_error",
+                        "code": "NO_ELIGIBLE_API_KEY_GROUP",
+                        "message": multigroup_msg
+                    }
+                })
+                .to_string(),
+            ),
+            retry_after: None,
+            should_retry: None,
+            from_luchikey_gateway: true,
+        };
+        let multigroup_body =
+            codex_proxy_error_json("LuchiKey", "gpt-6.3-astra", "/responses", &multigroup_err);
+        assert_eq!(multigroup_body["error"]["message"], multigroup_msg);
+        assert_eq!(
+            multigroup_body["error"]["code"],
+            "NO_ELIGIBLE_API_KEY_GROUP"
+        );
+
+        let invalid_key_err = ProxyError::UpstreamError {
+            status: 401,
+            body: Some(
+                serde_json::json!({
+                    "error": {
+                        "type": "authentication_error",
+                        "code": "API_KEY_DISABLED",
+                        "message": "API key has been disabled"
+                    }
+                })
+                .to_string(),
+            ),
+            retry_after: None,
+            should_retry: None,
+            from_luchikey_gateway: true,
+        };
+        let invalid_key_body =
+            codex_proxy_error_json("LuchiKey", "gpt-6.2-sol", "/responses", &invalid_key_err);
+        assert_eq!(
+            invalid_key_body["error"]["message"],
+            "API key has been disabled"
+        );
     }
 
     #[test]
@@ -7190,13 +7303,13 @@ mod stack_tests {
         )
         .await
         .unwrap();
-        let error = ProxyError::UpstreamError {
-            status: 400,
-            body: Some(json!({ "error": {
+        let error = ProxyError::upstream_http(
+            400,
+            Some(json!({ "error": {
                 "code": 400, "status": "INVALID_ARGUMENT",
                 "message": "The input token count exceeds the maximum number of tokens allowed 1048576."
             } }).to_string()),
-        };
+        );
         for endpoint in ["/responses", "/v1/responses?beta=true"] {
             let response = build_codex_proxy_error_response(&ctx, endpoint, &error, true).unwrap();
             assert_eq!(response.status(), StatusCode::OK);
@@ -7231,17 +7344,50 @@ mod stack_tests {
             assert_eq!(status, StatusCode::BAD_REQUEST);
             assert_eq!(body["error"]["code"], "context_length_exceeded");
         }
-        let unrelated = ProxyError::UpstreamError {
-            status: 400,
-            body: Some(
-                json!({ "error": { "code": 400, "message": "Invalid API key" } }).to_string(),
-            ),
-        };
+        let unrelated = ProxyError::upstream_http(
+            400,
+            Some(json!({ "error": { "code": 400, "message": "Invalid API key" } }).to_string()),
+        );
         let response =
             build_codex_proxy_error_response(&ctx, "/responses", &unrelated, true).unwrap();
         let (status, body) = json_of(response).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(body["error"]["code"], 400);
+
+        // Upstream Retry-After & x-should-retry headers survive Codex error response wrapping.
+        let rate_limited = ProxyError::UpstreamError {
+            status: 429,
+            body: Some(
+                json!({
+                    "error": {
+                        "type": "insufficient_quota",
+                        "code": "insufficient_quota",
+                        "message": "API key 额度已用完"
+                    }
+                })
+                .to_string(),
+            ),
+            retry_after: Some("77".to_string()),
+            should_retry: Some("false".to_string()),
+            from_luchikey_gateway: true,
+        };
+        let response =
+            build_codex_proxy_error_response(&ctx, "/responses", &rate_limited, false).unwrap();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            response
+                .headers()
+                .get(axum::http::header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("77")
+        );
+        assert_eq!(
+            response
+                .headers()
+                .get("x-should-retry")
+                .and_then(|v| v.to_str().ok()),
+            Some("false")
+        );
     }
 
     #[tokio::test]

@@ -444,12 +444,16 @@ mod tests {
         }
         for blocked in [
             "relay_call",
+            "relay_open_console_external",
+            "relay_open_shop_sso",
+            "relay_open_studio",
             "relay_browser_auth_start",
             "relay_browser_auth_cancel",
             "export_config_to_file",
             "export_diagnostic_bundle",
             "copy_secret_to_clipboard",
             "open_cherry_studio_import",
+            "cancel_active_tool_lifecycle",
         ] {
             assert!(
                 !TRAY_PANEL_ALLOWED_COMMANDS.contains(&blocked),

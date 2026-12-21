@@ -1,24 +1,36 @@
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useContext, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
+import { QueryClientContext } from "@tanstack/react-query";
 import { z } from "zod";
 import {
   Activity,
   AlertTriangle,
   CheckCircle2,
   Compass,
+  Copy,
   Loader2,
+  Pin,
+  Play,
+  RefreshCw,
   XCircle,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useMountedRef } from "@/hooks/useMountedRef";
+import { copyText } from "@/lib/clipboard";
 import {
   runNetworkSelfCheck,
   type NetworkSelfCheckReport,
 } from "@/lib/api/networkSelfCheck";
+import { proxyApi } from "@/lib/api/proxy";
+import { relayAccountApi } from "@/lib/api/relayAccount";
 import { relayCall, str } from "@/lib/api/relayGateway";
 import { formatDateTime } from "@/lib/luchikey/format";
+import { proxyKeys } from "@/lib/query/proxy";
+import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { relayQueryKeys } from "./account/queries";
+import { switchToFreeProxyPortAndStart } from "./localRoutingOffer";
 
 const RegionalPreferredEndpointSchema = z
   .object({
@@ -128,6 +140,31 @@ function localizedRegionLabel(region: string, t: TFunction): string {
   return region.trim();
 }
 
+function redactSystemProxy(raw: string | null): string {
+  if (!raw) return "none";
+  // 脱敏可能内嵌在代理 URL 里的凭据 `scheme://user:pass@host`
+  return raw.replace(/:\/\/[^/@\s]+@/g, "://***@");
+}
+
+/** 构造可供用户发给客服的脱敏诊断摘要（绝不包含 API Key、Cookie 或代理凭据）。 */
+export function buildSanitizedSelfCheckSummary(
+  report: NetworkSelfCheckReport,
+  t: TFunction,
+): string {
+  const lines = [
+    `CheckedAt: ${report.checkedAt}`,
+    `Summary: ${buildLocalizedSelfCheckSummary(report, t)}`,
+    `LocalProxy: 127.0.0.1:${report.proxyPort} running=${report.proxyRunning} loopback=${report.loopbackReachable}${report.loopbackConflict ? ` conflict=${report.loopbackConflict}` : ""}`,
+    `SystemProxy: ${redactSystemProxy(report.systemProxyDetected)}`,
+    `WebSocket: ${report.wsProbeOk === true ? `ok (${report.wsProbeLatencyMs ?? 0}ms)` : report.wsProbeOk === false ? `failed (${report.wsProbeError ?? "unknown"})` : "skipped"}`,
+    ...report.origins.map(
+      (item) =>
+        `Mirror ${item.origin}: ${item.ok ? `ok HTTP ${item.statusCode ?? 200} ${item.latencyMs ?? 0}ms` : `fail ${item.error ?? (item.statusCode ? `HTTP ${item.statusCode}` : "error")}`}`,
+    ),
+  ];
+  return lines.join("\n");
+}
+
 interface NetworkSelfCheckPanelProps {
   /** 紧凑内联（用于关于页操作栏下方）或卡片块（用于设置 → 高级） */
   variant?: "inline" | "card";
@@ -144,8 +181,13 @@ export function NetworkSelfCheckPanel({
   hideHeader = false,
 }: NetworkSelfCheckPanelProps) {
   const { t, i18n } = useTranslation();
+  const queryClient = useContext(QueryClientContext);
   const [running, setRunning] = useState(false);
+  const [repairBusy, setRepairBusy] = useState<
+    null | "pin" | "proxy" | "port" | "copy"
+  >(null);
   const runningRef = useRef(false);
+  const repairBusyRef = useRef(false);
   const mountedRef = useMountedRef();
   const [report, setReport] = useState<NetworkSelfCheckReport | null>(null);
   const [regionalHint, setRegionalHint] =
@@ -182,6 +224,116 @@ export function NetworkSelfCheckPanel({
       if (mountedRef.current) setRunning(false);
     }
   }, [mountedRef]);
+
+  const handlePinMirror = useCallback(async () => {
+    const origin = report?.preferredOrigin;
+    if (!origin || repairBusyRef.current) return;
+    repairBusyRef.current = true;
+    setRepairBusy("pin");
+    try {
+      await relayAccountApi.setPreferredOrigin(origin);
+      await queryClient?.invalidateQueries({
+        queryKey: relayQueryKeys.status,
+      });
+      toast.success(
+        t("luchikey.networkSelfCheck.mirrorPinned", {
+          origin,
+          defaultValue: `已固定推荐镜像：${origin}`,
+        }),
+      );
+    } catch (err) {
+      toast.error(
+        t("luchikey.networkSelfCheck.mirrorPinFailed", {
+          error: extractErrorMessage(err) || String(err),
+          defaultValue: `固定镜像失败：${extractErrorMessage(err) || String(err)}`,
+        }),
+      );
+    } finally {
+      repairBusyRef.current = false;
+      if (mountedRef.current) setRepairBusy(null);
+    }
+  }, [mountedRef, queryClient, report?.preferredOrigin, t]);
+
+  const handleStartProxy = useCallback(async () => {
+    if (!report || repairBusyRef.current) return;
+    repairBusyRef.current = true;
+    setRepairBusy("proxy");
+    try {
+      const info = await proxyApi.startProxyServer();
+      await queryClient?.invalidateQueries({ queryKey: proxyKeys.status });
+      toast.success(
+        t("luchikey.networkSelfCheck.proxyStarted", {
+          port: info?.port ?? report.proxyPort,
+          defaultValue: `本地代理已启动（:${info?.port ?? report.proxyPort}）`,
+        }),
+      );
+      await handleRun();
+    } catch (err) {
+      toast.error(
+        t("luchikey.networkSelfCheck.proxyStartFailed", {
+          error: extractErrorMessage(err) || String(err),
+          defaultValue: `启动本地代理失败：${extractErrorMessage(err) || String(err)}`,
+        }),
+      );
+    } finally {
+      repairBusyRef.current = false;
+      if (mountedRef.current) setRepairBusy(null);
+    }
+  }, [handleRun, mountedRef, queryClient, report, t]);
+
+  const handleSwitchFreePort = useCallback(async () => {
+    if (!report || repairBusyRef.current) return;
+    repairBusyRef.current = true;
+    setRepairBusy("port");
+    try {
+      const { port } = await switchToFreeProxyPortAndStart(report.proxyPort);
+      await Promise.all([
+        queryClient?.invalidateQueries({ queryKey: proxyKeys.status }),
+        queryClient?.invalidateQueries({ queryKey: proxyKeys.globalConfig }),
+      ]);
+      toast.success(
+        t("luchikey.networkSelfCheck.portSwitched", {
+          port,
+          defaultValue: `已切换到空闲端口 :${port} 并启动本地代理`,
+        }),
+      );
+      await handleRun();
+    } catch (err) {
+      toast.error(
+        t("luchikey.networkSelfCheck.portSwitchFailed", {
+          error: extractErrorMessage(err) || String(err),
+          defaultValue: `自动切换空闲端口失败：${extractErrorMessage(err) || String(err)}`,
+        }),
+      );
+    } finally {
+      repairBusyRef.current = false;
+      if (mountedRef.current) setRepairBusy(null);
+    }
+  }, [handleRun, mountedRef, queryClient, report, t]);
+
+  const handleCopySummary = useCallback(async () => {
+    if (!report || repairBusyRef.current) return;
+    repairBusyRef.current = true;
+    setRepairBusy("copy");
+    try {
+      await copyText(buildSanitizedSelfCheckSummary(report, t));
+      toast.success(
+        t("luchikey.networkSelfCheck.summaryCopied", {
+          defaultValue: "已复制脱敏诊断摘要",
+        }),
+      );
+    } catch (err) {
+      toast.error(
+        t("luchikey.networkSelfCheck.copySummaryFailed", {
+          error: extractErrorMessage(err) || String(err),
+          defaultValue: `复制诊断摘要失败：${extractErrorMessage(err) || String(err)}`,
+        }),
+      );
+    } finally {
+      repairBusyRef.current = false;
+      if (mountedRef.current) setRepairBusy(null);
+    }
+  }, [mountedRef, report, t]);
 
   const containerClass =
     variant === "card"
@@ -254,7 +406,7 @@ export function NetworkSelfCheckPanel({
 
       {report && (
         <div
-          className="space-y-2.5 rounded-lg border border-border bg-subtle/40 p-3.5 text-caption"
+          className="space-y-2.5 rounded-lg border border-border bg-subtle p-3.5 text-caption"
           data-testid="network-self-check-result"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -267,6 +419,79 @@ export function NetworkSelfCheckPanel({
             <span title={report.checkedAt} className="tabular-nums text-fg-3">
               {formatDateTime(report.checkedAt, i18n.language)}
             </span>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+            {report.preferredOrigin && (
+              <Button
+                type="button"
+                variant="neutral"
+                size="compact"
+                disabled={running || repairBusy !== null}
+                data-testid="network-self-check-pin-mirror"
+                onClick={() => void handlePinMirror()}
+              >
+                {repairBusy === "pin" ? (
+                  <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                ) : (
+                  <Pin className="h-3.5 w-3.5" />
+                )}
+                {t("luchikey.networkSelfCheck.pinMirror", {
+                  defaultValue: "固定推荐镜像",
+                })}
+              </Button>
+            )}
+            {!report.proxyRunning && !report.loopbackConflict && (
+              <Button
+                type="button"
+                variant="neutral"
+                size="compact"
+                disabled={running || repairBusy !== null}
+                data-testid="network-self-check-start-proxy"
+                onClick={() => void handleStartProxy()}
+              >
+                {repairBusy === "proxy" ? (
+                  <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                ) : (
+                  <Play className="h-3.5 w-3.5" />
+                )}
+                {t("luchikey.networkSelfCheck.startProxy", {
+                  defaultValue: "启动本地代理",
+                })}
+              </Button>
+            )}
+            {report.loopbackConflict && (
+              <Button
+                type="button"
+                variant="neutral"
+                size="compact"
+                disabled={running || repairBusy !== null}
+                data-testid="network-self-check-switch-port"
+                onClick={() => void handleSwitchFreePort()}
+              >
+                {repairBusy === "port" ? (
+                  <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                ) : (
+                  <RefreshCw className="h-3.5 w-3.5" />
+                )}
+                {t("luchikey.networkSelfCheck.switchFreePort", {
+                  defaultValue: "自动换空闲端口",
+                })}
+              </Button>
+            )}
+            <Button
+              type="button"
+              variant="ghost"
+              size="compact"
+              disabled={running || repairBusy !== null}
+              data-testid="network-self-check-copy-summary"
+              onClick={() => void handleCopySummary()}
+            >
+              <Copy className="h-3.5 w-3.5" />
+              {t("luchikey.networkSelfCheck.copySummary", {
+                defaultValue: "复制脱敏诊断摘要",
+              })}
+            </Button>
           </div>
 
           {regionalHint && (
@@ -349,7 +574,7 @@ export function NetworkSelfCheckPanel({
             </div>
 
             {report.systemProxyDetected?.startsWith("pac:") && (
-              <div className="flex items-start gap-1.5 rounded-md bg-warning-bg/40 px-2 py-1.5 text-fg-2 sm:col-span-2">
+              <div className="flex items-start gap-1.5 rounded-md bg-warning-soft px-2 py-1.5 text-fg-2 sm:col-span-2">
                 <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning-text" />
                 <span className="min-w-0 break-words">
                   {t("luchikey.networkSelfCheck.pacOnlyHint")}

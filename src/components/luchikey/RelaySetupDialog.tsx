@@ -43,6 +43,7 @@ import {
   checkRelayKey,
   findRelayProvider,
   formatAppList,
+  formatRelayKeyCheckError,
   isCodexRelayImageEnabled,
   resolveEffectiveRelayBaseUrl,
   type RelayKeyCheck,
@@ -348,16 +349,7 @@ export function RelaySetupDialog({
         return;
       }
       if (verified.status === "rejected") {
-        setFormError(
-          verified.httpStatus === 429
-            ? t("luchikey.relayFlows.rateLimitedKey", {
-                defaultValue: "请求过于频繁（HTTP 429），请稍后再试。",
-              })
-            : t("luchikey.relayFlows.rejectedKey", {
-                error: verified.message,
-                defaultValue: "这把 Key 当前不可用（{{error}}），无法保存。",
-              }),
-        );
+        setFormError(formatRelayKeyCheckError(t, verified));
         return;
       }
       const keyContext = await accountKeyContext(trimmedKey);
@@ -861,23 +853,22 @@ function KeyCheckLine({ check }: { check: CheckState }) {
     return (
       <p
         role="alert"
+        title={check.message}
         className={cn(base, "font-semibold text-[var(--lk-danger-fg)]")}
       >
-        {check.httpStatus === 429
-          ? t("luchikey.relayFlows.rateLimitedKey", {
-              defaultValue: "请求过于频繁（HTTP 429），请稍后再试。",
-            })
-          : t("luchikey.relayFlows.rejectedKey", {
-              error: check.message,
-              defaultValue: "这把 Key 当前不可用（{{error}}），无法保存。",
-            })}
+        {formatRelayKeyCheckError(t, check)}
       </p>
     );
   }
   if (check.status === "error") {
     return (
-      <p className={cn(base, "text-[var(--lk-status-warn-fg)]")}>
-        {t("luchikey.setup.detectFailed", { error: check.message })}
+      <p
+        title={check.message}
+        className={cn(base, "text-[var(--lk-status-warn-fg)]")}
+      >
+        {t("luchikey.setup.detectFailed", {
+          error: formatRelayKeyCheckError(t, check),
+        })}
       </p>
     );
   }

@@ -108,7 +108,9 @@ export function DeleteKeyDialog({
       confirmText={t("luchikey.keys.deleteConfirm")}
       variant="destructive"
       pending={pending}
-      onConfirm={() => void confirm()}
+      onConfirm={async () => {
+        await confirm();
+      }}
       onCancel={() => {
         if (!pending && !inFlightRef.current) onClose();
       }}

@@ -420,4 +420,57 @@ describe("TicketsDialog thread", () => {
     ).toBeInTheDocument();
     expect(ticketsApi.reply).not.toHaveBeenCalled();
   });
+
+  it("persists unsent ticket reply in sessionStorage across close/reopen and clears once sent (P2-6)", async () => {
+    window.sessionStorage.clear();
+    const user = userEvent.setup();
+    const replied = detail({ ...BASE, status: "pending", messageCount: 3 }, [
+      ...FIRST.messages,
+      message(3, "关窗后不丢的回复"),
+    ]);
+    ticketsApi.reply.mockResolvedValue(replied);
+
+    const first = render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <TicketsDialog
+          open
+          onOpenChange={vi.fn()}
+          prefill={null}
+          initialTicketId={7}
+          userId={55}
+        />
+      </QueryClientProvider>,
+    );
+    const thread1 = await screen.findByRole("dialog", { name: "充值没到账" });
+    const box1 = await within(thread1).findByLabelText("回复客服");
+    await user.type(box1, "关窗后不丢的回复");
+    first.unmount();
+
+    // Reopen fresh TicketsDialog instance for same user -> draft restored!
+    const second = render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <TicketsDialog
+          open
+          onOpenChange={vi.fn()}
+          prefill={null}
+          initialTicketId={7}
+          userId={55}
+        />
+      </QueryClientProvider>,
+    );
+    const thread2 = await screen.findByRole("dialog", { name: "充值没到账" });
+    const box2 = await within(thread2).findByLabelText("回复客服");
+    expect(box2).toHaveValue("关窗后不丢的回复");
+
+    // Send clears stored draft
+    await user.click(within(thread2).getByRole("button", { name: "发送" }));
+    await waitFor(() =>
+      expect(ticketsApi.reply).toHaveBeenCalledWith(7, "关窗后不丢的回复"),
+    );
+    expect(
+      window.sessionStorage.getItem("luchikey:ticket-draft:u55:reply:7"),
+    ).toBeNull();
+    second.unmount();
+    window.sessionStorage.clear();
+  });
 });

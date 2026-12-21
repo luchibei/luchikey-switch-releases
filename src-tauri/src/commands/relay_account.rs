@@ -6,7 +6,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use serde::Serialize;
 use tauri::{Manager, State};
@@ -56,35 +58,22 @@ pub async fn relay_account_status(
 
 /// 将 Auto 模式探测到的最优网关同步到推理域健康表，但不写入 `pinned_index`，
 /// 避免破坏 H1 自动恢复（TTL 探测主域）与网络恢复重置语义。
+#[cfg(test)]
 fn sync_auto_probe_winner(
     health: &crate::proxy::forwarder::LuchiKeyDomainHealth,
     default_primary: Option<&str>,
     winner: &str,
     now: Instant,
 ) {
-    let parse_family_and_idx = |origin: &str| {
-        let parsed = reqwest::Url::parse(origin.trim()).ok()?;
-        let host = parsed.host_str()?;
-        crate::proxy::request_compression::luchikey_gateway_family_and_domain(host)
-    };
-    let Some((winner_family, winner_idx)) = parse_family_and_idx(winner) else {
-        return;
-    };
-    let configured_idx = default_primary
-        .and_then(parse_family_and_idx)
-        .filter(|(primary_family, _)| *primary_family == winner_family)
-        .map(|(_, idx)| idx)
-        .unwrap_or(winner_idx);
-    let expected_epoch = health
-        .plan_order_at(&winner_family, configured_idx, now)
-        .start_epoch;
-    health.commit_healthy_at(
-        &winner_family,
-        configured_idx,
-        expected_epoch,
-        winner_idx,
-        now,
-    );
+    let _ = health.sync_external_healthy_origin(default_primary, winner, now);
+}
+
+fn persist_relay_preferred_origin(origin: Option<String>) {
+    if let Err(err) = crate::settings::mutate_settings(|settings| {
+        settings.relay_preferred_origin = origin;
+    }) {
+        log::warn!("failed to persist relay_preferred_origin: {err}");
+    }
 }
 
 /// 手动切换或重置中转站网关域名端点（`origin = None` 恢复自动选优）
@@ -102,28 +91,16 @@ pub async fn relay_set_preferred_origin(
         .filter(|s| !s.is_empty())
         .map(|_| applied.clone());
 
-    let mut current_settings = crate::settings::get_settings();
-    current_settings.relay_preferred_origin = normalized.clone();
-    if let Err(err) = crate::settings::update_settings(current_settings) {
-        log::warn!("failed to persist relay_preferred_origin: {err}");
-    }
+    persist_relay_preferred_origin(normalized.clone());
 
     crate::proxy::ws::clear_ws_filtered_network();
     crate::app_update::clear_last_check_hit_origin();
 
-    let health = crate::proxy::forwarder::global_luchikey_domain_health();
+    // `account.set_preferred_origin(...)` 已通过共享健康表双向桥接完成 `switch_preferred_origin`
+    // （包含固定态同步、驱逐旧镜像空闲连接池与新域预热）；切回 Auto 模式时再异步竞速探出最优镜像，
+    // 胜出结果同样经由 `commit_sticky_route` 自动同步到代理健康表。
     if normalized.is_none() {
-        health.clear_preferred_origin();
         account.ensure_preferred_origin().await;
-        let origins = account.available_origins();
-        sync_auto_probe_winner(
-            health,
-            origins.first().map(String::as_str),
-            account.effective_origin(),
-            Instant::now(),
-        );
-    } else {
-        health.apply_preferred_origin(normalized.as_deref());
     }
 
     if let Some(app_state) = app.try_state::<crate::store::AppState>() {
@@ -253,20 +230,27 @@ pub fn relay_browser_auth_cancel() -> Result<(), RelayError> {
 
 #[tauri::command]
 pub async fn relay_dashboard(
+    webview: tauri::Webview,
     state: State<'_, RelayAccountState>,
 ) -> Result<DashboardStats, RelayError> {
-    state.account()?.dashboard().await
+    let account = state.account()?;
+    if webview.label() == crate::tray_panel::PANEL_LABEL {
+        account.dashboard_read_only_no_logout().await
+    } else {
+        account.dashboard().await
+    }
 }
 
-/// 托盘面板专用的只读活跃订阅查询：固定调用白名单里的只读 `subscriptions.list`，
-/// 返回与 `subscriptionsApi.list()` 一致的解包 JSON 载荷，避免将通用 `relay_call` 暴露给 `tray-panel`。
+/// 托盘面板专用的只读活跃订阅查询：固定调用白名单里的只读 `subscriptions.list`（软鉴权无登出路径），
+/// 返回与 `subscriptionsApi.list()` 一致的解包 JSON 载荷，避免将通用 `relay_call` 暴露给 `tray-panel`，
+/// 且后台轮询遇到 401 时绝不静默清除主应用会话。
 #[tauri::command]
 pub async fn relay_tray_subscriptions_summary(
     state: State<'_, RelayAccountState>,
 ) -> Result<serde_json::Value, RelayError> {
     state
         .account()?
-        .call("subscriptions.list", CallArgs::default())
+        .call_read_only_soft_auth("subscriptions.list", CallArgs::default())
         .await
 }
 
@@ -459,6 +443,20 @@ pub async fn relay_open_shop_sso(
         .open_shop_sso(&app, theme.as_deref(), lang.as_deref())
         .await
         .map(|_| ())
+}
+
+/// 一键免密在用户默认系统浏览器中打开中转站网页控制台（用于 Passkey / WebAuthn 等需要系统浏览器的页面）。
+/// `path` 为可选站内相对路径（如 `/profile`），严格校验防开放重定向；一次性换票码仅在 Rust 内消费。
+#[tauri::command]
+pub async fn relay_open_console_external(
+    app: tauri::AppHandle,
+    state: State<'_, RelayAccountState>,
+    path: Option<String>,
+) -> Result<StudioOpenOutcome, RelayError> {
+    state
+        .account()?
+        .open_console_external(&app, path.as_deref())
+        .await
 }
 
 #[tauri::command]
@@ -2065,5 +2063,37 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(err.reason.as_deref(), Some("FILE_NOT_FOUND"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn persist_relay_preferred_origin_mutates_atomically_without_clobbering_other_fields() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::update_settings(crate::settings::AppSettings {
+            language: Some("en".to_string()),
+            current_provider_claude: Some("claude-pinned".to_string()),
+            ..Default::default()
+        })
+        .expect("seed settings");
+
+        persist_relay_preferred_origin(Some("https://sub2api.luchikey.cn".to_string()));
+        let after = crate::settings::get_settings();
+        assert_eq!(
+            after.relay_preferred_origin.as_deref(),
+            Some("https://sub2api.luchikey.cn")
+        );
+        assert_eq!(after.language.as_deref(), Some("en"));
+        assert_eq!(
+            after.current_provider_claude.as_deref(),
+            Some("claude-pinned")
+        );
+
+        persist_relay_preferred_origin(None);
+        let cleared = crate::settings::get_settings();
+        assert_eq!(cleared.relay_preferred_origin, None);
+        assert_eq!(
+            cleared.current_provider_claude.as_deref(),
+            Some("claude-pinned")
+        );
     }
 }

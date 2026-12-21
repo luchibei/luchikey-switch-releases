@@ -341,7 +341,7 @@ describe("LowBalanceBanner", () => {
     expect(await screen.findByRole("status")).toHaveTextContent("$0.20");
   });
 
-  it("shows neutral 'no balance yet' status banner for fresh accounts with 0 balance and 0 requests", async () => {
+  it("yields to NewUserChecklist for fresh $0 accounts and takes over once checklist is hidden (UX-14)", async () => {
     relay.keys = { data: [] };
     relay.dashboard = {
       ...relay.dashboard,
@@ -353,7 +353,14 @@ describe("LowBalanceBanner", () => {
         totalRequests: 0,
       },
     };
-    renderUi(<LowBalanceBanner onNavigate={vi.fn()} />);
+    const { rerender } = renderUi(<LowBalanceBanner onNavigate={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.queryByTestId("lk-low-balance-banner")).toBeNull();
+    });
+
+    // Once user hides the onboarding checklist, LowBalanceBanner takes over with neutral 'no balance yet' copy
+    window.localStorage.setItem("luchikey-onboarding-hidden:7", "1");
+    rerender(<LowBalanceBanner onNavigate={vi.fn()} />);
     const banner = await screen.findByRole("status");
     expect(banner).toHaveAttribute("data-level", "empty");
     expect(banner.className).toContain("bg-[var(--lk-fill)]");

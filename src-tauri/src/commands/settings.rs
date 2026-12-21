@@ -7,35 +7,12 @@ fn merge_settings_for_save(
     mut incoming: crate::settings::AppSettings,
     existing: &crate::settings::AppSettings,
 ) -> crate::settings::AppSettings {
-    match (&mut incoming.webdav_sync, &existing.webdav_sync) {
-        // incoming 没有 webdav → 保留现有
-        (None, _) => {
-            incoming.webdav_sync = existing.webdav_sync.clone();
-        }
-        // incoming 有 webdav 但密码为空，且现有有密码 → 填回现有密码
-        // （get_settings_for_frontend 总是清空密码，所以通过 save_settings
-        //   传入的空密码意味着"保持现有"而非"用户主动清空"）
-        (Some(incoming_sync), Some(existing_sync))
-            if incoming_sync.password.is_empty() && !existing_sync.password.is_empty() =>
-        {
-            incoming_sync.password = existing_sync.password.clone();
-        }
-        _ => {}
-    }
-    match (&mut incoming.s3_sync, &existing.s3_sync) {
-        // incoming 没有 s3 → 保留现有
-        (None, _) => {
-            incoming.s3_sync = existing.s3_sync.clone();
-        }
-        // incoming 有 s3 但密钥为空，且现有有密钥 → 填回现有密钥
-        (Some(incoming_sync), Some(existing_sync))
-            if incoming_sync.secret_access_key.is_empty()
-                && !existing_sync.secret_access_key.is_empty() =>
-        {
-            incoming_sync.secret_access_key = existing_sync.secret_access_key.clone();
-        }
-        _ => {}
-    }
+    // webdav_sync 与 s3_sync 均由专用命令（webdav_sync_save_settings / s3_sync_save_settings /
+    // clear）及后台同步状态机独占管理。全量 save_settings 往往携带前端缓存的旧快照
+    // （包含陈旧 status.last_remote_manifest_hash、旧 encryption_key、清空后的残留配置或被脱敏的空密码），
+    // 因此无条件保留后端现有值，防止无关设置保存误冲云同步状态或复活已清空配置。
+    incoming.webdav_sync = existing.webdav_sync.clone();
+    incoming.s3_sync = existing.s3_sync.clone();
     // local_migrations 是纯后端状态（迁移完成标记），前端没有合法的修改场景，
     // 无条件取现有值。若按 incoming 透传：后端清掉 marker（如关闭统一会话
     // 开关）后、前端 query 缓存刷新前的一次全量保存会把旧 marker 重放回来，
@@ -46,6 +23,27 @@ fn merge_settings_for_save(
     incoming.proxy_client_host = existing.proxy_client_host.clone();
     // 轻量模式状态只由进入 / 退出轻量模式时写，前端缓存里的值总是旧的。
     incoming.lightweight_mode = existing.lightweight_mode;
+    // LuchiKey 网关域名固定配置仅由 relay_set_preferred_origin 命令独占管理，
+    // 前端 Settings 类型不包含该字段，全量保存不得将其清零或回写为旧快照。
+    incoming.relay_preferred_origin = existing.relay_preferred_origin.clone();
+    // 各应用的当前供应商 ID（设备级）由切供应商 / 托盘切换 / 故障转移写库时同步更新，
+    // 不会刷新前端 ["settings"] 缓存，全量保存必须保留后端最新值。
+    incoming.current_provider_claude = existing.current_provider_claude.clone();
+    incoming.current_provider_claude_desktop = existing.current_provider_claude_desktop.clone();
+    incoming.current_provider_codex = existing.current_provider_codex.clone();
+    incoming.current_provider_gemini = existing.current_provider_gemini.clone();
+    incoming.current_provider_grokbuild = existing.current_provider_grokbuild.clone();
+    incoming.current_provider_opencode = existing.current_provider_opencode.clone();
+    incoming.current_provider_openclaw = existing.current_provider_openclaw.clone();
+    incoming.current_provider_hermes = existing.current_provider_hermes.clone();
+    incoming.current_provider_agy = existing.current_provider_agy.clone();
+    incoming.current_provider_copilot = existing.current_provider_copilot.clone();
+    incoming.current_provider_zcode = existing.current_provider_zcode.clone();
+    // Skill 存储位置只允许经由 migrate_skill_storage 完成物理搬运后原子更新，
+    // 全量 save_settings 不得在未搬运文件的情况下回写陈旧目录。
+    incoming.skill_storage_location = existing.skill_storage_location;
+    // 旧版 webdav_backup 在 get_settings_for_frontend() 中已被脱敏为 None，全量保存不得清空。
+    incoming.webdav_backup = existing.webdav_backup.clone();
     incoming
 }
 
@@ -704,25 +702,42 @@ mod tests {
     };
 
     #[test]
-    fn save_settings_preserves_backend_owned_fields_and_omitted_sync_configs() {
+    fn save_settings_preserves_backend_owned_fields_and_sync_configs() {
         let existing = AppSettings {
             lightweight_mode: true,
             proxy_client_host: Some("172.25.144.1".to_string()),
             webdav_sync: Some(WebDavSyncSettings {
+                enabled: true,
+                auto_sync: true,
                 base_url: "https://dav.example.com".to_string(),
                 username: "alice".to_string(),
                 password: "secret".to_string(),
+                encryption_key: "real-enc-key".to_string(),
+                status: crate::settings::WebDavSyncStatus {
+                    last_sync_at: Some(1_770_000_000),
+                    last_remote_manifest_hash: Some("fresh-dav-hash".to_string()),
+                    ..Default::default()
+                },
                 ..WebDavSyncSettings::default()
             }),
             s3_sync: Some(S3SyncSettings {
+                enabled: true,
+                auto_sync: true,
                 bucket: "bucket".to_string(),
                 access_key_id: "ak".to_string(),
                 secret_access_key: "s3-secret".to_string(),
+                encryption_key: "real-s3-enc-key".to_string(),
+                status: crate::settings::WebDavSyncStatus {
+                    last_sync_at: Some(1_770_000_001),
+                    last_remote_manifest_hash: Some("fresh-s3-hash".to_string()),
+                    ..Default::default()
+                },
                 ..S3SyncSettings::default()
             }),
             ..AppSettings::default()
         };
 
+        // Omitted incoming sync configs preserve backend state.
         let merged = merge_settings_for_save(AppSettings::default(), &existing);
         assert!(merged.lightweight_mode);
         assert_eq!(merged.proxy_client_host.as_deref(), Some("172.25.144.1"));
@@ -738,24 +753,69 @@ mod tests {
             Some("s3-secret")
         );
 
-        // Explicit incoming sync settings replace the previous values.
-        let incoming = AppSettings {
+        // Stale full-Settings saves from unrelated dialogs CANNOT clobber status hashes,
+        // encryption keys, auto_sync flags, or credentials.
+        let stale_incoming = AppSettings {
+            auto_sync_confirmed: Some(true),
             webdav_sync: Some(WebDavSyncSettings {
-                base_url: "https://dav.new.example.com".to_string(),
-                username: "new".to_string(),
-                password: "new-pass".to_string(),
+                enabled: false,
+                auto_sync: false,
+                base_url: "https://dav.stale.example.com".to_string(),
+                username: "stale".to_string(),
+                password: String::new(),
+                encryption_key: String::new(),
+                status: crate::settings::WebDavSyncStatus {
+                    last_remote_manifest_hash: Some("stale-dav-hash".to_string()),
+                    ..Default::default()
+                },
                 ..WebDavSyncSettings::default()
+            }),
+            s3_sync: Some(S3SyncSettings {
+                enabled: false,
+                auto_sync: false,
+                bucket: "stale-bucket".to_string(),
+                access_key_id: "stale-ak".to_string(),
+                secret_access_key: String::new(),
+                encryption_key: String::new(),
+                status: crate::settings::WebDavSyncStatus {
+                    last_remote_manifest_hash: Some("stale-s3-hash".to_string()),
+                    ..Default::default()
+                },
+                ..S3SyncSettings::default()
             }),
             ..AppSettings::default()
         };
-        let replaced = merge_settings_for_save(incoming, &existing);
+        let preserved = merge_settings_for_save(stale_incoming.clone(), &existing);
+        assert_eq!(preserved.auto_sync_confirmed, Some(true));
+        let dav = preserved.webdav_sync.as_ref().expect("webdav preserved");
+        assert_eq!(dav.base_url, "https://dav.example.com");
+        assert_eq!(dav.password, "secret");
+        assert_eq!(dav.encryption_key, "real-enc-key");
+        assert!(dav.auto_sync);
         assert_eq!(
-            replaced.webdav_sync.as_ref().map(|v| v.base_url.as_str()),
-            Some("https://dav.new.example.com")
+            dav.status.last_remote_manifest_hash.as_deref(),
+            Some("fresh-dav-hash")
         );
+        let s3 = preserved.s3_sync.as_ref().expect("s3 preserved");
+        assert_eq!(s3.bucket, "bucket");
+        assert_eq!(s3.secret_access_key, "s3-secret");
+        assert_eq!(s3.encryption_key, "real-s3-enc-key");
+        assert!(s3.auto_sync);
         assert_eq!(
-            replaced.webdav_sync.as_ref().map(|v| v.password.as_str()),
-            Some("new-pass")
+            s3.status.last_remote_manifest_hash.as_deref(),
+            Some("fresh-s3-hash")
+        );
+
+        // Stale incoming sync configs CANNOT resurrect sync configs cleared to None on backend.
+        let cleared_backend = AppSettings::default();
+        let after_clear = merge_settings_for_save(stale_incoming, &cleared_backend);
+        assert!(
+            after_clear.webdav_sync.is_none(),
+            "stale save must not resurrect cleared webdav_sync"
+        );
+        assert!(
+            after_clear.s3_sync.is_none(),
+            "stale save must not resurrect cleared s3_sync"
         );
     }
 
@@ -868,6 +928,109 @@ mod tests {
                 .local_migrations
                 .is_none()
         );
+    }
+
+    #[test]
+    fn save_settings_preserves_all_14_backend_owned_fields_against_stale_frontend_saves() {
+        use crate::services::skill::SkillStorageLocation;
+
+        let legacy_backup = serde_json::json!({ "url": "https://legacy.dav.example/backup" });
+        let existing = AppSettings {
+            relay_preferred_origin: Some("https://sub2api.luchikey.cn".to_string()),
+            current_provider_claude: Some("claude-new".to_string()),
+            current_provider_claude_desktop: Some("cd-new".to_string()),
+            current_provider_codex: Some("codex-new".to_string()),
+            current_provider_gemini: Some("gemini-new".to_string()),
+            current_provider_grokbuild: Some("grok-new".to_string()),
+            current_provider_opencode: Some("opencode-new".to_string()),
+            current_provider_openclaw: Some("openclaw-new".to_string()),
+            current_provider_hermes: Some("hermes-new".to_string()),
+            current_provider_agy: Some("agy-new".to_string()),
+            current_provider_copilot: Some("copilot-new".to_string()),
+            current_provider_zcode: Some("zcode-new".to_string()),
+            skill_storage_location: SkillStorageLocation::Unified,
+            webdav_backup: Some(legacy_backup.clone()),
+            ..AppSettings::default()
+        };
+
+        let stale_incoming = AppSettings {
+            language: Some("en".to_string()),
+            relay_preferred_origin: None,
+            current_provider_claude: Some("claude-stale".to_string()),
+            current_provider_claude_desktop: None,
+            current_provider_codex: Some("codex-stale".to_string()),
+            current_provider_gemini: None,
+            current_provider_grokbuild: Some("grok-stale".to_string()),
+            current_provider_opencode: None,
+            current_provider_openclaw: Some("openclaw-stale".to_string()),
+            current_provider_hermes: None,
+            current_provider_agy: Some("agy-stale".to_string()),
+            current_provider_copilot: None,
+            current_provider_zcode: Some("zcode-stale".to_string()),
+            skill_storage_location: SkillStorageLocation::CcSwitch,
+            webdav_backup: None,
+            ..AppSettings::default()
+        };
+
+        let merged = merge_settings_for_save(stale_incoming.clone(), &existing);
+        assert_eq!(merged.language.as_deref(), Some("en"));
+        assert_eq!(
+            merged.relay_preferred_origin.as_deref(),
+            Some("https://sub2api.luchikey.cn")
+        );
+        assert_eq!(
+            merged.current_provider_claude.as_deref(),
+            Some("claude-new")
+        );
+        assert_eq!(
+            merged.current_provider_claude_desktop.as_deref(),
+            Some("cd-new")
+        );
+        assert_eq!(merged.current_provider_codex.as_deref(), Some("codex-new"));
+        assert_eq!(
+            merged.current_provider_gemini.as_deref(),
+            Some("gemini-new")
+        );
+        assert_eq!(
+            merged.current_provider_grokbuild.as_deref(),
+            Some("grok-new")
+        );
+        assert_eq!(
+            merged.current_provider_opencode.as_deref(),
+            Some("opencode-new")
+        );
+        assert_eq!(
+            merged.current_provider_openclaw.as_deref(),
+            Some("openclaw-new")
+        );
+        assert_eq!(
+            merged.current_provider_hermes.as_deref(),
+            Some("hermes-new")
+        );
+        assert_eq!(merged.current_provider_agy.as_deref(), Some("agy-new"));
+        assert_eq!(
+            merged.current_provider_copilot.as_deref(),
+            Some("copilot-new")
+        );
+        assert_eq!(merged.current_provider_zcode.as_deref(), Some("zcode-new"));
+        assert_eq!(merged.skill_storage_location, SkillStorageLocation::Unified);
+        assert_eq!(merged.webdav_backup, Some(legacy_backup));
+
+        // Stale incoming values also cannot resurrect fields that backend reset to None/default.
+        let reset_backend = AppSettings::default();
+        let after_reset = merge_settings_for_save(stale_incoming, &reset_backend);
+        assert_eq!(after_reset.relay_preferred_origin, None);
+        assert_eq!(after_reset.current_provider_claude, None);
+        assert_eq!(after_reset.current_provider_codex, None);
+        assert_eq!(after_reset.current_provider_grokbuild, None);
+        assert_eq!(after_reset.current_provider_openclaw, None);
+        assert_eq!(after_reset.current_provider_agy, None);
+        assert_eq!(after_reset.current_provider_zcode, None);
+        assert_eq!(
+            after_reset.skill_storage_location,
+            SkillStorageLocation::CcSwitch
+        );
+        assert_eq!(after_reset.webdav_backup, None);
     }
 }
 

@@ -32,6 +32,10 @@ import {
   spanProblem,
   type UsageRange,
 } from "@/lib/luchikey/usageRange";
+import {
+  formatLocalizedGroupName,
+  groupSearchHaystack,
+} from "@/lib/luchikey/localizedGroupCopy";
 import { cn } from "@/lib/utils";
 
 /** Radix 的下拉框不认空值：「全部」用这个 */
@@ -64,7 +68,8 @@ export function UsageFilterBar({
   showBillingType = false,
   showExtendedFilters = true,
 }: UsageFilterBarProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const locale = i18n.language;
   const [moreOpen, setMoreOpen] = useState(false);
   const panelId = useId();
   const extraFilters = showBillingType
@@ -177,6 +182,10 @@ export function UsageFilterBar({
                 searchPlaceholder={t("luchikey.usage.filter.searchModel")}
                 emptyLabel={t("luchikey.usage.filter.noMatch")}
                 ariaLabel={t("luchikey.usage.filter.model")}
+                creatable
+                createLabel={(val) =>
+                  t("luchikey.usage.filter.useCustomModel", { value: val })
+                }
                 className="w-[220px]"
               />
             </FilterField>
@@ -224,8 +233,9 @@ export function UsageFilterBar({
               }
               options={groups.map((group) => ({
                 value: String(group.id),
-                label: group.name,
+                label: formatLocalizedGroupName(group, locale),
                 badge: group.platform || undefined,
+                keywords: [groupSearchHaystack(group)],
               }))}
               allLabel={t("luchikey.usage.filter.allGroups")}
               searchPlaceholder={t("luchikey.usage.filter.searchGroup")}

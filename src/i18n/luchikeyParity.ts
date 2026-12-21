@@ -140,6 +140,93 @@ const zh: Messages = {
     waitingStatus: "等待支付开票服务费 · {{amount}}",
     linkedInvoice: "关联发票：{{no}}",
   },
+  relayErrors: {
+    clientCancelled: "请求已取消，请需要时重试",
+    paymentRequired: "账户余额不足，请先充值后再试",
+    shopOpenFailed: "未能打开官方商店页面，请检查默认浏览器设置后重试",
+    fileOpenFailed:
+      "未能打开已保存的文件，请检查系统默认打开方式或手动前往目录查看",
+    fileSaveFailed: "保存文件失败，请检查磁盘空间或写入权限后重试",
+    invoiceFileInvalidMagic:
+      "下载的发票文件格式无效或已损坏，请重新下载或联系客服",
+    invalidRelayOrigin: "无效的中转站线路地址，请重新选择线路或恢复自动选优",
+    redeemRateLimited: "兑换失败次数过多，已被临时锁定，请稍后再试",
+    redeemCodeDisabled: "该兑换码已被停用，请联系客服核实",
+    redeemCodeUnsupportedType: "当前暂不支持此类型的兑换码",
+    planNotAvailable: "该订阅套餐已下架或暂不可购买，请刷新套餐列表",
+    planNotFound: "未找到该订阅套餐，请刷新后重试",
+    wechatMerchantRestricted: "微信支付商户通道当前受限，请更换其他支付方式",
+    invalidPaymentSubtype: "所选支付子方式无效，请重新选择后重试",
+    paymentProviderMisconfigured:
+      "该支付渠道配置暂未就绪，请更换其他支付方式或联系客服",
+    paymentStatusVerifyFailed: "暂时无法向支付渠道核验订单状态，请稍后重试",
+    paymentReviewRequired:
+      "该笔支付已核验，需管理员人工审核入账，请联系客服处理",
+    couponReviewRequired:
+      "该订单优惠券核销存在冲突，需管理员审核处理，请联系客服",
+    couponQuoteChanged: "优惠券抵扣金额已变化，请重新确认后再提交",
+    refundFailed: "退款申请提交失败，请稍后重试或联系客服",
+    userRefundDisabled: "当前账号暂未开放自助退款，请联系客服处理",
+    invalidOrderType: "该订单类型不支持此操作",
+    paymentNotCancellable: "当前订单状态不可取消，请刷新订单状态",
+    paymentGatewayError: "支付渠道响应异常，请稍后重试",
+    cancelRateLimited: "取消订单过于频繁，请稍后再试",
+    txHashRateLimited: "提交交易哈希过于频繁，请稍后再试",
+    txHashRejected: "交易哈希未通过校验，请核对链上转账信息后重试",
+    txHashInvalid: "交易哈希格式无效，请检查后重试",
+    orderNotFound: "未找到该订单，请刷新订单列表后重试",
+    binanceRateUnavailable:
+      "币安支付实时汇率暂不可用，请稍后重试或更换支付方式",
+    binanceAmountBusy: "当前金额的币安收款通道繁忙，请稍后重试或更换支付方式",
+    binancePaymentAmbiguous:
+      "检测到多笔同金额币安转账重叠，请提交工单联系客服人工核销",
+    binanceReceiptInvalid: "币安订单号格式无效，请核对后重新填写",
+    binanceOrderRequired: "该订单不是币安 UID 转账订单，无法提交币安回执",
+    binanceCheckUnavailable: "币安支付状态核验暂不可用，请稍后重试",
+    binanceReceiptNotMatched:
+      "未找到与该订单匹配的币安付款记录，请确认转账金额与订单号后重试",
+    binancePendingOrder:
+      "你有未完成的币安支付订单，请先完成或取消当前订单后再新建",
+    binanceOrderPreparing: "币安订单正在准备中，请稍候片刻再试",
+    binanceCreateRateLimited: "币安下单过于频繁或已达每日限额，请稍后再试",
+    binanceInstanceChanged: "币安支付通道配置已更新，请重新发起下单",
+    okxRateUnavailable: "OKX 支付实时汇率暂不可用，请稍后重试或更换支付方式",
+    okxAmountBusy: "当前金额的 OKX 收款通道繁忙，请稍后重试或更换支付方式",
+    okxPaymentAmbiguous:
+      "检测到多笔同金额 OKX 转账重叠，请提交工单联系客服人工核销",
+    okxPendingOrder:
+      "你有未完成的 OKX 支付订单，请先完成或取消当前订单后再新建",
+    okxOrderPreparing: "OKX 订单正在准备中，请稍候片刻再试",
+    okxCreateRateLimited: "OKX 下单过于频繁或已达每日限额，请稍后再试",
+    okxInstanceChanged: "OKX 支付通道配置已更新，请重新发起下单",
+    affiliateDisabled: "当前站点暂未开放邀请返利功能",
+    affiliateCodeInvalid: "邀请码格式无效，请检查后重试",
+    affiliateCodeTaken: "该邀请码已被占用，请更换一个再试",
+    affiliateAlreadyBound: "你已绑定邀请关系，无法重复绑定",
+    affiliateInviteSelf: "不能填写自己的邀请码",
+    affiliateInviteCycle: "不能互相绑定邀请关系",
+    affiliateQuotaInsufficient: "可转出返利余额不足，请核对金额后重试",
+    agentPricingUnavailable: "代理商分销定价暂不可用，请稍后再试",
+    invoiceReasonRequired: "请填写申请原因后重试",
+    invoiceFileInvalid: "发票文件格式无效或已损坏，请稍后重试",
+    invoiceFileTooLarge: "发票文件超出大小限制",
+    checkinPolicyInvalid: "签到规则配置暂不可用，请稍后再试",
+    groupDisabled: "所选分组已停用，请更换其他可用分组",
+    groupDeleted: "所选分组已被删除，请刷新分组列表",
+    groupNotFound: "未找到所选分组，请刷新后重试",
+    noEligibleApiKeyGroup:
+      "当前 API Key 绑定的分组均无法处理本次请求，请检查分组权限与余额",
+    noAvailableApiKeyGroup: "当前 API Key 没有可用的分组，请编辑分组后再试",
+    modelListingUnavailable: "当前分组暂不支持在线模型目录，请稍后重试",
+    userNotFound: "未找到对应账号信息，请重新登录",
+    apiKeyDisabled: "该 API Key 已停用，请先启用后再使用",
+    apiKeyInactive: "该 API Key 当前不可用，请检查状态后重试",
+    apiKeyNotFound: "未找到该 API Key，可能已被删除",
+    apiKeyRequired: "缺少有效的 API Key，请重新配置后再试",
+    insufficientBalance: "账户余额不足，请充值后再试",
+    modelNotAllowed: "当前分组或 API Key 不支持所选模型",
+    autoCreditUnavailable: "信用额服务暂不可用，请稍后再试",
+  },
 };
 
 const zhTW: Messages = {
@@ -276,6 +363,93 @@ const zhTW: Messages = {
     creditingSubtitle: "正在同步發票審核狀態…",
     waitingStatus: "等待支付開票服務費 · {{amount}}",
     linkedInvoice: "關聯發票：{{no}}",
+  },
+  relayErrors: {
+    clientCancelled: "請求已取消，有需要請重試",
+    paymentRequired: "帳戶餘額不足，請先儲值後再試",
+    shopOpenFailed: "無法開啟官方商店頁面，請檢查預設瀏覽器設定後重試",
+    fileOpenFailed:
+      "無法開啟已儲存的檔案，請檢查系統預設開啟方式或手動前往資料夾檢視",
+    fileSaveFailed: "儲存檔案失敗，請檢查磁碟空間或寫入權限後重試",
+    invoiceFileInvalidMagic:
+      "下載的發票檔案格式無效或已損毀，請重新下載或聯絡客服",
+    invalidRelayOrigin: "無效的中轉站線路位址，請重新選擇線路或恢復自動選優",
+    redeemRateLimited: "兌換失敗次數過多，已被暫時鎖定，請稍後再試",
+    redeemCodeDisabled: "該兌換碼已被停用，請聯絡客服核實",
+    redeemCodeUnsupportedType: "目前暫不支援此類型的兌換碼",
+    planNotAvailable: "該訂閱方案已下架或暫不可購買，請重新整理方案列表",
+    planNotFound: "找不到該訂閱方案，請重新整理後重試",
+    wechatMerchantRestricted: "微信支付商戶通道目前受限，請更換其他付款方式",
+    invalidPaymentSubtype: "所選付款子方式無效，請重新選擇後重試",
+    paymentProviderMisconfigured:
+      "該付款管道設定尚未就緒，請更換其他付款方式或聯絡客服",
+    paymentStatusVerifyFailed: "暫時無法向付款管道核驗訂單狀態，請稍後重試",
+    paymentReviewRequired:
+      "該筆付款已核驗，需管理員人工審核入帳，請聯絡客服處理",
+    couponReviewRequired:
+      "該訂單優惠券核銷存在衝突，需管理員審核處理，請聯絡客服",
+    couponQuoteChanged: "優惠券折抵金額已變動，請重新確認後再提交",
+    refundFailed: "退款申請提交失敗，請稍後重試或聯絡客服",
+    userRefundDisabled: "目前帳號暫未開放自助退款，請聯絡客服處理",
+    invalidOrderType: "該訂單類型不支援此操作",
+    paymentNotCancellable: "目前訂單狀態不可取消，請重新整理訂單狀態",
+    paymentGatewayError: "付款管道回應異常，請稍後重試",
+    cancelRateLimited: "取消訂單過於頻繁，請稍後再試",
+    txHashRateLimited: "提交交易雜湊過於頻繁，請稍後再試",
+    txHashRejected: "交易雜湊未通過校驗，請核對鏈上轉帳資訊後重試",
+    txHashInvalid: "交易雜湊格式無效，請檢查後重試",
+    orderNotFound: "找不到該訂單，請重新整理訂單列表後重試",
+    binanceRateUnavailable:
+      "幣安支付即時匯率暫不可用，請稍後重試或更換付款方式",
+    binanceAmountBusy: "目前金額的幣安收款通道繁忙，請稍後重試或更換付款方式",
+    binancePaymentAmbiguous:
+      "偵測到多筆同金額幣安轉帳重疊，請提交工單聯絡客服人工核銷",
+    binanceReceiptInvalid: "幣安訂單編號格式無效，請核對後重新填寫",
+    binanceOrderRequired: "該訂單不是幣安 UID 轉帳訂單，無法提交幣安回執",
+    binanceCheckUnavailable: "幣安支付狀態核驗暫不可用，請稍後重試",
+    binanceReceiptNotMatched:
+      "找不到與該訂單相符的幣安付款紀錄，請確認轉帳金額與訂單編號後重試",
+    binancePendingOrder:
+      "你有未完成的幣安支付訂單，請先完成或取消目前訂單後再新建",
+    binanceOrderPreparing: "幣安訂單正在準備中，請稍候片刻再試",
+    binanceCreateRateLimited: "幣安下單過於頻繁或已達每日限額，請稍後再試",
+    binanceInstanceChanged: "幣安支付通道設定已更新，請重新發起下單",
+    okxRateUnavailable: "OKX 支付即時匯率暫不可用，請稍後重試或更換付款方式",
+    okxAmountBusy: "目前金額的 OKX 收款通道繁忙，請稍後重試或更換付款方式",
+    okxPaymentAmbiguous:
+      "偵測到多筆同金額 OKX 轉帳重疊，請提交工單聯絡客服人工核銷",
+    okxPendingOrder:
+      "你有未完成的 OKX 支付訂單，請先完成或取消目前訂單後再新建",
+    okxOrderPreparing: "OKX 訂單正在準備中，請稍候片刻再試",
+    okxCreateRateLimited: "OKX 下單過於頻繁或已達每日限額，請稍後再試",
+    okxInstanceChanged: "OKX 支付通道設定已更新，請重新發起下單",
+    affiliateDisabled: "目前站點暫未開放邀請返利功能",
+    affiliateCodeInvalid: "邀請碼格式無效，請檢查後重試",
+    affiliateCodeTaken: "該邀請碼已被使用，請更換一個再試",
+    affiliateAlreadyBound: "你已綁定邀請關係，無法重複綁定",
+    affiliateInviteSelf: "不能填寫自己的邀請碼",
+    affiliateInviteCycle: "不能互相綁定邀請關係",
+    affiliateQuotaInsufficient: "可轉出返利餘額不足，請核對金額後重試",
+    agentPricingUnavailable: "代理商分銷定價暫不可用，請稍後再試",
+    invoiceReasonRequired: "請填寫申請原因後重試",
+    invoiceFileInvalid: "發票檔案格式無效或已損毀，請稍後重試",
+    invoiceFileTooLarge: "發票檔案超出大小限制",
+    checkinPolicyInvalid: "簽到規則設定暫不可用，請稍後再試",
+    groupDisabled: "所選分組已停用，請更換其他可用分組",
+    groupDeleted: "所選分組已被刪除，請重新整理分組列表",
+    groupNotFound: "找不到所選分組，請重新整理後重試",
+    noEligibleApiKeyGroup:
+      "目前 API Key 綁定的分組皆無法處理本次請求，請檢查分組權限與餘額",
+    noAvailableApiKeyGroup: "目前 API Key 沒有可用的分組，請編輯分組後再試",
+    modelListingUnavailable: "目前分組暫不支援線上模型目錄，請稍後重試",
+    userNotFound: "找不到對應帳號資訊，請重新登入",
+    apiKeyDisabled: "該 API Key 已停用，請先啟用後再使用",
+    apiKeyInactive: "該 API Key 目前不可用，請檢查狀態後重試",
+    apiKeyNotFound: "找不到該 API Key，可能已被刪除",
+    apiKeyRequired: "缺少有效的 API Key，請重新設定後再試",
+    insufficientBalance: "帳戶餘額不足，請儲值後再試",
+    modelNotAllowed: "目前分組或 API Key 不支援所選模型",
+    autoCreditUnavailable: "信用額服務暫不可用，請稍後再試",
   },
 };
 
@@ -418,6 +592,138 @@ const en: Messages = {
     creditingSubtitle: "Syncing invoice review status…",
     waitingStatus: "Awaiting invoice fee payment · {{amount}}",
     linkedInvoice: "Linked invoice: {{no}}",
+  },
+  relayErrors: {
+    clientCancelled: "Request was cancelled. Try again if needed.",
+    paymentRequired: "Insufficient balance. Top up your account and try again.",
+    shopOpenFailed:
+      "Couldn't open the official shop page. Check your default browser and try again.",
+    fileOpenFailed:
+      "Couldn't open the saved file. Check your system viewer or open the folder manually.",
+    fileSaveFailed:
+      "Couldn't save the file. Check disk space or folder permissions and try again.",
+    invoiceFileInvalidMagic:
+      "The downloaded invoice file is invalid or corrupted. Try downloading again or contact support.",
+    invalidRelayOrigin:
+      "Invalid relay mirror URL. Pick another mirror or restore Auto-select.",
+    redeemRateLimited:
+      "Too many failed redeem attempts. Temporarily locked — please try again later.",
+    redeemCodeDisabled:
+      "This redeem code has been disabled. Contact support if needed.",
+    redeemCodeUnsupportedType: "This redeem code type is not supported.",
+    planNotAvailable:
+      "This subscription plan is no longer available. Refresh the list and try again.",
+    planNotFound: "Subscription plan not found. Refresh and try again.",
+    wechatMerchantRestricted:
+      "WeChat Pay is currently restricted on this merchant channel. Please choose another payment method.",
+    invalidPaymentSubtype:
+      "Selected payment sub-method is invalid. Please pick another option and try again.",
+    paymentProviderMisconfigured:
+      "This payment channel is not ready yet. Please choose another method or contact support.",
+    paymentStatusVerifyFailed:
+      "Couldn't verify the order status with the payment provider. Please try again shortly.",
+    paymentReviewRequired:
+      "Payment verified and awaiting manual administrator review. Contact support if needed.",
+    couponReviewRequired:
+      "Coupon redemption conflict requires administrator review. Please contact support.",
+    couponQuoteChanged:
+      "Coupon discount amount changed. Review the updated quote and submit again.",
+    refundFailed:
+      "Refund submission failed. Please try again later or contact support.",
+    userRefundDisabled:
+      "Self-service refunds are not enabled for this account. Please contact support.",
+    invalidOrderType: "This action is not supported for this order type.",
+    paymentNotCancellable:
+      "This order cannot be cancelled in its current status. Refresh to check the latest state.",
+    paymentGatewayError:
+      "Payment channel returned an error. Please try again shortly.",
+    cancelRateLimited:
+      "Too many order cancellations. Please wait a moment and try again.",
+    txHashRateLimited:
+      "Too many transaction hash submissions. Please wait a moment and try again.",
+    txHashRejected:
+      "Transaction hash verification failed. Check the on-chain transfer details and try again.",
+    txHashInvalid:
+      "Invalid transaction hash format. Please check and try again.",
+    orderNotFound: "Order not found. Refresh your order list and try again.",
+    binanceRateUnavailable:
+      "Binance Pay exchange rate is temporarily unavailable. Try again later or pick another method.",
+    binanceAmountBusy:
+      "Binance Pay channel is busy for this amount. Try again later or pick another method.",
+    binancePaymentAmbiguous:
+      "Multiple overlapping Binance transfers matched this amount. Submit a ticket for manual reconciliation.",
+    binanceReceiptInvalid:
+      "Invalid Binance order ID format. Check your receipt and try again.",
+    binanceOrderRequired:
+      "This order is not a Binance UID transfer order and cannot accept a Binance receipt.",
+    binanceCheckUnavailable:
+      "Binance Pay verification is temporarily unavailable. Please try again shortly.",
+    binanceReceiptNotMatched:
+      "No matching Binance payment was found for this order. Verify the transfer amount and order ID and try again.",
+    binancePendingOrder:
+      "You already have an unfinished Binance Pay order. Complete or cancel it before creating a new one.",
+    binanceOrderPreparing:
+      "Your Binance Pay order is being prepared. Please retry in a moment.",
+    binanceCreateRateLimited:
+      "Too many Binance Pay orders created or daily limit reached. Please try again later.",
+    binanceInstanceChanged:
+      "Binance Pay configuration changed. Please start a new order.",
+    okxRateUnavailable:
+      "OKX Pay exchange rate is temporarily unavailable. Try again later or pick another method.",
+    okxAmountBusy:
+      "OKX Pay channel is busy for this amount. Try again later or pick another method.",
+    okxPaymentAmbiguous:
+      "Multiple overlapping OKX transfers matched this amount. Submit a ticket for manual reconciliation.",
+    okxPendingOrder:
+      "You already have an unfinished OKX Pay order. Complete or cancel it before creating a new one.",
+    okxOrderPreparing:
+      "Your OKX Pay order is being prepared. Please retry in a moment.",
+    okxCreateRateLimited:
+      "Too many OKX Pay orders created or daily limit reached. Please try again later.",
+    okxInstanceChanged:
+      "OKX Pay configuration changed. Please start a new order.",
+    affiliateDisabled: "Referral program is currently disabled on this site.",
+    affiliateCodeInvalid:
+      "Invalid referral code format. Please check and try again.",
+    affiliateCodeTaken:
+      "This referral code is already taken. Please choose another.",
+    affiliateAlreadyBound:
+      "Your account is already bound to a referrer and cannot be changed.",
+    affiliateInviteSelf: "You cannot use your own referral code.",
+    affiliateInviteCycle: "Mutual referral binding is not allowed.",
+    affiliateQuotaInsufficient:
+      "Insufficient withdrawable referral balance. Check the amount and try again.",
+    agentPricingUnavailable:
+      "Reseller pricing is temporarily unavailable. Please try again later.",
+    invoiceReasonRequired: "Please provide a reason and try again.",
+    invoiceFileInvalid:
+      "Invoice file format is invalid or corrupted. Please try again later.",
+    invoiceFileTooLarge: "Invoice file exceeds the maximum allowed size.",
+    checkinPolicyInvalid:
+      "Check-in policy is temporarily unavailable. Please try again later.",
+    groupDisabled:
+      "Selected group is disabled. Please choose another active group.",
+    groupDeleted:
+      "Selected group has been deleted. Refresh the group list and try again.",
+    groupNotFound: "Selected group was not found. Refresh and try again.",
+    noEligibleApiKeyGroup:
+      "None of the groups bound to this API key can serve this request. Check group access and balance.",
+    noAvailableApiKeyGroup:
+      "No available group is bound to this API key. Edit the key groups and try again.",
+    modelListingUnavailable:
+      "Online model listing is not available for this group. Please try again later.",
+    userNotFound: "Account record was not found. Please sign in again.",
+    apiKeyDisabled: "This API key is disabled. Enable it before using.",
+    apiKeyInactive:
+      "This API key is currently inactive. Check its status and try again.",
+    apiKeyNotFound: "API key not found — it may have been deleted.",
+    apiKeyRequired:
+      "A valid API key is required. Configure a key and try again.",
+    insufficientBalance: "Insufficient account balance. Top up and try again.",
+    modelNotAllowed:
+      "The selected model is not allowed for this group or API key.",
+    autoCreditUnavailable:
+      "Auto-credit service is temporarily unavailable. Please try again later.",
   },
 };
 

@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useIsFetching, useQueryClient } from "@tanstack/react-query";
 import {
   Activity,
   AlertCircle,
+  ExternalLink,
   RefreshCw,
   RotateCw,
   WifiOff,
@@ -15,24 +16,54 @@ import {
   StatusLegend,
   StatusPill,
 } from "@/components/luchikey/kit";
-import type { ChannelStatusOverview } from "../account/statusQueries";
+import { EDITION, mapEditionUrlForHost } from "@/config/edition";
+import { settingsApi } from "@/lib/api";
+import type { RelayModelPricing } from "@/lib/api/relayPricing";
+import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
+import { formatMultiplier } from "@/lib/luchikey/modelPrice";
+import {
+  formatPlatformName,
+  getPreferredRelayOrigin,
+} from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
-import { relayQueryKeys } from "../account/queries";
+import { toast } from "@/lib/toast";
+import { useModelPlaza } from "../account/pricingQueries";
+import {
+  relayQueryKeys,
+  useGatewaySettings,
+  useRelayGroups,
+  useRelayKeys,
+} from "../account/queries";
 import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { useChannelStatusOverview } from "../account/statusQueries";
+import {
+  useChannelStatusOverview,
+  type ChannelStatusOverview,
+} from "../account/statusQueries";
+import { useToolKeys } from "../keys/useToolKeys";
+import { GroupPerformanceStrip } from "../prices/GroupPerformanceStrip";
 import { useSupportCenter } from "../support/SupportCenter";
 import { IncidentsDialog, type IncidentJump } from "./IncidentsDialog";
 import { PelicanSection } from "./PelicanSection";
 import { V1MonitorRow, V1_WINDOWS, type V1Window } from "./V1MonitorRow";
 import { V2Section } from "./V2Section";
 import { V3Section } from "./V3Section";
+import {
+  buildGroupImpactMap,
+  EMPTY_GROUP_IMPACT_MAP,
+  type GroupImpact,
+} from "./statusImpact";
+import {
+  subscribeStatusFocusRequest,
+  takeStatusFocusPayload,
+} from "./statusIntent";
 import type { V3JumpRequest } from "./useV3Window";
 import { v3IncidentJumpEnd } from "./v3Format";
 import { TONE_FOR_HEALTH, formatClock, rangeLabel } from "./statusFormat";
 
 /** V1 图例的四项（文案和 V2 的健康状态共用） */
 const V1_LEGEND_STATES = ["ok", "degraded", "down", "unknown"] as const;
+const FOCUS_HIGHLIGHT_MS = 3000;
 
 export function StatusPage() {
   const { t, i18n } = useTranslation();
@@ -47,12 +78,43 @@ export function StatusPage() {
   const lastOwnerRef = useRef<number | null>(currentOwner);
   const status = useChannelStatusOverview(60_000);
   const support = useSupportCenter();
+  const keysQuery = useRelayKeys(signedIn);
+  const groupsQuery = useRelayGroups(signedIn);
+  const toolKeys = useToolKeys();
+  const gatewaySettings = useGatewaySettings(!signedIn && !loading);
+  const canFetchPublicPlaza =
+    !signedIn &&
+    !loading &&
+    gatewaySettings.data?.modelPlazaEnabled !== false &&
+    !gatewaySettings.data?.modelPlazaRequireAuth;
+  const publicPlazaQuery = useModelPlaza(canFetchPublicPlaza);
+
   const [incidentsOpen, setIncidentsOpen] = useState(false);
   const [v1Window, setV1Window] = useState<V1Window>("7d");
   const [v3Jump, setV3Jump] = useState<V3JumpRequest | undefined>();
+  const [highlightedGroupId, setHighlightedGroupId] = useState<number | null>(
+    null,
+  );
   // 换范围、换筛选、各页签取数时头部「刷新」也转圈（服务状态的键都在 channelStatus 下）
   const statusFetching =
     useIsFetching({ queryKey: relayQueryKeys.channelStatus }) > 0;
+
+  const impactByGroupId = useMemo(
+    () =>
+      signedIn
+        ? buildGroupImpactMap(keysQuery.data ?? [], toolKeys)
+        : EMPTY_GROUP_IMPACT_MAP,
+    [signedIn, keysQuery.data, toolKeys],
+  );
+
+  const groupIdByName = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const g of groupsQuery.data ?? []) {
+      const key = g.name.trim().toLowerCase();
+      if (key && !map.has(key)) map.set(key, g.id);
+    }
+    return map;
+  }, [groupsQuery.data]);
 
   useEffect(() => {
     const prevOwner = lastOwnerRef.current;
@@ -62,9 +124,60 @@ export function StatusPage() {
     setIncidentsOpen(false);
     setV1Window("7d");
     setV3Jump(undefined);
+    setHighlightedGroupId(null);
   }, [loading, signedIn, currentOwner]);
 
   const overview = status.data;
+
+  // 响应从错误详情页/其他页跳入的分组或组件聚焦意图
+  useEffect(() => {
+    const applyFocus = () => {
+      const payload = takeStatusFocusPayload();
+      if (!payload) return;
+      if (typeof payload.groupId === "number" && payload.groupId > 0) {
+        setHighlightedGroupId(payload.groupId);
+      } else if (payload.groupName) {
+        const matched = groupIdByName.get(
+          payload.groupName.trim().toLowerCase(),
+        );
+        if (matched) setHighlightedGroupId(matched);
+      }
+      if (payload.componentName && overview?.v3) {
+        const endSec = Math.floor(Date.parse(overview.v3.window.end) / 1000);
+        if (Number.isFinite(endSec) && endSec > 0) {
+          setV3Jump((prev) => ({
+            end: endSec,
+            seq: (prev?.seq ?? 0) + 1,
+            componentName: payload.componentName,
+          }));
+        }
+      }
+    };
+    applyFocus();
+    return subscribeStatusFocusRequest(applyFocus);
+  }, [groupIdByName, overview?.v3]);
+
+  useEffect(() => {
+    if (highlightedGroupId === null) return;
+    const el = document.querySelector(
+      `[data-testid="lk-status-group-${highlightedGroupId}"]`,
+    );
+    if (el && typeof (el as HTMLElement).scrollIntoView === "function") {
+      const reduced =
+        typeof window.matchMedia === "function" &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+      (el as HTMLElement).scrollIntoView({
+        block: "center",
+        behavior: reduced ? "auto" : "smooth",
+      });
+    }
+    const timer = window.setTimeout(
+      () => setHighlightedGroupId(null),
+      FOCUS_HIGHLIGHT_MS,
+    );
+    return () => window.clearTimeout(timer);
+  }, [highlightedGroupId]);
+
   const staleMsg =
     signedIn && status.isError && overview
       ? staleText(t, status, i18n.language)
@@ -80,6 +193,18 @@ export function StatusPage() {
     });
     void queryClient.invalidateQueries({
       queryKey: relayQueryKeys.pelicanList,
+    });
+  };
+
+  const openPublicWebStatus = () => {
+    const preferred =
+      accountStatus?.effectiveOrigin ?? getPreferredRelayOrigin();
+    const url = mapEditionUrlForHost(
+      `${EDITION.consoleUrl}/public/transit`,
+      preferred,
+    );
+    void settingsApi.openExternal(url).catch((error) => {
+      toast.error(relayErrorMessage(t, error));
     });
   };
 
@@ -155,7 +280,16 @@ export function StatusPage() {
                 {t("luchikey.status.refresh")}
               </PillButton>
             </>
-          ) : undefined
+          ) : (
+            <PillButton
+              size="sm"
+              variant="outline"
+              icon={ExternalLink}
+              onClick={openPublicWebStatus}
+            >
+              {t("luchikey.status.openPublicWebStatus")}
+            </PillButton>
+          )
         }
       />
 
@@ -178,13 +312,36 @@ export function StatusPage() {
               ))}
             </div>
           ) : !signedIn ? (
-            <div className="lk-row flex flex-col items-start gap-3 rounded-[22px] p-6">
-              <p className="m-0 text-[14px] font-bold text-[var(--lk-ink-1)]">
-                {t("luchikey.status.goSignIn")}
-              </p>
-              <PillButton onClick={() => openLogin()}>
-                {t("luchikey.status.signIn")}
-              </PillButton>
+            <div className="flex flex-col gap-4">
+              <div className="lk-row flex flex-wrap items-center justify-between gap-3 rounded-[22px] p-5">
+                <div className="min-w-0 flex-1">
+                  <p className="m-0 text-[14px] font-bold text-[var(--lk-ink-1)]">
+                    {t("luchikey.status.goSignIn")}
+                  </p>
+                  <p className="m-0 mt-1 text-[12px] text-[var(--lk-ink-3)]">
+                    {t("luchikey.status.publicStatusHint")}
+                  </p>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <PillButton onClick={() => openLogin()}>
+                    {t("luchikey.status.signIn")}
+                  </PillButton>
+                  <PillButton
+                    variant="outline"
+                    icon={ExternalLink}
+                    onClick={openPublicWebStatus}
+                  >
+                    {t("luchikey.status.openPublicWebStatus")}
+                  </PillButton>
+                </div>
+              </div>
+              {publicPlazaQuery.data &&
+                publicPlazaQuery.data.groups.length > 0 && (
+                  <PublicStatusOverview
+                    plaza={publicPlazaQuery.data}
+                    locale={i18n.language}
+                  />
+                )}
             </div>
           ) : status.isSettingsError ? (
             <div className="lk-row flex flex-col items-start gap-3 rounded-[22px] p-5">
@@ -316,6 +473,8 @@ export function StatusPage() {
                     key={currentOwner ?? "signed-out"}
                     liveMatrix={overview.v2}
                     locale={i18n.language}
+                    impactByGroupId={impactByGroupId}
+                    highlightedGroupId={highlightedGroupId}
                     onReportIssue={reportIssue}
                   />
                 )}
@@ -324,6 +483,7 @@ export function StatusPage() {
                     key={currentOwner ?? "signed-out"}
                     live={overview.v3}
                     locale={i18n.language}
+                    impactByGroupId={impactByGroupId}
                     onReportIssue={reportIssue}
                     jump={v3Jump}
                   />
@@ -335,6 +495,8 @@ export function StatusPage() {
                     window={v1Window}
                     onWindowChange={setV1Window}
                     locale={i18n.language}
+                    groupIdByName={groupIdByName}
+                    impactByGroupId={impactByGroupId}
                     onReportIssue={reportIssue}
                   />
                 )}
@@ -357,17 +519,85 @@ export function StatusPage() {
   );
 }
 
+/** 免登录公开 24h 通道状态概览（基于 `pricing.plaza` + `pricing.performance` `Access::OptionalUser`） */
+function PublicStatusOverview({
+  plaza,
+  locale,
+}: {
+  plaza: RelayModelPricing;
+  locale: string;
+}) {
+  const { t } = useTranslation();
+  const perfEnabled = plaza.mode === "v2" && Boolean(plaza.performanceEnabled);
+
+  return (
+    <section
+      data-testid="lk-public-status-overview"
+      className="flex flex-col gap-3"
+    >
+      <h2 className="m-0 text-[13.5px] font-bold text-[var(--lk-ink-2)]">
+        {t("luchikey.status.publicStatusTitle")}
+      </h2>
+      <div className="flex flex-col gap-2.5">
+        {plaza.groups.map((group) => {
+          const displayName = formatLocalizedGroupName(group.name, locale);
+          return (
+            <div
+              key={group.id}
+              className="lk-row flex flex-col gap-2 rounded-[20px] p-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="truncate text-[14px] font-bold text-[var(--lk-ink-1)]">
+                    {displayName}
+                  </span>
+                  {group.platform && (
+                    <StatusPill tone="off" dot={false} size="sm">
+                      {formatPlatformName(group.platform, t)}
+                    </StatusPill>
+                  )}
+                  <StatusPill tone="info" dot={false} size="sm">
+                    {t("luchikey.status.multiplierBadge", {
+                      rate: formatMultiplier(group.rateMultiplier),
+                    })}
+                  </StatusPill>
+                </div>
+                <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
+                  {t("luchikey.pricing.modelsCount", {
+                    n: group.models.length,
+                  })}
+                </span>
+              </div>
+              {perfEnabled && (
+                <GroupPerformanceStrip
+                  groupId={group.id}
+                  platform={group.platform || undefined}
+                  enabled={perfEnabled}
+                />
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </section>
+  );
+}
+
 function V1Monitors({
   items,
   window,
   onWindowChange,
   locale,
+  groupIdByName,
+  impactByGroupId,
   onReportIssue,
 }: {
   items: NonNullable<ChannelStatusOverview["v1"]>["items"];
   window: V1Window;
   onWindowChange: (value: V1Window) => void;
   locale: string;
+  groupIdByName: ReadonlyMap<string, number>;
+  impactByGroupId: ReadonlyMap<number, GroupImpact>;
   onReportIssue?: (name: string) => void;
 }) {
   const { t } = useTranslation();
@@ -398,15 +628,25 @@ function V1Monitors({
           }))}
         />
       </div>
-      {items.map((item) => (
-        <V1MonitorRow
-          key={item.id}
-          item={item}
-          window={window}
-          locale={locale}
-          onReportIssue={onReportIssue}
-        />
-      ))}
+      {items.map((item) => {
+        const matchedGroupId =
+          groupIdByName.get(item.groupName.trim().toLowerCase()) ?? null;
+        return (
+          <V1MonitorRow
+            key={item.id}
+            item={item}
+            window={window}
+            locale={locale}
+            groupId={matchedGroupId}
+            impact={
+              matchedGroupId !== null
+                ? impactByGroupId.get(matchedGroupId)
+                : undefined
+            }
+            onReportIssue={onReportIssue}
+          />
+        );
+      })}
     </div>
   );
 }

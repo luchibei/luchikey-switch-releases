@@ -70,6 +70,10 @@ const zh: Messages = {
       openFile: "打开文件",
       revealFolder: "在文件夹中显示",
       pathCopied: "已复制文件路径：{{path}}",
+      pathCopyFailed: "打不开文件且无法复制路径，请手动前往：{{path}}",
+      searchLabel: "按申请单号搜索",
+      searchPlaceholder: "申请单号（如 INV-...）",
+      clearSearch: "清除搜索",
       invoicePill: "发票 · {{status}}",
     },
     orders: {
@@ -99,6 +103,8 @@ const zh: Messages = {
       preCutoffTicketTitle: "历史订单开票咨询：{{order}}",
       preCutoffTicketBody:
         "该订单支付时间早于自助开票起始日期，请协助人工核实并开具发票。",
+      startAtBanner:
+        "仅支持 {{date}} 之后支付完成的订单自助开票；更早的历史订单可提交工单人工处理。",
     },
     blocked: {
       invoiced: "已开票或申请中",
@@ -170,8 +176,12 @@ const zh: Messages = {
       feeLabel: "开票手续费（{{rate}}%）",
       freeLabel: "免费",
       balanceAfterLabel: "中转站余额变动",
+      balanceFeeConversionNote:
+        "按 ¥1 = $1 扣减站内余额（可用 {{balance}} → 扣后 {{after}}）",
       balanceInsufficient:
         "余额不足（需 {{fee}}，当前可用 {{balance}}），请先充值。",
+      balanceInsufficientCny:
+        "余额不足（手续费 {{fee}}，按 ¥1 = $1 扣减站内余额，当前可用 {{balance}}），请先充值。",
       goTopUp: "去充值",
       shopDirectFeeNote: "单独通过支付宝支付手续费，不扣减中转站余额。",
       cycleLabel: "预计开票周期",
@@ -181,6 +191,10 @@ const zh: Messages = {
       submitting: "提交中…",
       submittedToast: "开票申请已提交，请等待审核",
       quoteUpdatedBanner: "开票报价已更新，请核对最新金额后再次提交。",
+      ordersPrunedNotice:
+        "已自动移除暂不可开票的订单（{{orders}}），请核对最新报价后重试。",
+      ordersAllPrunedNotice: "所选订单均已不可开票，请重新选择可开票订单。",
+      prefilledFromLatest: "已自动沿用最近一次开票抬头",
       validationTitle: "请填写发票抬头",
       validationItem: "请填写开票类目",
       validationTaxRequired: "专用发票必须填写纳税人识别号",
@@ -224,6 +238,7 @@ const zh: Messages = {
       feeModeFree: "免费",
       feeModeBalance: "余额抵扣",
       feeModeDirect: "支付宝直付",
+      feePaymentOrderNo: "手续费单号",
       createdAt: "申请时间",
       issuedAt: "开具时间",
       closedAt: "关闭时间",
@@ -397,6 +412,10 @@ const zhTW: Messages = {
       openFile: "開啟檔案",
       revealFolder: "在資料夾中顯示",
       pathCopied: "已複製檔案路徑：{{path}}",
+      pathCopyFailed: "打不開檔案且無法複製路徑，請手動前往：{{path}}",
+      searchLabel: "依申請單號搜尋",
+      searchPlaceholder: "申請單號（如 INV-...）",
+      clearSearch: "清除搜尋",
       invoicePill: "發票 · {{status}}",
     },
     orders: {
@@ -412,7 +431,7 @@ const zhTW: Messages = {
       eligibleBadge: "可開票",
       invoicedBadge: "已開票",
       empty: "暫無可顯示訂單",
-      shopUnavailable: "官方代儲商店服務暫時不可用，請稍後點擊重新整理重試。",
+      shopUnavailable: "官方代儲商店服務暫時不可用，請稍後點選重新整理重試。",
       maxSelectedHint: "單次最多合併 {{max}} 筆訂單",
       moreProducts: "+{{count}} 件商品",
       orderPrefix: "訂單 #{{id}}",
@@ -426,6 +445,8 @@ const zhTW: Messages = {
       preCutoffTicketTitle: "歷史訂單開票諮詢：{{order}}",
       preCutoffTicketBody:
         "該訂單付款時間早於自助開票起始日期，請協助人工核實並開立發票。",
+      startAtBanner:
+        "僅支援 {{date}} 之後付款完成的訂單自助開票；更早的歷史訂單可提交工單人工處理。",
     },
     blocked: {
       invoiced: "已開票或申請中",
@@ -497,8 +518,12 @@ const zhTW: Messages = {
       feeLabel: "開票手續費（{{rate}}%）",
       freeLabel: "免費",
       balanceAfterLabel: "中轉站餘額變動",
+      balanceFeeConversionNote:
+        "依 ¥1 = $1 扣減站內餘額（可用 {{balance}} → 扣後 {{after}}）",
       balanceInsufficient:
         "餘額不足（需 {{fee}}，目前可用 {{balance}}），請先儲值。",
+      balanceInsufficientCny:
+        "餘額不足（手續費 {{fee}}，依 ¥1 = $1 扣減站內餘額，目前可用 {{balance}}），請先儲值。",
       goTopUp: "去儲值",
       shopDirectFeeNote: "單獨透過支付寶支付手續費，不扣減中轉站餘額。",
       cycleLabel: "預計開票週期",
@@ -508,6 +533,10 @@ const zhTW: Messages = {
       submitting: "提交中…",
       submittedToast: "開票申請已提交，請等待審核",
       quoteUpdatedBanner: "開票報價已更新，請核對最新金額後再次提交。",
+      ordersPrunedNotice:
+        "已自動移除暫不可開票的訂單（{{orders}}），請核對最新報價後重試。",
+      ordersAllPrunedNotice: "所選訂單均已不可開票，請重新選擇可開票訂單。",
+      prefilledFromLatest: "已自動沿用最近一次開票抬頭",
       validationTitle: "請填寫發票抬頭",
       validationItem: "請填寫開票類目",
       validationTaxRequired: "專用發票必須填寫納稅人識別號",
@@ -551,6 +580,7 @@ const zhTW: Messages = {
       feeModeFree: "免費",
       feeModeBalance: "餘額抵扣",
       feeModeDirect: "支付寶直付",
+      feePaymentOrderNo: "手續費單號",
       createdAt: "申請時間",
       issuedAt: "開具時間",
       closedAt: "關閉時間",
@@ -726,6 +756,10 @@ const en: Messages = {
       openFile: "Open file",
       revealFolder: "Show in folder",
       pathCopied: "Path copied: {{path}}",
+      pathCopyFailed: "Could not open file or copy path: {{path}}",
+      searchLabel: "Search by invoice number",
+      searchPlaceholder: "Invoice no. (e.g. INV-...)",
+      clearSearch: "Clear search",
       invoicePill: "Invoice · {{status}}",
     },
     orders: {
@@ -757,6 +791,8 @@ const en: Messages = {
       preCutoffTicketTitle: "Manual invoice inquiry: {{order}}",
       preCutoffTicketBody:
         "This order was paid before the self-service invoice cutoff date. Please help verify and issue an invoice manually.",
+      startAtBanner:
+        "Self-service invoicing covers orders paid on or after {{date}}. Submit a ticket for earlier orders.",
     },
     blocked: {
       invoiced: "Already invoiced or pending",
@@ -829,8 +865,12 @@ const en: Messages = {
       feeLabel: "Service fee ({{rate}}%)",
       freeLabel: "Free",
       balanceAfterLabel: "Relay balance change",
+      balanceFeeConversionNote:
+        "Deducted at ¥1 = $1 from relay balance ({{balance}} → {{after}})",
       balanceInsufficient:
         "Insufficient balance (need {{fee}}, available {{balance}}). Please top up first.",
+      balanceInsufficientCny:
+        "Insufficient balance (fee {{fee}}, deducted at ¥1 = $1; available {{balance}}). Please top up first.",
       goTopUp: "Top up",
       shopDirectFeeNote:
         "Fee is paid separately via Alipay; relay balance is never deducted.",
@@ -842,6 +882,11 @@ const en: Messages = {
       submittedToast: "Invoice request submitted",
       quoteUpdatedBanner:
         "Quote updated by server. Please review the latest amount and submit again.",
+      ordersPrunedNotice:
+        "Removed unavailable order(s) ({{orders}}). Review the updated quote and submit again.",
+      ordersAllPrunedNotice:
+        "None of the selected orders remain eligible. Please select other orders.",
+      prefilledFromLatest: "Pre-filled from your most recent invoice",
       validationTitle: "Please enter an invoice title",
       validationItem: "Please enter a line item",
       validationTaxRequired: "Tax ID is required for special VAT invoices",
@@ -887,6 +932,7 @@ const en: Messages = {
       feeModeFree: "Free",
       feeModeBalance: "Balance",
       feeModeDirect: "Alipay direct",
+      feePaymentOrderNo: "Fee order No.",
       createdAt: "Created",
       issuedAt: "Issued",
       closedAt: "Closed",

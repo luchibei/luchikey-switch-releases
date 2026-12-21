@@ -18,7 +18,11 @@ import {
   type ModelChoices,
   type UsageFilters,
 } from "@/lib/luchikey/usageFilters";
-import { DEFAULT_USAGE_SORT, type UsageSort } from "@/lib/api/relayUsage";
+import {
+  DEFAULT_USAGE_SORT,
+  type ErrorQuery,
+  type UsageSort,
+} from "@/lib/api/relayUsage";
 import { formatCount } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { granularityFor, localTimezone } from "@/lib/luchikey/usageRange";
@@ -48,6 +52,11 @@ import {
   useUsageSnapshot,
   useUsageStats,
 } from "./useAccountUsage";
+import {
+  subscribeUsageViewRequest,
+  takeUsageViewPayload,
+  type UsageViewIntentPayload,
+} from "./usageViewIntent";
 
 type UsageTopTab = "logs" | "errors" | "traffic";
 
@@ -72,6 +81,9 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
   const [filters, setFilters] = useState<UsageFilters>(readUsageFilters);
   const [logSort, setLogSort] = useState<UsageSort>(DEFAULT_USAGE_SORT);
   const [topTab, setTopTab] = useState<UsageTopTab>("logs");
+  const [activeErrorQuery, setActiveErrorQuery] = useState<ErrorQuery | null>(
+    null,
+  );
   const [trafficRefreshNonce, setTrafficRefreshNonce] = useState(0);
   const [exportBusy, setExportBusy] = useState(false);
   const [granularityChoice, setGranularityChoice] = useState<
@@ -252,9 +264,42 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
       queryKey: [...relayQueryKeys.accountUsage, "traffic-keys"],
     });
   };
+  useEffect(() => {
+    const applyIntent = (payload: UsageViewIntentPayload | null) => {
+      if (!payload) return;
+      if (payload.tab) {
+        setTopTab(payload.tab);
+      }
+      if (
+        payload.groupId !== undefined ||
+        payload.apiKeyId !== undefined ||
+        payload.model !== undefined
+      ) {
+        setFilters((prev) => {
+          const next: UsageFilters = {
+            ...prev,
+            ...(payload.groupId !== undefined && { groupId: payload.groupId }),
+            ...(payload.apiKeyId !== undefined && {
+              apiKeyId: payload.apiKeyId,
+            }),
+            ...(payload.model !== undefined && { model: payload.model }),
+          };
+          saveUsageFilters(next);
+          return next;
+        });
+      }
+    };
+    applyIntent(takeUsageViewPayload() ?? null);
+    return subscribeUsageViewRequest(() => {
+      applyIntent(takeUsageViewPayload() ?? null);
+    });
+  }, []);
+
   const showExport =
     exportBusy ||
-    (logsTabActive && Boolean(span) && filterDeps.errorKind === null);
+    ((currentTab === "logs" || currentTab === "errors") &&
+      Boolean(span) &&
+      filterDeps.errorKind === null);
   const usageFetchingCount = useIsFetching({
     queryKey: relayQueryKeys.accountUsage,
   });
@@ -312,6 +357,8 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
                   <ExportUsageButton
                     key={currentOwner ?? "guest"}
                     query={query}
+                    errorQuery={activeErrorQuery}
+                    mode={currentTab === "errors" ? "errors" : "logs"}
                     span={span}
                     onBusyChange={setExportBusy}
                   />
@@ -386,6 +433,12 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
                     <ErrorRequestList
                       key={currentOwner ?? "guest"}
                       base={query}
+                      modelSuggestions={
+                        modelChoices?.names ??
+                        snapshot.data?.models.map((model) => model.name) ??
+                        []
+                      }
+                      onErrorQueryChange={setActiveErrorQuery}
                     />
                   ) : (
                     <>
@@ -401,6 +454,12 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
                           snapshot={snapshot}
                           stats={stats}
                           filterKey={`${spanKey}:${effective.apiKeyId ?? ""}:${effective.groupId ?? ""}:${effective.model ?? ""}:${effective.requestType ?? ""}:${effective.billingMode ?? ""}:${effective.billingType ?? ""}:${effective.nativeCompaction ? "1" : "0"}`}
+                          onSelectModel={(model) =>
+                            update({ ...effective, model })
+                          }
+                          onSelectGroup={(groupId) =>
+                            update({ ...effective, groupId })
+                          }
                         />
                       </div>
                       <UsageRecords

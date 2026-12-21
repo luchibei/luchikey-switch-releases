@@ -9,6 +9,18 @@ const zh: Messages = {
     search: "搜索 Key",
     searchPlaceholder: "名称、Key 末几位或分组",
     clearSearch: "清除搜索",
+    groupFilter: "分组",
+    allGroups: "全部分组",
+    extraGroupsSortRate: "按倍率升序",
+    quotaBalanceNote:
+      "Key 额度上限独立于账户余额，账户余额不足时请求仍会失败。",
+    accountBalance: "账户可用余额：{{amount}}",
+    riskBadge: {
+      expiringSoon: "{{days}} 天后过期",
+      expiringToday: "24 小时内过期",
+      quotaNearLimit: "额度告急（{{percent}}%）",
+      groupRemoved: "原分组已下线",
+    },
     statusFilter: "按状态筛选",
     status: {
       all: "全部",
@@ -54,15 +66,40 @@ const zh: Messages = {
         timeout: "服务器 15 秒内没有响应",
         server: "服务器暂时出错，请稍后再试",
         unexpectedResponse: "服务器的回应不对",
+        paymentRequired: "账户余额不足或额度已用尽",
+        clientCancelled: "请求在完成前已取消",
       },
       reasons: {
         INVALID_API_KEY: "Key 无效",
         API_KEY_DISABLED: "Key 已停用",
         API_KEY_EXPIRED: "Key 已过期",
         USER_INACTIVE: "账号已停用",
+        USER_NOT_FOUND: "账号不存在或已失效",
+        API_KEY_REQUIRED: "缺少 API Key 凭据",
         GROUP_NOT_ALLOWED: "这把 Key 的分组不允许使用",
+        GROUP_DISABLED: "这把 Key 绑定的分组已停用",
+        GROUP_DELETED: "这把 Key 绑定的分组已删除",
+        NO_ELIGIBLE_API_KEY_GROUP: "当前没有可用分组可路由这把 Key",
+        MODEL_LISTING_UNAVAILABLE: "当前分组暂不支持列出模型，请检查分组设置",
+        INSUFFICIENT_BALANCE: "账户余额不足，请先充值",
+        API_KEY_QUOTA_EXHAUSTED: "这把 Key 的额度已用完",
+        insufficient_quota: "账户余额或 Key 额度不足",
         ACCESS_DENIED: "访问被拒绝（IP 不在允许名单内，或在禁止名单里）",
         API_KEY_AUTH_OVERLOADED: "服务器验证 Key 太忙，请稍后再试",
+      },
+      zeroModelsHint:
+        "连通成功但当前可用模型数为 0，请检查分组权限或模型白名单。",
+      zeroBalanceHint:
+        "连通成功，但你的账户当前余额为 $0，发起正式对话前请先充值。",
+      sampleModels: "示例模型：{{models}}",
+      repair: {
+        enableKey: "去启用 Key",
+        renewExpiry: "去续期",
+        switchGroup: "去更换分组",
+        editIp: "去检查 IP 名单",
+        topUp: "去充值",
+        adjustQuota: "去调整额度",
+        checkNetwork: "检查网络设置",
       },
       requestFailed: "没能测试：{{error}}",
       retry: "再测一次",
@@ -111,7 +148,27 @@ const zh: Messages = {
         curlChat: "curl 对话",
         pythonSdk: "Python（openai SDK）",
         nodeSdk: "Node.js（openai SDK）",
+        codexQuickSetup: "一键写入脚本",
+        imageSummary: "OpenAI 兼容生图配置",
+        imageCurl: "生图 API 请求",
+        imagePython: "Python（images.generate）",
+        imageNode: "Node.js（images.generate）",
       },
+      endpointLabel: "接入节点",
+      endpointDefault: "默认节点",
+      speedtest: "测速",
+      speedtesting: "测速中…",
+      wsUnavailable: "当前网络 WebSocket 探测失败，建议切换 HTTP 模式",
+      modelRestriction:
+        "当前 Key 限制可用模型：{{models}}（下方示例已自动匹配允许的模型）",
+      codexTransportLabel: "Codex 传输方式",
+      codexWs: "WebSocket（推荐）",
+      codexHttp: "HTTP（兼容）",
+      codexAstraToggle: "优先使用 gpt-6.3-astra",
+      codexCatalogRemote: "远程模型目录",
+      codexCatalogLocal: "本地模型目录文件",
+      downloadCatalog: "下载模型目录 JSON",
+      catalogDownloaded: "已导出 Codex 模型目录 JSON",
       clients: {
         claudeCode: "Claude Code",
         codex: "Codex",
@@ -123,6 +180,7 @@ const zh: Messages = {
         cherryStudio: "Cherry Studio",
         openCode: "OpenCode",
         code: "代码调用",
+        imageApi: "生图 API",
       },
       clientHints: {
         claudeCode:
@@ -143,6 +201,8 @@ const zh: Messages = {
         openCode:
           "存成项目根目录的 opencode.json（或 ~/.config/opencode/opencode.json），再在 OpenCode 里选这个服务商。这里只列了默认模型，完整列表见网页控制台。",
         code: "先运行 pip install openai 或 npm install openai。",
+        imageApi:
+          "适用于 Cherry Studio、Open WebUI、LobeChat 与自定义脚本调用 /v1/images/generations 与异步生图任务。",
       },
       snippet: {
         claudeCode: "Claude Code",
@@ -187,6 +247,7 @@ const zh: Messages = {
       none: "没有适合「{{scenario}}」的分组，请在下面手动选。",
       imageMulti:
         "想同时用多个生图模型，可以在「更多选项」里再勾选其他能生图的分组。",
+      imageGroupsLabel: "可选生图分组：",
     },
     customKey: {
       toggle: "自己指定 Key",
@@ -254,6 +315,8 @@ const zh: Messages = {
       statusAutoRecover: "改好额度或到期时间并保存后自动恢复",
       inactiveExpired:
         "这把 Key 已停用且已过期。如需恢复使用，请延长到期时间并将状态切换为「启用」。",
+      extend30d: "一键续期 30 天",
+      setNever: "设为长期有效",
     },
     groupCaps: {
       claudeOnly: "仅 Claude Code",
@@ -335,6 +398,15 @@ const zh: Messages = {
       outOfGroupTag: "不在当前分组",
       outOfGroupSaveError:
         "有 {{count}} 个已选模型不在当前分组中，请先移除不支持的模型或清空模型白名单后再保存。",
+      wildcardHint:
+        "支持 * 通配符（如 claude-sonnet-*），最多 {{max}} 项，单项不超过 {{maxBytes}} 字节。",
+      addCustom: "添加「{{pattern}}」",
+      selectAllFiltered: "全选筛选结果",
+      wildcardMatches: "匹配 {{count}} 个",
+      tooMany: "最多只能设置 {{max}} 个允许模型或通配符规则。",
+      tooLong: "模型名「{{model}}」超过 {{maxBytes}} 字节上限。",
+      invalidChars: "模型名不能包含空格或控制字符。",
+      clickToEdit: "点击编辑模型白名单",
     },
     bulk: {
       toggle: "多选",
@@ -389,6 +461,18 @@ const zhTW: Messages = {
     search: "搜尋 Key",
     searchPlaceholder: "名稱、Key 末幾位或分組",
     clearSearch: "清除搜尋",
+    groupFilter: "分組",
+    allGroups: "全部分組",
+    extraGroupsSortRate: "依倍率遞增",
+    quotaBalanceNote:
+      "Key 額度上限獨立於帳戶餘額，帳戶餘額不足時請求仍會失敗。",
+    accountBalance: "帳戶可用餘額：{{amount}}",
+    riskBadge: {
+      expiringSoon: "{{days}} 天後過期",
+      expiringToday: "24 小時內過期",
+      quotaNearLimit: "額度即將用盡（{{percent}}%）",
+      groupRemoved: "原分組已下線",
+    },
     statusFilter: "依狀態篩選",
     status: {
       all: "全部",
@@ -434,15 +518,40 @@ const zhTW: Messages = {
         timeout: "伺服器 15 秒內沒有回應",
         server: "伺服器暫時出錯，請稍後再試",
         unexpectedResponse: "伺服器的回應不對",
+        paymentRequired: "帳戶餘額不足或額度已用盡",
+        clientCancelled: "請求在完成前已取消",
       },
       reasons: {
         INVALID_API_KEY: "Key 無效",
         API_KEY_DISABLED: "Key 已停用",
         API_KEY_EXPIRED: "Key 已過期",
         USER_INACTIVE: "帳號已停用",
+        USER_NOT_FOUND: "帳號不存在或已失效",
+        API_KEY_REQUIRED: "缺少 API Key 憑證",
         GROUP_NOT_ALLOWED: "這把 Key 的分組不允許使用",
+        GROUP_DISABLED: "這把 Key 綁定的分組已停用",
+        GROUP_DELETED: "這把 Key 綁定的分組已刪除",
+        NO_ELIGIBLE_API_KEY_GROUP: "目前沒有可用分組可路由這把 Key",
+        MODEL_LISTING_UNAVAILABLE: "目前分組暫不支援列出模型，請檢查分組設定",
+        INSUFFICIENT_BALANCE: "帳戶餘額不足，請先儲值",
+        API_KEY_QUOTA_EXHAUSTED: "這把 Key 的額度已用完",
+        insufficient_quota: "帳戶餘額或 Key 額度不足",
         ACCESS_DENIED: "存取被拒絕（IP 不在允許名單內，或在禁止名單裡）",
         API_KEY_AUTH_OVERLOADED: "伺服器驗證 Key 太忙，請稍後再試",
+      },
+      zeroModelsHint:
+        "連線成功但目前可用模型數為 0，請檢查分組權限或模型白名單。",
+      zeroBalanceHint:
+        "連線成功，但你的帳戶目前餘額為 $0，發起正式對話前請先儲值。",
+      sampleModels: "範例模型：{{models}}",
+      repair: {
+        enableKey: "前往啟用 Key",
+        renewExpiry: "前往續期",
+        switchGroup: "前往更換分組",
+        editIp: "前往檢查 IP 名單",
+        topUp: "前往儲值",
+        adjustQuota: "前往調整額度",
+        checkNetwork: "檢查網路設定",
       },
       requestFailed: "沒能測試：{{error}}",
       retry: "再測一次",
@@ -491,7 +600,27 @@ const zhTW: Messages = {
         curlChat: "curl 對話",
         pythonSdk: "Python（openai SDK）",
         nodeSdk: "Node.js（openai SDK）",
+        codexQuickSetup: "一鍵寫入腳本",
+        imageSummary: "OpenAI 相容生圖設定",
+        imageCurl: "生圖 API 請求",
+        imagePython: "Python（images.generate）",
+        imageNode: "Node.js（images.generate）",
       },
+      endpointLabel: "接入節點",
+      endpointDefault: "預設節點",
+      speedtest: "測速",
+      speedtesting: "測速中…",
+      wsUnavailable: "目前網路 WebSocket 探測失敗，建議切換 HTTP 模式",
+      modelRestriction:
+        "目前 Key 限制可用模型：{{models}}（下方範例已自動套用允許的模型）",
+      codexTransportLabel: "Codex 傳輸方式",
+      codexWs: "WebSocket（推薦）",
+      codexHttp: "HTTP（相容）",
+      codexAstraToggle: "優先使用 gpt-6.3-astra",
+      codexCatalogRemote: "遠端模型目錄",
+      codexCatalogLocal: "本機模型目錄檔案",
+      downloadCatalog: "下載模型目錄 JSON",
+      catalogDownloaded: "已匯出 Codex 模型目錄 JSON",
       clients: {
         claudeCode: "Claude Code",
         codex: "Codex",
@@ -503,6 +632,7 @@ const zhTW: Messages = {
         cherryStudio: "Cherry Studio",
         openCode: "OpenCode",
         code: "程式碼呼叫",
+        imageApi: "生圖 API",
       },
       clientHints: {
         claudeCode:
@@ -523,6 +653,8 @@ const zhTW: Messages = {
         openCode:
           "存成專案根目錄的 opencode.json（或 ~/.config/opencode/opencode.json），再在 OpenCode 裡選這個服務商。這裡只列了預設模型，完整清單見網頁控制台。",
         code: "先執行 pip install openai 或 npm install openai。",
+        imageApi:
+          "適用於 Cherry Studio、Open WebUI、LobeChat 與自訂腳本呼叫 /v1/images/generations 與非同步生圖任務。",
       },
       snippet: {
         claudeCode: "Claude Code",
@@ -567,6 +699,7 @@ const zhTW: Messages = {
       none: "沒有適合「{{scenario}}」的分組，請在下面手動選。",
       imageMulti:
         "想同時用多個生圖模型，可以在「更多選項」裡再勾選其他能生圖的分組。",
+      imageGroupsLabel: "可選生圖分組：",
     },
     customKey: {
       toggle: "自己指定 Key",
@@ -634,6 +767,8 @@ const zhTW: Messages = {
       statusAutoRecover: "改好額度或到期時間並儲存後自動恢復",
       inactiveExpired:
         "這把 Key 已停用且已過期。如需恢復使用，請延長到期時間並將狀態切換為「啟用」。",
+      extend30d: "一鍵續期 30 天",
+      setNever: "設為長期有效",
     },
     groupCaps: {
       claudeOnly: "僅 Claude Code",
@@ -715,6 +850,15 @@ const zhTW: Messages = {
       outOfGroupTag: "不在目前分組",
       outOfGroupSaveError:
         "有 {{count}} 個已選模型不在目前分組中，請先移除不支援的模型或清空模型白名單後再儲存。",
+      wildcardHint:
+        "支援 * 萬用字元（如 claude-sonnet-*），最多 {{max}} 項，單項不超過 {{maxBytes}} 位元組。",
+      addCustom: "新增「{{pattern}}」",
+      selectAllFiltered: "全選篩選結果",
+      wildcardMatches: "符合 {{count}} 個",
+      tooMany: "最多只能設定 {{max}} 個允許模型或萬用字元規則。",
+      tooLong: "模型名「{{model}}」超過 {{maxBytes}} 位元組上限。",
+      invalidChars: "模型名不能包含空格或控制字元。",
+      clickToEdit: "點選編輯模型白名單",
     },
     bulk: {
       toggle: "多選",
@@ -769,6 +913,18 @@ const en: Messages = {
     search: "Search keys",
     searchPlaceholder: "Name, last characters or group",
     clearSearch: "Clear search",
+    groupFilter: "Group",
+    allGroups: "All groups",
+    extraGroupsSortRate: "Lowest rate first",
+    quotaBalanceNote:
+      "Key quota cap is separate from your account balance; requests still fail if your balance runs out.",
+    accountBalance: "Available balance: {{amount}}",
+    riskBadge: {
+      expiringSoon: "Expires in {{days}}d",
+      expiringToday: "Expires within 24h",
+      quotaNearLimit: "Quota near limit ({{percent}}%)",
+      groupRemoved: "Group unavailable",
+    },
     statusFilter: "Filter by status",
     status: {
       all: "All",
@@ -815,17 +971,44 @@ const en: Messages = {
         timeout: "The server did not answer within 15 seconds",
         server: "The server had a temporary error; try again shortly",
         unexpectedResponse: "The server sent an unexpected answer",
+        paymentRequired: "Insufficient balance or key quota",
+        clientCancelled: "The request was cancelled before completion",
       },
       reasons: {
         INVALID_API_KEY: "The key is invalid",
         API_KEY_DISABLED: "The key is disabled",
         API_KEY_EXPIRED: "The key has expired",
         USER_INACTIVE: "The account is disabled",
+        USER_NOT_FOUND: "Account not found",
+        API_KEY_REQUIRED: "API key credential is required",
         GROUP_NOT_ALLOWED: "The key's group is not allowed",
+        GROUP_DISABLED: "The key's group is disabled",
+        GROUP_DELETED: "The key's group was deleted",
+        NO_ELIGIBLE_API_KEY_GROUP:
+          "No eligible group is available for this key",
+        MODEL_LISTING_UNAVAILABLE:
+          "Model listing is unavailable for this group",
+        INSUFFICIENT_BALANCE: "Insufficient account balance",
+        API_KEY_QUOTA_EXHAUSTED: "This key's quota is used up",
+        insufficient_quota: "Insufficient balance or key quota",
         ACCESS_DENIED:
           "Access denied (the IP is not on the allow list, or is blocked)",
         API_KEY_AUTH_OVERLOADED:
           "The server is too busy checking keys; try again shortly",
+      },
+      zeroModelsHint:
+        "Connected, but 0 models are available. Check the group assignment or allowed models.",
+      zeroBalanceHint:
+        "Connected, but your account balance is $0. Top up before sending requests.",
+      sampleModels: "Sample models: {{models}}",
+      repair: {
+        enableKey: "Enable key",
+        renewExpiry: "Renew expiry",
+        switchGroup: "Change group",
+        editIp: "Check IP rules",
+        topUp: "Top up",
+        adjustQuota: "Adjust quota",
+        checkNetwork: "Network settings",
       },
       requestFailed: "Could not test: {{error}}",
       retry: "Test again",
@@ -874,7 +1057,28 @@ const en: Messages = {
         curlChat: "curl chat",
         pythonSdk: "Python (openai SDK)",
         nodeSdk: "Node.js (openai SDK)",
+        codexQuickSetup: "One-click setup script",
+        imageSummary: "OpenAI-compatible image config",
+        imageCurl: "Image API request",
+        imagePython: "Python (images.generate)",
+        imageNode: "Node.js (images.generate)",
       },
+      endpointLabel: "Endpoint",
+      endpointDefault: "Default",
+      speedtest: "Speedtest",
+      speedtesting: "Testing…",
+      wsUnavailable:
+        "WebSocket probe failed on this network; consider switching to HTTP mode",
+      modelRestriction:
+        "Allowed models restricted: {{models}} (examples below match allowed models)",
+      codexTransportLabel: "Codex transport",
+      codexWs: "WebSocket (Recommended)",
+      codexHttp: "HTTP (Fallback)",
+      codexAstraToggle: "Prefer gpt-6.3-astra",
+      codexCatalogRemote: "Remote catalog",
+      codexCatalogLocal: "Local catalog file",
+      downloadCatalog: "Download catalog JSON",
+      catalogDownloaded: "Codex catalog JSON exported",
       clients: {
         claudeCode: "Claude Code",
         codex: "Codex",
@@ -886,6 +1090,7 @@ const en: Messages = {
         cherryStudio: "Cherry Studio",
         openCode: "OpenCode",
         code: "Code SDK",
+        imageApi: "Image API",
       },
       clientHints: {
         claudeCode:
@@ -906,6 +1111,8 @@ const en: Messages = {
         openCode:
           "Save as opencode.json in your project root (or ~/.config/opencode/opencode.json) and select this provider in OpenCode.",
         code: "Run pip install openai or npm install openai first.",
+        imageApi:
+          "For Cherry Studio, Open WebUI, LobeChat, and scripts calling /v1/images/generations and async image tasks.",
       },
       snippet: {
         claudeCode: "Claude Code",
@@ -952,6 +1159,7 @@ const en: Messages = {
       none: "No group fits “{{scenario}}”; choose one manually below.",
       imageMulti:
         "To use multiple image models together, check more image groups under More options.",
+      imageGroupsLabel: "Image-capable groups:",
     },
     customKey: {
       toggle: "Specify custom key",
@@ -1022,6 +1230,8 @@ const en: Messages = {
         "Restores automatically once quota or expiry is updated and saved",
       inactiveExpired:
         "This key is disabled and expired. To use it again, extend its expiry and switch its status to Enabled.",
+      extend30d: "Extend 30 days",
+      setNever: "Set never expires",
     },
     groupCaps: {
       claudeOnly: "Claude Code only",
@@ -1104,6 +1314,16 @@ const en: Messages = {
       outOfGroupTag: "Not in group",
       outOfGroupSaveError:
         "{{count}} selected model(s) are not in the selected groups. Remove unsupported models or clear the allowlist before saving.",
+      wildcardHint:
+        "Supports * wildcards (e.g. claude-sonnet-*), up to {{max}} entries, {{maxBytes}} bytes each.",
+      addCustom: 'Add "{{pattern}}"',
+      selectAllFiltered: "Select filtered",
+      wildcardMatches: "Matches {{count}}",
+      tooMany: "At most {{max}} allowed models or wildcard patterns.",
+      tooLong: 'Model "{{model}}" exceeds {{maxBytes}} bytes.',
+      invalidChars:
+        "Model entry cannot contain whitespace or control characters.",
+      clickToEdit: "Click to edit allowed models",
     },
     bulk: {
       toggle: "Select",

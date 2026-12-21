@@ -18,6 +18,7 @@ import type { Profile } from "@/lib/api/relayProfile";
 import { cn } from "@/lib/utils";
 import { usePublicSettings } from "../account/queries";
 import { useOpenGeneration, type DialogControl } from "./profile/dialogState";
+import { ForgotCurrentPasswordLink } from "./profile/ForgotCurrentPasswordLink";
 import {
   DialogForm,
   FormField,
@@ -151,6 +152,7 @@ function LoginEmailForm({
         form={form}
         ids={ids}
         firstBind={mode.firstBind}
+        currentEmail={mode.currentEmail}
         busy={control.busy}
       />
       <NoticeBox>
@@ -250,11 +252,13 @@ function BindPasswordFields({
   form,
   ids,
   firstBind,
+  currentEmail,
   busy,
 }: {
   form: LoginEmailFormState;
   ids: FieldIds;
   firstBind: boolean;
+  currentEmail: string;
   busy: boolean;
 }) {
   const { t } = useTranslation();
@@ -269,11 +273,14 @@ function BindPasswordFields({
 
   if (!firstBind) {
     return (
-      <PasswordField
-        {...field("password")}
-        label={t("luchikey.loginEmail.currentPassword")}
-        autoComplete="current-password"
-      />
+      <>
+        <PasswordField
+          {...field("password")}
+          label={t("luchikey.loginEmail.currentPassword")}
+          autoComplete="current-password"
+        />
+        <ForgotCurrentPasswordLink email={currentEmail} disabled={busy} />
+      </>
     );
   }
   return (

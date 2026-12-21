@@ -1,7 +1,13 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { FileText, LifeBuoy, RefreshCw, Undo2 } from "lucide-react";
+import {
+  ExternalLink,
+  FileText,
+  LifeBuoy,
+  RefreshCw,
+  Undo2,
+} from "lucide-react";
 import { PillButton, StatusPill } from "@/components/luchikey/kit";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import type { RelayAccountStatus } from "@/lib/api/relayAccount";
@@ -11,6 +17,7 @@ import {
   type CreatedOrder,
   type PaymentOrder,
 } from "@/lib/api/relayPayment";
+import { settingsApi } from "@/lib/api/settings";
 import {
   invoiceStatusLabel,
   invoiceStatusTone,
@@ -22,12 +29,15 @@ import {
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import {
   formatPayAmount,
+  isBinanceMethod,
   isCrediting,
   isCryptoMethod,
+  isUidTransferMethod,
   orderPhase,
   type OrderPhase,
 } from "@/lib/luchikey/payment";
 import { forgetPayment, recallPayment } from "@/lib/luchikey/paymentStore";
+import { safePaymentUrl } from "@/lib/luchikey/safeUrl";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
@@ -105,6 +115,8 @@ export function OrderRow(props: OrderRowProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const queryClient = useQueryClient();
+  const { status } = useRelayAccount();
+  const consoleOrigin = status?.effectiveOrigin ?? status?.host;
   const phase = orderPhase(order.status);
   const currentUserId = queryClient.getQueryData<RelayAccountStatus>(
     relayQueryKeys.status,
@@ -113,7 +125,19 @@ export function OrderRow(props: OrderRowProps) {
   const reviewing = order.reviewRequired;
   const expiredCrypto =
     !reviewing && phase === "expired" && isCryptoMethod(order.paymentType);
-  const needResume = !reviewing && (phase === "pending" || expiredCrypto);
+  const isUid = isUidTransferMethod(order.paymentType);
+  const isBinance = isBinanceMethod(order.paymentType);
+  const claimableBinance =
+    !reviewing && isBinance && (phase === "expired" || phase === "cancelled");
+  const needResume =
+    !reviewing && (phase === "pending" || expiredCrypto || claimableBinance);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   const recallKey = needResume ? `${order.id}:${currentUserId ?? ""}` : null;
   const [recallState, setRecallState] = useState<{
     key: string;
@@ -139,6 +163,13 @@ export function OrderRow(props: OrderRowProps) {
     localStored !== null || recallPending,
   );
   const stored = localStored ?? cryptoResume.resolved;
+  const uidConsoleFallbackUrl =
+    isUid && !stored && (phase === "pending" || claimableBinance)
+      ? safePaymentUrl(
+          `/payment/${isBinance ? "binance" : "okx"}?order_id=${order.id}`,
+          consoleOrigin,
+        )
+      : null;
   const canVerify = canVerifyOrder(order);
   const verify = useVerifyOrder(order);
   const ticketKind = orderTicketKind(order);
@@ -193,7 +224,25 @@ export function OrderRow(props: OrderRowProps) {
           >
             {expiredCrypto
               ? t("luchikey.orders.submitHashResume")
-              : t("luchikey.orders.resume")}
+              : claimableBinance
+                ? t("luchikey.walletMoney.uidPay.claimSubmit")
+                : t("luchikey.orders.resume")}
+          </PillButton>
+        )}
+        {uidConsoleFallbackUrl && (
+          <PillButton
+            size="sm"
+            variant="outline"
+            icon={ExternalLink}
+            onClick={() =>
+              void settingsApi
+                .openExternal(uidConsoleFallbackUrl)
+                .catch((err) => {
+                  toast.error(paymentErrorText(t, err));
+                })
+            }
+          >
+            {t("luchikey.walletMoney.ordersExtra.openUidInConsole")}
           </PillButton>
         )}
         {canVerify && (
@@ -370,11 +419,14 @@ export function OrderRow(props: OrderRowProps) {
         cancelText={t("luchikey.orders.keepOrder")}
         variant="destructive"
         zIndex="top"
-        onConfirm={() => {
-          setConfirming(false);
-          void cancel.run();
+        pending={cancel.cancelling}
+        onConfirm={async () => {
+          await cancel.run();
+          if (mountedRef.current) setConfirming(false);
         }}
-        onCancel={() => setConfirming(false)}
+        onCancel={() => {
+          if (!cancel.cancelling) setConfirming(false);
+        }}
       />
     </li>
   );

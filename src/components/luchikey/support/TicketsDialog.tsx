@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, type SetStateAction } from "react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { isImeComposing } from "@/utils/domUtils";
 import {
@@ -6,10 +6,18 @@ import {
   type Ticket,
   type TicketFilter,
 } from "@/lib/api/relayTickets";
+import { useRelayAccount } from "../account/RelayAccountProvider";
 import { TicketCreateView } from "./TicketCreateView";
 import { TicketListView } from "./TicketListView";
 import { TicketThreadView } from "./TicketThreadView";
 import type { TicketPrefill } from "./ticketDraft";
+import {
+  clearCreateDraft,
+  readCreateDraft,
+  readReplyDrafts,
+  writeCreateDraft,
+  writeReplyDraft,
+} from "./ticketDraftStorage";
 import { EMPTY_DRAFT, draftFromPrefill, type CreateDraft } from "./ticketForm";
 
 /**
@@ -52,6 +60,8 @@ export interface TicketsDialogProps {
   prefill: TicketPrefill | null;
   /** 带上时直接打开指定工单的对话视图 */
   initialTicketId?: number | null;
+  /** 当前账号 ID：用于按账号在 sessionStorage 持久化未提交的新建/回复草稿 */
+  userId?: number | null;
   /**
    * 关掉以后焦点去哪儿（`SupportCenterProvider` 送回打开它的按钮）。不给就照 Radix 的默认：
    * 回到 DialogTrigger，这里没有 Trigger，焦点会落到 body
@@ -62,15 +72,18 @@ export interface TicketsDialogProps {
 /**
  * 我的工单（原生）：列表 → 对话，或者 → 提交工单 → 新工单的对话，一个对话框里来回切。
  * 在提交工单、对话里按 Esc 先回到列表（草稿、回复都留着），在列表里再按才关掉（和公告一样）。
- * `SupportCenterProvider` 每次打开都重新挂载它（换 key），所以预填和草稿不会串到下一次。
+ * 未提交的新建工单与各工单回复草稿按 `userId` 保存在 `sessionStorage`，关闭重开不会丢失；退出/切号时清除。
  */
 export function TicketsDialog({
   open,
   onOpenChange,
   prefill,
   initialTicketId = null,
+  userId: userIdProp,
   onCloseAutoFocus,
 }: TicketsDialogProps) {
+  const relay = useRelayAccount();
+  const userId = userIdProp ?? relay?.status?.user?.id ?? null;
   const [creating, setCreating] = useState(false);
   const [threadBusy, setThreadBusy] = useState(false);
   return (
@@ -84,6 +97,7 @@ export function TicketsDialog({
       <TicketsBody
         prefill={prefill}
         initialTicketId={initialTicketId}
+        userId={userId}
         creating={creating}
         onCreatingChange={setCreating}
         threadBusy={threadBusy}
@@ -100,6 +114,7 @@ export function TicketsDialog({
 interface TicketsBodyProps {
   prefill: TicketPrefill | null;
   initialTicketId: number | null;
+  userId: number | null;
   creating: boolean;
   onCreatingChange: (creating: boolean) => void;
   threadBusy: boolean;
@@ -110,12 +125,12 @@ interface TicketsBodyProps {
 
 /**
  * 对话框里现在是哪一页；没提交的工单、各张工单没发出去的回复、正在提交的工单都记在这里。
- * 它在 DialogContent 外面（Esc 要看现在是哪一页）：对话框关着时什么都不画，下一次打开时
- * `SupportCenterProvider` 换 key，这些都从头来。
+ * 未提交草稿同步写入按 `userId` 隔离的 `sessionStorage`，误关弹窗后再次打开自动恢复。
  */
 function TicketsBody({
   prefill,
   initialTicketId,
+  userId,
   creating,
   onCreatingChange,
   threadBusy,
@@ -131,10 +146,22 @@ function TicketsBody({
         : { kind: "list" },
   );
   const [filter, setFilter] = useState<TicketFilter>(readFilter);
-  const [draft, setDraft] = useState<CreateDraft>(() =>
-    draftFromPrefill(prefill),
+  const [draft, setDraftState] = useState<CreateDraft>(() =>
+    prefill
+      ? draftFromPrefill(prefill)
+      : (readCreateDraft(userId) ?? EMPTY_DRAFT),
   );
-  const [replies, setReplies] = useState<Readonly<Record<number, string>>>({});
+  const [replies, setReplies] = useState<Readonly<Record<number, string>>>(() =>
+    readReplyDrafts(userId),
+  );
+
+  const setDraft = (action: SetStateAction<CreateDraft>) => {
+    setDraftState((current) => {
+      const next = typeof action === "function" ? action(current) : action;
+      writeCreateDraft(userId, next);
+      return next;
+    });
+  };
 
   const chooseFilter = (next: TicketFilter) => {
     setFilter(next);
@@ -179,7 +206,8 @@ function TicketsBody({
               showList();
             }}
             onCreated={(id) => {
-              setDraft(EMPTY_DRAFT);
+              clearCreateDraft(userId);
+              setDraftState(EMPTY_DRAFT);
               openThread(id);
             }}
             onClose={onClose}
@@ -194,9 +222,10 @@ function TicketsBody({
             id={id}
             preview={preview}
             reply={replies[id] ?? ""}
-            onReplyChange={(text) =>
-              setReplies((current) => ({ ...current, [id]: text }))
-            }
+            onReplyChange={(text) => {
+              writeReplyDraft(userId, id, text);
+              setReplies((current) => ({ ...current, [id]: text }));
+            }}
             onBack={showList}
             onNewTicket={openCreate}
             onClose={onClose}

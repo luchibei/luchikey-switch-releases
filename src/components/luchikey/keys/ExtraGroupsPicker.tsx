@@ -7,16 +7,26 @@ import {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { QueryClientContext } from "@tanstack/react-query";
-import { TriangleAlert, X } from "lucide-react";
-import { FIELD_CLASS, FIELD_LABEL_CLASS } from "@/components/luchikey/kit";
+import { ArrowUpDown, TriangleAlert, X } from "lucide-react";
+import {
+  ChipGroup,
+  FIELD_CLASS,
+  FIELD_LABEL_CLASS,
+} from "@/components/luchikey/kit";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import type { RelayGroup } from "@/lib/api/relayAccount";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import type { GatewaySettings } from "@/lib/api/relayUsage";
+import {
+  formatLocalizedGroupName,
+  groupSearchHaystack,
+} from "@/lib/luchikey/localizedGroupCopy";
+import { formatPlatformName } from "@/lib/luchikey/relay";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys } from "../account/queries";
 import { groupLabel } from "./groupLabel";
+import { groupEffectiveRate } from "./GroupSelector";
 
 /** 一把 Key 最多几个分组（网关的上限，含主分组） */
 export const MAX_KEY_GROUPS = 20;
@@ -83,6 +93,8 @@ export function ExtraGroupsPicker({
   const legendId = useId();
   const searchId = useId();
   const [search, setSearch] = useState("");
+  const [platformFilter, setPlatformFilter] = useState("all");
+  const [sortByRate, setSortByRate] = useState(false);
   const cachedMultiGroupEnabled = useCachedMultiGroupEnabled();
   const allowMultiGroup = multiGroupEnabled ?? cachedMultiGroupEnabled;
   if (!allowMultiGroup && value.length === 0) {
@@ -92,14 +104,40 @@ export function ExtraGroupsPicker({
   const loaded = groups.length > 0;
   const byId = new Map(groups.map((group) => [group.id, group]));
   const options = groups.filter((group) => group.id !== primaryId);
+  const platforms: string[] = [];
+  const seenPlatforms = new Set<string>();
+  for (const g of options) {
+    const p = g.platform.trim().toLowerCase();
+    if (p && !seenPlatforms.has(p)) {
+      seenPlatforms.add(p);
+      platforms.push(p);
+    }
+  }
+  const activePlatform =
+    platformFilter === "all" || seenPlatforms.has(platformFilter)
+      ? platformFilter
+      : "all";
   const query = search.trim().toLowerCase();
-  const shown = query
-    ? options.filter((group) =>
-        [group.name, group.platform, group.description].some((text) =>
-          text.toLowerCase().includes(query),
-        ),
+  const filtered = options.filter((group) => {
+    if (
+      activePlatform !== "all" &&
+      group.platform.trim().toLowerCase() !== activePlatform
+    ) {
+      return false;
+    }
+    if (!query) return true;
+    return [
+      groupSearchHaystack(group),
+      group.platform,
+      formatPlatformName(group.platform, t),
+    ].some((text) => text.toLowerCase().includes(query));
+  });
+  const shown = sortByRate
+    ? [...filtered].sort(
+        (a, b) =>
+          groupEffectiveRate(a, groupRates) - groupEffectiveRate(b, groupRates),
       )
-    : options;
+    : filtered;
   const selected = new Set(value);
   const full = value.length + 1 >= MAX_KEY_GROUPS;
   const toggle = (id: number, checked: boolean) => {
@@ -125,7 +163,7 @@ export function ExtraGroupsPicker({
             const group = byId.get(id);
             const stale = loaded && !group;
             const name = group
-              ? group.name
+              ? formatLocalizedGroupName(group, locale)
               : stale
                 ? t("luchikey.extraGroups.unavailable", { id })
                 : t("luchikey.extraGroups.unknown", { id });
@@ -173,6 +211,47 @@ export function ExtraGroupsPicker({
               {t("luchikey.extraGroups.clear")}
             </button>
           )}
+        </div>
+      )}
+      {allowMultiGroup && options.length >= 2 && (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {platforms.length > 1 ? (
+            <ChipGroup
+              ariaLabel={t("luchikey.pricing.platformFilter")}
+              value={activePlatform}
+              onChange={setPlatformFilter}
+              disabled={disabled}
+              options={[
+                {
+                  value: "all",
+                  label: t("luchikey.keys.groupAllPlatforms", {
+                    n: options.length,
+                  }),
+                },
+                ...platforms.map((platform) => ({
+                  value: platform,
+                  label: formatPlatformName(platform, t),
+                })),
+              ]}
+            />
+          ) : (
+            <span />
+          )}
+          <button
+            type="button"
+            aria-pressed={sortByRate}
+            disabled={disabled}
+            onClick={() => setSortByRate((v) => !v)}
+            className={cn(
+              "inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11.5px] font-semibold motion-safe:transition-colors",
+              sortByRate
+                ? "border-[var(--lk-link)] bg-[var(--lk-selected)] text-[var(--lk-ink-1)]"
+                : "border-[var(--lk-line)] bg-[var(--lk-fill)] text-[var(--lk-ink-2)] hover:text-[var(--lk-ink-1)]",
+            )}
+          >
+            <ArrowUpDown aria-hidden="true" className="h-3 w-3" />
+            <span>{t("luchikey.keyTools.extraGroupsSortRate")}</span>
+          </button>
         </div>
       )}
       {allowMultiGroup && options.length >= SEARCH_FROM && (

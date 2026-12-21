@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { CircleDollarSign, ListOrdered } from "lucide-react";
@@ -131,17 +131,27 @@ function OrdersBody({
   const { t } = useTranslation();
   const [sourceTab, setSourceTab] = useState<"gateway" | "shop">("gateway");
   const [filter, setFilter] = useState<OrderFilter>(readOrderFilter);
+  const [keywordInput, setKeywordInput] = useState("");
+  const [keyword, setKeyword] = useState("");
+  useEffect(() => {
+    const trimmed = keywordInput.trim();
+    const timer = window.setTimeout(() => setKeyword(trimmed), 300);
+    return () => window.clearTimeout(timer);
+  }, [keywordInput]);
   const [refunding, setRefunding] = useState<PaymentOrder | null>(null);
   const signedIn = useRelaySignedIn();
   const { status } = useRelayAccount();
   const consoleOrigin = status?.effectiveOrigin ?? status?.host;
   const orders = useInfiniteQuery({
-    queryKey: relayQueryKeys.paymentOrders(filter),
+    queryKey: keyword
+      ? [...relayQueryKeys.paymentOrders(filter), keyword]
+      : relayQueryKeys.paymentOrders(filter),
     queryFn: ({ pageParam }) => {
       const params = {
         page: pageParam,
         pageSize: PAGE_SIZE,
         status: filter || undefined,
+        ...(keyword ? { keyword } : {}),
       };
       return consoleOrigin
         ? paymentApi.myOrders(params, consoleOrigin)
@@ -242,6 +252,8 @@ function OrdersBody({
           <OrderFilterBar
             filter={filter}
             onFilterChange={choose}
+            keyword={keywordInput}
+            onKeywordChange={setKeywordInput}
             refreshing={refreshing}
             onRefresh={() => {
               void orders.refetch();
@@ -251,6 +263,25 @@ function OrdersBody({
               }
             }}
           />
+          {refundable.isError && completedOrderIds.length > 0 && (
+            <div
+              role="status"
+              data-testid="lk-refund-eligibility-error"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[12px] leading-[17px] text-[var(--lk-status-warn-fg)]"
+            >
+              <span>
+                {t("luchikey.walletMoney.ordersExtra.refundCheckFailed")}
+              </span>
+              <PillButton
+                size="sm"
+                variant="outline"
+                loading={refundable.isFetching}
+                onClick={() => void refundable.refetch()}
+              >
+                {t("luchikey.walletMoney.ordersExtra.refundCheckRetry")}
+              </PillButton>
+            </div>
+          )}
           {orders.isError && items.length === 0 ? (
             <LoadError
               error={orders.error}

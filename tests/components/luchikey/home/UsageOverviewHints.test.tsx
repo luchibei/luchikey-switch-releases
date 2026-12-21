@@ -2,7 +2,9 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
+import userEvent from "@testing-library/user-event";
 import { EDITION_MESSAGES } from "@/i18n/brand";
+import { DASHBOARD_MESSAGES } from "@/i18n/luchikeyDashboard";
 import type { RelayDashboardStats } from "@/lib/api/relayAccount";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 
@@ -10,6 +12,7 @@ const relayAccountApi = vi.hoisted(() => ({
   status: vi.fn(),
   dashboard: vi.fn(),
   usageTrend: vi.fn(),
+  groups: vi.fn(),
 }));
 const platformQuotasApi = vi.hoisted(() => ({ list: vi.fn() }));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
@@ -70,6 +73,18 @@ beforeEach(() => {
     user: { id: 1, email: "smoke@example.com", username: "" },
   });
   relayAccountApi.usageTrend.mockReset().mockResolvedValue([]);
+  relayAccountApi.groups.mockReset().mockResolvedValue([
+    {
+      id: 12,
+      name: "OpenAI-Codex",
+      description: "",
+      platform: "openai",
+      rateMultiplier: 1,
+      subscriptionType: "",
+      claudeCodeOnly: false,
+      allowMessagesDispatch: false,
+    },
+  ]);
   platformQuotasApi.list.mockReset().mockResolvedValue([]);
   usageApi.publicSettings.mockReset().mockResolvedValue({
     serverTimezone: "Asia/Shanghai",
@@ -115,5 +130,68 @@ describe("UsageOverviewHints", () => {
     expect(await screen.findByText("$300.00")).toBeInTheDocument();
     expect(screen.queryByText(/输入/)).toBeNull();
     expect(screen.queryByText(/标准价/)).toBeNull();
+    expect(screen.queryByTestId("lk-home-live-rate")).toBeNull();
+    expect(screen.queryByTestId("lk-home-usage-ranks")).toBeNull();
+  });
+
+  it("renders rpm, tpm, averageDurationMs, yesterdaySiteRank, and toggleable usageDiscountRanks (P1-18)", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.dashboard.mockResolvedValue(
+      makeStats({
+        rpm: 14,
+        tpm: 48_500,
+        averageDurationMs: 1680,
+        yesterdaySiteRank: { day: "2026-12-20", rank: 7 },
+        usageDiscountRanks: [
+          {
+            groupId: 12,
+            day: "2026-12-20",
+            rank: 3,
+            chart: {
+              topPercent: 10,
+              ownBin: 2,
+              bars: [2, 5, 8],
+              points: [1, 2, 3],
+            },
+          },
+        ],
+      }),
+    );
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <UsageOverview onOpenDetails={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    const rateStrip = await screen.findByTestId("lk-home-live-rate");
+    expect(rateStrip).toHaveTextContent("14 RPM");
+    expect(rateStrip).toHaveTextContent("48.5K TPM");
+    expect(rateStrip).toHaveTextContent("1.7s");
+
+    const rankStrip = await screen.findByTestId("lk-home-usage-ranks");
+    expect(rankStrip).toHaveTextContent("昨日全站排名第 7 名");
+    expect(rankStrip).toHaveTextContent(
+      "昨日「OpenAI-Codex」用量折扣排名第 3 名",
+    );
+    expect(rankStrip).toHaveTextContent("前 10%");
+
+    // Mini distribution chart starts collapsed and expands cleanly on toggle
+    expect(screen.queryByRole("img")).toBeNull();
+    await user.click(screen.getByTestId("lk-home-rank-chart-toggle"));
+    expect(screen.getByRole("img")).toBeInTheDocument();
+  });
+
+  it("uses hybrid principal-matching copy instead of contradictory spent-first copy across all 3 locales (UX-10)", () => {
+    for (const locale of ["zh", "zh-TW", "en"] as const) {
+      const dashboard = DASHBOARD_MESSAGES[locale].dashboard as Record<
+        string,
+        string
+      >;
+      for (const key of ["bonusHint", "bonusHintNoDate"]) {
+        expect(dashboard[key]).not.toContain("先扣");
+        expect(dashboard[key].toLowerCase()).not.toContain("spent first");
+      }
+    }
   });
 });

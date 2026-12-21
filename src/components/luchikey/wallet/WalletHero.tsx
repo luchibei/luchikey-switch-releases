@@ -1,10 +1,14 @@
+import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQuery } from "@tanstack/react-query";
 import {
   CircleDollarSign,
   Info,
   LogIn,
   RefreshCw,
+  ScrollText,
   Tags,
+  TriangleAlert,
   Wallet,
 } from "lucide-react";
 import {
@@ -13,6 +17,7 @@ import {
   PillButton,
   RoundBadge,
 } from "@/components/luchikey/kit";
+import { fetchAutoCredit } from "@/lib/api/relayBilling";
 import { formatUsd } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
@@ -21,10 +26,11 @@ import { usePaymentCenter } from "./payment/PaymentCenter";
 import { useTopUpState } from "./payment/useTopUpState";
 import { staleText } from "../account/staleText";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { useRelayDashboard } from "../account/queries";
+import { useRelayDashboard, useRelaySignedIn } from "../account/queries";
 import { useSubscriptions } from "../account/subscriptionQueries";
 import { LotteryRechargeHint } from "../lottery/LotteryRechargeHint";
 import { BalanceBreakdown } from "./BalanceBreakdown";
+import { BillingLedgerDialog } from "./BillingLedgerDialog";
 import { RedeemBox } from "./RedeemBox";
 
 /** 余额还没取到（加载中、没取到）时卡上的占位 */
@@ -128,8 +134,69 @@ export function WalletHero({
         <RedeemBox />
       </div>
       <BalanceBreakdown className="basis-full" />
+      <AutoCreditBanner className="basis-full" />
       <LotteryRechargeHint source="redeem" className="basis-full" />
     </div>
+  );
+}
+
+/** 钱包页信用额自动抵扣提示条：仅当账号开启自动抵扣或仍有待抵扣欠款时展示 */
+function AutoCreditBanner({ className }: { className?: string }) {
+  const { t, i18n } = useTranslation();
+  const signedIn = useRelaySignedIn();
+  const [ledgerOpen, setLedgerOpen] = useState(false);
+  const query = useQuery({
+    queryKey: ["luchikey-relay", "billing", "auto-credit", "summary"],
+    queryFn: () => fetchAutoCredit(),
+    enabled: signedIn,
+    staleTime: 60_000,
+    retry: false,
+  });
+  const data = query.data;
+  if (!data || (!data.enabled && data.outstanding <= 0)) return null;
+  const hasOutstanding = data.outstanding > 0;
+  return (
+    <>
+      <div
+        role="status"
+        data-testid="lk-auto-credit-banner"
+        className={cn(
+          "flex flex-wrap items-center justify-between gap-2 rounded-[16px] px-4 py-2.5 text-[12.5px] leading-[18px]",
+          hasOutstanding
+            ? "bg-[var(--lk-status-warn-bg)] text-[var(--lk-status-warn-fg)]"
+            : "bg-[var(--lk-fill)] text-[var(--lk-ink-2)]",
+          className,
+        )}
+      >
+        <span className="flex min-w-0 flex-1 items-center gap-2 font-medium">
+          {hasOutstanding ? (
+            <TriangleAlert aria-hidden="true" className="h-4 w-4 shrink-0" />
+          ) : (
+            <Info aria-hidden="true" className="h-4 w-4 shrink-0" />
+          )}
+          <span className="lk-num min-w-0">
+            {hasOutstanding
+              ? t("luchikey.walletMoney.autoCredit.outstanding", {
+                  amount: formatUsd(data.outstanding, i18n.language),
+                })
+              : t("luchikey.walletMoney.autoCredit.enabledOnly")}
+          </span>
+        </span>
+        <PillButton
+          size="sm"
+          variant="outline"
+          icon={ScrollText}
+          onClick={() => setLedgerOpen(true)}
+        >
+          {t("luchikey.walletMoney.autoCredit.viewLedger")}
+        </PillButton>
+      </div>
+      <BillingLedgerDialog
+        open={ledgerOpen}
+        onOpenChange={setLedgerOpen}
+        initialTab="autoCredit"
+      />
+    </>
   );
 }
 

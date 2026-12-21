@@ -11,6 +11,7 @@ import {
 
 const relayAccountApi = vi.hoisted(() => ({ bindEmail: vi.fn() }));
 const emailBindingApi = vi.hoisted(() => ({ sendCode: vi.fn() }));
+const authApi = vi.hoisted(() => ({ forgotPassword: vi.fn() }));
 const account = vi.hoisted(() => ({
   reportError: vi.fn(),
   endSession: vi.fn(),
@@ -28,6 +29,10 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
 vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
   emailBindingApi,
+}));
+vi.mock("@/lib/api/relayAuthPublic", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAuthPublic")>()),
+  authApi,
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
@@ -64,6 +69,7 @@ beforeAll(() => {
 beforeEach(() => {
   relayAccountApi.bindEmail.mockReset().mockResolvedValue({ signedOut: true });
   emailBindingApi.sendCode.mockReset().mockResolvedValue(undefined);
+  authApi.forgotPassword.mockReset().mockResolvedValue(undefined);
   account.reportError.mockReset();
   account.endSession.mockReset().mockResolvedValue(undefined);
   toast.success.mockReset();
@@ -333,5 +339,28 @@ describe("LoginEmailDialog", () => {
     expect(within(again).getByLabelText("邮箱验证码")).toHaveValue("");
     expect(within(again).getByLabelText("当前密码")).toHaveValue("");
     expect(relayAccountApi.bindEmail).not.toHaveBeenCalled();
+  });
+
+  it("shows forgot/reset password hatch on change-email flow and hides it on first-bind flow (P1-5)", async () => {
+    const user = userEvent.setup();
+    const { unmount } = render(<LoginEmailRow profile={PROFILE} />);
+    const changeDialog = await openChange(user);
+    const hatch = within(changeDialog).getByTestId("lk-forgot-password-hatch");
+    await user.click(
+      within(hatch).getByRole("button", { name: "发送重设密码邮件" }),
+    );
+    await waitFor(() =>
+      expect(authApi.forgotPassword).toHaveBeenCalledWith("user@example.com"),
+    );
+    unmount();
+
+    render(<LoginEmailRow profile={THIRD_PARTY_PROFILE} />);
+    await user.click(screen.getByRole("button", { name: "绑定邮箱" }));
+    const bindDialog = await screen.findByRole("dialog", {
+      name: "绑定登录邮箱",
+    });
+    expect(
+      within(bindDialog).queryByTestId("lk-forgot-password-hatch"),
+    ).toBeNull();
   });
 });

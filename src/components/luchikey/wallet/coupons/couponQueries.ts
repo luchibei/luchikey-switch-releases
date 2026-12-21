@@ -33,8 +33,21 @@ export const couponKeys = {
   usage: (status: CouponUsageStatus | "all", search: string) =>
     ["luchikey-relay", "coupons", "usage", status, search] as const,
   usable: ["luchikey-relay", "coupons", "usable"] as const,
-  quote: (couponId: number, amount: number, method: string) =>
-    ["luchikey-relay", "coupons", "quote", couponId, amount, method] as const,
+  quote: (
+    couponId: number,
+    amount: number,
+    method: string,
+    paymentSubtype?: string,
+  ) =>
+    [
+      "luchikey-relay",
+      "coupons",
+      "quote",
+      couponId,
+      amount,
+      method,
+      paymentSubtype ?? "",
+    ] as const,
 };
 
 const nextPage = (last: { page: number; pages: number }) =>
@@ -145,6 +158,7 @@ interface QuoteRequest {
   couponId: number;
   amount: number;
   method: string;
+  paymentSubtype?: string;
 }
 
 /**
@@ -154,7 +168,7 @@ interface QuoteRequest {
 export function useCouponQuote(request: QuoteRequest | null) {
   const signedIn = useRelaySignedIn();
   const fingerprint = request
-    ? `${request.couponId}|${request.amount}|${request.method}`
+    ? `${request.couponId}|${request.amount}|${request.method}|${request.paymentSubtype ?? ""}`
     : "";
   const settledFingerprint = useDebounced(fingerprint, QUOTE_DEBOUNCE_MS);
   const waiting = fingerprint !== settledFingerprint;
@@ -164,11 +178,15 @@ export function useCouponQuote(request: QuoteRequest | null) {
       request?.couponId ?? 0,
       request?.amount ?? 0,
       request?.method ?? "",
+      request?.paymentSubtype,
     ),
     queryFn: () =>
       couponsApi.quote(request?.couponId ?? 0, {
         amount: request?.amount ?? 0,
         paymentType: request?.method ?? "",
+        ...(request?.paymentSubtype
+          ? { paymentSubtype: request.paymentSubtype }
+          : {}),
       }),
     enabled: signedIn && active,
     staleTime: QUOTE_STALE_MS,

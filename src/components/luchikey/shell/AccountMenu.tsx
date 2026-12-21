@@ -13,11 +13,13 @@ import {
   LifeBuoy,
   LogIn,
   LogOut,
+  Palette,
   ReceiptText,
   UserRoundCog,
 } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { RoundBadge, useCopyFeedback } from "@/components/luchikey/kit";
+import { useOptionalTheme } from "@/components/theme-provider";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -42,6 +44,7 @@ import { useContactSupport } from "../support/contact/ContactCenter";
 import { useSupportCenter } from "../support/SupportCenter";
 import { openInvoicesPage } from "../invoices/invoiceIntent";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
+import { AppearanceRadioItems } from "./AppearanceMenu";
 import { LanguageRadioItems } from "./LanguageMenu";
 import {
   MirrorOriginMenuItems,
@@ -134,6 +137,7 @@ function AccountPill({
     changing: changingLanguage,
     change: changeLanguage,
   } = useQuickLanguage();
+  const themeCtx = useOptionalTheme();
   const mirror = useMirrorOriginSwitch(true);
   const currentLangEntry =
     LANGUAGES.find((item) => item.id === language) ?? LANGUAGES[0];
@@ -282,7 +286,7 @@ function AccountPill({
           <DropdownMenuSub>
             <DropdownMenuSubTrigger
               data-testid="lk-account-mirror-submenu"
-              className="min-[960px]:hidden"
+              className="min-[980px]:hidden"
             >
               <Globe className="me-2 h-4 w-4" aria-hidden />
               <span className="flex-1 truncate">
@@ -301,7 +305,10 @@ function AccountPill({
             </DropdownMenuSubContent>
           </DropdownMenuSub>
           <DropdownMenuSub>
-            <DropdownMenuSubTrigger className="min-[1000px]:hidden">
+            <DropdownMenuSubTrigger
+              data-testid="lk-account-language-submenu"
+              className="min-[1080px]:hidden"
+            >
               <Languages className="me-2 h-4 w-4" aria-hidden />
               <span className="flex-1">{t(currentLangEntry.labelKey)}</span>
             </DropdownMenuSubTrigger>
@@ -313,6 +320,23 @@ function AccountPill({
               />
             </DropdownMenuSubContent>
           </DropdownMenuSub>
+          {themeCtx && (
+            <DropdownMenuSub>
+              <DropdownMenuSubTrigger
+                data-testid="lk-account-appearance-submenu"
+                className="min-[1080px]:hidden"
+              >
+                <Palette className="me-2 h-4 w-4" aria-hidden />
+                <span className="flex-1">{t("luchikey.nav.appearance")}</span>
+              </DropdownMenuSubTrigger>
+              <DropdownMenuSubContent>
+                <AppearanceRadioItems
+                  theme={themeCtx.theme}
+                  onChange={(next) => themeCtx.setTheme(next)}
+                />
+              </DropdownMenuSubContent>
+            </DropdownMenuSub>
+          )}
           <DropdownMenuSeparator />
           <DropdownMenuItem onSelect={() => setConfirming(true)}>
             <LogOut className="me-2 h-4 w-4" aria-hidden />
@@ -327,8 +351,10 @@ function AccountPill({
         confirmText={t("luchikey.nav.signOut")}
         variant="info"
         pending={pending}
-        onConfirm={() => void handleSignOut()}
-        onCancel={() => setConfirming(false)}
+        onConfirm={handleSignOut}
+        onCancel={() => {
+          if (!pending) setConfirming(false);
+        }}
       />
     </>
   );

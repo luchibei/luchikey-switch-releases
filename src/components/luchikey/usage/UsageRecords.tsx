@@ -47,6 +47,8 @@ const LOG_SORT_OPTIONS: ReadonlyArray<{
 }> = [
   { value: "created_at:desc", labelKey: "luchikey.usageDetail.sort.newest" },
   { value: "created_at:asc", labelKey: "luchikey.usageDetail.sort.oldest" },
+  { value: "actual_cost:desc", labelKey: "luchikey.usageDetail.sort.costDesc" },
+  { value: "actual_cost:asc", labelKey: "luchikey.usageDetail.sort.costAsc" },
   { value: "model:asc", labelKey: "luchikey.usageDetail.sort.modelAsc" },
   { value: "model:desc", labelKey: "luchikey.usageDetail.sort.modelDesc" },
 ];

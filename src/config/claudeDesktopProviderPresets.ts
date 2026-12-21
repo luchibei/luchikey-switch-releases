@@ -10,6 +10,7 @@
  */
 import { ProviderCategory } from "../types";
 import type { PresetTheme } from "./claudeProviderPresets";
+import { EDITION, RELAY_ORIGINS } from "./editionCore";
 import type { PresetFamilyFields } from "./presetFamilies";
 
 export type ClaudeDesktopApiFormat =
@@ -2829,5 +2830,26 @@ export const claudeDesktopProviderPresets: ClaudeDesktopProviderPreset[] = [
       true,
     ),
     icon: "aicoming",
+  },
+  // ===== LuchiKey 版：中转站自己的预设。放在末尾：预设 id 带数组下标，往前面插会让后面的全部错位 =====
+  {
+    name: EDITION.relayName,
+    websiteUrl: EDITION.consoleUrl,
+    apiKeyUrl: EDITION.apiKeysUrl,
+    category: "third_party",
+    isPartner: true,
+    partnerPromotionKey: "luchikey",
+    baseUrl: EDITION.relayBaseUrl,
+    apiKeyField: "ANTHROPIC_AUTH_TOKEN",
+    mode: "direct",
+    apiFormat: "anthropic",
+    modelRoutes: mappedRoutes(
+      "claude-sonnet-5-5",
+      "claude-opus-5-5",
+      "claude-haiku-5-5",
+      true,
+    ),
+    endpointCandidates: [...RELAY_ORIGINS],
+    icon: "luchikey",
   },
 ];

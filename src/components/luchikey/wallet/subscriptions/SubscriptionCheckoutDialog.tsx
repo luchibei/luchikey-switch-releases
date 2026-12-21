@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { Crown, RotateCw } from "lucide-react";
+import { Crown, FileText, RotateCw } from "lucide-react";
 import {
   DialogActions,
   DialogHeading,
@@ -9,6 +9,7 @@ import {
   NARROW_DIALOG_CLASS,
   PillButton,
   SegmentedSwitch,
+  StatusPill,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
@@ -18,12 +19,15 @@ import {
   type PayMethod,
   type SubscriptionPlan,
 } from "@/lib/api/relayPayment";
+import { formatUsd } from "@/lib/luchikey/format";
 import { formatMultiplier } from "@/lib/luchikey/modelPrice";
 import {
   currencyDigits,
   feeRange,
   formatPayAmount,
+  formatRate,
   isCardMethod,
+  isUidTransferMethod,
   normalizeCurrency,
   orderMethods,
   quotePaymentFee,
@@ -35,7 +39,10 @@ import {
   rememberPayment,
   saveOrderAttempt,
 } from "@/lib/luchikey/paymentStore";
-import { canRenewSubscription } from "@/lib/luchikey/subscription";
+import {
+  canRenewSubscription,
+  effectiveSubscriptionStatus,
+} from "@/lib/luchikey/subscription";
 import { scheduleSubscriptionWatch } from "@/lib/luchikey/subscriptionWatch";
 import { useOpenRelayConsole } from "../../useOpenRelayConsole";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
@@ -43,8 +50,14 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../../account/accountQueries";
-import { relayQueryKeys, retryTransient } from "../../account/queries";
+import {
+  relayQueryKeys,
+  retryTransient,
+  usePublicSettings,
+} from "../../account/queries";
 import { useSubscriptions } from "../../account/subscriptionQueries";
+import { openInvoicesPage } from "../../invoices/invoiceIntent";
+import { MethodBadge } from "../payment/MethodBadge";
 import {
   createOrderErrorText,
   isPaymentSwitchReason,
@@ -86,6 +99,7 @@ export function SubscriptionCheckoutDialog({
     };
   }, []);
   const openConsole = useOpenRelayConsole();
+  const invoiceEnabled = usePublicSettings().data?.invoiceEnabled === true;
   const subs = useSubscriptions();
   const checkout = useQuery({
     queryKey: relayQueryKeys.paymentCheckout,
@@ -163,6 +177,18 @@ export function SubscriptionCheckoutDialog({
       ? selectedMethod
       : preferredMethod;
   const cardMethod = effectiveMethod ? isCardMethod(effectiveMethod) : false;
+  const uidMethod = effectiveMethod
+    ? isUidTransferMethod(effectiveMethod)
+    : false;
+  const activeGroupIds = useMemo(
+    () =>
+      new Set(
+        (subs.data ?? [])
+          .filter((s) => effectiveSubscriptionStatus(s) === "active")
+          .map((s) => s.groupId),
+      ),
+    [subs.data],
+  );
 
   const preview = useMemo(() => {
     if (!effectivePlan) return null;
@@ -394,11 +420,32 @@ export function SubscriptionCheckoutDialog({
                 </span>
                 {plans.map((plan) => {
                   const active = effectivePlan?.id === plan.id;
+                  const isSubscribed = activeGroupIds.has(plan.groupId);
                   const priceLabel = formatPayAmount(
                     plan.price,
                     plan.currency,
                     locale,
                   );
+                  const hasOriginalPrice =
+                    plan.originalPrice !== null &&
+                    plan.originalPrice > plan.price;
+                  const limitChips = [
+                    plan.dailyLimitUsd && plan.dailyLimitUsd > 0
+                      ? t("luchikey.subscriptions.limitDaily", {
+                          amount: formatUsd(plan.dailyLimitUsd, locale),
+                        })
+                      : null,
+                    plan.weeklyLimitUsd && plan.weeklyLimitUsd > 0
+                      ? t("luchikey.subscriptions.limitWeekly", {
+                          amount: formatUsd(plan.weeklyLimitUsd, locale),
+                        })
+                      : null,
+                    plan.monthlyLimitUsd && plan.monthlyLimitUsd > 0
+                      ? t("luchikey.subscriptions.limitMonthly", {
+                          amount: formatUsd(plan.monthlyLimitUsd, locale),
+                        })
+                      : null,
+                  ].filter((chip): chip is string => Boolean(chip));
                   return (
                     <button
                       key={plan.id}
@@ -416,23 +463,87 @@ export function SubscriptionCheckoutDialog({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="text-[14px] font-bold text-[var(--lk-ink-1)]">
-                          {plan.productName || plan.name}
-                        </span>
-                        <span className="lk-num text-[14px] font-extrabold text-[var(--lk-link)]">
-                          {priceLabel}
-                        </span>
+                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                          <span className="truncate text-[14px] font-bold text-[var(--lk-ink-1)]">
+                            {plan.productName || plan.name}
+                          </span>
+                          {isSubscribed && (
+                            <StatusPill tone="ok" size="sm" dot={false}>
+                              {t("luchikey.subscriptions.subscribedBadge")}
+                            </StatusPill>
+                          )}
+                        </div>
+                        <div className="lk-num flex shrink-0 items-baseline gap-1.5">
+                          {hasOriginalPrice && plan.originalPrice !== null && (
+                            <span className="text-[12px] text-[var(--lk-ink-3)] line-through">
+                              {formatPayAmount(
+                                plan.originalPrice,
+                                plan.currency,
+                                locale,
+                              )}
+                            </span>
+                          )}
+                          <span className="text-[14px] font-extrabold text-[var(--lk-link)]">
+                            {priceLabel}
+                          </span>
+                        </div>
                       </div>
-                      <div className="lk-num mt-1 text-[12px] text-[var(--lk-ink-3)]">
-                        {plan.groupName} ·{" "}
-                        {t("luchikey.pricing.rateBadge", {
-                          rate: formatMultiplier(plan.rateMultiplier),
-                        })}{" "}
-                        ·{" "}
-                        {t("luchikey.subscriptions.effectiveDays", {
-                          n: plan.effectiveDays,
-                        })}
+                      <div className="lk-num mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px] text-[var(--lk-ink-3)]">
+                        <span>
+                          {plan.groupName} ·{" "}
+                          {t("luchikey.pricing.rateBadge", {
+                            rate: formatMultiplier(plan.rateMultiplier),
+                          })}{" "}
+                          ·{" "}
+                          {t("luchikey.subscriptions.effectiveDays", {
+                            n: plan.effectiveDays,
+                          })}
+                        </span>
+                        {plan.peakRateEnabled &&
+                          plan.peakStart &&
+                          plan.peakEnd && (
+                            <StatusPill tone="warn" size="sm" dot={false}>
+                              {t("luchikey.subscriptions.peakRateBadge", {
+                                rate: formatMultiplier(plan.peakRateMultiplier),
+                                start: plan.peakStart,
+                                end: plan.peakEnd,
+                              })}
+                            </StatusPill>
+                          )}
                       </div>
+                      {plan.description.trim() && (
+                        <p className="m-0 mt-1 text-[12px] leading-[17px] text-[var(--lk-ink-2)]">
+                          {plan.description.trim()}
+                        </p>
+                      )}
+                      {(limitChips.length > 0 ||
+                        plan.supportedModelScopes.length > 0) && (
+                        <div className="mt-1.5 flex flex-wrap gap-1">
+                          {limitChips.map((chip) => (
+                            <span
+                              key={chip}
+                              className="lk-num rounded-full bg-[var(--lk-fill)] px-2 py-0.5 text-[11px] font-medium text-[var(--lk-ink-2)]"
+                            >
+                              {chip}
+                            </span>
+                          ))}
+                          {plan.supportedModelScopes.map((scope) => (
+                            <span
+                              key={scope}
+                              className="rounded-full bg-[var(--lk-fill)] px-2 py-0.5 text-[11px] font-medium text-[var(--lk-ink-3)]"
+                            >
+                              {scope}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {plan.features.length > 0 && (
+                        <ul className="m-0 mt-1.5 flex list-disc flex-col gap-0.5 ps-4 text-[11.5px] leading-4 text-[var(--lk-ink-2)]">
+                          {plan.features.slice(0, 4).map((feature) => (
+                            <li key={feature}>{feature}</li>
+                          ))}
+                        </ul>
+                      )}
                     </button>
                   );
                 })}
@@ -459,6 +570,13 @@ export function SubscriptionCheckoutDialog({
                       },
                     ]}
                   />
+                  <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                    {t(
+                      renewalMode === "restart"
+                        ? "luchikey.subscriptions.modeRestartHint"
+                        : "luchikey.subscriptions.modeExtendHint",
+                    )}
+                  </p>
                 </div>
               )}
 
@@ -467,6 +585,13 @@ export function SubscriptionCheckoutDialog({
                   {methodKeys.map((key: string) => {
                     const info = methodsMap.get(key);
                     const selected = effectiveMethod === key;
+                    const rates = info
+                      ? feeRange(info, checkout.data?.globalFeeRate ?? 0)
+                      : { min: 0, max: 0 };
+                    const feeSuffix =
+                      !isCardMethod(key) && rates.max > 0
+                        ? ` (${formatRate(rates.max)})`
+                        : "";
                     return (
                       <PillButton
                         key={key}
@@ -479,7 +604,11 @@ export function SubscriptionCheckoutDialog({
                           setError(null);
                         }}
                       >
-                        {methodLabel(t, key, info?.displayName)}
+                        <MethodBadge method={key} size={28} />
+                        <span>
+                          {methodLabel(t, key, info?.displayName)}
+                          {feeSuffix}
+                        </span>
                       </PillButton>
                     );
                   })}
@@ -530,6 +659,27 @@ export function SubscriptionCheckoutDialog({
                 <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
                   {t("luchikey.subscriptions.cardMethodRedirect")}
                 </p>
+              )}
+              {uidMethod && (
+                <p className="m-0 text-[12px] text-[var(--lk-ink-3)]">
+                  {t("luchikey.subscriptions.uidTransferNote")}
+                </p>
+              )}
+              {invoiceEnabled && (
+                <div className="flex justify-center pt-1">
+                  <PillButton
+                    size="sm"
+                    variant="link"
+                    icon={FileText}
+                    className="h-auto p-0 text-[12px]"
+                    onClick={() => {
+                      handleOpenChange(false);
+                      openInvoicesPage({ source: "gateway" });
+                    }}
+                  >
+                    {t("luchikey.subscriptions.invoiceEntry")}
+                  </PillButton>
+                </div>
               )}
             </>
           )}

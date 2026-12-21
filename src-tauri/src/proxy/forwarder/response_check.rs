@@ -26,15 +26,15 @@ pub(super) struct UpstreamFailureEnvelope {
 /// Check [`opaque_rejection_before_output`] first: a rejection of the request's
 /// own encrypted state has to stay a 400 so it is rectified and retried (#9424).
 pub(super) fn upstream_failure_on_success_path(envelope: &UpstreamFailureEnvelope) -> ProxyError {
-    ProxyError::UpstreamError {
-        status: http::StatusCode::BAD_GATEWAY.as_u16(),
-        body: Some(
+    ProxyError::upstream_http(
+        http::StatusCode::BAD_GATEWAY.as_u16(),
+        Some(
             serde_json::json!({
                 "error": { "type": envelope.error_type, "message": envelope.message }
             })
             .to_string(),
         ),
-    }
+    )
 }
 
 pub(super) fn codex_anthropic_failure_envelope(body: &[u8]) -> Option<UpstreamFailureEnvelope> {
@@ -675,6 +675,9 @@ pub(super) async fn upstream_error(
     deadline: Option<tokio::time::Instant>,
 ) -> Result<ProxyError, ProxyError> {
     let status_code = response.status().as_u16();
+    let from_luchikey_gateway = super::is_luchikey_gateway_answer(response.headers());
+    let retry_after = crate::proxy::error::extract_safe_retry_after(response.headers());
+    let should_retry = crate::proxy::error::extract_safe_should_retry(response.headers());
     // 错误响应同样可能被上游压缩（content-encoding）。reqwest 未启用任何
     // 自动解压 feature，这里拿到的是原始字节；对压缩体采用流式有界解压（产出满 64 KiB
     // 明文即停），避免先截断压缩字节导致 gzip/zstd/br 解压失败而丢失上游限流/鉴权详情。
@@ -709,6 +712,9 @@ pub(super) async fn upstream_error(
                 return Ok(ProxyError::UpstreamError {
                     status: status_code,
                     body: None,
+                    retry_after,
+                    should_retry,
+                    from_luchikey_gateway,
                 });
             }
         }
@@ -725,6 +731,9 @@ pub(super) async fn upstream_error(
                 return Ok(ProxyError::UpstreamError {
                     status: status_code,
                     body: None,
+                    retry_after,
+                    should_retry,
+                    from_luchikey_gateway,
                 });
             }
         }
@@ -739,6 +748,9 @@ pub(super) async fn upstream_error(
     Ok(ProxyError::UpstreamError {
         status: status_code,
         body: body_text,
+        retry_after,
+        should_retry,
+        from_luchikey_gateway,
     })
 }
 
@@ -899,6 +911,7 @@ mod tests {
             ProxyError::UpstreamError {
                 status,
                 body: Some(body),
+                ..
             } => {
                 assert_eq!(status, 502);
                 assert!(body.len() <= MAX_UPSTREAM_ERROR_BODY_BYTES);
@@ -992,6 +1005,7 @@ mod tests {
                 ProxyError::UpstreamError {
                     status,
                     body: Some(body),
+                    ..
                 } => {
                     assert_eq!(status, 429, "encoding={encoding}");
                     assert_eq!(
@@ -1056,8 +1070,48 @@ mod tests {
             err,
             ProxyError::UpstreamError {
                 status: 502,
-                body: None
+                body: None,
+                ..
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn upstream_error_extracts_retry_after_should_retry_and_gateway_marker() {
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::RETRY_AFTER,
+            http::HeaderValue::from_static("120"),
+        );
+        headers.insert("x-should-retry", http::HeaderValue::from_static("FALSE"));
+        headers.insert(
+            "x-client-request-id",
+            http::HeaderValue::from_static("req-lk-123"),
+        );
+        let response = ProxyResponse::buffered(
+            http::StatusCode::TOO_MANY_REQUESTS,
+            headers,
+            bytes::Bytes::from_static(
+                r#"{"error":{"code":"insufficient_quota","message":"API key 额度已用完"}}"#
+                    .as_bytes(),
+            ),
+        );
+        let err = upstream_error(response, None).await.unwrap();
+        match err {
+            ProxyError::UpstreamError {
+                status,
+                body,
+                retry_after,
+                should_retry,
+                from_luchikey_gateway,
+            } => {
+                assert_eq!(status, 429);
+                assert!(body.as_deref().unwrap().contains("API key 额度已用完"));
+                assert_eq!(retry_after.as_deref(), Some("120"));
+                assert_eq!(should_retry.as_deref(), Some("false"));
+                assert!(from_luchikey_gateway);
+            }
+            other => panic!("expected UpstreamError, got {other:?}"),
+        }
     }
 }

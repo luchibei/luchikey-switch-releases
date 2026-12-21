@@ -10,7 +10,7 @@ const alertVariants = cva(
       variant: {
         default: "bg-surface text-fg-1",
         destructive:
-          "border-danger-text/50 text-danger-text dark:border-danger-text [&>svg]:text-danger-text",
+          "border-[color-mix(in_srgb,var(--danger-text)_50%,transparent)] text-danger-text dark:border-danger-text [&>svg]:text-danger-text",
       },
     },
     defaultVariants: {

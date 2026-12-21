@@ -276,10 +276,7 @@ impl RequestForwarder {
                 .map_err(|err| {
                     if matches!(err, CopilotAuthError::ModelsUnauthorized) {
                         *retry_auto = true;
-                        ProxyError::UpstreamError {
-                            status: 401,
-                            body: Some(err.to_string()),
-                        }
+                        ProxyError::upstream_http(401, Some(err.to_string()))
                     } else {
                         ProxyError::ForwardFailed(format!("Copilot catalogue lookup failed: {err}"))
                     }

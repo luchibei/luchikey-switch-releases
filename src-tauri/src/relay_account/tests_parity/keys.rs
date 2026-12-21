@@ -184,6 +184,7 @@ async fn parity_key_test_probes_the_gateway_without_exposing_the_key() {
     assert!(!format!("{result:?}").contains(API_KEY));
     assert_eq!(sent["ok"], json!(true));
     assert_eq!(sent["modelCount"], json!(3));
+    assert_eq!(sent["models"], json!(["a", "b", "c"]));
     assert!(sent["latencyMs"].is_u64());
     assert!(sent.get("errorKind").is_none());
 
@@ -196,8 +197,38 @@ async fn parity_key_test_probes_the_gateway_without_exposing_the_key() {
             "unauthorized",
         ),
         (
+            401,
+            "USER_NOT_FOUND",
+            KeyTestErrorKind::Unauthorized,
+            "unauthorized",
+        ),
+        (
+            402,
+            "INSUFFICIENT_BALANCE",
+            KeyTestErrorKind::PaymentRequired,
+            "paymentRequired",
+        ),
+        (
             403,
             "API_KEY_EXPIRED",
+            KeyTestErrorKind::Forbidden,
+            "forbidden",
+        ),
+        (
+            403,
+            "GROUP_DISABLED",
+            KeyTestErrorKind::Forbidden,
+            "forbidden",
+        ),
+        (
+            403,
+            "GROUP_DELETED",
+            KeyTestErrorKind::Forbidden,
+            "forbidden",
+        ),
+        (
+            403,
+            "NO_ELIGIBLE_API_KEY_GROUP",
             KeyTestErrorKind::Forbidden,
             "forbidden",
         ),
@@ -206,6 +237,12 @@ async fn parity_key_test_probes_the_gateway_without_exposing_the_key() {
             "API_KEY_QUOTA_EXHAUSTED",
             KeyTestErrorKind::RateLimited,
             "rateLimited",
+        ),
+        (
+            499,
+            "CLIENT_CLOSED_REQUEST",
+            KeyTestErrorKind::ClientCancelled,
+            "clientCancelled",
         ),
         (
             503,
@@ -223,10 +260,24 @@ async fn parity_key_test_probes_the_gateway_without_exposing_the_key() {
         assert_eq!(result.error_kind, Some(kind), "{code}");
         assert_eq!(result.reason.as_deref(), Some(code));
         assert_eq!(result.model_count, None, "{code}");
+        assert_eq!(result.models, None, "{code}");
         let sent = serde_json::to_value(&result).unwrap();
         assert_eq!(sent["errorKind"], json!(wire), "{code}");
         assert!(sent.get("modelCount").is_none(), "{code}");
+        assert!(sent.get("models").is_none(), "{code}");
     }
+
+    // Handler `response.ErrorFrom` 风格（数字 code + 字符串 reason）：MODEL_LISTING_UNAVAILABLE
+    h.script(lookup, success(key));
+    h.script(models, failure(503, "MODEL_LISTING_UNAVAILABLE"));
+    let unavailable = h.account.test_key(5).await.unwrap();
+    assert!(!unavailable.ok);
+    assert_eq!(unavailable.status, Some(503));
+    assert_eq!(unavailable.error_kind, Some(KeyTestErrorKind::Server));
+    assert_eq!(
+        unavailable.reason.as_deref(),
+        Some("MODEL_LISTING_UNAVAILABLE")
+    );
 }
 
 #[tokio::test]

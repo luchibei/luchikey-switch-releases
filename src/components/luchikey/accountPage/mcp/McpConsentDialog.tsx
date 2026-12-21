@@ -19,6 +19,7 @@ import {
   type McpConsentDecisionResult,
   type McpConsentPreview,
 } from "@/lib/api/relayMcp";
+import type { Profile } from "@/lib/api/relayProfile";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -27,6 +28,7 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../../account/accountQueries";
+import { relayQueryKeys } from "../../account/queries";
 import { DialogForm, FormField, NoticeBox } from "../profile/formParts";
 
 export interface McpConsentDialogProps {
@@ -34,6 +36,8 @@ export interface McpConsentDialogProps {
   onOpenChange: (open: boolean) => void;
   /** 从深链接唤起时自动代入并解析的 `/mcp/authorize` 链接 */
   initialLink?: string | null;
+  /** 当前账号是否为管理员（用于在弹窗内提示 admin scope 需在网页完成两步验证后授权） */
+  isAdmin?: boolean;
   onCompleted?: (result: McpConsentDecisionResult) => void;
 }
 
@@ -47,6 +51,7 @@ export function McpConsentDialog({
   open,
   onOpenChange,
   initialLink,
+  isAdmin,
   onCompleted,
 }: McpConsentDialogProps) {
   const { t } = useTranslation();
@@ -82,6 +87,7 @@ export function McpConsentDialog({
           <McpConsentInner
             key={generation}
             initialLink={initialLink}
+            isAdmin={isAdmin}
             busy={busy}
             onBusyChange={setBusy}
             onClose={() => handleOpenChange(false)}
@@ -96,6 +102,7 @@ export function McpConsentDialog({
 
 function McpConsentInner({
   initialLink,
+  isAdmin,
   busy,
   onBusyChange,
   onClose,
@@ -103,6 +110,7 @@ function McpConsentInner({
   onCompleted,
 }: {
   initialLink?: string | null;
+  isAdmin?: boolean;
   busy: boolean;
   onBusyChange: (busy: boolean) => void;
   onClose: () => void;
@@ -117,7 +125,11 @@ function McpConsentInner({
   const trimmedInitial = initialLink?.trim() ?? "";
   const [link, setLink] = useState(trimmedInitial);
   const [preview, setPreview] = useState<McpConsentPreview | null>(null);
-  const [readOnly, setReadOnly] = useState(false);
+  // 最小权限默认只读（与 Web Console MCPOAuthAuthorizeView 对齐）
+  const [readOnly, setReadOnly] = useState(true);
+  const adminUser =
+    isAdmin ??
+    queryClient.getQueryData<Profile>(relayQueryKeys.profile)?.role === "admin";
   const [error, setError] = useState<string | null>(null);
   const busyInFlightRef = useRef(false);
   const mountedRef = useRef(true);
@@ -334,6 +346,11 @@ function McpConsentInner({
       </div>
       {!readOnly && (
         <NoticeBox tone="warn">{t("luchikey.mcp.readWriteNotice")}</NoticeBox>
+      )}
+      {adminUser && (
+        <div data-testid="lk-mcp-admin-scope-note">
+          <NoticeBox>{t("luchikey.mcp.adminScopeNote")}</NoticeBox>
+        </div>
       )}
       {error && <FormErrorAlert>{error}</FormErrorAlert>}
     </DialogForm>

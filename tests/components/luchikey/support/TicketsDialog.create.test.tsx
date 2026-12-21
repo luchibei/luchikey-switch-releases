@@ -331,4 +331,80 @@ describe("TicketsDialog create", () => {
     ).toBeInTheDocument();
     expect(onOpenChange).not.toHaveBeenCalled();
   });
+
+  it("persists unsent create draft in sessionStorage per userId across dialog close/reopen and clears on submit (P2-6)", async () => {
+    window.sessionStorage.clear();
+    const user = userEvent.setup();
+    ticketsApi.summary.mockResolvedValue(summary({ categories: [] }));
+    const created = detail(ticket(88, { title: "持久化标题" }), [
+      message(1, "持久化正文"),
+    ]);
+    ticketsApi.create.mockResolvedValue(created);
+    ticketsApi.get.mockResolvedValue(created);
+
+    const first = render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <TicketsDialog open onOpenChange={vi.fn()} prefill={null} userId={99} />
+      </QueryClientProvider>,
+    );
+    const list1 = await screen.findByRole("dialog", { name: "我的工单" });
+    await user.click(within(list1).getByRole("button", { name: "提交工单" }));
+    const form1 = await screen.findByRole("dialog", { name: "提交工单" });
+    await user.type(within(form1).getByLabelText("标题"), "持久化标题");
+    await user.type(within(form1).getByLabelText("详细描述"), "持久化正文");
+    first.unmount();
+
+    // Reopen fresh dialog instance (simulates SupportCenter incrementing session key)
+    const second = render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <TicketsDialog open onOpenChange={vi.fn()} prefill={null} userId={99} />
+      </QueryClientProvider>,
+    );
+    const list2 = await screen.findByRole("dialog", { name: "我的工单" });
+    await user.click(within(list2).getByRole("button", { name: "提交工单" }));
+    const form2 = await screen.findByRole("dialog", { name: "提交工单" });
+    expect(within(form2).getByLabelText("标题")).toHaveValue("持久化标题");
+    expect(within(form2).getByLabelText("详细描述")).toHaveValue("持久化正文");
+
+    // Different userId is isolated and does NOT see user 99's draft
+    second.unmount();
+    const otherUser = render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <TicketsDialog
+          open
+          onOpenChange={vi.fn()}
+          prefill={null}
+          userId={100}
+        />
+      </QueryClientProvider>,
+    );
+    const listOther = await screen.findByRole("dialog", { name: "我的工单" });
+    await user.click(
+      within(listOther).getByRole("button", { name: "提交工单" }),
+    );
+    const formOther = await screen.findByRole("dialog", { name: "提交工单" });
+    expect(within(formOther).getByLabelText("标题")).toHaveValue("");
+    otherUser.unmount();
+
+    // Submitting clears user 99's saved draft
+    const third = render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <TicketsDialog open onOpenChange={vi.fn()} prefill={null} userId={99} />
+      </QueryClientProvider>,
+    );
+    const list3 = await screen.findByRole("dialog", { name: "我的工单" });
+    await user.click(within(list3).getByRole("button", { name: "提交工单" }));
+    const form3 = await screen.findByRole("dialog", { name: "提交工单" });
+    await waitFor(() =>
+      expect(within(form3).getByRole("button", { name: "提交" })).toBeEnabled(),
+    );
+    await user.click(within(form3).getByRole("button", { name: "提交" }));
+    await screen.findByRole("dialog", { name: "持久化标题" });
+    third.unmount();
+
+    expect(
+      window.sessionStorage.getItem("luchikey:ticket-draft:u99:create"),
+    ).toBeNull();
+    window.sessionStorage.clear();
+  });
 });

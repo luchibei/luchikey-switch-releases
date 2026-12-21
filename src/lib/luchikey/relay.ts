@@ -28,6 +28,7 @@ import { isOfficialAccount } from "@/utils/providerCapabilities";
 import {
   extractCodexBaseUrl,
   extractCodexModelName,
+  extractCodexTopLevelString,
   isCodexImageExtensionEnabled,
   mapCodexModelCatalogUrl,
   removeCodexTopLevelField,
@@ -35,8 +36,11 @@ import {
   setCodexImageExtension,
   setCodexModelName,
   setCodexTopLevelInt,
+  setCodexTopLevelString,
   updateCodexExperimentalBearerToken,
 } from "@/utils/codexConfigUtils";
+import { buildRelayCodexCatalogUrl } from "@/utils/codexRelayCatalog";
+import { relayCatalogUrl } from "@/config/relayOrigins";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   getPreferredRelayOrigin,
@@ -212,13 +216,96 @@ export function currentRelayModel(
   return undefined;
 }
 
-/** Codex 卡换模型：`model` 换掉，上下文窗口按新模型写或删。 */
-function withCodexModel(config: string, model: string): string {
-  const next = setCodexModelName(config, model);
+/** 判断 `model_catalog_url` 是否为 Switch 管理的 LuchiKey 中转站目录地址（仅含 `format=codex` / 可选 `model`）。 */
+function isManagedRelayCatalogUrl(url: string): boolean {
+  try {
+    const parsed = new URL(url);
+    const expectedBase = relayCatalogUrl(`${parsed.origin}/v1`);
+    if (
+      !expectedBase ||
+      `${parsed.origin}${parsed.pathname}` !== expectedBase
+    ) {
+      return false;
+    }
+    if (parsed.hash) return false;
+    const keys = [...parsed.searchParams.keys()];
+    if (keys.length === 0) return true;
+    return (
+      parsed.searchParams.getAll("format").length === 1 &&
+      parsed.searchParams.get("format") === "codex" &&
+      parsed.searchParams.getAll("model").length <= 1 &&
+      keys.every((key) => key === "format" || key === "model")
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** 清理或同步 LuchiKey Codex 配置里已管理的 `model_catalog_url`（避免换模/换 Key 残留旧 `?model=`）。 */
+function normalizeManagedRelayCatalogUrl(
+  config: string,
+  model: string,
+  targetOrigin?: string | null,
+  pinCatalogModel?: boolean,
+): string {
+  return mapCodexModelCatalogUrl(config, (url) => {
+    if (!isRelayUrl(url)) return undefined;
+    const remapped = targetOrigin
+      ? mapEditionUrlForHost(url, targetOrigin)
+      : url;
+    if (!isManagedRelayCatalogUrl(remapped)) {
+      return remapped;
+    }
+    const origin = originOf(remapped);
+    if (!origin) return remapped;
+    return (
+      buildRelayCodexCatalogUrl(`${origin}/v1`, model, {
+        pinModel: pinCatalogModel,
+      }) ?? remapped
+    );
+  });
+}
+
+/**
+ * Codex 卡换模型（`relay.ts` 与首页快切 `toolQuickActions.ts` 共享）：
+ * - 替换顶层 `model`
+ * - 同步调整 `model_context_window`
+ * - 若存在旧 `review_model` 且与旧 `model` 一致（或不在新 Key 允许列表内），同步更新为新 `model`
+ * - 清理或更新 LuchiKey `model_catalog_url` 上残留的旧 `?model=` 参数
+ */
+export function withCodexModel(
+  config: string,
+  model: string,
+  options: {
+    allowedCodexModels?: readonly string[];
+    pinCatalogModel?: boolean;
+  } = {},
+): string {
+  const oldModel = extractCodexModelName(config);
+  const existingReviewModel = extractCodexTopLevelString(
+    config,
+    "review_model",
+  );
+  let next = setCodexModelName(config, model);
   const window = codexContextWindow(model);
-  return window
+  next = window
     ? setCodexTopLevelInt(next, "model_context_window", window)
     : removeCodexTopLevelField(next, "model_context_window");
+  if (
+    existingReviewModel &&
+    ((oldModel && existingReviewModel === oldModel) ||
+      (options.allowedCodexModels &&
+        options.allowedCodexModels.length > 0 &&
+        !options.allowedCodexModels.includes(existingReviewModel)))
+  ) {
+    next = setCodexTopLevelString(next, "review_model", model);
+  }
+  return normalizeManagedRelayCatalogUrl(
+    next,
+    model,
+    undefined,
+    options.pinCatalogModel,
+  );
 }
 
 /**
@@ -239,6 +326,7 @@ export function withRelayKey(
     baseUrl?: string;
     relayOrigin?: string;
     codexAllowImageGeneration?: boolean;
+    allowedCodexModels?: readonly string[];
   } = {},
 ): Record<string, any> {
   const normalizedKey = apiKey.trim();
@@ -305,10 +393,25 @@ export function withRelayKey(
         : buildRelayCodexConfig(model, effectiveBaseOrigin, {
             allowImageGeneration: options.codexAllowImageGeneration,
           });
-      const withModel =
+      let withModel =
         options.model && options.model !== extractCodexModelName(base)
-          ? withCodexModel(base, options.model)
+          ? withCodexModel(base, options.model, {
+              allowedCodexModels: options.allowedCodexModels,
+            })
           : base;
+      // 即使主模型未变，更换受限 Key 时也要清理不再允许的旧 `review_model`
+      const existingReview = extractCodexTopLevelString(
+        withModel,
+        "review_model",
+      );
+      if (
+        existingReview &&
+        options.allowedCodexModels &&
+        options.allowedCodexModels.length > 0 &&
+        !options.allowedCodexModels.includes(existingReview)
+      ) {
+        withModel = setCodexTopLevelString(withModel, "review_model", model);
+      }
       const withImage =
         options.codexAllowImageGeneration !== undefined
           ? setCodexImageExtension(withModel, options.codexAllowImageGeneration)
@@ -325,13 +428,11 @@ export function withRelayKey(
         : withImage;
       const catalogTargetOrigin =
         originOf(codexBaseTarget) ?? targetOrigin ?? originOf(existingBaseUrl);
-      const withCatalog = catalogTargetOrigin
-        ? mapCodexModelCatalogUrl(withBase, (url) =>
-            isRelayUrl(url)
-              ? mapEditionUrlForHost(url, catalogTargetOrigin)
-              : undefined,
-          )
-        : withBase;
+      const withCatalog = normalizeManagedRelayCatalogUrl(
+        withBase,
+        model,
+        catalogTargetOrigin,
+      );
       return {
         ...settings,
         auth: { ...(settings.auth ?? {}), OPENAI_API_KEY: normalizedKey },
@@ -354,9 +455,9 @@ export function withRelayKey(
   }
 }
 
-// Claude 及标准 Claude Code 兼容模型前缀（DeepSeek / Kimi / MiniMax / GLM 等）
+// Claude 及标准 Claude Code 兼容模型前缀（DeepSeek / Kimi / MiniMax / GLM / Grok / Mistral / Qwen 等）
 const CLAUDE_MODEL =
-  /^(claude[-_.]|deepseek[-_.]|kimi[-_.]|moonshot[-_.]|minimax[-_.]|glm[-_.])/i;
+  /^(claude[-_.]|deepseek[-_.]|kimi[-_.]|moonshot[-_.]|minimax[-_.]|glm[-_.]|grok[-_.]|mistral[-_.]|qwen[-_.])/i;
 // `chatgpt-*` 是 Chat Completions 的别名，不是 Codex 能用的 Responses 模型
 const CODEX_MODEL = /^(gpt-|o\d|codex)/i;
 const GEMINI_MODEL = /^gemini[-_.]/i;
@@ -424,15 +525,48 @@ export type RelayKeyCheck =
   | { status: "invalid" }
   | {
       status: "rejected";
-      httpStatus?: 403 | 429;
+      httpStatus?: 402 | 403 | 429;
       message: string;
     }
   | { status: "error"; message: string };
 
 const INVALID_KEY = /\b401\b|invalid[_ ]api[_ ]key/i;
+const PAYMENT_REQUIRED_KEY =
+  /\b402\b|insufficient[_ ]balance|payment[_ ]required/i;
 const FORBIDDEN_KEY =
   /\b403\b|api[_ ]key[_ ](?:expired|disabled|quota[_ ]exhausted)|ip[_ ]not[_ ]allowed|group[_ ]not[_ ]allowed|forbidden/i;
 const RATE_LIMITED_KEY = /\b429\b|too many requests|rate[_ ]?limit/i;
+
+/** 将 `checkRelayKey` 失败结果转为友好本地化文案（避免向用户透出原始 Rust / TCP / HTTP 英文报错）。 */
+export function formatRelayKeyCheckError(
+  t: (key: string, options?: Record<string, unknown>) => string,
+  check: Exclude<RelayKeyCheck, { status: "ok" }>,
+): string {
+  if (check.status === "invalid") {
+    return t("luchikey.tools.connectionInvalid");
+  }
+  if (check.status === "rejected") {
+    if (check.httpStatus === 402) {
+      return t("luchikey.relayFlows.paymentRequiredKey", {
+        defaultValue: "账户余额不足（HTTP 402），请充值后再试。",
+      });
+    }
+    if (check.httpStatus === 429) {
+      return t("luchikey.relayFlows.rateLimitedKey", {
+        defaultValue: "请求过于频繁（HTTP 429），请稍后再试。",
+      });
+    }
+    if (check.httpStatus === 403) {
+      return t("luchikey.relayFlows.forbiddenKey", {
+        defaultValue:
+          "这把 Key 暂无权限（HTTP 403，可能已停用、过期、超额或受限）。",
+      });
+    }
+  }
+  return t("luchikey.tools.connectionNetworkFailed", {
+    defaultValue: "暂时连不上中转站，请检查网络或代理设置后重试",
+  });
+}
 
 /** 工具名列表：中文用顿号，其他语言用逗号。 */
 export function formatAppList(
@@ -472,6 +606,9 @@ export async function checkRelayKey(
       const message = extractErrorMessage(error) || String(error);
       if (INVALID_KEY.test(message)) {
         return { status: "invalid" };
+      }
+      if (PAYMENT_REQUIRED_KEY.test(message)) {
+        return { status: "rejected", httpStatus: 402, message };
       }
       if (FORBIDDEN_KEY.test(message)) {
         return { status: "rejected", httpStatus: 403, message };
@@ -625,6 +762,8 @@ export async function applyRelayKey({
               baseUrl: effectiveBaseUrl,
               relayOrigin: effectiveRelayOrigin,
               codexAllowImageGeneration,
+              allowedCodexModels:
+                appId === "codex" ? catalog?.codex : undefined,
             }),
           },
           appId,

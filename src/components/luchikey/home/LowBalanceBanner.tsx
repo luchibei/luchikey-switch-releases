@@ -48,6 +48,8 @@ export function LowBalanceBanner({ onNavigate }: LowBalanceBannerProps) {
 
   const empty = alert.level === "empty";
   const start = empty && progress !== null && !progress.hasRequests;
+  // 新手引导卡片正在展示时其 Step 1 已突出「充值或兑换余额」，让位给新手引导避免首屏重复 CTA
+  if (start && progress?.visible) return null;
   const locale = i18n.language;
   const values = {
     balance: formatUsd(alert.balance, locale),

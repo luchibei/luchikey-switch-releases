@@ -172,7 +172,7 @@ export function InvoiceProfilesDialog({
   };
 
   const handleDelete = async (profile: InvoiceProfile) => {
-    setDeleting(null);
+    if (busyId !== null) return;
     setBusyId(profile.id);
     setFormError(null);
     try {
@@ -181,12 +181,14 @@ export function InvoiceProfilesDialog({
       if (editing && editing !== "new" && editing.id === profile.id) {
         resetForm();
       }
+      setDeleting(null);
       toast.success(
         t("luchikey.invoices.profiles.deletedToast", {
           defaultValue: "已删除常用抬头",
         }),
       );
     } catch (error) {
+      setDeleting(null);
       setFormError(relayErrorMessage(t, error));
       reportError(error);
     } finally {
@@ -487,10 +489,13 @@ export function InvoiceProfilesDialog({
           cancelText={t("common.cancel")}
           variant="destructive"
           zIndex="top"
-          onConfirm={() => {
-            if (deleting) void handleDelete(deleting);
+          pending={busyId !== null}
+          onConfirm={async () => {
+            if (deleting) await handleDelete(deleting);
           }}
-          onCancel={() => setDeleting(null)}
+          onCancel={() => {
+            if (busyId === null) setDeleting(null);
+          }}
         />
       </DialogContent>
     </Dialog>

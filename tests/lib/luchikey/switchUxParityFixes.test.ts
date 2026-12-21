@@ -206,7 +206,7 @@ describe("withRelayKey & applyRelayKey .cn / /antigravity preservation", () => {
       'base_url = "https://sub2api.luchikey.cn/v1"',
     );
     expect(updated.config).toContain(
-      'model_catalog_url = "https://sub2api.luchikey.cn/v1/models?format=codex&model=gpt-5.4"',
+      'model_catalog_url = "https://sub2api.luchikey.cn/v1/models?format=codex"',
     );
 
     const scopedConfig = [
@@ -443,12 +443,7 @@ describe("codexImageGroupSelection and computeNextCodexImageGroupIds", () => {
     const selDefault = codexImageGroupSelection(keyOnDefault, groups, fallback);
     expect(selDefault?.canSwitch).toBe(true);
     expect(selDefault?.currentId).toBe("default");
-    expect(selDefault?.options.map((o) => o.id)).toEqual([
-      "default",
-      59,
-      13,
-      6,
-    ]);
+    expect(selDefault?.options.map((o) => o.id)).toEqual(["default", 13, 6]);
 
     // Switching from default -> group 6 keeps chat group 47 first and appends 6
     expect(computeNextCodexImageGroupIds(keyOnDefault, groups, 6)).toEqual({

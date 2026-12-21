@@ -10,11 +10,13 @@ import { PasskeyItem } from "./PasskeyItem";
 export function PasskeyList({
   passkeys,
   canDelete,
+  email,
   fallbackFocusRef,
 }: {
   passkeys: readonly Passkey[];
   /** 账号有登录密码（绑定了登录邮箱）：删除要验证它 */
   canDelete: boolean;
+  email?: string;
   fallbackFocusRef?: RefObject<HTMLElement>;
 }) {
   const { t } = useTranslation();
@@ -61,6 +63,7 @@ export function PasskeyList({
       )}
       <PasskeyDeleteDialog
         passkey={target.passkey}
+        email={email}
         open={target.open}
         onOpenChange={(open) => setTarget((current) => ({ ...current, open }))}
         onCloseAutoFocus={returnFocus}

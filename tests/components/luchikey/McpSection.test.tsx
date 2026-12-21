@@ -238,7 +238,7 @@ describe("McpSection", () => {
       );
     });
 
-    // 打开授权弹窗并提交 readOnly 同意
+    // 打开授权弹窗：默认勾选只读权限（P2-2 最小权限）
     fireEvent.click(
       screen.getByRole("button", {
         name: /粘贴工具授权链接|Paste authorization link/,
@@ -259,9 +259,11 @@ describe("McpSection", () => {
       expect(screen.getByText("alice@example.com")).toBeTruthy();
     });
 
-    fireEvent.click(
-      screen.getByRole("checkbox", { name: /仅授予只读权限|Read-only access/ }),
-    );
+    const readOnlyBox = screen.getByRole("checkbox", {
+      name: /仅授予只读权限|Read-only access/,
+    });
+    expect(readOnlyBox).toBeChecked();
+    expect(screen.queryByText(/账户的读写权限/)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /允许授权|Authorize/ }));
 
     await waitFor(() => {
@@ -274,7 +276,7 @@ describe("McpSection", () => {
       expect(screen.queryByRole("dialog")).toBeNull();
     });
 
-    // 模拟 toolGone 且自动撤销成功
+    // 模拟取消勾选只读切换为读写（展示警示）+ toolGone 且自动撤销成功
     setupInvokeMocks({
       mcpEnabled: true,
       decideResult: {
@@ -300,9 +302,56 @@ describe("McpSection", () => {
     await waitFor(() => {
       expect(screen.getByText("alice@example.com")).toBeTruthy();
     });
+    fireEvent.click(
+      screen.getByRole("checkbox", {
+        name: /仅授予只读权限|Read-only access/,
+      }),
+    );
+    expect(screen.getByText(/账户的读写权限/)).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: /允许授权|Authorize/ }));
     await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("relay_mcp_consent_decide", {
+        input: { handle: "handle_1", approved: true, readOnly: false },
+      });
+    });
+    await waitFor(() => {
       expect(toast.warning).toHaveBeenCalled();
+    });
+  });
+
+  it("shows admin scope guidance note in McpConsentDialog when isAdmin is true (P2-2)", async () => {
+    setupInvokeMocks({ mcpEnabled: true });
+    const client = createTestQueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <McpSection isAdmin />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", {
+          name: /粘贴工具授权链接|Paste authorization link/,
+        }),
+      ).toBeTruthy();
+    });
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: /粘贴工具授权链接|Paste authorization link/,
+      }),
+    );
+    fireEvent.change(screen.getByPlaceholderText(/\/oauth\/mcp\/authorize/), {
+      target: {
+        value:
+          "https://sub2api.luchikey.com/oauth/mcp/authorize?client_id=c1&redirect_uri=http%3A%2F%2F127.0.0.1%3A54321%2Fcallback",
+      },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: /解析授权请求|Inspect request/ }),
+    );
+    await waitFor(() => {
+      expect(screen.getByTestId("lk-mcp-admin-scope-note")).toHaveTextContent(
+        /admin scope/,
+      );
     });
   });
 

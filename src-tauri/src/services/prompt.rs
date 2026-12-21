@@ -1,5 +1,7 @@
 use indexmap::IndexMap;
+use std::collections::HashMap;
 use std::path::Path;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use crate::app_config::AppType;
 use crate::config::write_text_file;
@@ -8,6 +10,7 @@ use crate::prompt::Prompt;
 use crate::prompt_files::{prompt_file_path, validate_prompt_content};
 use crate::services::pi_prompt_files::PiAgentsFileGuard;
 use crate::store::AppState;
+use crate::sync_utils::MutexExt;
 
 /// 安全地获取当前 Unix 时间戳
 fn get_unix_timestamp() -> Result<i64, AppError> {
@@ -59,12 +62,21 @@ impl PromptService {
         if matches!(app, AppType::Pi) {
             return get_pi_prompts(state);
         }
+        let app_lock = prompt_lock_for_app(&app);
+        let _guard = crate::sync_utils::lock_file_operation(&app_lock);
+        Self::get_prompts_unlocked(state, &app)
+    }
+
+    fn get_prompts_unlocked(
+        state: &AppState,
+        app: &AppType,
+    ) -> Result<IndexMap<String, Prompt>, AppError> {
         // A restore replaces the DB before projecting it to live files. Keep
         // backfill outside that window, including calls outside the UI command.
         let Ok(_sync_guard) = super::sync_protocol::sync_mutex().try_lock() else {
-            return state.db.get_prompts(&app);
+            return state.db.get_prompts(app);
         };
-        let mut prompts = state.db.get_prompts(&app)?;
+        let mut prompts = state.db.get_prompts(app)?;
         // External editors change the live file without updating the saved
         // selection. Refresh only that selection; inactive templates are separate.
         if let Some(prompt) = prompts.values_mut().find(|prompt| prompt.enabled) {
@@ -72,7 +84,7 @@ impl PromptService {
                 Ok(Some(content)) if !content.trim().is_empty() && prompt.content != content => {
                     prompt.content = content;
                     prompt.updated_at = Some(get_unix_timestamp()?);
-                    state.db.save_prompt(&app, prompt)?;
+                    state.db.save_prompt(app, prompt)?;
                 }
                 Ok(_) => {}
                 Err(error) => log::warn!(
@@ -94,44 +106,17 @@ impl PromptService {
             return upsert_pi_prompt(state, id, prompt);
         }
 
-        if app == AppType::Mcode {
-            return upsert_mcode_prompt(state, id, prompt, &prompt_file_path(&app)?);
-        }
-
-        validate_prompt_content(&app, &prompt.content)?;
-        let prompts = state.db.get_prompts(&app)?;
-        // 只有停用最后一条启用中的提示词时才清空文件；新建、导入或重存
-        // 停用条目时，文件可能是用户自己写的，必须原样保留
-        let clear_live = !prompt.enabled
-            && prompts.get(id).is_some_and(|previous| previous.enabled)
-            && !prompts
-                .iter()
-                .any(|(key, prompt)| key != id && prompt.enabled);
-        state.db.save_prompt(&app, &prompt)?;
-
-        if prompt.enabled {
-            let target_path = prompt_file_path(&app)?;
-            write_text_file(&target_path, &prompt.content)?;
-        } else if clear_live {
-            let target_path = prompt_file_path(&app)?;
-            if target_path.exists() {
-                write_text_file(&target_path, "")?;
-            }
-        }
-
-        Ok(())
+        let target_path = prompt_file_path(&app)?;
+        upsert_managed_prompt(state, &app, id, prompt, &target_path)
     }
 
     pub fn delete_prompt(state: &AppState, app: AppType, id: &str) -> Result<(), AppError> {
         if matches!(app, AppType::Pi) {
             return delete_pi_prompt(state, id);
         }
-        let _guard = if app == AppType::Mcode {
-            Some(crate::sync_utils::lock_file_operation(&MCODE_PROMPT_LOCK))
-        } else {
-            None
-        };
-        let prompts = Self::get_prompts(state, app.clone())?;
+        let app_lock = prompt_lock_for_app(&app);
+        let _guard = crate::sync_utils::lock_file_operation(&app_lock);
+        let prompts = Self::get_prompts_unlocked(state, &app)?;
 
         if let Some(prompt) = prompts.get(id) {
             if prompt.enabled {
@@ -147,81 +132,8 @@ impl PromptService {
         if matches!(app, AppType::Pi) {
             return enable_pi_prompt(state, id);
         }
-        if app == AppType::Mcode {
-            return enable_mcode_prompt(state, id, &prompt_file_path(&app)?);
-        }
-
-        // 回填当前 live 文件内容到已启用的提示词，或创建备份
         let target_path = prompt_file_path(&app)?;
-        if target_path.exists() {
-            if let Ok(live_content) = std::fs::read_to_string(&target_path) {
-                if !live_content.trim().is_empty() {
-                    let mut prompts = state.db.get_prompts(&app)?;
-
-                    // 尝试回填到当前已启用的提示词
-                    if let Some((enabled_id, enabled_prompt)) = prompts
-                        .iter_mut()
-                        .find(|(_, p)| p.enabled)
-                        .map(|(id, p)| (id.clone(), p))
-                    {
-                        let timestamp = get_unix_timestamp()?;
-                        enabled_prompt.content = live_content.clone();
-                        enabled_prompt.updated_at = Some(timestamp);
-                        log::info!("回填 live 提示词内容到已启用项: {enabled_id}");
-                        state.db.save_prompt(&app, enabled_prompt)?;
-                    } else {
-                        // 没有已启用的提示词，则创建一次备份（避免重复备份）
-                        let content_exists = prompts
-                            .values()
-                            .any(|p| p.content.trim() == live_content.trim());
-                        if !content_exists {
-                            let timestamp = std::time::SystemTime::now()
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .unwrap_or_default()
-                                .as_secs() as i64;
-                            let backup_id = format!("backup-{timestamp}");
-                            let backup_prompt = Prompt {
-                                id: backup_id.clone(),
-                                name: format!(
-                                    "原始提示词 {}",
-                                    chrono::Local::now().format("%Y-%m-%d %H:%M")
-                                ),
-                                content: live_content,
-                                description: Some("自动备份的原始提示词".to_string()),
-                                enabled: false,
-                                created_at: Some(timestamp),
-                                updated_at: Some(timestamp),
-                            };
-                            log::info!("回填 live 提示词内容，创建备份: {backup_id}");
-                            state.db.save_prompt(&app, &backup_prompt)?;
-                        }
-                    }
-                }
-            }
-        }
-
-        // 启用目标提示词并写入文件
-        let mut prompts = state.db.get_prompts(&app)?;
-
-        for prompt in prompts.values_mut() {
-            prompt.enabled = false;
-        }
-
-        if let Some(prompt) = prompts.get_mut(id) {
-            validate_prompt_content(&app, &prompt.content)?;
-            prompt.enabled = true;
-            write_text_file(&target_path, &prompt.content)?; // 原子写入
-            state.db.save_prompt(&app, prompt)?;
-        } else {
-            return Err(AppError::InvalidInput(format!("提示词 {id} 不存在")));
-        }
-
-        // Save all prompts to disable others
-        for (_, prompt) in prompts.iter() {
-            state.db.save_prompt(&app, prompt)?;
-        }
-
-        Ok(())
+        enable_managed_prompt(state, &app, id, &target_path)
     }
 
     pub fn import_from_file(state: &AppState, app: AppType) -> Result<String, AppError> {
@@ -281,15 +193,16 @@ impl PromptService {
             return Ok(());
         }
 
-        let _guard = if app == AppType::Mcode {
-            Some(crate::sync_utils::lock_file_operation(&MCODE_PROMPT_LOCK))
-        } else {
-            None
-        };
-        let prompts = state.db.get_prompts(&app)?;
-        let target_path = prompt_file_path(&app)?;
+        let app_lock = prompt_lock_for_app(&app);
+        let _guard = crate::sync_utils::lock_file_operation(&app_lock);
+        Self::sync_to_live_unlocked(state, &app)
+    }
+
+    fn sync_to_live_unlocked(state: &AppState, app: &AppType) -> Result<(), AppError> {
+        let prompts = state.db.get_prompts(app)?;
+        let target_path = prompt_file_path(app)?;
         if let Some(prompt) = prompts.values().find(|prompt| prompt.enabled) {
-            validate_prompt_content(&app, &prompt.content)?;
+            validate_prompt_content(app, &prompt.content)?;
         }
         if let Some(warning) = project_prompt_set_to_path(&prompts, &target_path)? {
             return Err(AppError::Message(warning));
@@ -307,6 +220,8 @@ impl PromptService {
             return Ok(());
         }
 
+        let app_lock = prompt_lock_for_app(&app);
+        let _guard = crate::sync_utils::lock_file_operation(&app_lock);
         let prompts = state.db.get_prompts(&app)?;
         if prompts.values().any(|prompt| prompt.enabled) {
             let target_path = prompt_file_path(&app)?;
@@ -340,7 +255,7 @@ impl PromptService {
             }
         }
 
-        Self::sync_to_live(state, app)
+        Self::sync_to_live_unlocked(state, &app)
     }
 
     /// Best-effort projection for every Prompt-capable application.
@@ -372,6 +287,10 @@ impl PromptService {
         state: &AppState,
         app: AppType,
     ) -> Result<usize, AppError> {
+        let app_lock = (!matches!(app, AppType::Pi)).then(|| prompt_lock_for_app(&app));
+        let _app_guard = app_lock
+            .as_deref()
+            .map(crate::sync_utils::lock_file_operation);
         // 幂等性保护：该应用已有提示词则跳过
         let existing = state.db.get_prompts(&app)?;
         if !existing.is_empty() {
@@ -439,40 +358,78 @@ impl PromptService {
     }
 }
 
-static MCODE_PROMPT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+fn prompt_lock_for_app(app: &AppType) -> Arc<Mutex<()>> {
+    static APP_PROMPT_LOCKS: LazyLock<Mutex<HashMap<String, Arc<Mutex<()>>>>> =
+        LazyLock::new(|| Mutex::new(HashMap::new()));
+    let mut locks = APP_PROMPT_LOCKS.lock_recover();
+    locks
+        .entry(app.as_str().to_string())
+        .or_insert_with(|| Arc::new(Mutex::new(())))
+        .clone()
+}
 
-fn upsert_mcode_prompt(
+fn upsert_managed_prompt(
     state: &AppState,
+    app: &AppType,
     id: &str,
     prompt: Prompt,
     target_path: &Path,
 ) -> Result<(), AppError> {
-    let _guard = crate::sync_utils::lock_file_operation(&MCODE_PROMPT_LOCK);
-    validate_prompt_content(&AppType::Mcode, &prompt.content)?;
-    let prompts = state.db.get_prompts(&AppType::Mcode)?;
+    if prompt.id != id {
+        return Err(AppError::InvalidInput(
+            "Prompt id does not match the requested id".to_string(),
+        ));
+    }
+    let app_lock = prompt_lock_for_app(app);
+    let _guard = crate::sync_utils::lock_file_operation(&app_lock);
+    validate_prompt_content(app, &prompt.content)?;
+    let mut prompts = state.db.get_prompts(app)?;
+    // 只有停用最后一条启用中的提示词时才清空文件；新建、导入或重存
+    // 停用条目时，文件可能是用户自己写的，必须原样保留
     let clear_live = !prompt.enabled
         && prompts.get(id).is_some_and(|previous| previous.enabled)
         && !prompts
             .iter()
-            .any(|(key, prompt)| key != id && prompt.enabled)
+            .any(|(key, existing)| key != id && existing.enabled)
         && target_path.exists();
     if !prompt.enabled && !clear_live {
-        return state.db.save_prompt(&AppType::Mcode, &prompt);
+        return state.db.save_prompt(app, &prompt);
+    }
+    if prompt.enabled {
+        // Ensure at most one enabled prompt row exists for this app in a single transaction.
+        let target_key = prompt.id.clone();
+        for existing in prompts.values_mut() {
+            existing.enabled = false;
+        }
+        let content = prompt.content.clone();
+        prompts.insert(target_key, prompt);
+        return crate::mcode_config::write_and_commit(
+            target_path,
+            || write_text_file(target_path, &content),
+            || state.db.save_app_prompts(app, &prompts),
+        );
     }
     crate::mcode_config::write_and_commit(
         target_path,
-        || write_text_file(target_path, if clear_live { "" } else { &prompt.content }),
-        || state.db.save_prompt(&AppType::Mcode, &prompt),
+        || write_text_file(target_path, ""),
+        || state.db.save_prompt(app, &prompt),
     )
 }
 
-fn enable_mcode_prompt(state: &AppState, id: &str, target_path: &Path) -> Result<(), AppError> {
-    let _guard = crate::sync_utils::lock_file_operation(&MCODE_PROMPT_LOCK);
-    let mut prompts = state.db.get_prompts(&AppType::Mcode)?;
+fn enable_managed_prompt(
+    state: &AppState,
+    app: &AppType,
+    id: &str,
+    target_path: &Path,
+) -> Result<(), AppError> {
+    let app_lock = prompt_lock_for_app(app);
+    let _guard = crate::sync_utils::lock_file_operation(&app_lock);
+    let mut prompts = state.db.get_prompts(app)?;
+    // Pre-validate target existence and content before reading/mutating live files or creating backups.
     let target = prompts
         .get(id)
         .ok_or_else(|| AppError::InvalidInput(format!("提示词 {id} 不存在")))?;
-    validate_prompt_content(&AppType::Mcode, &target.content)?;
+    validate_prompt_content(app, &target.content)?;
 
     let live_content = match std::fs::read_to_string(target_path) {
         Ok(content) => content,
@@ -481,14 +438,20 @@ fn enable_mcode_prompt(state: &AppState, id: &str, target_path: &Path) -> Result
     };
     if !live_content.trim().is_empty() {
         let timestamp = get_unix_timestamp()?;
-        if let Some(current) = prompts.values_mut().find(|prompt| prompt.enabled) {
+        if let Some((enabled_id, current)) = prompts
+            .iter_mut()
+            .find(|(_, prompt)| prompt.enabled)
+            .map(|(k, p)| (k.clone(), p))
+        {
             current.content = live_content;
             current.updated_at = Some(timestamp);
+            log::info!("回填 live 提示词内容到已启用项: {enabled_id}");
         } else if !prompts
             .values()
             .any(|prompt| prompt.content.trim() == live_content.trim())
         {
             let backup_id = format!("backup-{}", uuid::Uuid::new_v4());
+            log::info!("回填 live 提示词内容，创建备份: {backup_id}");
             prompts.insert(
                 backup_id.clone(),
                 Prompt {
@@ -510,12 +473,27 @@ fn enable_mcode_prompt(state: &AppState, id: &str, target_path: &Path) -> Result
         prompt.enabled = key == id;
     }
     let content = &prompts[id].content;
-    validate_prompt_content(&AppType::Mcode, content)?;
+    validate_prompt_content(app, content)?;
     crate::mcode_config::write_and_commit(
         target_path,
         || write_text_file(target_path, content),
-        || state.db.save_mcode_prompts(&prompts),
+        || state.db.save_app_prompts(app, &prompts),
     )
+}
+
+#[cfg(test)]
+fn upsert_mcode_prompt(
+    state: &AppState,
+    id: &str,
+    prompt: Prompt,
+    target_path: &Path,
+) -> Result<(), AppError> {
+    upsert_managed_prompt(state, &AppType::Mcode, id, prompt, target_path)
+}
+
+#[cfg(test)]
+fn enable_mcode_prompt(state: &AppState, id: &str, target_path: &Path) -> Result<(), AppError> {
+    enable_managed_prompt(state, &AppType::Mcode, id, target_path)
 }
 
 fn pi_active_prompt_id(
@@ -872,6 +850,232 @@ mod tests {
             std::fs::read_to_string(path).expect("read prompt"),
             "first body"
         );
+    }
+
+    #[test]
+    fn non_mcode_enable_prompt_prevalidates_and_rolls_back_atomically() {
+        use super::enable_managed_prompt;
+        use crate::{database::Database, store::AppState};
+        use std::sync::Arc;
+
+        for app in [AppType::Claude, AppType::Codex, AppType::Gemini] {
+            let temp = tempdir().unwrap();
+            let path = temp.path().join("PROMPT.md");
+            let state = AppState::new(Arc::new(Database::memory().unwrap()));
+            state
+                .db
+                .save_prompt(&app, &prompt("p1", "stored-p1", true))
+                .unwrap();
+            state
+                .db
+                .save_prompt(&app, &prompt("p2", "stored-p2", false))
+                .unwrap();
+            std::fs::write(&path, "unsaved-live-edit").unwrap();
+
+            // 1. Missing target ID must fail before mutating DB, live file, or creating backups.
+            let err = enable_managed_prompt(&state, &app, "does-not-exist", &path).unwrap_err();
+            assert!(err.to_string().contains("does-not-exist"), "{err}");
+            let after_missing = state.db.get_prompts(&app).unwrap();
+            assert_eq!(after_missing.len(), 2, "must not create orphan backup");
+            assert_eq!(after_missing["p1"].content, "stored-p1");
+            assert!(after_missing["p1"].enabled);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "unsaved-live-edit");
+
+            // 2. Mid-transaction DB failure must roll back BOTH DB rows and live file,
+            // never leaving multi-enabled DB corruption.
+            state
+                .db
+                .conn
+                .lock()
+                .unwrap()
+                .execute_batch(&format!(
+                    "CREATE TRIGGER reject_p2 BEFORE INSERT ON prompts
+                     WHEN NEW.app_type = '{}' AND NEW.id = 'p2'
+                     BEGIN SELECT RAISE(ABORT, 'simulated db abort'); END;",
+                    app.as_str()
+                ))
+                .unwrap();
+            assert!(enable_managed_prompt(&state, &app, "p2", &path).is_err());
+            let after_abort = state.db.get_prompts(&app).unwrap();
+            let enabled_count = after_abort.values().filter(|p| p.enabled).count();
+            assert_eq!(enabled_count, 1, "multi-enabled corruption must not occur");
+            assert!(after_abort["p1"].enabled);
+            assert!(!after_abort["p2"].enabled);
+            assert_eq!(after_abort["p1"].content, "stored-p1");
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "unsaved-live-edit");
+
+            // 3. After clearing trigger, retry succeeds atomically with single enabled row.
+            state
+                .db
+                .conn
+                .lock()
+                .unwrap()
+                .execute_batch("DROP TRIGGER reject_p2;")
+                .unwrap();
+            enable_managed_prompt(&state, &app, "p2", &path).unwrap();
+            let final_rows = state.db.get_prompts(&app).unwrap();
+            assert_eq!(final_rows.values().filter(|p| p.enabled).count(), 1);
+            assert!(!final_rows["p1"].enabled);
+            assert_eq!(final_rows["p1"].content, "unsaved-live-edit");
+            assert!(final_rows["p2"].enabled);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), "stored-p2");
+        }
+    }
+
+    #[test]
+    fn non_mcode_upsert_enabled_prompt_disables_others_and_rolls_back_on_failure() {
+        use super::upsert_managed_prompt;
+        use crate::{database::Database, store::AppState};
+        use std::sync::Arc;
+
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("CLAUDE.md");
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        state
+            .db
+            .save_prompt(&AppType::Claude, &prompt("first", "first-body", true))
+            .unwrap();
+        std::fs::write(&path, "first-body").unwrap();
+
+        // Read-only DB failure must restore live file and leave DB unchanged.
+        state
+            .db
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("PRAGMA query_only = ON")
+            .unwrap();
+        assert!(upsert_managed_prompt(
+            &state,
+            &AppType::Claude,
+            "second",
+            prompt("second", "second-body", true),
+            &path
+        )
+        .is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first-body");
+        let rows = state.db.get_prompts(&AppType::Claude).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert!(rows["first"].enabled);
+
+        // With writable DB, upserting a new enabled prompt disables the prior one in one tx.
+        state
+            .db
+            .conn
+            .lock()
+            .unwrap()
+            .execute_batch("PRAGMA query_only = OFF")
+            .unwrap();
+        upsert_managed_prompt(
+            &state,
+            &AppType::Claude,
+            "second",
+            prompt("second", "second-body", true),
+            &path,
+        )
+        .unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "second-body");
+        let rows = state.db.get_prompts(&AppType::Claude).unwrap();
+        assert_eq!(rows.values().filter(|p| p.enabled).count(), 1);
+        assert!(!rows["first"].enabled);
+        assert!(rows["second"].enabled);
+        assert!(project_prompt_set_to_path(&rows, &path).unwrap().is_none());
+    }
+
+    #[test]
+    fn concurrent_enable_prompt_calls_maintain_single_enabled_invariant() {
+        use super::enable_managed_prompt;
+        use crate::{database::Database, store::AppState};
+        use std::sync::{Arc, Barrier};
+
+        let temp = tempdir().unwrap();
+        let path = Arc::new(temp.path().join("CLAUDE.md"));
+        let state = Arc::new(AppState::new(Arc::new(Database::memory().unwrap())));
+        for id in ["p1", "p2", "p3", "p4"] {
+            state
+                .db
+                .save_prompt(&AppType::Claude, &prompt(id, &format!("body-{id}"), false))
+                .unwrap();
+        }
+        let barrier = Arc::new(Barrier::new(4));
+        let handles: Vec<_> = ["p1", "p2", "p3", "p4"]
+            .into_iter()
+            .map(|id| {
+                let state = Arc::clone(&state);
+                let path = Arc::clone(&path);
+                let barrier = Arc::clone(&barrier);
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    enable_managed_prompt(&state, &AppType::Claude, id, &path).unwrap();
+                })
+            })
+            .collect();
+        for handle in handles {
+            handle.join().unwrap();
+        }
+
+        let rows = state.db.get_prompts(&AppType::Claude).unwrap();
+        let enabled: Vec<_> = rows.values().filter(|p| p.enabled).collect();
+        assert_eq!(
+            enabled.len(),
+            1,
+            "exactly one prompt must be enabled after concurrent switches"
+        );
+        assert_eq!(
+            std::fs::read_to_string(path.as_ref()).unwrap(),
+            enabled[0].content
+        );
+    }
+
+    #[test]
+    fn upsert_managed_prompt_rejects_mismatched_id_without_breaking_single_enabled_invariant() {
+        use super::upsert_managed_prompt;
+        use crate::{database::Database, error::AppError, store::AppState};
+        use std::sync::Arc;
+
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("CLAUDE.md");
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        upsert_managed_prompt(
+            &state,
+            &AppType::Claude,
+            "first",
+            prompt("first", "first-body", true),
+            &path,
+        )
+        .unwrap();
+
+        // Calling with id="first" and prompt.id="second" must fail before mutating DB or file.
+        let err = upsert_managed_prompt(
+            &state,
+            &AppType::Claude,
+            "first",
+            prompt("second", "second-body", true),
+            &path,
+        )
+        .expect_err("mismatched prompt.id must be rejected");
+        assert!(matches!(err, AppError::InvalidInput(_)), "{err:?}");
+
+        let rows = state.db.get_prompts(&AppType::Claude).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows.values().filter(|p| p.enabled).count(), 1);
+        assert!(rows["first"].enabled);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first-body");
+
+        // Also reject disabled upsert with mismatched id (must not clear live file).
+        let err_disable = upsert_managed_prompt(
+            &state,
+            &AppType::Claude,
+            "first",
+            prompt("second", "second-body", false),
+            &path,
+        )
+        .expect_err("mismatched disabled upsert must also be rejected");
+        assert!(
+            matches!(err_disable, AppError::InvalidInput(_)),
+            "{err_disable:?}"
+        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "first-body");
     }
 }
 

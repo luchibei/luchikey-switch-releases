@@ -481,17 +481,31 @@ export function orderMethods(types: readonly string[]): string[] {
   return unique.sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
 }
 
-/** 银行卡（Stripe、Airwallex）与交易所转账（Binance Pay / OKX Pay 及旧 UID 别名）需在浏览器完成，应用里不直接走二维码 */
+/** 银行卡（Stripe、Airwallex）需在浏览器完成 3-D 验证，应用里不直接走二维码 */
 export function isCardMethod(type: string): boolean {
   const name = visibleMethod(type).toLowerCase();
+  return name === "stripe" || name === "airwallex";
+}
+
+/** 交易所 UID 转账方式（Binance Pay / OKX Pay 及旧 UID 别名）：应用内展示精确金额与收款 UID */
+export function isUidTransferMethod(type: string): boolean {
+  const name = visibleMethod(type).toLowerCase();
   return (
-    name === "stripe" ||
-    name === "airwallex" ||
     name === "binance_pay" ||
     name === "okx_pay" ||
     name === "binance_uid" ||
     name === "okx_uid"
   );
+}
+
+export function isBinanceMethod(type: string): boolean {
+  const name = visibleMethod(type).toLowerCase();
+  return name === "binance_pay" || name === "binance_uid";
+}
+
+export function isOkxMethod(type: string): boolean {
+  const name = visibleMethod(type).toLowerCase();
+  return name === "okx_pay" || name === "okx_uid";
 }
 
 export function isCryptoMethod(type: string): boolean {

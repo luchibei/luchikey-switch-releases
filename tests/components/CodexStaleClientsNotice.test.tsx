@@ -184,6 +184,7 @@ describe("CodexStaleClientsNotice", () => {
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
         "proxy.stackMode.codexStale.failed",
+        expect.objectContaining({ closeButton: true }),
       ),
     );
   });

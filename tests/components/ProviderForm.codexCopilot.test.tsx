@@ -481,7 +481,10 @@ describe("Codex Copilot provider form", () => {
     fireEvent.click(screen.getByRole("button", { name: "save" }));
 
     await waitFor(() =>
-      expect(toastError).toHaveBeenCalledWith(status.message),
+      expect(toastError).toHaveBeenCalledWith(
+        status.message,
+        expect.objectContaining({ closeButton: true }),
+      ),
     );
     expect(onSubmit).not.toHaveBeenCalled();
     expect(screen.getByTestId("selected-copilot-account")).toHaveTextContent(
@@ -505,6 +508,7 @@ describe("Codex Copilot provider form", () => {
     await waitFor(() =>
       expect(toastError).toHaveBeenCalledWith(
         "已绑定账号不存在，请重新选择账号",
+        expect.objectContaining({ closeButton: true }),
       ),
     );
     expect(onSubmit).not.toHaveBeenCalled();

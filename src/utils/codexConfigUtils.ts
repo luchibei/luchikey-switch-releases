@@ -1230,7 +1230,7 @@ export const setCodexBaseUrl = (
       if (nextBaseCatalog) {
         const nextCatalog = buildRelayCodexCatalogUrl(
           nextBaseUrl,
-          managedCatalog.model ?? activeModel,
+          activeModel ?? managedCatalog.model,
         )!;
         lines[catalog.index] =
           `${catalog.indent}model_catalog_url = ${tomlBasicString(nextCatalog)}${catalog.suffix}`;
@@ -1715,6 +1715,75 @@ const findTopLevelIntMatch = (
     }
   }
   return undefined;
+};
+
+// 从 Codex TOML 配置中提取顶级字符串字段（例如 review_model）
+export const extractCodexTopLevelString = (
+  configText: string | undefined | null,
+  fieldName: string,
+): string | undefined => {
+  try {
+    const raw = typeof configText === "string" ? configText : "";
+    const text = normalizeTomlText(raw);
+    if (!text) return undefined;
+    const lines = text.split("\n");
+    const topLevelEndIndex = getTopLevelEndIndex(lines);
+    const stringLines = getTomlMultilineStringLines(lines);
+    const patterns = tomlStringAssignmentPatterns(fieldName);
+    for (let i = 0; i < topLevelEndIndex; i += 1) {
+      if (stringLines[i]) continue;
+      const doubleMatch = lines[i].match(patterns.doubleQuoted);
+      if (doubleMatch) return unescapeTomlBasicString(doubleMatch[1]);
+      const singleMatch = lines[i].match(patterns.singleQuoted);
+      if (singleMatch) return singleMatch[1];
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+// 在 Codex TOML 配置中设置或更新顶级字符串字段（例如 review_model）
+export const setCodexTopLevelString = (
+  configText: string,
+  fieldName: string,
+  value: string,
+): string => {
+  const trimmed = value.trim();
+  const normalizedText = normalizeTomlText(configText);
+  const lines = normalizedText ? normalizedText.split("\n") : [];
+  const topLevelEndIndex = getTopLevelEndIndex(lines);
+  const stringLines = getTomlMultilineStringLines(lines);
+  const patterns = tomlStringAssignmentPatterns(fieldName);
+  let existingIndex = -1;
+  for (let i = 0; i < topLevelEndIndex; i += 1) {
+    if (stringLines[i]) continue;
+    if (
+      patterns.doubleQuoted.test(lines[i]) ||
+      patterns.singleQuoted.test(lines[i])
+    ) {
+      existingIndex = i;
+      break;
+    }
+  }
+
+  if (!trimmed) {
+    if (existingIndex !== -1) {
+      lines.splice(existingIndex, 1);
+    }
+    return finalizeTomlText(lines);
+  }
+
+  const replacementLine = `${fieldName} = ${tomlBasicString(trimmed)}`;
+  if (existingIndex !== -1) {
+    lines[existingIndex] = replacementLine;
+    return finalizeTomlText(lines);
+  }
+  if (lines.length === 0) {
+    return `${replacementLine}\n`;
+  }
+  lines.splice(topLevelEndIndex, 0, replacementLine);
+  return finalizeTomlText(lines);
 };
 
 // 从 Codex TOML 配置中提取顶级整数字段

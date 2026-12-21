@@ -5,6 +5,7 @@ import {
   type CreatedOrder,
   type PaymentOrder,
 } from "@/lib/api/relayPayment";
+import { getCalibratedNowMs } from "@/lib/luchikey/paymentClock";
 import { recallPayment } from "@/lib/luchikey/paymentStore";
 import { relayQueryKeys, useRelaySignedIn } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
@@ -43,7 +44,7 @@ export function usePendingTopUp(
   const { status } = useRelayAccount();
   const userId = status?.user?.id ?? null;
   const consoleOrigin = status?.effectiveOrigin ?? status?.host;
-  const [now, setNow] = useState(() => Date.now());
+  const [tick, setTick] = useState(0);
 
   const query = useQuery({
     queryKey: [...relayQueryKeys.paymentOrders("PENDING"), "resume"],
@@ -64,7 +65,7 @@ export function usePendingTopUp(
     let timer: number | null = null;
     const start = () => {
       if (timer !== null || document.hidden) return;
-      timer = window.setInterval(() => setNow(Date.now()), TICK_MS);
+      timer = window.setInterval(() => setTick((n) => n + 1), TICK_MS);
     };
     const stop = () => {
       if (timer === null) return;
@@ -75,7 +76,7 @@ export function usePendingTopUp(
       if (document.hidden) {
         stop();
       } else {
-        setNow(Date.now());
+        setTick((n) => n + 1);
         start();
       }
     };
@@ -88,8 +89,11 @@ export function usePendingTopUp(
   }, [signedIn, hasItems]);
 
   return useMemo(() => {
+    void tick;
+    void query.dataUpdatedAt;
     const items = query.data?.items;
     if (!items || items.length === 0) return null;
+    const now = getCalibratedNowMs();
     const candidates: {
       order: PaymentOrder;
       resume: CreatedOrder;
@@ -123,5 +127,5 @@ export function usePendingTopUp(
       },
       count: candidates.length,
     };
-  }, [query.data, timeoutMinutes, now, userId]);
+  }, [query.data, query.dataUpdatedAt, timeoutMinutes, tick, userId]);
 }

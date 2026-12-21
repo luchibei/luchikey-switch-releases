@@ -11,11 +11,22 @@ use url::Url;
 use crate::error::AppError;
 use crate::proxy::http_client;
 use crate::services::sync_protocol::{
-    transfer_timeout, transport_failure_reason, TRANSFER_IDLE_TIMEOUT,
+    extract_xml_elements, parse_http_or_iso_timestamp, transfer_timeout, transport_failure_reason,
+    unescape_xml_entities, TRANSFER_IDLE_TIMEOUT,
 };
 use futures::StreamExt;
 
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
+const MAX_LIST_RESPONSE_BYTES: usize = 8 * 1024 * 1024;
+const MAX_LIST_PAGES: usize = 50;
+const DELETE_CONCURRENCY: usize = 4;
+
+/// An object entry returned by S3 `ListObjectsV2`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct S3ListedObject {
+    pub key: String,
+    pub last_modified: Option<i64>,
+}
 
 // ─── Credentials ─────────────────────────────────────────────
 
@@ -120,9 +131,18 @@ fn bucket_base_url(creds: &S3Credentials) -> String {
     }
 }
 
+/// Encode each `/`-delimited S3 object key segment using AWS SigV4 RFC 3986 rules.
+fn encode_s3_key_path(key: &str) -> String {
+    key.trim_start_matches('/')
+        .split('/')
+        .map(|seg| uri_encode(seg, true))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Build the full URL for an S3 object.
 fn build_object_url(creds: &S3Credentials, key: &str) -> String {
-    format!("{}/{}", bucket_base_url(creds), key.trim_start_matches('/'))
+    format!("{}/{}", bucket_base_url(creds), encode_s3_key_path(key))
 }
 
 /// Build the bucket-level URL (for HEAD bucket / test connection).
@@ -145,10 +165,10 @@ fn sha256_hex(data: &[u8]) -> String {
     format!("{:x}", Sha256::digest(data))
 }
 
-/// Percent-encode following AWS Sig V4 rules (RFC 3986 unreserved characters only).
-fn uri_encode(input: &str, encode_slash: bool) -> String {
+/// Percent-encode raw bytes following AWS Sig V4 rules (RFC 3986 unreserved characters only).
+fn uri_encode_bytes(input: &[u8], encode_slash: bool) -> String {
     let mut out = String::with_capacity(input.len());
-    for byte in input.bytes() {
+    for &byte in input {
         match byte {
             b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
                 out.push(byte as char);
@@ -161,6 +181,82 @@ fn uri_encode(input: &str, encode_slash: bool) -> String {
         }
     }
     out
+}
+
+/// Percent-encode following AWS Sig V4 rules (RFC 3986 unreserved characters only).
+fn uri_encode(input: &str, encode_slash: bool) -> String {
+    uri_encode_bytes(input.as_bytes(), encode_slash)
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_bytes(raw: &str) -> Vec<u8> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(hi), Some(lo)) = (hex_nibble(bytes[i + 1]), hex_nibble(bytes[i + 2])) {
+                out.push((hi << 4) | lo);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    out
+}
+
+/// Build an AWS SigV4 `CanonicalURI` from a URL path:
+/// decodes existing percent-escapes per `/`-segment and re-encodes every byte outside
+/// RFC 3986 unreserved (`[A-Za-z0-9\-_.~]`) in uppercase `%XX`, preserving `/` separators.
+fn canonicalize_uri_path(raw_path: &str) -> String {
+    if raw_path.is_empty() {
+        return "/".to_string();
+    }
+    raw_path
+        .split('/')
+        .map(|seg| uri_encode_bytes(&percent_decode_bytes(seg), true))
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Build an AWS SigV4 `CanonicalQueryString` from a raw URL query string:
+/// splits on `&` and first `=`, RFC 3986 percent-decodes (without turning `+` into space),
+/// RFC 3986 percent-encodes keys and values, and sorts the encoded `(key, value)` pairs by
+/// code point BEFORE joining with `&`.
+fn canonicalize_query_string(raw_query: Option<&str>) -> String {
+    let Some(raw) = raw_query else {
+        return String::new();
+    };
+    if raw.is_empty() {
+        return String::new();
+    }
+    let mut encoded_pairs: Vec<(String, String)> = raw
+        .split('&')
+        .filter(|pair| !pair.is_empty())
+        .map(|pair| {
+            let (raw_k, raw_v) = pair.split_once('=').unwrap_or((pair, ""));
+            (
+                uri_encode_bytes(&percent_decode_bytes(raw_k), true),
+                uri_encode_bytes(&percent_decode_bytes(raw_v), true),
+            )
+        })
+        .collect();
+    encoded_pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+    encoded_pairs
+        .into_iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 // ─── AWS Signature V4 signing ────────────────────────────────
@@ -206,29 +302,12 @@ fn sign_request(
 
     // ── Step 2: Build canonical request ──
 
-    // Canonical URI (already percent-encoded by the url crate).
-    let canonical_uri = url.path();
-    let canonical_uri = if canonical_uri.is_empty() {
-        "/"
-    } else {
-        canonical_uri
-    };
+    // Canonical URI — strictly RFC 3986 percent-encoded per segment (handles spaces,
+    // sub-delims like `+`, `:`, `@`, `(`, `)`, `#`, `?`, `%`, and UTF-8 without double-encoding).
+    let canonical_uri = canonicalize_uri_path(url.path());
 
-    // Canonical query string — sorted, re-encoded per Sig V4 rules.
-    let mut query_pairs: Vec<(String, String)> = url
-        .query_pairs()
-        .map(|(k, v)| (k.into_owned(), v.into_owned()))
-        .collect();
-    query_pairs.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
-    let canonical_query = if query_pairs.is_empty() {
-        String::new()
-    } else {
-        query_pairs
-            .iter()
-            .map(|(k, v)| format!("{}={}", uri_encode(k, true), uri_encode(v, true)))
-            .collect::<Vec<_>>()
-            .join("&")
-    };
+    // Canonical query string — RFC 3986 decoded/encoded BEFORE sorting per SigV4 Step 3.
+    let canonical_query = canonicalize_query_string(url.query());
 
     // Canonical headers — sorted by lowercase name.
     let mut header_names: Vec<String> = headers.keys().map(|k| k.as_str().to_lowercase()).collect();
@@ -599,6 +678,210 @@ pub(crate) async fn head_object(
         .map(|s| s.to_string()))
 }
 
+/// List objects under `prefix` via S3 `ListObjectsV2` (bounded pagination).
+/// Returns `Ok(Vec::new())` on 404.
+pub(crate) async fn list_objects(
+    creds: &S3Credentials,
+    prefix: &str,
+) -> Result<Vec<S3ListedObject>, AppError> {
+    let bucket_url = build_bucket_url(creds);
+    let client = http_client::no_redirect_for_url(&bucket_url).map_err(|e| {
+        AppError::localized(
+            "s3.client_init_failed",
+            format!("创建 S3 HTTP 客户端失败: {e}"),
+            format!("Failed to initialize S3 HTTP client: {e}"),
+        )
+    })?;
+
+    let mut all_objects = Vec::new();
+    let mut continuation_token: Option<String> = None;
+
+    for _page in 0..MAX_LIST_PAGES {
+        let mut query_parts: Vec<(&str, String)> = vec![
+            ("list-type", "2".to_string()),
+            ("prefix", prefix.to_string()),
+        ];
+        if let Some(ref token) = continuation_token {
+            query_parts.push(("continuation-token", token.clone()));
+        }
+        query_parts.sort_by(|a, b| a.0.cmp(b.0));
+        let query_str = query_parts
+            .iter()
+            .map(|(k, v)| format!("{}={}", uri_encode(k, true), uri_encode(v, true)))
+            .collect::<Vec<_>>()
+            .join("&");
+
+        let url_str = format!("{bucket_url}?{query_str}");
+        let url = Url::parse(&url_str).map_err(|e| {
+            AppError::localized(
+                "s3.url.invalid",
+                format!("S3 URL 无效: {e}"),
+                format!("Invalid S3 URL: {e}"),
+            )
+        })?;
+
+        let body_hash = sha256_hex(b"");
+        let mut headers = reqwest::header::HeaderMap::new();
+        sign_request(
+            "GET",
+            &url,
+            &mut headers,
+            &body_hash,
+            creds,
+            chrono::Utc::now(),
+        )?;
+
+        let resp = client
+            .get(url.as_str())
+            .headers(headers)
+            .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+            .send()
+            .await
+            .map_err(|e| {
+                s3_transport_error(
+                    "s3.list_failed",
+                    "ListObjectsV2 请求",
+                    "ListObjectsV2 request",
+                    e,
+                )
+            })?;
+
+        if resp.status() == StatusCode::NOT_FOUND {
+            return Ok(Vec::new());
+        }
+        if !resp.status().is_success() {
+            return Err(s3_status_error("ListObjectsV2", resp.status(), &url_str));
+        }
+        ensure_content_length_within_limit(resp.headers(), MAX_LIST_RESPONSE_BYTES, &url_str)?;
+
+        let mut bytes = Vec::new();
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk) = tokio::time::timeout(TRANSFER_IDLE_TIMEOUT, stream.next())
+            .await
+            .map_err(|_| s3_stalled_error("s3.response_read_failed", "读取响应", "response read"))?
+        {
+            let chunk = chunk.map_err(|e| {
+                AppError::localized(
+                    "s3.response_read_failed",
+                    format!("读取 S3 响应失败: {e}"),
+                    format!("Failed to read S3 response: {e}"),
+                )
+            })?;
+            if bytes.len().saturating_add(chunk.len()) > MAX_LIST_RESPONSE_BYTES {
+                return Err(response_too_large_error(&url_str, MAX_LIST_RESPONSE_BYTES));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+
+        let xml = String::from_utf8_lossy(&bytes);
+        let (page_objects, next_token) = parse_list_objects_v2_xml(&xml);
+        all_objects.extend(page_objects);
+        match next_token {
+            Some(token) if !token.is_empty() => continuation_token = Some(token),
+            _ => break,
+        }
+    }
+
+    Ok(all_objects)
+}
+
+/// Delete a single S3 object. Treats 404 as idempotent success.
+pub(crate) async fn delete_object(creds: &S3Credentials, key: &str) -> Result<(), AppError> {
+    let url_str = build_object_url(creds, key);
+    let url = Url::parse(&url_str).map_err(|e| {
+        AppError::localized(
+            "s3.url.invalid",
+            format!("S3 URL 无效: {e}"),
+            format!("Invalid S3 URL: {e}"),
+        )
+    })?;
+
+    let client = http_client::no_redirect_for_url(&url_str).map_err(|e| {
+        AppError::localized(
+            "s3.client_init_failed",
+            format!("创建 S3 HTTP 客户端失败: {e}"),
+            format!("Failed to initialize S3 HTTP client: {e}"),
+        )
+    })?;
+    let body_hash = sha256_hex(b"");
+    let mut headers = reqwest::header::HeaderMap::new();
+    sign_request(
+        "DELETE",
+        &url,
+        &mut headers,
+        &body_hash,
+        creds,
+        chrono::Utc::now(),
+    )?;
+
+    let resp = client
+        .delete(url.as_str())
+        .headers(headers)
+        .timeout(Duration::from_secs(DEFAULT_TIMEOUT_SECS))
+        .send()
+        .await
+        .map_err(|e| s3_transport_error("s3.delete_failed", "DELETE 请求", "DELETE request", e))?;
+
+    if resp.status().is_success() || resp.status() == StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    Err(s3_status_error("DELETE", resp.status(), &url_str))
+}
+
+/// Delete a set of S3 objects with bounded concurrency; returns any failed `(key, error)` pairs.
+pub(crate) async fn delete_objects(
+    creds: &S3Credentials,
+    keys: &[String],
+) -> Vec<(String, AppError)> {
+    let results: Vec<(String, Result<(), AppError>)> = futures::stream::iter(keys.iter().cloned())
+        .map(|key| async move {
+            let res = delete_object(creds, &key).await;
+            (key, res)
+        })
+        .buffer_unordered(DELETE_CONCURRENCY)
+        .collect()
+        .await;
+
+    results
+        .into_iter()
+        .filter_map(|(key, res)| res.err().map(|err| (key, err)))
+        .collect()
+}
+
+fn parse_list_objects_v2_xml(xml: &str) -> (Vec<S3ListedObject>, Option<String>) {
+    let mut objects = Vec::new();
+    for contents in extract_xml_elements(xml, "Contents") {
+        let Some(raw_key) = extract_xml_elements(contents, "Key").into_iter().next() else {
+            continue;
+        };
+        let key = unescape_xml_entities(raw_key.trim());
+        if key.is_empty() {
+            continue;
+        }
+        let last_modified = extract_xml_elements(contents, "LastModified")
+            .into_iter()
+            .next()
+            .and_then(|raw| parse_http_or_iso_timestamp(&unescape_xml_entities(raw)));
+        objects.push(S3ListedObject { key, last_modified });
+    }
+
+    let is_truncated = extract_xml_elements(xml, "IsTruncated")
+        .into_iter()
+        .next()
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case("true"));
+    let next_token = if is_truncated {
+        extract_xml_elements(xml, "NextContinuationToken")
+            .into_iter()
+            .next()
+            .map(|raw| unescape_xml_entities(raw.trim()))
+            .filter(|t| !t.is_empty())
+    } else {
+        None
+    };
+
+    (objects, next_token)
+}
+
 // ─── Tests ───────────────────────────────────────────────────
 
 #[cfg(test)]
@@ -851,6 +1134,104 @@ mod tests {
         assert_eq!(uri_encode("path/to/file", true), "path%2Fto%2Ffile");
     }
 
+    #[test]
+    fn build_object_url_and_canonical_uri_encode_special_chars_and_utf8() {
+        let creds = test_creds("", "us-east-1", "mybucket");
+        let key = "work+personal/v2/db-v6/mac (home)@2026:1#a?b=c/备份 100%/manifest.json";
+        let built = build_object_url(&creds, key);
+        assert_eq!(
+            built,
+            "https://mybucket.s3.us-east-1.amazonaws.com/work%2Bpersonal/v2/db-v6/mac%20%28home%29%402026%3A1%23a%3Fb%3Dc/%E5%A4%87%E4%BB%BD%20100%25/manifest.json"
+        );
+
+        let parsed = Url::parse(&built).expect("encoded S3 object URL must parse cleanly");
+        assert!(
+            parsed.query().is_none(),
+            "? in object key must not become URL query"
+        );
+        assert!(
+            parsed.fragment().is_none(),
+            "# in object key must not become URL fragment"
+        );
+        assert_eq!(
+            canonicalize_uri_path(parsed.path()),
+            "/work%2Bpersonal/v2/db-v6/mac%20%28home%29%402026%3A1%23a%3Fb%3Dc/%E5%A4%87%E4%BB%BD%20100%25/manifest.json"
+        );
+
+        // Even if a caller passes a Url whose path contains unencoded RFC 3986 sub-delims,
+        // canonicalize_uri_path encodes them identically so SigV4 CanonicalURI matches.
+        let unencoded = Url::parse(
+            "https://mybucket.s3.us-east-1.amazonaws.com/work+personal/mac (home)@2026:1/manifest.json",
+        )
+        .unwrap();
+        assert_eq!(
+            canonicalize_uri_path(unencoded.path()),
+            "/work%2Bpersonal/mac%20%28home%29%402026%3A1/manifest.json"
+        );
+
+        // Verify signing succeeds and produces the exact same signature whether signed from
+        // the encoded URL or an equivalent unencoded-subdelim URL.
+        let sig_creds = S3Credentials {
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "mybucket".to_string(),
+            endpoint: String::new(),
+        };
+        let now = chrono::Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap();
+        let body_hash = sha256_hex(b"");
+        let encoded_subdelim = Url::parse(&build_object_url(
+            &sig_creds,
+            "work+personal/mac (home)@2026:1/manifest.json",
+        ))
+        .unwrap();
+        let mut h1 = reqwest::header::HeaderMap::new();
+        let mut h2 = reqwest::header::HeaderMap::new();
+        sign_request(
+            "GET",
+            &encoded_subdelim,
+            &mut h1,
+            &body_hash,
+            &sig_creds,
+            now,
+        )
+        .unwrap();
+        sign_request("GET", &unencoded, &mut h2, &body_hash, &sig_creds, now).unwrap();
+        assert_eq!(h1.get("authorization"), h2.get("authorization"));
+    }
+
+    #[test]
+    fn parse_list_objects_v2_xml_extracts_keys_timestamps_and_continuation() {
+        let xml = r#"<?xml version="1.0" encoding="UTF-8"?>
+<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">
+  <IsTruncated>true</IsTruncated>
+  <NextContinuationToken>tok&amp;123</NextContinuationToken>
+  <Contents>
+    <Key>root/v2/db-v6/a&amp;b/snapshots/s1/db.sql</Key>
+    <LastModified>2026-01-15T12:30:45.000Z</LastModified>
+  </Contents>
+  <Contents>
+    <Key>root/v2/db-v6/a&amp;b/snapshots/s2/skills.zip</Key>
+    <LastModified>2026-01-16T00:00:00.000Z</LastModified>
+  </Contents>
+</ListBucketResult>"#;
+        let (objects, token) = parse_list_objects_v2_xml(xml);
+        assert_eq!(token.as_deref(), Some("tok&123"));
+        assert_eq!(
+            objects,
+            vec![
+                S3ListedObject {
+                    key: "root/v2/db-v6/a&b/snapshots/s1/db.sql".to_string(),
+                    last_modified: Some(1_768_480_245),
+                },
+                S3ListedObject {
+                    key: "root/v2/db-v6/a&b/snapshots/s2/skills.zip".to_string(),
+                    last_modified: Some(1_768_521_600),
+                },
+            ]
+        );
+    }
+
     // ── AWS Signature V4 signing ──
 
     #[test]
@@ -964,6 +1345,81 @@ mod tests {
         let k_service2 = hmac_sha256(&k_region2, b"s3");
         let k_signing2 = hmac_sha256(&k_service2, b"aws4_request");
         assert_eq!(k_signing, k_signing2);
+    }
+
+    #[test]
+    fn sig_v4_canonical_query_encodes_before_sorting_and_preserves_literal_plus() {
+        // 1. Literal `+` in raw query must be RFC 3986 encoded as `%2B` (NOT form-decoded to `%20`),
+        //    matching an already-encoded `%2B` query verbatim.
+        let raw_plus =
+            Url::parse("https://b.s3.us-east-1.amazonaws.com/?prefix=work+personal/a").unwrap();
+        let pct_plus =
+            Url::parse("https://b.s3.us-east-1.amazonaws.com/?prefix=work%2Bpersonal%2Fa").unwrap();
+        assert_eq!(
+            canonicalize_query_string(raw_plus.query()),
+            "prefix=work%2Bpersonal%2Fa"
+        );
+        assert_eq!(
+            canonicalize_query_string(pct_plus.query()),
+            "prefix=work%2Bpersonal%2Fa"
+        );
+
+        let creds = S3Credentials {
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "SECRET".to_string(),
+            region: "us-east-1".to_string(),
+            bucket: "b".to_string(),
+            endpoint: String::new(),
+        };
+        let now = chrono::Utc.with_ymd_and_hms(2026, 6, 1, 0, 0, 0).unwrap();
+        let body_hash = sha256_hex(b"");
+        let mut h_raw = reqwest::header::HeaderMap::new();
+        let mut h_pct = reqwest::header::HeaderMap::new();
+        sign_request("GET", &raw_plus, &mut h_raw, &body_hash, &creds, now).unwrap();
+        sign_request("GET", &pct_plus, &mut h_pct, &body_hash, &creds, now).unwrap();
+        assert_eq!(
+            h_raw.get("authorization"),
+            h_pct.get("authorization"),
+            "literal `+` and `%2B` in query must yield identical SigV4 signature"
+        );
+
+        // 2. SigV4 Step 3 sorts AFTER RFC 3986 encoding:
+        //    '.' (0x2E) > '%' (0x25 from "%2F"), so `a%2F=2` MUST sort before `a.=1`
+        //    (sorting before encoding would invert the order because '.' 0x2E < '/' 0x2F).
+        let url_order = Url::parse("https://b.s3.us-east-1.amazonaws.com/?a.=1&a/=2").unwrap();
+        assert_eq!(
+            canonicalize_query_string(url_order.query()),
+            "a%2F=2&a.=1",
+            "encoded keys must be sorted AFTER RFC 3986 percent-encoding"
+        );
+
+        // Same rule applies to duplicate parameter names sorted by encoded value.
+        let dup_order = Url::parse("https://b.s3.us-east-1.amazonaws.com/?k=a.&k=a/").unwrap();
+        assert_eq!(canonicalize_query_string(dup_order.query()), "k=a%2F&k=a.");
+
+        // Independently verify sign_request's Authorization matches the encoded-before-sort vector.
+        let mut h_order = reqwest::header::HeaderMap::new();
+        sign_request("GET", &url_order, &mut h_order, &body_hash, &creds, now).unwrap();
+        let expected_canonical_req = format!(
+            "GET\n/\na%2F=2&a.=1\nhost:b.s3.us-east-1.amazonaws.com\nx-amz-content-sha256:{body_hash}\nx-amz-date:20260601T000000Z\n\nhost;x-amz-content-sha256;x-amz-date\n{body_hash}"
+        );
+        let expected_sts = format!(
+            "AWS4-HMAC-SHA256\n20260601T000000Z\n20260601/us-east-1/s3/aws4_request\n{}",
+            sha256_hex(expected_canonical_req.as_bytes())
+        );
+        let k_date = hmac_sha256(b"AWS4SECRET", b"20260601");
+        let k_region = hmac_sha256(&k_date, b"us-east-1");
+        let k_service = hmac_sha256(&k_region, b"s3");
+        let k_signing = hmac_sha256(&k_service, b"aws4_request");
+        let expected_sig: String = hmac_sha256(&k_signing, expected_sts.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        let actual_auth = h_order.get("authorization").unwrap().to_str().unwrap();
+        assert!(
+            actual_auth.ends_with(&format!("Signature={expected_sig}")),
+            "expected SigV4 signature {expected_sig}, got {actual_auth}"
+        );
     }
 
     // ── Redact URL ──

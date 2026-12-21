@@ -212,7 +212,7 @@ describe("NoticeBell lottery draws", () => {
     expect(screen.queryByTestId("lk-notice-badge")).toBeNull();
   });
 
-  it("keeps the red unread count without colliding draws badge when both unread and draws exist (P2-4)", async () => {
+  it("shows both the top-end unread badge and bottom-start draws mark without colliding (P2-8)", async () => {
     noticesApi.list.mockResolvedValue([notice(3), notice(2)]);
     lotteryApi.pools.mockResolvedValue(pools([3, true]));
     renderBell();
@@ -221,8 +221,12 @@ describe("NoticeBell lottery draws", () => {
         name: "公告，2 条未读；3 次待抽奖",
       }),
     ).toBeInTheDocument();
-    expect(screen.getByTestId("lk-notice-badge")).toHaveTextContent("2");
-    expect(screen.queryByTestId("lk-notice-draws-mark")).toBeNull();
+    const unreadBadge = screen.getByTestId("lk-notice-badge");
+    const drawsMark = screen.getByTestId("lk-notice-draws-mark");
+    expect(unreadBadge).toHaveTextContent("2");
+    expect(drawsMark).toBeInTheDocument();
+    expect(drawsMark.className).toContain("-bottom-1");
+    expect(drawsMark.className).toContain("-start-1.5");
   });
 
   it.each([

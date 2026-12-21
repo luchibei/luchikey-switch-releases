@@ -271,8 +271,9 @@ describe("InvoicesPage", () => {
     const mergeBar = await screen.findByTestId("lk-invoice-merge-bar");
     expect(mergeBar).toHaveTextContent("已选 1 笔");
 
-    // 切到官方代充来源：必须清空已选站内订单，避免跨源混选
-    await user.click(screen.getByRole("button", { name: /官方代充（普票 7%/ }));
+    // 切到官方代充来源：必须清空已选站内订单，避免跨源混选（UX-17 短标签 + 旁侧费率说明）
+    await user.click(screen.getByRole("button", { name: "官方代充" }));
+    expect(screen.getByText(/官方代充（普票 7%/)).toBeInTheDocument();
     await waitFor(() =>
       expect(screen.queryByTestId("lk-invoice-merge-bar")).toBeNull(),
     );
@@ -308,6 +309,7 @@ describe("InvoicesPage", () => {
 
     const dialog = await screen.findByTestId("lk-invoice-apply-dialog");
     const titleInput = within(dialog).getByLabelText(/发票抬头/);
+    await user.clear(titleInput);
     await user.type(titleInput, "测试科技有限公司");
 
     const submitBtn = within(dialog).getByRole("button", { name: "提交审核" });
@@ -465,8 +467,15 @@ describe("InvoicesPage", () => {
     );
   });
 
-  it("resets title/taxNo when InvoiceApplyDialog reopens without default profile and formats gateway balance in USD", async () => {
+  it("resets title/taxNo when InvoiceApplyDialog reopens without default profile or history and shows CNY 1:1 balance fee explanation", async () => {
     const user = userEvent.setup();
+    invoicesApi.list.mockResolvedValue({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 20,
+      pages: 0,
+    });
     renderPage();
 
     await user.click(
@@ -475,8 +484,10 @@ describe("InvoicesPage", () => {
     await user.click(screen.getByRole("button", { name: "合并开票" }));
     const dialog1 = await screen.findByTestId("lk-invoice-apply-dialog");
     await user.type(within(dialog1).getByLabelText(/发票抬头/), "临时抬头");
-    // Switch to special invoice -> balance change should render in USD ($)
+    // Switch to special invoice -> fee shown in CNY with ¥1 = $1 balance conversion explanation (P0-3b)
     await user.click(within(dialog1).getByRole("button", { name: /专用发票/ }));
+    expect(within(dialog1).getAllByText(/¥5\.00/).length).toBeGreaterThan(0);
+    expect(within(dialog1).getByText(/¥1 = \$1/)).toBeInTheDocument();
     expect(
       within(dialog1).getByText(/\$200\.00 → \$195\.00/),
     ).toBeInTheDocument();
@@ -591,5 +602,21 @@ describe("InvoicesPage", () => {
     await Promise.resolve();
     expect(onPaid).not.toHaveBeenCalled();
     expect(within(dialog).getByText("INV-B")).toBeInTheDocument();
+  });
+
+  it("renders a widened w-[220px] invoice_no search input to prevent placeholder clipping", async () => {
+    const user = userEvent.setup();
+    renderPage();
+
+    const searchInput = await screen.findByLabelText("按申请单号搜索");
+    expect(searchInput.className).toContain("w-[220px]");
+    expect(searchInput.className).not.toContain("w-[180px]");
+
+    await user.type(searchInput, "INV20261220");
+    await waitFor(() =>
+      expect(invoicesApi.list).toHaveBeenLastCalledWith(
+        expect.objectContaining({ invoiceNo: "INV20261220" }),
+      ),
+    );
   });
 });

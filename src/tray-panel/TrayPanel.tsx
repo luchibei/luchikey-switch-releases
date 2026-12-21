@@ -24,8 +24,10 @@ import {
   Home,
   KeyRound,
   Loader2,
+  LogIn,
   Plus,
   Power,
+  RefreshCw,
   Search,
   Settings,
   Wallet,
@@ -43,7 +45,7 @@ import {
   syncDocumentLanguage,
 } from "@/i18n/languages";
 import { cn } from "@/lib/utils";
-import { relayAccountApi } from "@/lib/api/relayAccount";
+import { isRelayError, relayAccountApi } from "@/lib/api/relayAccount";
 import { formatUsd } from "@/lib/luchikey/format";
 import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -572,6 +574,9 @@ function AppRow({
   side,
   reserveResetCol,
   labelWidth,
+  retryingQuota,
+  retryQuotaLabel,
+  onRetryQuota,
   onHover,
   onLeave,
   onOpen,
@@ -583,6 +588,9 @@ function AppRow({
   side: "left" | "right";
   reserveResetCol: boolean;
   labelWidth: string;
+  retryingQuota?: boolean;
+  retryQuotaLabel?: string;
+  onRetryQuota?: () => void;
   onHover: () => void;
   onLeave: () => void;
   onOpen: () => void;
@@ -593,8 +601,11 @@ function AppRow({
     app.quota?.resetCredits != null && app.quota.resetCredits > 0
       ? app.quota.resetCredits
       : null;
+  const quotaFailed = Boolean(
+    app.quota && app.quota.lines.length === 0 && app.quota.note,
+  );
 
-  return (
+  const rowButton = (
     <button
       type="button"
       data-app-row={app.app}
@@ -676,6 +687,34 @@ function AppRow({
       )}
     </button>
   );
+
+  if (!quotaFailed || !onRetryQuota) return rowButton;
+  return (
+    <div className="flex flex-col">
+      {rowButton}
+      <div className="flex justify-end px-2.5 pb-1">
+        <button
+          type="button"
+          data-nav="quota-retry"
+          data-testid={`tray-quota-retry-${app.app}`}
+          disabled={retryingQuota}
+          onClick={onRetryQuota}
+          className={cn(
+            "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-400",
+            FOCUS_RING,
+          )}
+        >
+          <RefreshCw
+            className={cn(
+              "h-3 w-3",
+              retryingQuota && "motion-safe:animate-spin",
+            )}
+          />
+          <span>{retryQuotaLabel ?? texts.retry ?? "Retry"}</span>
+        </button>
+      </div>
+    </div>
+  );
 }
 
 // ─── 子面板 ───────────────────────────────────────────────────────────────────
@@ -695,6 +734,9 @@ function SubRow({
   reserveResetCol,
   labelWidth,
   checkedText,
+  retryingQuota,
+  retryQuotaLabel,
+  onRetryQuota,
   onAction,
 }: {
   row: PanelRow;
@@ -703,6 +745,9 @@ function SubRow({
   reserveResetCol: boolean;
   labelWidth: string;
   checkedText: string | null;
+  retryingQuota?: boolean;
+  retryQuotaLabel?: string;
+  onRetryQuota?: () => void;
   onAction: (id: string) => void;
 }) {
   if (row.kind === "separator") {
@@ -728,8 +773,11 @@ function SubRow({
       : null;
   const hasRightCol = inUse || balanceLine != null;
   const hasQuotaBlock = provider?.quota != null && !balanceLine;
+  const quotaFailed = Boolean(
+    provider?.quota && provider.quota.lines.length === 0 && provider.quota.note,
+  );
 
-  return (
+  const rowButton = (
     <button
       type="button"
       data-nav="sub"
@@ -806,6 +854,34 @@ function SubRow({
       )}
     </button>
   );
+
+  if (!quotaFailed || !onRetryQuota) return rowButton;
+  return (
+    <div className="flex flex-col">
+      {rowButton}
+      <div className="flex justify-end px-2.5 pb-1">
+        <button
+          type="button"
+          data-nav="sub"
+          data-testid={`tray-sub-quota-retry-${row.id}`}
+          disabled={retryingQuota}
+          onClick={onRetryQuota}
+          className={cn(
+            "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-400",
+            FOCUS_RING,
+          )}
+        >
+          <RefreshCw
+            className={cn(
+              "h-3 w-3",
+              retryingQuota && "motion-safe:animate-spin",
+            )}
+          />
+          <span>{retryQuotaLabel ?? texts.retry ?? "Retry"}</span>
+        </button>
+      </div>
+    </div>
+  );
 }
 
 function SubPanel({
@@ -814,6 +890,9 @@ function SubPanel({
   now,
   query,
   onQuery,
+  retryingQuota,
+  retryQuotaLabel,
+  onRetryQuota,
   onAction,
   searchRef,
 }: {
@@ -822,6 +901,9 @@ function SubPanel({
   now: Date;
   query: string;
   onQuery: (value: string) => void;
+  retryingQuota?: boolean;
+  retryQuotaLabel?: string;
+  onRetryQuota?: () => void;
   onAction: (id: string) => void;
   searchRef: React.RefObject<HTMLInputElement>;
 }) {
@@ -878,6 +960,9 @@ function SubPanel({
               reserveResetCol={subHasReset}
               labelWidth={subLabelWidth}
               checkedText={app.checkedText}
+              retryingQuota={retryingQuota}
+              retryQuotaLabel={retryQuotaLabel}
+              onRetryQuota={onRetryQuota}
               onAction={onAction}
             />
           ))
@@ -903,6 +988,7 @@ function FooterButton({
   return (
     <button
       type="button"
+      data-nav="footer"
       title={title}
       onClick={onClick}
       className={cn(
@@ -929,13 +1015,13 @@ function getFallbackPanelTexts(texts?: PanelTexts | null) {
   return {
     tabsLabel:
       texts?.tabsLabel ||
-      (isTw ? "托盤面板分頁" : isZh ? "托盘面板标签页" : "Tray panel tabs"),
+      (isTw ? "系統匣面板分頁" : isZh ? "托盘面板标签页" : "Tray panel tabs"),
     close: texts?.close || (isTw ? "關閉" : isZh ? "关闭" : "Close"),
     retry: texts?.retry || (isTw ? "重試" : isZh ? "重试" : "Retry"),
     loadFailed:
       texts?.loadFailed ||
       (isTw
-        ? "讀取托盤面板資料失敗"
+        ? "讀取系統匣面板資料失敗"
         : isZh
           ? "读取托盘面板数据失败"
           : "Failed to load tray panel data"),
@@ -990,7 +1076,12 @@ export function TrayPanel() {
   /** 子面板是从另一个应用换过来的（不是刚展开）：内容做一次很短的淡入 */
   const [swapped, setSwapped] = useState(false);
   const [query, setQuery] = useState("");
-  const [panelError, setPanelError] = useState<string | null>(null);
+  const [panelError, setPanelError] = useState<{
+    message: string;
+    retryActionId?: string;
+  } | null>(null);
+  const [retryingQuota, setRetryingQuota] = useState(false);
+  const [relaySessionExpired, setRelaySessionExpired] = useState(false);
   const errorTimerRef = useRef<number | undefined>();
   const [shownCount, setShownCount] = useState(0);
   const [languageTick, setLanguageTick] = useState(0);
@@ -1049,6 +1140,7 @@ export function TrayPanel() {
         prevAccountLabelRef.current = nextLabel;
 
         if (nextLabel === null) {
+          setRelaySessionExpired(false);
           queryClient.removeQueries({ queryKey: ["tray-panel-relay-status"] });
           queryClient.removeQueries({
             queryKey: ["tray-panel-relay-dashboard"],
@@ -1058,6 +1150,7 @@ export function TrayPanel() {
           });
         } else if (prevLabel !== null && prevLabel !== nextLabel) {
           // 账号已切换：先移除旧账号缓存，随后 setState 会按新 key 拉取新账号数据，不再误重拉旧账号
+          setRelaySessionExpired(false);
           queryClient.removeQueries({ queryKey: ["tray-panel-relay-status"] });
           queryClient.removeQueries({
             queryKey: ["tray-panel-relay-dashboard"],
@@ -1066,6 +1159,7 @@ export function TrayPanel() {
             queryKey: ["tray-panel-relay-subscriptions"],
           });
         } else if (options?.invalidateRelay && prevLabel !== null) {
+          setRelaySessionExpired(false);
           void queryClient.invalidateQueries({
             queryKey: ["tray-panel-relay-status"],
           });
@@ -1085,7 +1179,9 @@ export function TrayPanel() {
       } catch (error) {
         console.error("[TrayPanel] 读取托盘面板数据失败", error);
         const fallback = getFallbackPanelTexts(placementRef.current?.texts);
-        setPanelError(extractErrorMessage(error) || fallback.loadFailed);
+        setPanelError({
+          message: extractErrorMessage(error) || fallback.loadFailed,
+        });
       }
     },
     [queryClient],
@@ -1184,17 +1280,46 @@ export function TrayPanel() {
     ],
     queryFn: async () =>
       typeof relayAccountApi.status === "function"
-        ? relayAccountApi.status().catch(() => null)
+        ? relayAccountApi.status()
         : null,
     enabled: panelVisible && luchikeySignedIn,
     staleTime: 30_000,
     retry: false,
   });
+  const relayStatusError = relayStatusQuery.isError
+    ? relayStatusQuery.error
+    : null;
+  const relayStatusReady =
+    !luchikeySignedIn ||
+    (!relayStatusQuery.isPending && !relayStatusQuery.isError);
   const relayUserId = relayStatusQuery.data?.user?.id ?? null;
   const relayOrigin =
     relayStatusQuery.data?.effectiveOrigin ??
     relayStatusQuery.data?.host ??
     null;
+
+  useEffect(() => {
+    if (
+      relayStatusError &&
+      classifyTrayRelayError(relayStatusError) === "sessionExpired"
+    ) {
+      setRelaySessionExpired(true);
+    }
+  }, [relayStatusError]);
+
+  const handleRetryRelayStatus = useCallback(() => {
+    setRelaySessionExpired(false);
+    void relayStatusQuery.refetch();
+  }, [relayStatusQuery]);
+
+  const handleRetryQuota = useCallback(() => {
+    if (retryingQuota) return;
+    setRetryingQuota(true);
+    lastState.current = "";
+    void load({ invalidateRelay: false }).finally(() => {
+      setRetryingQuota(false);
+    });
+  }, [load, retryingQuota]);
 
   useEffect(() => {
     let disposed = false;
@@ -1461,15 +1586,25 @@ export function TrayPanel() {
   }, [relayout, openEntry, placement]);
 
   const action = useCallback((id: string) => {
-    void Promise.resolve(trayPanelApi.action(id)).catch((error) => {
-      reportTrayInvokeError("action")(error);
-      const fallback = getFallbackPanelTexts(placementRef.current?.texts);
-      setPanelError(extractErrorMessage(error) || fallback.actionFailed);
-      window.clearTimeout(errorTimerRef.current);
-      errorTimerRef.current = window.setTimeout(() => {
-        setPanelError(null);
-      }, 6000);
-    });
+    window.clearTimeout(errorTimerRef.current);
+    void Promise.resolve(trayPanelApi.action(id))
+      .then(() => {
+        setPanelError((current) =>
+          current?.retryActionId !== undefined ? null : current,
+        );
+      })
+      .catch((error) => {
+        reportTrayInvokeError("action")(error);
+        const fallback = getFallbackPanelTexts(placementRef.current?.texts);
+        setPanelError({
+          message: extractErrorMessage(error) || fallback.actionFailed,
+          retryActionId: id,
+        });
+        window.clearTimeout(errorTimerRef.current);
+        errorTimerRef.current = window.setTimeout(() => {
+          setPanelError(null);
+        }, 8000);
+      });
   }, []);
 
   const openSub = useCallback((app: PanelApp | null) => {
@@ -1783,18 +1918,37 @@ export function TrayPanel() {
                 data-testid="tray-panel-error"
                 className="mx-2.5 mb-1.5 flex items-start justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-400"
               >
-                <span className="min-w-0 flex-1 break-words">{panelError}</span>
-                <button
-                  type="button"
-                  onClick={() => setPanelError(null)}
-                  aria-label={fallbackTexts.close}
-                  className={cn(
-                    "shrink-0 rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10",
-                    FOCUS_RING,
+                <span className="min-w-0 flex-1 break-words">
+                  {panelError.message}
+                </span>
+                <div className="flex shrink-0 items-center gap-1">
+                  {panelError.retryActionId && (
+                    <button
+                      type="button"
+                      data-nav="error"
+                      data-testid="tray-panel-error-retry"
+                      onClick={() => action(panelError.retryActionId!)}
+                      className={cn(
+                        "rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-black/10 dark:hover:bg-white/10",
+                        FOCUS_RING,
+                      )}
+                    >
+                      {fallbackTexts.retry}
+                    </button>
                   )}
-                >
-                  <X className="h-3.5 w-3.5" />
-                </button>
+                  <button
+                    type="button"
+                    data-nav="error"
+                    onClick={() => setPanelError(null)}
+                    aria-label={fallbackTexts.close}
+                    className={cn(
+                      "shrink-0 rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10",
+                      FOCUS_RING,
+                    )}
+                  >
+                    <X className="h-3.5 w-3.5" />
+                  </button>
+                </div>
               </div>
             )}
             {tab === "config" ? (
@@ -1805,6 +1959,7 @@ export function TrayPanel() {
                     <div className="flex justify-center py-4">
                       <button
                         type="button"
+                        data-nav="error"
                         onClick={() => void load()}
                         className={cn(
                           "rounded-md bg-white px-3 py-1 text-xs font-medium text-foreground shadow-sm hover:bg-white/90 dark:bg-white/[0.16] dark:hover:bg-white/[0.24]",
@@ -1823,6 +1978,7 @@ export function TrayPanel() {
                   <button
                     key={state.update.id}
                     type="button"
+                    data-nav="update"
                     data-other-item
                     onClick={() => action(state.update!.id)}
                     className={cn(
@@ -1839,6 +1995,7 @@ export function TrayPanel() {
                   <button
                     key={problem.id}
                     type="button"
+                    data-nav="problem"
                     data-other-item
                     onClick={() => action(problem.id)}
                     className={cn(
@@ -1862,6 +2019,11 @@ export function TrayPanel() {
                     visible={panelVisible}
                     relayUserId={relayUserId}
                     relayOrigin={relayOrigin}
+                    relayStatusReady={relayStatusReady}
+                    relayStatusError={relayStatusError}
+                    relaySessionExpired={relaySessionExpired}
+                    onRelaySessionExpired={() => setRelaySessionExpired(true)}
+                    onRetryRelayStatus={handleRetryRelayStatus}
                     languageTick={languageTick}
                     onAction={action}
                   />
@@ -1876,6 +2038,12 @@ export function TrayPanel() {
                     side={placement.side}
                     reserveResetCol={mainHasReset}
                     labelWidth={mainLabelWidth}
+                    retryingQuota={retryingQuota}
+                    retryQuotaLabel={translateTrayKey(
+                      "luchikey.shell.tray.retryQuota",
+                      { defaultValue: fallbackTexts.retry },
+                    )}
+                    onRetryQuota={handleRetryQuota}
                     onHover={() => hoverApp(app)}
                     onLeave={leaveApp}
                     onOpen={() =>
@@ -1901,6 +2069,12 @@ export function TrayPanel() {
                   luchikeyAccountLabel={state?.luchikey?.accountLabel ?? null}
                   luchikeyUserId={relayUserId}
                   luchikeyOrigin={relayOrigin}
+                  relayStatusReady={relayStatusReady}
+                  relayStatusError={relayStatusError}
+                  relaySessionExpired={relaySessionExpired}
+                  onRelaySessionExpired={() => setRelaySessionExpired(true)}
+                  onRetryRelayStatus={handleRetryRelayStatus}
+                  onAction={action}
                 />
               </Suspense>
             )}
@@ -1914,6 +2088,7 @@ export function TrayPanel() {
             {state && (
               <button
                 type="button"
+                data-nav="footer"
                 role="switch"
                 aria-checked={state.lightweight}
                 onClick={() => action("lightweight_mode")}
@@ -1982,6 +2157,12 @@ export function TrayPanel() {
               texts={texts}
               query={query}
               onQuery={setQuery}
+              retryingQuota={retryingQuota}
+              retryQuotaLabel={translateTrayKey(
+                "luchikey.shell.tray.retryQuota",
+                { defaultValue: fallbackTexts.retry },
+              )}
+              onRetryQuota={handleRetryQuota}
               onAction={action}
               searchRef={searchRef}
             />
@@ -1990,6 +2171,20 @@ export function TrayPanel() {
       </div>
     </AppTooltipProvider>
   );
+}
+
+type TrayRelayErrorKind = "sessionExpired" | "credentialStoreBusy" | "generic";
+
+function classifyTrayRelayError(error: unknown): TrayRelayErrorKind {
+  if (isRelayError(error)) {
+    if (error.kind === "sessionExpired" || error.status === 401) {
+      return "sessionExpired";
+    }
+    if (error.reason === "credential_store_transient") {
+      return "credentialStoreBusy";
+    }
+  }
+  return "generic";
 }
 
 function quickLinkIcon(id: string) {
@@ -2017,6 +2212,29 @@ function trayFallbackTexts(locale: string) {
         : isZh
           ? `${group} 剩 ${percent}%`
           : `${group} ${percent}% left`,
+    subscriptionExhausted: (group: string) =>
+      isTw
+        ? `${group} 已用完`
+        : isZh
+          ? `${group} 已用完`
+          : `${group} exhausted`,
+    relayLoadFailed: isTw
+      ? "中轉站資料載入失敗"
+      : isZh
+        ? "中转站数据加载失败"
+        : "Failed to load relay stats",
+    credentialStoreBusy: isTw
+      ? "系統憑證庫暫時忙碌，請稍後重試"
+      : isZh
+        ? "系统凭据库暂时忙，请稍后重试"
+        : "Keychain busy, please retry",
+    sessionExpired: isTw
+      ? "登入已過期"
+      : isZh
+        ? "登录已过期"
+        : "Session expired",
+    reSignIn: isTw ? "重新登入" : isZh ? "重新登录" : "Sign in",
+    retry: isTw ? "重試" : isZh ? "重试" : "Retry",
   };
 }
 
@@ -2034,6 +2252,11 @@ function LuchikeyTrayCard({
   visible,
   relayUserId,
   relayOrigin,
+  relayStatusReady,
+  relayStatusError,
+  relaySessionExpired,
+  onRelaySessionExpired,
+  onRetryRelayStatus,
   languageTick,
   onAction,
 }: {
@@ -2041,6 +2264,11 @@ function LuchikeyTrayCard({
   visible: boolean;
   relayUserId: number | null;
   relayOrigin: string | null;
+  relayStatusReady: boolean;
+  relayStatusError: unknown;
+  relaySessionExpired: boolean;
+  onRelaySessionExpired: () => void;
+  onRetryRelayStatus: () => void;
   languageTick: number;
   onAction: (id: string) => void;
 }) {
@@ -2056,10 +2284,16 @@ function LuchikeyTrayCard({
     relayUserId !== null ? `u:${relayUserId}` : (luchikey.accountLabel ?? "");
   const cacheOrigin = relayOrigin ?? "";
   const needDashboard =
-    visible && luchikey.signedIn && luchikey.todayCost == null;
+    visible &&
+    luchikey.signedIn &&
+    relayStatusReady &&
+    !relaySessionExpired &&
+    luchikey.todayCost == null;
   const needSubscriptions =
     visible &&
     luchikey.signedIn &&
+    relayStatusReady &&
+    !relaySessionExpired &&
     luchikey.subscriptionRemainingPercent == null;
   const dashboardQuery = useQuery({
     queryKey: ["tray-panel-relay-dashboard", cacheIdentity, cacheOrigin],
@@ -2076,6 +2310,31 @@ function LuchikeyTrayCard({
     staleTime: 60_000,
     retry: false,
   });
+
+  const activeError =
+    relayStatusError ??
+    (dashboardQuery.isError ? dashboardQuery.error : null) ??
+    (subscriptionsQuery.isError ? subscriptionsQuery.error : null);
+  const errorKind: TrayRelayErrorKind | null = relaySessionExpired
+    ? "sessionExpired"
+    : activeError
+      ? classifyTrayRelayError(activeError)
+      : null;
+
+  useEffect(() => {
+    if (
+      activeError &&
+      classifyTrayRelayError(activeError) === "sessionExpired"
+    ) {
+      onRelaySessionExpired();
+    }
+  }, [activeError, onRelaySessionExpired]);
+
+  const handleRetryRelay = () => {
+    onRetryRelayStatus();
+    if (dashboardQuery.isError) void dashboardQuery.refetch();
+    if (subscriptionsQuery.isError) void subscriptionsQuery.refetch();
+  };
 
   const balanceValue =
     luchikey.balance ?? dashboardQuery.data?.availableBalance ?? null;
@@ -2108,6 +2367,20 @@ function LuchikeyTrayCard({
     luchikey.subscriptionRemainingPercent,
     subscriptionsQuery.data,
   ]);
+
+  const subExhausted = Boolean(subMeter && subMeter.remainingPercent <= 0);
+  const relayErrorMessage =
+    errorKind === "sessionExpired"
+      ? translateTrayKey("luchikey.shell.tray.sessionExpired", {
+          defaultValue: fallback.sessionExpired,
+        })
+      : errorKind === "credentialStoreBusy"
+        ? translateTrayKey("luchikey.shell.tray.credentialStoreBusy", {
+            defaultValue: fallback.credentialStoreBusy,
+          })
+        : translateTrayKey("luchikey.shell.tray.relayLoadFailed", {
+            defaultValue: fallback.relayLoadFailed,
+          });
 
   return (
     <div
@@ -2150,44 +2423,109 @@ function LuchikeyTrayCard({
               data-testid="tray-luchikey-sub-meter"
               className="inline-flex min-w-0 items-center gap-1.5"
             >
-              <span className="truncate">
-                {translateTrayKey("luchikey.shell.tray.subscriptionLeft", {
-                  group: subMeter.groupName,
-                  percent: subMeter.remainingPercent,
-                  defaultValue: fallback.subscriptionLeft(
-                    subMeter.groupName,
-                    subMeter.remainingPercent,
-                  ),
-                })}
+              <span
+                className={cn(
+                  "truncate",
+                  subExhausted && "font-medium text-red-700 dark:text-red-400",
+                )}
+              >
+                {subExhausted
+                  ? translateTrayKey(
+                      "luchikey.shell.tray.subscriptionExhausted",
+                      {
+                        group: subMeter.groupName,
+                        defaultValue: fallback.subscriptionExhausted(
+                          subMeter.groupName,
+                        ),
+                      },
+                    )
+                  : translateTrayKey("luchikey.shell.tray.subscriptionLeft", {
+                      group: subMeter.groupName,
+                      percent: subMeter.remainingPercent,
+                      defaultValue: fallback.subscriptionLeft(
+                        subMeter.groupName,
+                        subMeter.remainingPercent,
+                      ),
+                    })}
               </span>
               <span
                 data-testid="tray-luchikey-sub-track"
-                data-exhausted={
-                  subMeter.remainingPercent <= 0 ? "true" : undefined
-                }
+                data-exhausted={subExhausted ? "true" : undefined}
                 className={cn(
                   "h-1.5 w-10 shrink-0 overflow-hidden rounded-full",
-                  subMeter.remainingPercent <= 0
+                  subExhausted
                     ? "bg-red-500/25 ring-1 ring-inset ring-red-500/50 dark:bg-red-500/30 dark:ring-red-400/50"
                     : "bg-black/10 dark:bg-white/15",
                 )}
               >
                 <span
                   data-testid="tray-luchikey-sub-bar"
+                  data-exhausted={subExhausted ? "true" : undefined}
                   className={cn(
                     "block h-full rounded-full",
-                    subMeter.remainingPercent > 0 && "min-w-[3px]",
+                    !subExhausted && "min-w-[3px]",
                     subscriptionBarColor(subMeter.remainingPercent),
                   )}
                   style={{
-                    width:
-                      subMeter.remainingPercent <= 0
-                        ? "6px"
-                        : `${subMeter.remainingPercent}%`,
+                    width: subExhausted
+                      ? "100%"
+                      : `${subMeter.remainingPercent}%`,
                   }}
                 />
               </span>
             </span>
+          )}
+        </div>
+      )}
+      {luchikey.signedIn && errorKind && (
+        <div
+          role="status"
+          data-testid="tray-luchikey-relay-error"
+          data-error-kind={errorKind}
+          className="mt-1.5 flex items-center justify-between gap-2 rounded-lg border border-amber-500/30 bg-amber-500/10 px-2 py-1 text-[11px] text-amber-800 dark:text-amber-300"
+        >
+          <span className="flex min-w-0 items-center gap-1">
+            <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
+            <span className="truncate">{relayErrorMessage}</span>
+          </span>
+          {errorKind === "sessionExpired" ? (
+            <button
+              type="button"
+              data-nav="luchikey"
+              data-other-item
+              data-testid="tray-relay-relogin"
+              onClick={() => onAction("nav:page:lkHome")}
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 rounded-md bg-white/80 px-1.5 py-0.5 text-[10.5px] font-semibold text-foreground shadow-sm hover:bg-white dark:bg-white/[0.14] dark:hover:bg-white/[0.22]",
+                FOCUS_RING,
+              )}
+            >
+              <LogIn className="h-3 w-3" aria-hidden="true" />
+              <span>
+                {translateTrayKey("luchikey.shell.tray.reSignIn", {
+                  defaultValue: fallback.reSignIn,
+                })}
+              </span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              data-nav="luchikey"
+              data-other-item
+              data-testid="tray-relay-retry"
+              onClick={handleRetryRelay}
+              className={cn(
+                "inline-flex shrink-0 items-center gap-1 rounded-md bg-white/80 px-1.5 py-0.5 text-[10.5px] font-semibold text-foreground shadow-sm hover:bg-white dark:bg-white/[0.14] dark:hover:bg-white/[0.22]",
+                FOCUS_RING,
+              )}
+            >
+              <RefreshCw className="h-3 w-3" aria-hidden="true" />
+              <span>
+                {translateTrayKey("luchikey.shell.tray.retry", {
+                  defaultValue: fallback.retry,
+                })}
+              </span>
+            </button>
           )}
         </div>
       )}
@@ -2199,6 +2537,7 @@ function LuchikeyTrayCard({
               <button
                 key={link.id}
                 type="button"
+                data-nav="luchikey"
                 data-other-item
                 onClick={() => onAction(link.id)}
                 className={cn(

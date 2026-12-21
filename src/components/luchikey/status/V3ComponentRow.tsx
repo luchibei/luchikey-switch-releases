@@ -4,6 +4,7 @@ import { HelpTip } from "@/components/ui/help-tip";
 import { formatMultiplier } from "@/lib/luchikey/modelPrice";
 import { cn } from "@/lib/utils";
 import { TONE_FOR_HEALTH } from "./statusFormat";
+import { ChannelImpactStrip, type GroupImpact } from "./statusImpact";
 import { buildV3Cells, v3HealthText, type V3CellContext } from "./v3Cells";
 import { formatV3Availability, type V3Component } from "./v3Format";
 
@@ -31,11 +32,13 @@ export function V3ComponentRow({
   comp,
   cellContext,
   highlighted = false,
+  impact,
   onReportIssue,
 }: {
   comp: V3Component;
   cellContext: V3CellContext;
   highlighted?: boolean;
+  impact?: GroupImpact;
   /** 只在最新时段给：历史时段的状态是那时的，不该据此提工单 */
   onReportIssue?: (name: string) => void;
 }) {
@@ -100,6 +103,13 @@ export function V3ComponentRow({
         ariaLabel={comp.name}
         emptyText={t("luchikey.status.v3.stripEmpty")}
       />
+      {cellContext.live && troubled && (
+        <ChannelImpactStrip
+          health={comp.health}
+          groupId={comp.groupId}
+          impact={impact}
+        />
+      )}
     </section>
   );
 }

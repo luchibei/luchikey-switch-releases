@@ -24,7 +24,11 @@ import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import type { RelayAppId } from "@/config/edition";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
-import { keyEditApi } from "@/lib/api/relayKeyEdit";
+import {
+  MAX_ALLOWED_MODEL_BYTES,
+  MAX_ALLOWED_MODELS,
+  keyEditApi,
+} from "@/lib/api/relayKeyEdit";
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { relayBaseUrlFor, supportedTools } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
@@ -220,6 +224,21 @@ function BulkEditBody({
     if ("problem" in diff) {
       if (diff.problem === "nothingChecked") {
         setError(t("luchikey.keyTools.bulk.nothingChecked"));
+      } else if (diff.problem === "badAllowedModelsCount") {
+        setError(
+          t("luchikey.keyTools.allowedModels.tooMany", {
+            max: MAX_ALLOWED_MODELS,
+          }),
+        );
+      } else if (diff.problem === "badAllowedModelLength") {
+        setError(
+          t("luchikey.keyTools.allowedModels.tooLong", {
+            model: "",
+            maxBytes: MAX_ALLOWED_MODEL_BYTES,
+          }),
+        );
+      } else if (diff.problem === "badAllowedModelChars") {
+        setError(t("luchikey.keyTools.allowedModels.invalidChars"));
       } else {
         setError(t(`luchikey.keyEdit.${diff.problem}`));
       }

@@ -56,6 +56,12 @@ interface ToolCardProps {
   accountGroups?: readonly RelayGroup[];
   /** 当前服务状态总览（用于识别此工具所用分组是否波动或异常） */
   statusOverview?: ChannelStatusOverview;
+  /** 当前账号可用余额（传递给测试连接，避免 `$0` 余额误报绿灯） */
+  accountBalance?: number;
+  /** 当前账号是否有生效订阅 */
+  hasActiveSubscription?: boolean;
+  /** 余额不足时的快捷充值入口 */
+  onTopUp?: () => void;
   /** 本机是否检测到该 CLI 工具（undefined 表示未知/加载中） */
   cliInstalled?: boolean;
   /** 首页共享的本地代理运行态（传入时复用单份 2s 轮询，传 null 表示尚未知但由父级管理） */
@@ -83,6 +89,9 @@ export const ToolCard = memo(function ToolCard({
   accountKeys,
   accountGroups,
   statusOverview,
+  accountBalance,
+  hasActiveSubscription,
+  onTopUp,
   cliInstalled,
   proxyRunning,
   onInstallCli,
@@ -107,9 +116,11 @@ export const ToolCard = memo(function ToolCard({
   const [togglingImage, setTogglingImage] = useState(false);
   const [switchingModel, setSwitchingModel] = useState(false);
   const [switchingImageGroup, setSwitchingImageGroup] = useState(false);
+  const [reenablingKey, setReenablingKey] = useState(false);
   const togglingImageRef = useRef(false);
   const switchingModelRef = useRef(false);
   const switchingImageGroupRef = useRef(false);
+  const reenablingKeyRef = useRef(false);
   const { isLoading, mode } = state;
   const name = APP_DISPLAY_NAME[appId];
   // 读完配置才知道配没配：读的时候先画成次按钮，免得藏青色一闪而过
@@ -155,7 +166,11 @@ export const ToolCard = memo(function ToolCard({
               codexFallback?.enabled === true)),
       ));
   const cardBusy =
-    busy !== null || togglingImage || switchingModel || switchingImageGroup;
+    busy !== null ||
+    togglingImage ||
+    switchingModel ||
+    switchingImageGroup ||
+    reenablingKey;
   const [modelMenuOpen, setModelMenuOpen] = useState(false);
   const { options: modelOptions, loading: loadingModels } =
     useQuickModelOptions(
@@ -178,6 +193,38 @@ export const ToolCard = memo(function ToolCard({
           }
         }
       : undefined;
+  const handleReenableKey = async (targetKey: RelayApiKey) => {
+    if (reenablingKeyRef.current || reenablingKey) return;
+    reenablingKeyRef.current = true;
+    setReenablingKey(true);
+    const sessionTarget = captureProfileTarget(queryClient);
+    try {
+      await keyEditApi.update(targetKey.id, { status: "active" });
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
+      void queryClient.invalidateQueries({ queryKey: relayQueryKeys.keys });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.dashboard,
+      });
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.keyDetail(targetKey.id),
+      });
+      toast.success(
+        t("luchikey.tools.reenableKeyOk", { name: targetKey.name }),
+      );
+    } catch (err) {
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
+      relayAccount?.reportError(err);
+      toast.error(
+        t("luchikey.tools.reenableKeyFailed", {
+          error: relayErrorMessage(t, err),
+        }),
+      );
+    } finally {
+      reenablingKeyRef.current = false;
+      if (mountedRef.current) setReenablingKey(false);
+    }
+  };
+
   const handleToggleCodexImage = async (enabled: boolean) => {
     if (togglingImageRef.current || togglingImage) return;
     togglingImageRef.current = true;
@@ -377,6 +424,11 @@ export const ToolCard = memo(function ToolCard({
         onInstallCli={onInstallCli}
         onOpenStatus={onOpenStatus}
         onUseMine={() => onSetUp(appId, state.configuredKey)}
+        onReenableKey={(key) => void handleReenableKey(key)}
+        reenablingKey={reenablingKey}
+        accountBalance={accountBalance}
+        hasActiveSubscription={hasActiveSubscription}
+        onTopUp={onTopUp}
         onFixKey={onFixKey}
       />
 

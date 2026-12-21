@@ -130,6 +130,18 @@ describe("PelicanPage states", () => {
     expect(screen.queryByText(/读取测智作品失败/)).toBeNull();
   });
 
+  it("shows forbidden empty state without Retry button on 403 (P2-4)", async () => {
+    pelicanApi.list.mockRejectedValueOnce({
+      kind: "forbidden",
+      status: 403,
+      message: "forbidden",
+    });
+    renderPage();
+    const box = await screen.findByTestId("lk-pelican-forbidden");
+    expect(box).toHaveTextContent("暂无访问权限");
+    expect(screen.queryByRole("button", { name: "重试" })).toBeNull();
+  });
+
   it("explains a closed showcase and offers 全部功能", async () => {
     pelicanApi.list.mockResolvedValue(showcase({ enabled: false, groups: [] }));
     renderPage();

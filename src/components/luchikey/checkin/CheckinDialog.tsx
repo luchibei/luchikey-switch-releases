@@ -57,6 +57,58 @@ const CHECKIN_UNAVAILABLE = "CHECKIN_UNAVAILABLE";
 const RESET_TOAST_MS = 8000;
 /** 网关：今天已经签过（比如在别的设备上） */
 const CHECKIN_ALREADY_COMPLETED = "CHECKIN_ALREADY_COMPLETED";
+const BLOCKED_STORAGE_PREFIX = "luchikey:checkin-blocked:";
+const blockedMemoryFallback = new Map<string, string>();
+
+function blockedStorageKey(userId: number | null, date: string): string | null {
+  if (!userId || !date) return null;
+  return `${BLOCKED_STORAGE_PREFIX}${userId}:${date.slice(0, 10)}`;
+}
+
+function readRememberedBlockedReason(
+  userId: number | null,
+  date: string,
+): string | null {
+  const key = blockedStorageKey(userId, date);
+  if (!key) return null;
+  try {
+    const raw = window.sessionStorage?.getItem(key);
+    if (raw) return raw;
+  } catch {
+    // 隐私模式或测试环境禁用 sessionStorage 时退回内存映射
+  }
+  return blockedMemoryFallback.get(key) ?? null;
+}
+
+function writeRememberedBlockedReason(
+  userId: number | null,
+  date: string,
+  reason: string | null | undefined,
+): void {
+  const key = blockedStorageKey(userId, date);
+  if (!key) return;
+  const stored = reason && reason.trim() ? reason.trim() : "generic";
+  blockedMemoryFallback.set(key, stored);
+  try {
+    window.sessionStorage?.setItem(key, stored);
+  } catch {
+    // ignore
+  }
+}
+
+function clearRememberedBlockedReason(
+  userId: number | null,
+  date: string,
+): void {
+  const key = blockedStorageKey(userId, date);
+  if (!key) return;
+  blockedMemoryFallback.delete(key);
+  try {
+    window.sessionStorage?.removeItem(key);
+  } catch {
+    // ignore
+  }
+}
 
 function rewardBlockedMessage(t: TFunction, reason?: string | null): string {
   if (reason === "device_already_bound") {
@@ -84,6 +136,12 @@ function notifyCheckinOutcome(t: TFunction, next: CheckinStatus): void {
       duration: RESET_TOAST_MS,
       closeButton: true,
     });
+    return;
+  }
+  const daily = next.today?.dailyReward ?? 0;
+  const milestone = next.today?.milestoneReward ?? 0;
+  if (next.today && daily === 0 && milestone === 0) {
+    toast.success(t("luchikey.checkinBoard.successNoCredit"));
     return;
   }
   toast.success(t("luchikey.checkin.success"));
@@ -145,7 +203,9 @@ function CheckinBody({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const { reportError, status: accountStatus } = useRelayAccount();
+  const userId =
+    accountStatus?.user?.id ?? captureProfileTarget(queryClient).userId;
   const payment = usePaymentCenter();
   const query = useCheckinStatus();
   const dashboard = useRelayDashboard();
@@ -208,7 +268,14 @@ function CheckinBody({
   const rotation = spun ?? resting;
 
   const spin = async () => {
-    if (!status || status.today || inFlightRef.current) return;
+    if (
+      !status ||
+      status.today ||
+      status.inactivity?.locked ||
+      inFlightRef.current
+    ) {
+      return;
+    }
     inFlightRef.current = true;
     const target = captureProfileTarget(queryClient);
     setWheelDuringSpin(status.wheel);
@@ -217,6 +284,15 @@ function CheckinBody({
       const next = await checkinApi.checkIn();
       if (!isSameSessionTarget(queryClient, target)) {
         return;
+      }
+      if (next.rewardEligible === false) {
+        writeRememberedBlockedReason(
+          userId,
+          next.currentDate,
+          next.rewardBlockedReason,
+        );
+      } else if (next.today) {
+        clearRememberedBlockedReason(userId, next.currentDate);
       }
       if (!mountedRef.current) {
         // 弹窗已关闭但同账号仍在应用内：静默更新缓存与余额并提示，不碰已卸载组件状态
@@ -280,14 +356,23 @@ function CheckinBody({
         void queryClient.invalidateQueries({
           queryKey: relayQueryKeys.dashboard,
         });
-        toast.error(
-          t("luchikey.checkinAlert.reset", {
-            limit:
-              refreshed.data?.inactivity?.streakLimit ??
-              DEFAULT_INACTIVITY_LIMIT,
-          }),
-          { duration: RESET_TOAST_MS, closeButton: true },
-        );
+        const refreshedPolicy = refreshed.data?.policy;
+        const limit =
+          refreshed.data?.inactivity?.streakLimit ?? DEFAULT_INACTIVITY_LIMIT;
+        const resetMessage =
+          refreshedPolicy &&
+          refreshedPolicy.recentUsageWindowDays > 0 &&
+          refreshedPolicy.recentUsageMinUsd > 0
+            ? t("luchikey.checkinBoard.inactivityResetUsage", {
+                limit,
+                windowDays: refreshedPolicy.recentUsageWindowDays,
+                minUsd: formatUsd(refreshedPolicy.recentUsageMinUsd, locale),
+              })
+            : t("luchikey.checkinAlert.reset", { limit });
+        toast.error(resetMessage, {
+          duration: RESET_TOAST_MS,
+          closeButton: true,
+        });
       } else if (today || alreadyDone) {
         // 签到其实成了：余额照样刷新
         void queryClient.invalidateQueries({
@@ -363,6 +448,7 @@ function CheckinBody({
   }
 
   const done = Boolean(status.today) && !spinning;
+  const inactivityLocked = Boolean(status.inactivity?.locked);
   const activeWheel = wheelDuringSpin ?? status.wheel;
   const range = rewardRange(activeWheel);
   const keepResultTempForLockedPrincipal =
@@ -379,7 +465,20 @@ function CheckinBody({
   const expiry = status.temporaryExpiresAt
     ? formatBeijingExpiry(status.temporaryExpiresAt, locale)
     : null;
-  const rewardBlocked = status.rewardEligible === false;
+  const todayZeroTotal =
+    Boolean(status.today) &&
+    (status.today?.dailyReward ?? 0) === 0 &&
+    (status.today?.milestoneReward ?? 0) === 0;
+  const rememberedBlockedReason =
+    status.rewardEligible === undefined && todayZeroTotal
+      ? readRememberedBlockedReason(userId, status.currentDate)
+      : null;
+  const effectiveBlockedReason =
+    status.rewardEligible === false
+      ? status.rewardBlockedReason
+      : rememberedBlockedReason;
+  const rewardBlocked =
+    status.rewardEligible === false || rememberedBlockedReason !== null;
   const handleRecharge = () => {
     onClose();
     payment.openTopUp();
@@ -389,7 +488,11 @@ function CheckinBody({
     <>
       {/* 窗口矮时只滚这一块：标题和底下的按钮一直看得见 */}
       <div className="min-h-0 flex-auto overflow-y-auto">
-        <CheckinInactivityNotice inactivity={status.inactivity} />
+        <CheckinInactivityNotice
+          inactivity={status.inactivity}
+          policy={status.policy}
+          locale={locale}
+        />
         <div className="flex flex-col items-center px-7 pt-2">
           <Wheel
             slots={activeWheel}
@@ -426,7 +529,7 @@ function CheckinBody({
                 data-testid="lk-checkin-blocked-note"
                 className="m-0 mt-0.5 text-[11.5px] leading-4 text-[var(--lk-status-warn-fg)]"
               >
-                {rewardBlockedMessage(t, status.rewardBlockedReason)}
+                {rewardBlockedMessage(t, effectiveBlockedReason)}
               </p>
             )}
             {done &&
@@ -449,6 +552,18 @@ function CheckinBody({
                 })}
               </p>
             )}
+            {done &&
+              (status.today?.milestoneDays ?? 0) > 0 &&
+              (status.today?.milestoneReward ?? 0) <= 0 && (
+                <p
+                  data-testid="lk-checkin-milestone-capped"
+                  className="m-0 mt-0.5 text-[12px] font-semibold leading-[18px] text-[var(--lk-status-warn-fg)]"
+                >
+                  {t("luchikey.checkinBoard.milestoneCappedToday", {
+                    days: status.today?.milestoneDays ?? 0,
+                  })}
+                </p>
+              )}
           </div>
           {(tempBalance !== undefined || expiry) && (
             <div className="mt-2 w-full">
@@ -507,14 +622,16 @@ function CheckinBody({
           variant="primary"
           icon={Gift}
           loading={spinning}
-          disabled={done}
+          disabled={done || inactivityLocked}
           onClick={() => void spin()}
         >
           {spinning
             ? t("luchikey.checkin.spinning")
             : done
               ? t("luchikey.checkin.completed")
-              : t("luchikey.checkin.action")}
+              : inactivityLocked
+                ? t("luchikey.checkinBoard.lockedAction")
+                : t("luchikey.checkin.action")}
         </PillButton>
       </DialogActions>
     </>

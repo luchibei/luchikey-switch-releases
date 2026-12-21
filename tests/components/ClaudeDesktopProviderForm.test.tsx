@@ -181,7 +181,10 @@ describe("ClaudeDesktopProviderForm", () => {
     fireEvent.click(screen.getByRole("button", { name: /获取模型/ }));
 
     await waitFor(() =>
-      expect(toastMocks.error).toHaveBeenCalledWith("请先登录 GitHub Copilot"),
+      expect(toastMocks.error).toHaveBeenCalledWith(
+        "请先登录 GitHub Copilot",
+        expect.objectContaining({ closeButton: true }),
+      ),
     );
   });
 
@@ -845,6 +848,7 @@ describe("ClaudeDesktopProviderForm", () => {
     await waitFor(() =>
       expect(toastMocks.error).toHaveBeenCalledWith(
         "已绑定账号不存在或需要重新登录，请重新选择账号",
+        expect.objectContaining({ closeButton: true }),
       ),
     );
     expect(onSubmit).not.toHaveBeenCalled();
@@ -878,6 +882,7 @@ describe("ClaudeDesktopProviderForm", () => {
     await waitFor(() =>
       expect(toastMocks.error).toHaveBeenCalledWith(
         "已绑定账号不存在或需要重新登录，请重新选择账号",
+        expect.objectContaining({ closeButton: true }),
       ),
     );
     expect(onSubmit).not.toHaveBeenCalled();

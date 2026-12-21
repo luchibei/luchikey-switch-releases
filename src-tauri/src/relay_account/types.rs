@@ -138,6 +138,54 @@ pub struct DashboardStats {
     /// 按平台拆分（没有用量的平台网关不给）
     #[serde(default, deserialize_with = "null_as_default")]
     pub by_platform: Vec<PlatformStats>,
+    /// 昨日阶梯用量折扣排名（仅已发布快照时网关返回）
+    #[serde(
+        default,
+        deserialize_with = "null_as_default",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub usage_discount_ranks: Vec<PrivateUsageRank>,
+    /// 昨日个人全站消费排名（仅已发布快照时网关返回）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub yesterday_site_rank: Option<PersonalSiteRank>,
+}
+
+/// 阶梯用量折扣排名迷你分布图（对齐 `usagestats.PrivateRankChart`）
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct PrivateRankChart {
+    #[serde(default)]
+    pub top_percent: i64,
+    #[serde(default)]
+    pub own_bin: i64,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub bars: Vec<i64>,
+    #[serde(default, deserialize_with = "null_as_default")]
+    pub points: Vec<i64>,
+}
+
+/// 单个分组的昨日用量折扣排名（对齐 `usagestats.PrivateUsageRank`）
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct PrivateUsageRank {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chart: Option<PrivateRankChart>,
+    #[serde(default)]
+    pub group_id: i64,
+    #[serde(default)]
+    pub day: String,
+    #[serde(default)]
+    pub rank: i64,
+}
+
+/// 昨日个人全站消费排名（对齐 `usagestats.PersonalSiteRank`）
+#[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all(serialize = "camelCase"))]
+pub struct PersonalSiteRank {
+    #[serde(default)]
+    pub day: String,
+    #[serde(default)]
+    pub rank: i64,
 }
 
 /// 首页统计里一个平台的用量（`by_platform` 的一行）。
@@ -494,6 +542,9 @@ pub struct KeyTestResult {
     /// 这把 Key 能用的模型数（`ok` 时才有）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model_count: Option<usize>,
+    /// 这把 Key 实际发现的模型 ID 列表（已去重并限制上限，仅 `ok` 时返回）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub models: Option<Vec<String>>,
     /// 没通的话是哪一类（`ok` 时没有）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub error_kind: Option<KeyTestErrorKind>,
@@ -508,13 +559,17 @@ pub enum KeyTestErrorKind {
     /// 连不上网关
     Network,
     Timeout,
-    /// 401：Key 不对、已停用，或账号有问题
+    /// 401：Key 不对、已停用，或账号有问题（如 `USER_NOT_FOUND`）
     Unauthorized,
-    /// 403：Key 过期、分组不让用、IP 不在白名单……（看 `reason`）
+    /// 402：余额不足或需要付费
+    PaymentRequired,
+    /// 403：Key 过期、分组停用/删除、IP 不在白名单……（看 `reason`）
     Forbidden,
-    /// 429：被限流
+    /// 429：被限流或 Key 额度耗尽
     RateLimited,
-    /// 网关出错（5xx）
+    /// 499：客户端取消请求（`CLIENT_CLOSED_REQUEST`）
+    ClientCancelled,
+    /// 网关出错（5xx，如 `MODEL_LISTING_UNAVAILABLE`）
     Server,
     /// 回了看不懂的内容（包括别的 4xx）
     UnexpectedResponse,

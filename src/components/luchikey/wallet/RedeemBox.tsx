@@ -2,17 +2,21 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
-import { CircleAlert, Gift } from "lucide-react";
+import { ArrowUpRight, CircleAlert, Gift, Info } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { PillButton, RoundBadge } from "@/components/luchikey/kit";
+import { mapEditionUrlForHost } from "@/config/edition";
 import {
+  isRelayError,
   relayAccountApi,
   type RelayDashboardStats,
   type RelayRedeemResult,
 } from "@/lib/api/relayAccount";
 import type { Profile } from "@/lib/api/relayProfile";
+import { redeemHistoryApi } from "@/lib/api/relayRedeem";
+import { settingsApi } from "@/lib/api/settings";
 import { toast } from "@/lib/toast";
-import { formatUsd } from "@/lib/luchikey/format";
+import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
@@ -34,6 +38,17 @@ import { extractRedeemCode } from "./redeemCode";
 import { RedeemPasteButton } from "./RedeemPasteButton";
 import { clearShopVisit, takeShopReturn } from "./shopReturn";
 import { ShopReturnHint } from "./ShopReturnHint";
+
+const MEMBERSHIP_RECHARGE_SITE = "https://luchi.cc/";
+
+function isUncertainRedeemError(error: unknown): boolean {
+  if (!isRelayError(error) || error.reason) return false;
+  if (error.kind === "network" || error.kind === "timeout") return true;
+  return (
+    error.kind === "server" &&
+    (error.status === 502 || error.status === 503 || error.status === 504)
+  );
+}
 
 /** 兑换码最多多少个字符 */
 const REDEEM_CODE_MAX_LENGTH = 128;
@@ -130,6 +145,7 @@ export function RedeemBox() {
   const [code, setCode] = useState("");
   const [pending, setPending] = useState(false);
   const [pasteNotice, setPasteNotice] = useState<string | null>(null);
+  const [infoNotice, setInfoNotice] = useState<string | null>(null);
   const [shopReturned, setShopReturned] = useState(() =>
     takeShopReturn(Date.now()),
   );
@@ -176,6 +192,7 @@ export function RedeemBox() {
       if (prefill) {
         setCode(prefill);
         setPasteNotice(null);
+        setInfoNotice(null);
         setFailure(null);
         submitRef.current?.focus();
         takeRedeemFocusRequest();
@@ -195,9 +212,30 @@ export function RedeemBox() {
   const applyPastedCode = (nextCode: string) => {
     setCode(nextCode);
     setPasteNotice(null);
+    setInfoNotice(null);
     if (failure) setFailure(null);
     hideLotteryLine();
     submitRef.current?.focus();
+  };
+
+  const invalidateAllAfterRedeem = () => {
+    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
+    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.profile });
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.subscriptions,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.redeemHistory,
+    });
+    void queryClient.invalidateQueries({
+      queryKey: ["luchikey-relay", "billing"],
+    });
+    void queryClient.invalidateQueries({ queryKey: lotteryQueryKeys.all });
+    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.groups });
+    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.pricing });
+    void queryClient.invalidateQueries({
+      queryKey: relayQueryKeys.platformQuotas,
+    });
   };
 
   const submit = async (event: FormEvent) => {
@@ -207,6 +245,7 @@ export function RedeemBox() {
     inFlightRef.current = true;
     setPending(true);
     setFailure(null);
+    setInfoNotice(null);
     setPasteNotice(null);
     const target = captureProfileTarget(queryClient);
     try {
@@ -322,6 +361,51 @@ export function RedeemBox() {
       toast.success(message);
     } catch (err) {
       if (!isSameSessionTarget(queryClient, target)) return;
+      if (
+        isRelayError(err) &&
+        err.reason === "REDEEM_CODE_ALREADY_REDEEMED_BY_SELF"
+      ) {
+        clearShopVisit();
+        invalidateAllAfterRedeem();
+        const usedAt = err.metadata?.used_at?.trim();
+        const notice = usedAt
+          ? t("luchikey.walletMoney.redeemExtra.alreadyBySelfAt", {
+              time: formatDateTime(usedAt, i18n.language),
+            })
+          : t("luchikey.walletMoney.redeemExtra.alreadyBySelf");
+        if (mountedRef.current) {
+          setCode("");
+          setShopReturned(false);
+          setInfoNotice(notice);
+        }
+        toast.info(notice);
+        return;
+      }
+      if (isUncertainRedeemError(err)) {
+        try {
+          const history = await redeemHistoryApi.history(1, 20);
+          if (!isSameSessionTarget(queryClient, target)) return;
+          const matched = history.items.some(
+            (item) => item.code.trim().toLowerCase() === trimmed.toLowerCase(),
+          );
+          if (matched) {
+            clearShopVisit();
+            invalidateAllAfterRedeem();
+            const notice = t(
+              "luchikey.walletMoney.redeemExtra.verifiedInHistory",
+            );
+            if (mountedRef.current) {
+              setCode("");
+              setShopReturned(false);
+              setInfoNotice(notice);
+            }
+            toast.info(notice);
+            return;
+          }
+        } catch {
+          // 回查失败时照常展示原始网络错误
+        }
+      }
       if (mountedRef.current) {
         setFailure({
           message: relayErrorMessage(t, err),
@@ -380,6 +464,7 @@ export function RedeemBox() {
           onChange={(event) => {
             setCode(event.target.value);
             setPasteNotice(null);
+            setInfoNotice(null);
             // 改了兑换码，上一次的错（红框和那句原因）就不再说的是这个码
             if (failure) setFailure(null);
             hideLotteryLine();
@@ -414,9 +499,44 @@ export function RedeemBox() {
           {pasteNotice}
         </p>
       )}
+      {infoNotice && (
+        <p
+          role="status"
+          data-testid="lk-redeem-info-notice"
+          className="m-0 flex items-start gap-1.5 rounded-[12px] bg-[var(--lk-selected)] px-3 py-2 text-[12.5px] font-medium leading-[18px] text-[var(--lk-link)]"
+        >
+          <Info aria-hidden="true" className="lk-icon mt-px h-4 w-4 shrink-0" />
+          <span className="min-w-0">{infoNotice}</span>
+        </p>
+      )}
       <p className="m-0 px-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
         {t("luchikey.wallet.redeemHint")}
       </p>
+      <div
+        data-testid="lk-redeem-membership-guard"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-[var(--lk-fill)] px-3 py-2 text-[11.5px] leading-4 text-[var(--lk-ink-2)]"
+      >
+        <span className="min-w-0 flex-1">
+          {t("luchikey.walletMoney.redeemExtra.membershipCardWarn")}
+        </span>
+        <PillButton
+          size="sm"
+          variant="link"
+          icon={ArrowUpRight}
+          className="h-auto shrink-0 p-0 text-[11.5px]"
+          onClick={() => {
+            const url = mapEditionUrlForHost(
+              MEMBERSHIP_RECHARGE_SITE,
+              status?.effectiveOrigin ?? status?.host,
+            );
+            void settingsApi.openExternal(url).catch(() => {
+              toast.error(t("luchikey.shop.openFailed", { url }));
+            });
+          }}
+        >
+          {t("luchikey.walletMoney.redeemExtra.membershipCardLink")}
+        </PillButton>
+      </div>
       {failure && (
         <div className="flex flex-wrap items-start gap-x-3 gap-y-1 px-1">
           <p

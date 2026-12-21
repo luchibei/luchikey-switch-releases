@@ -1,19 +1,43 @@
-import { memo, useId, useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
-import { RefreshCw, Search, X } from "lucide-react";
+import { Check, Copy, Plus, RefreshCw, Search, X } from "lucide-react";
 import { PillButton, StatusPill } from "@/components/luchikey/kit";
+import { HoverTip } from "@/components/ui/hover-tip";
 import { Input } from "@/components/ui/input";
 import { isRelayError } from "@/lib/api/relayAccount";
 import {
   pricingApi,
   type AvailableChannel,
   type AvailableChannelPlatformSection,
+  type AvailableChannelSupportedModel,
+  type ModelPricingDetails,
+  type RelayGroupRates,
 } from "@/lib/api/relayPricing";
-import { formatMultiplier } from "@/lib/luchikey/modelPrice";
+import { copyText } from "@/lib/clipboard";
+import {
+  formatLocalizedGroupName,
+  groupSearchHaystack,
+} from "@/lib/luchikey/localizedGroupCopy";
+import {
+  formatModelAmount,
+  formatMultiplier,
+  isValidPeakWindow,
+} from "@/lib/luchikey/modelPrice";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { toast } from "@/lib/toast";
+import { useGroupRates } from "../account/pricingQueries";
 import { retryTransient } from "../account/queries";
+import { requestCreateKey } from "../keys/createKeyIntent";
 
 export const AVAILABLE_CHANNELS_QUERY_KEY = [
   "luchikey-relay",
@@ -68,14 +92,101 @@ function isUnsupportedGatewayError(error: unknown): boolean {
   );
 }
 
+function formatModelPricingTip(
+  pricing: ModelPricingDetails | null | undefined,
+  t: (key: string, opts?: Record<string, unknown>) => string,
+): string | null {
+  if (!pricing) return null;
+  const parts: string[] = [];
+  if (
+    pricing.billingMode === "per_request" &&
+    pricing.perRequestPrice != null
+  ) {
+    parts.push(
+      t("luchikey.pricing.perRequestPrice", {
+        price: formatModelAmount(pricing.perRequestPrice, "USD"),
+      }),
+    );
+  } else if (
+    pricing.billingMode === "image" &&
+    pricing.perRequestPrice != null
+  ) {
+    parts.push(
+      t("luchikey.pricing.perImagePrice", {
+        price: formatModelAmount(pricing.perRequestPrice, "USD"),
+      }),
+    );
+  } else if (
+    pricing.billingMode === "video" &&
+    pricing.perRequestPrice != null
+  ) {
+    parts.push(
+      t("luchikey.pricing.videoPrice", {
+        price: formatModelAmount(pricing.perRequestPrice, "USD"),
+      }),
+    );
+  } else {
+    if (pricing.inputPrice != null) {
+      parts.push(
+        t("luchikey.pricing.inputPerM", {
+          price: formatModelAmount(pricing.inputPrice * 1e6, "USD"),
+        }),
+      );
+    }
+    if (pricing.outputPrice != null) {
+      parts.push(
+        t("luchikey.pricing.outputPerM", {
+          price: formatModelAmount(pricing.outputPrice * 1e6, "USD"),
+        }),
+      );
+    }
+    if (pricing.cacheReadPrice != null) {
+      parts.push(
+        t("luchikey.pricing.cacheReadPerM", {
+          price: formatModelAmount(pricing.cacheReadPrice * 1e6, "USD"),
+        }),
+      );
+    }
+  }
+  return parts.length > 0 ? parts.join(" · ") : null;
+}
+
+function sectionMatchesQuery(
+  sec: AvailableChannelPlatformSection,
+  queryLower: string,
+  t: (key: string) => string,
+  locale: string,
+): boolean {
+  if (
+    sec.platform.toLowerCase().includes(queryLower) ||
+    (sec.platform &&
+      formatPlatformName(sec.platform, t).toLowerCase().includes(queryLower)) ||
+    sec.groups.some((g) =>
+      groupSearchHaystack({ name: g.name }, locale).includes(queryLower),
+    ) ||
+    sec.models.some((m) => m.toLowerCase().includes(queryLower))
+  ) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * 「可用渠道」视图：对接 `GET /channels/available`，展示渠道名称、状态、支持分组与模型列表。
- * 兼容旧网关不支持该接口时的温和降级提示。
+ * 「可用渠道」视图：对接 `GET /channels/available`，展示渠道名称、状态、分组（含个人覆盖倍率、
+ * 专属/订阅/高峰徽章、一键建 Key）与可点击复制/悬停看价的模型芯片。
  */
-export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
-  const { t } = useTranslation();
+export function AvailableChannelsView({
+  signedIn,
+  onCreateKeyForGroup,
+}: {
+  signedIn: boolean;
+  onCreateKeyForGroup?: (groupId: number) => void;
+}) {
+  const { t, i18n } = useTranslation();
   const searchId = useId();
   const [search, setSearch] = useState("");
+  const [copiedModel, setCopiedModel] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
 
   const channelsQuery = useQuery({
     queryKey: AVAILABLE_CHANNELS_QUERY_KEY,
@@ -84,37 +195,91 @@ export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
     staleTime: 60_000,
     retry: retryTransient,
   });
+  const groupRatesQuery = useGroupRates(signedIn);
+
+  useEffect(
+    () => () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    },
+    [],
+  );
+
+  const handleCopyModel = useCallback(
+    (modelId: string) => {
+      void (async () => {
+        try {
+          await copyText(modelId);
+          setCopiedModel(modelId);
+          toast.success(t("luchikey.pricing.copiedModelId", { name: modelId }));
+          if (copyTimerRef.current !== null) {
+            window.clearTimeout(copyTimerRef.current);
+          }
+          copyTimerRef.current = window.setTimeout(
+            () => setCopiedModel(null),
+            1500,
+          );
+        } catch (error) {
+          toast.error(relayErrorMessage(t, error));
+        }
+      })();
+    },
+    [t],
+  );
+
+  const handleCreateKey = useCallback(
+    (groupId: number) => {
+      if (onCreateKeyForGroup) {
+        onCreateKeyForGroup(groupId);
+      } else {
+        requestCreateKey({ groupId });
+      }
+    },
+    [onCreateKeyForGroup],
+  );
 
   const queryLower = search.trim().toLowerCase();
   const filtered = useMemo(() => {
     const items = channelsQuery.data ?? [];
     if (!queryLower) return items;
-    return items.filter((ch) => {
-      if (
+    const result: AvailableChannel[] = [];
+    for (const ch of items) {
+      const channelHeaderMatch =
         ch.name.toLowerCase().includes(queryLower) ||
         ch.platform.toLowerCase().includes(queryLower) ||
         (ch.platform &&
           formatPlatformName(ch.platform, t)
             .toLowerCase()
             .includes(queryLower)) ||
-        ch.description.toLowerCase().includes(queryLower) ||
-        ch.groupNames.some((g) => g.toLowerCase().includes(queryLower)) ||
+        ch.description.toLowerCase().includes(queryLower);
+      const sections = ch.platforms ?? [];
+      if (sections.length > 0) {
+        if (channelHeaderMatch) {
+          result.push(ch);
+          continue;
+        }
+        // 搜索时自动剪枝无匹配的平台分区
+        const matchedSections = sections.filter((sec) =>
+          sectionMatchesQuery(sec, queryLower, t, i18n.language),
+        );
+        if (matchedSections.length > 0) {
+          result.push({ ...ch, platforms: matchedSections });
+        }
+        continue;
+      }
+      if (
+        channelHeaderMatch ||
+        ch.groupNames.some((g) =>
+          groupSearchHaystack({ name: g }, i18n.language).includes(queryLower),
+        ) ||
         ch.models.some((m) => m.toLowerCase().includes(queryLower))
       ) {
-        return true;
+        result.push(ch);
       }
-      return (ch.platforms ?? []).some(
-        (sec) =>
-          sec.platform.toLowerCase().includes(queryLower) ||
-          (sec.platform &&
-            formatPlatformName(sec.platform, t)
-              .toLowerCase()
-              .includes(queryLower)) ||
-          sec.groups.some((g) => g.name.toLowerCase().includes(queryLower)) ||
-          sec.models.some((m) => m.toLowerCase().includes(queryLower)),
-      );
-    });
-  }, [channelsQuery.data, queryLower, t]);
+    }
+    return result;
+  }, [channelsQuery.data, queryLower, t, i18n.language]);
 
   if (channelsQuery.isLoading && !channelsQuery.data) {
     return (
@@ -246,6 +411,10 @@ export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
               }
               channel={channel}
               index={index}
+              groupRates={groupRatesQuery.data}
+              copiedModel={copiedModel}
+              onCopyModel={handleCopyModel}
+              onCreateKeyForGroup={signedIn ? handleCreateKey : undefined}
             />
           ))}
         </div>
@@ -254,23 +423,78 @@ export function AvailableChannelsView({ signedIn }: { signedIn: boolean }) {
   );
 }
 
+const ModelChipButton = memo(function ModelChipButton({
+  name,
+  pricing,
+  copied,
+  onCopy,
+}: {
+  name: string;
+  pricing?: ModelPricingDetails | null;
+  copied: boolean;
+  onCopy: (name: string) => void;
+}) {
+  const { t } = useTranslation();
+  const pricingTip = formatModelPricingTip(pricing, t);
+  const tipContent = pricingTip
+    ? `${pricingTip} · ${t("luchikey.pricing.channels.copyModelHint")}`
+    : t("luchikey.pricing.channels.copyModelHint");
+
+  return (
+    <HoverTip content={tipContent}>
+      <button
+        type="button"
+        onClick={() => onCopy(name)}
+        aria-label={`${name} — ${t("luchikey.pricing.copyModelId")}`}
+        className="inline-flex items-center gap-1 rounded-lg bg-[var(--lk-fill)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--lk-ink-1)] motion-safe:transition-colors hover:bg-[var(--lk-fill-hover)] hover:text-[var(--lk-link)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--lk-link)]"
+      >
+        <span>{name}</span>
+        {copied ? (
+          <Check
+            aria-hidden="true"
+            className="h-3 w-3 shrink-0 text-[var(--lk-status-ok-fg)]"
+          />
+        ) : (
+          <Copy
+            aria-hidden="true"
+            className="h-2.5 w-2.5 shrink-0 opacity-50"
+          />
+        )}
+      </button>
+    </HoverTip>
+  );
+});
+
 const ChannelCard = memo(function ChannelCard({
   channel,
   index,
+  groupRates,
+  copiedModel,
+  onCopyModel,
+  onCreateKeyForGroup,
 }: {
   channel: AvailableChannel;
   index: number;
+  groupRates?: RelayGroupRates;
+  copiedModel: string | null;
+  onCopyModel: (name: string) => void;
+  onCreateKeyForGroup?: (groupId: number) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const sections = channel.platforms ?? [];
   const hasSections = sections.length > 0;
   const [expanded, setExpanded] = useState(false);
-  const uniqueGroups = useMemo(
-    () => Array.from(new Set(channel.groupNames)),
-    [channel.groupNames],
-  );
+  const uniqueGroups = useMemo(() => {
+    const names = channel.groupNames ?? [];
+    const ids = channel.groupIds ?? [];
+    return Array.from(new Set(names)).map((raw, idx) => ({
+      raw,
+      display: formatLocalizedGroupName(raw, i18n.language) || raw,
+      id: ids[idx] ?? 0,
+    }));
+  }, [channel.groupNames, channel.groupIds, i18n.language]);
   const uniqueModels = useMemo(
-    () => Array.from(new Set(channel.models)),
+    () => Array.from(new Set(channel.models ?? [])),
     [channel.models],
   );
   const shownModels = expanded ? uniqueModels : uniqueModels.slice(0, 8);
@@ -316,6 +540,10 @@ const ChannelCard = memo(function ChannelCard({
             <ChannelPlatformBlock
               key={`${section.platform || "platform"}-${secIdx}`}
               section={section}
+              groupRates={groupRates}
+              copiedModel={copiedModel}
+              onCopyModel={onCopyModel}
+              onCreateKeyForGroup={onCreateKeyForGroup}
             />
           ))}
         </div>
@@ -326,12 +554,23 @@ const ChannelCard = memo(function ChannelCard({
               <span className="font-semibold text-[var(--lk-ink-3)]">
                 {t("luchikey.pricing.channels.groupsLabel")}:
               </span>
-              {uniqueGroups.map((groupName) => (
+              {uniqueGroups.map((grp) => (
                 <span
-                  key={groupName}
-                  className="rounded-full bg-[var(--lk-fill)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--lk-ink-2)]"
+                  key={grp.raw}
+                  className="inline-flex items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--lk-ink-2)]"
                 >
-                  {groupName}
+                  <span>{grp.display}</span>
+                  {onCreateKeyForGroup && grp.id > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onCreateKeyForGroup(grp.id)}
+                      aria-label={`${t("luchikey.pricing.channels.createKeyForGroup")}: ${grp.display}`}
+                      className="ms-0.5 inline-flex items-center gap-0.5 rounded-full bg-[var(--lk-page)] px-1.5 py-px text-[10.5px] font-semibold text-[var(--lk-link)] hover:bg-[var(--lk-fill-hover)]"
+                    >
+                      <Plus aria-hidden="true" className="h-2.5 w-2.5" />
+                      {t("luchikey.pricing.channels.createKeyForGroup")}
+                    </button>
+                  )}
                 </span>
               ))}
             </div>
@@ -343,12 +582,12 @@ const ChannelCard = memo(function ChannelCard({
                 {t("luchikey.pricing.channels.modelsLabel")}:
               </span>
               {shownModels.map((model) => (
-                <span
+                <ModelChipButton
                   key={model}
-                  className="rounded-lg bg-[var(--lk-fill)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--lk-ink-1)]"
-                >
-                  {model}
-                </span>
+                  name={model}
+                  copied={copiedModel === model}
+                  onCopy={onCopyModel}
+                />
               ))}
               {hiddenCount > 0 && (
                 <button
@@ -380,17 +619,31 @@ const ChannelCard = memo(function ChannelCard({
 
 const ChannelPlatformBlock = memo(function ChannelPlatformBlock({
   section,
+  groupRates,
+  copiedModel,
+  onCopyModel,
+  onCreateKeyForGroup,
 }: {
   section: AvailableChannelPlatformSection;
+  groupRates?: RelayGroupRates;
+  copiedModel: string | null;
+  onCopyModel: (name: string) => void;
+  onCreateKeyForGroup?: (groupId: number) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState(false);
-  const uniqueModels = useMemo(
-    () => Array.from(new Set(section.models)),
-    [section.models],
-  );
-  const shownModels = expanded ? uniqueModels : uniqueModels.slice(0, 8);
-  const hiddenCount = uniqueModels.length - shownModels.length;
+  const modelItems = useMemo<AvailableChannelSupportedModel[]>(() => {
+    if (section.supportedModels && section.supportedModels.length > 0) {
+      return section.supportedModels;
+    }
+    return Array.from(new Set(section.models)).map((name) => ({
+      name,
+      platform: section.platform,
+      pricing: null,
+    }));
+  }, [section.supportedModels, section.models, section.platform]);
+  const shownModels = expanded ? modelItems : modelItems.slice(0, 8);
+  const hiddenCount = modelItems.length - shownModels.length;
 
   return (
     <div className="lk-panel flex flex-col gap-2 rounded-[14px] px-3 py-2.5">
@@ -405,35 +658,105 @@ const ChannelPlatformBlock = memo(function ChannelPlatformBlock({
             <span className="text-[12px] font-semibold text-[var(--lk-ink-3)]">
               {t("luchikey.pricing.channels.groupsLabel")}:
             </span>
-            {section.groups.map((group, gIdx) => (
-              <span
-                key={group.id > 0 ? `g-${group.id}` : `g-${group.name}-${gIdx}`}
-                className="lk-num inline-flex items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--lk-ink-2)]"
-              >
-                <span>{group.name}</span>
-                {group.rateMultiplier !== null && group.rateMultiplier > 0 && (
-                  <span className="text-[11px] font-semibold text-[var(--lk-ink-3)]">
-                    ×{formatMultiplier(group.rateMultiplier)}
-                  </span>
-                )}
-              </span>
-            ))}
+            {section.groups.map((group, gIdx) => {
+              const displayName =
+                formatLocalizedGroupName(group, i18n.language) || group.name;
+              const personalRate =
+                group.id > 0 ? groupRates?.[group.id] : undefined;
+              const hasPersonal =
+                personalRate !== undefined &&
+                Number.isFinite(personalRate) &&
+                personalRate >= 0 &&
+                personalRate !== group.rateMultiplier;
+              const effectiveRate = hasPersonal
+                ? personalRate
+                : group.rateMultiplier;
+              const hasPeak =
+                group.peakRateEnabled &&
+                isValidPeakWindow(group.peakStart, group.peakEnd) &&
+                group.peakRateMultiplier !== null;
+              const isSubscription = group.subscriptionType !== "standard";
+
+              return (
+                <span
+                  key={
+                    group.id > 0 ? `g-${group.id}` : `g-${group.name}-${gIdx}`
+                  }
+                  className="lk-num inline-flex flex-wrap items-center gap-1 rounded-full bg-[var(--lk-fill)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--lk-ink-2)]"
+                >
+                  <span>{displayName}</span>
+                  {effectiveRate !== null && effectiveRate >= 0 && (
+                    <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--lk-ink-3)]">
+                      {hasPersonal &&
+                        group.rateMultiplier !== null &&
+                        group.rateMultiplier > 0 && (
+                          <del className="opacity-60">
+                            ×{formatMultiplier(group.rateMultiplier)}
+                          </del>
+                        )}
+                      <span
+                        className={
+                          hasPersonal
+                            ? "text-[var(--lk-status-ok-fg)]"
+                            : undefined
+                        }
+                      >
+                        ×{formatMultiplier(effectiveRate)}
+                      </span>
+                    </span>
+                  )}
+                  {group.isExclusive && (
+                    <StatusPill tone="info" size="sm" dot={false}>
+                      {t("luchikey.pricing.exclusiveTag")}
+                    </StatusPill>
+                  )}
+                  {isSubscription && (
+                    <StatusPill tone="cyan" size="sm" dot={false}>
+                      {t("luchikey.pricing.subscriptionGroupTag")}
+                    </StatusPill>
+                  )}
+                  {hasPeak && (
+                    <StatusPill tone="warn" size="sm" dot={false}>
+                      {t("luchikey.pricing.channels.peakBadge", {
+                        start: group.peakStart,
+                        end: group.peakEnd,
+                        multiplier: formatMultiplier(
+                          group.peakRateMultiplier as number,
+                        ),
+                      })}
+                    </StatusPill>
+                  )}
+                  {onCreateKeyForGroup && group.id > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => onCreateKeyForGroup(group.id)}
+                      aria-label={`${t("luchikey.pricing.channels.createKeyForGroup")}: ${displayName}`}
+                      className="ms-0.5 inline-flex items-center gap-0.5 rounded-full bg-[var(--lk-page)] px-1.5 py-px text-[10.5px] font-semibold text-[var(--lk-link)] hover:bg-[var(--lk-fill-hover)]"
+                    >
+                      <Plus aria-hidden="true" className="h-2.5 w-2.5" />
+                      {t("luchikey.pricing.channels.createKeyForGroup")}
+                    </button>
+                  )}
+                </span>
+              );
+            })}
           </>
         )}
       </div>
 
-      {uniqueModels.length > 0 && (
+      {modelItems.length > 0 && (
         <div className="flex flex-wrap items-center gap-1.5">
           <span className="text-[12px] font-semibold text-[var(--lk-ink-3)]">
             {t("luchikey.pricing.channels.modelsLabel")}:
           </span>
-          {shownModels.map((model) => (
-            <span
-              key={model}
-              className="rounded-lg bg-[var(--lk-fill)] px-2 py-0.5 font-mono text-[11.5px] text-[var(--lk-ink-1)]"
-            >
-              {model}
-            </span>
+          {shownModels.map((item) => (
+            <ModelChipButton
+              key={item.name}
+              name={item.name}
+              pricing={item.pricing}
+              copied={copiedModel === item.name}
+              onCopy={onCopyModel}
+            />
           ))}
           {hiddenCount > 0 && (
             <button
@@ -446,7 +769,7 @@ const ChannelPlatformBlock = memo(function ChannelPlatformBlock({
               })}
             </button>
           )}
-          {expanded && uniqueModels.length > 8 && (
+          {expanded && modelItems.length > 8 && (
             <button
               type="button"
               onClick={() => setExpanded(false)}
