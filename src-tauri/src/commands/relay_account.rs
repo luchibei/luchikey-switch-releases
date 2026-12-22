@@ -1936,12 +1936,12 @@ mod tests {
             "manual pin must survive reset()"
         );
 
-        // Switch to Auto mode: clear pin, then sync a non-primary probe winner (luchikeyai.com, idx 1).
+        // Switch to Auto mode: clear pin, then sync a non-primary probe winner (sub2api.luchi.cc, idx 1).
         health.clear_preferred_origin();
         sync_auto_probe_winner(
             &health,
-            Some("https://sub2api.luchi.cc"),
-            "https://luchikeyai.com",
+            Some("https://luchikeyai.com"),
+            "https://sub2api.luchi.cc",
             t0,
         );
         assert_eq!(health.active_index_for("sub2api"), Some(1));
@@ -1978,8 +1978,8 @@ mod tests {
         health.clear_preferred_origin();
         sync_auto_probe_winner(
             &health,
-            Some("https://sub2api.luchi.cc"),
-            "https://sub2api.luchi.cc",
+            Some("https://luchikeyai.com"),
+            "https://luchikeyai.com",
             t0,
         );
         assert_eq!(health.active_index_for("sub2api"), None);

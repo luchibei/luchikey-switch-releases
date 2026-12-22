@@ -2630,7 +2630,7 @@ mod tests {
             GatewayClient::request_for_origin(mapped.as_ref(), crate::edition::HOME_URL);
         assert_eq!(
             mapped_back.body.as_ref().unwrap()["return_url"],
-            "https://sub2api.luchi.cc/orders?id=1#pay"
+            "https://luchikeyai.com/orders?id=1#pay"
         );
     }
 
@@ -2731,7 +2731,7 @@ mod tests {
             cc.candidate_origins(),
             vec![
                 crate::edition::HOME_URL,
-                crate::edition::HOME_AI_URL,
+                crate::edition::HOME_CC_URL,
                 crate::edition::HOME_ORG_URL,
                 crate::edition::HOME_CN_URL,
                 crate::edition::HOME_FALLBACK_URL,
@@ -2745,7 +2745,7 @@ mod tests {
                 crate::edition::HOME_CN_URL,
                 crate::edition::HOME_FALLBACK_URL,
                 crate::edition::HOME_URL,
-                crate::edition::HOME_AI_URL,
+                crate::edition::HOME_CC_URL,
                 crate::edition::HOME_ORG_URL,
             ]
         );
@@ -2757,7 +2757,7 @@ mod tests {
             vec![
                 crate::edition::HOME_FALLBACK_URL,
                 crate::edition::HOME_URL,
-                crate::edition::HOME_AI_URL,
+                crate::edition::HOME_CC_URL,
                 crate::edition::HOME_ORG_URL,
                 crate::edition::HOME_CN_URL,
             ]
@@ -3866,13 +3866,13 @@ mod tests {
             Some(crate::edition::HOME_CN_URL)
         );
 
-        // 3. Proxy HTTP/WS failover commits luchikeyai.com (idx 1)
+        // 3. Proxy HTTP/WS failover commits sub2api.luchi.cc (idx 1)
         //    -> Registered switch listener updates GatewayClient::effective_origin() immediately.
         let t0 = Instant::now();
         let plan = health.plan_order_at("sub2api", 0, t0);
         health.commit_healthy_at("sub2api", 0, plan.start_epoch, 1, t0);
         drop(plan);
-        assert_eq!(client.effective_origin(), crate::edition::HOME_AI_URL);
+        assert_eq!(client.effective_origin(), crate::edition::HOME_CC_URL);
         assert_eq!(client.preferred_origin(), None);
 
         // 4. Manual pin via GatewayClient::set_preferred_origin(Some(.com)) pins BOTH sides

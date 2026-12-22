@@ -167,7 +167,7 @@ const PROXY_TEST_TIMEOUT_SECS: u64 = 10;
 /// 再附公共端点，全部并发发起、首个成功即返回。
 const PROXY_TEST_TARGETS: &[&str] = &[
     crate::edition::HOME_URL,
-    crate::edition::HOME_AI_URL,
+    crate::edition::HOME_CC_URL,
     crate::edition::HOME_ORG_URL,
     crate::edition::HOME_CN_URL,
     crate::edition::HOME_FALLBACK_URL,

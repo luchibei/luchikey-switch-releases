@@ -511,7 +511,7 @@ impl LuchiKeyDomainHealth {
     /// pre-warming the newly active origin (`M3-12`). Returns the resolved active origin
     /// URL when pinned, or `None` when reset to Auto mode.
     pub(crate) fn switch_preferred_origin(&self, origin: Option<&str>) -> Option<String> {
-        let prev_host = self.preferred_host_for_host("sub2api.luchi.cc");
+        let prev_host = self.preferred_host_for_host("luchikeyai.com");
         self.apply_preferred_origin(origin);
         let next_origin = origin
             .map(str::trim)
@@ -687,7 +687,7 @@ impl LuchiKeyDomainHealth {
     /// Current active origin URL (`https://<host>`) for the `"sub2api"` mirror family when
     /// pinned or failed over, or `None` when using the un-switched default.
     pub(crate) fn active_origin_for_sub2api(&self) -> Option<String> {
-        let host = self.preferred_host_for_host("sub2api.luchi.cc")?;
+        let host = self.preferred_host_for_host("luchikeyai.com")?;
         Some(format!("https://{host}"))
     }
 
@@ -2427,11 +2427,11 @@ mod tests {
     #[test]
     fn luchikey_domain_host_splitting_uri_rewriting_and_host_header_order() {
         assert_eq!(
-            split_luchikey_gateway_host("sub2api.luchi.cc"),
+            split_luchikey_gateway_host("luchikeyai.com"),
             Some(("sub2api".to_string(), 0))
         );
         assert_eq!(
-            split_luchikey_gateway_host("luchikeyai.com"),
+            split_luchikey_gateway_host("sub2api.luchi.cc"),
             Some(("sub2api".to_string(), 1))
         );
         assert_eq!(
@@ -3139,7 +3139,7 @@ mod tests {
 
         let resp = forwarder
             .send_upstream_with_luchikey_targets(
-                "failover-gz.luchi.cc",
+                "failover-gz.luchikeyai.com",
                 [&cc_url, &cn_url, &com_url],
                 &health,
                 &http::Method::POST,
@@ -3171,9 +3171,9 @@ mod tests {
         assert_eq!(cn_recorded[1].content_encoding, None);
         assert_eq!(cn_recorded[1].body, payload);
 
-        // Cooldown is strictly per-host: only idx 1 (.luchikeyai.com) is cooled down, idx 0 and idx 2 stay enabled.
-        assert!(!is_host_in_gzip_cooldown("failover-gz.luchi.cc"));
-        assert!(is_host_in_gzip_cooldown("failover-gz.luchikeyai.com"));
+        // Cooldown is strictly per-host: only idx 1 (.luchi.cc) is cooled down, idx 0 and idx 2 stay enabled.
+        assert!(!is_host_in_gzip_cooldown("failover-gz.luchikeyai.com"));
+        assert!(is_host_in_gzip_cooldown("failover-gz.luchi.cc"));
         assert!(!is_host_in_gzip_cooldown("failover-gz.luchikey.org"));
         assert_eq!(health.active_index_for("failover-gz"), Some(1));
 
@@ -3410,7 +3410,7 @@ mod tests {
             spawn_behavior_server(MockBehavior::Status(200, r#"{"ok":"com"}"#)).await;
 
         crate::proxy::request_compression::record_host_gzip_415_for_host(
-            "shared-zero.luchikeyai.com",
+            "shared-zero.luchi.cc",
         );
         let health = LuchiKeyDomainHealth::new();
         let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
@@ -3422,7 +3422,7 @@ mod tests {
 
         let resp = forwarder
             .send_upstream_with_luchikey_targets(
-                "shared-zero.luchi.cc",
+                "shared-zero.luchikeyai.com",
                 [&cc_url, &cn_url, &com_url],
                 &health,
                 &http::Method::POST,
@@ -3514,8 +3514,8 @@ mod tests {
     #[test]
     fn luchikey_domain_health_pinned_origin_never_falls_back_after_ttl() {
         let health = LuchiKeyDomainHealth::new();
-        // Provider is configured on idx 0 (.luchi.cc), user pins idx 1 (luchikeyai.com).
-        health.apply_preferred_origin(Some("https://luchikeyai.com"));
+        // Provider is configured on idx 0 (luchikeyai.com), user pins idx 1 (sub2api.luchi.cc).
+        health.apply_preferred_origin(Some("https://sub2api.luchi.cc"));
         let t0 = Instant::now();
 
         let plan1 = health.plan_order_at("sub2api", 0, t0);
@@ -3539,16 +3539,16 @@ mod tests {
         assert_eq!(plan2.order[0], 1);
         assert_eq!(
             health
-                .preferred_host_for_host("sub2api.luchi.cc")
+                .preferred_host_for_host("luchikeyai.com")
                 .as_deref(),
-            Some("luchikeyai.com")
+            Some("sub2api.luchi.cc")
         );
     }
 
     #[test]
     fn luchikey_domain_health_pinned_origin_recovers_to_pinned_after_temporary_failover() {
         let health = LuchiKeyDomainHealth::new();
-        health.apply_preferred_origin(Some("https://luchikeyai.com"));
+        health.apply_preferred_origin(Some("https://sub2api.luchi.cc"));
         let t0 = Instant::now();
 
         // Pinned idx 1 fails transiently -> traffic fails over to idx 3 (.luchikey.cn).
@@ -4177,7 +4177,7 @@ mod tests {
         drop(plan);
         assert_eq!(
             observed.lock().unwrap().as_slice(),
-            &["https://luchikeyai.com".to_string()]
+            &["https://sub2api.luchi.cc".to_string()]
         );
 
         // User-pinned mirror cannot be overridden by external auto-probe or external failures.

@@ -35,7 +35,7 @@ export const EDITION = {
   /** 会员代充的商店（另一个系统；控制台里也是写死的这个地址） */
   shopUrl: "https://shop.luchi.cc/",
   /** 新版本的获取入口（客户端独立静态下载页；和后端 `DOWNLOAD_URL` 一致） */
-  downloadUrl: "https://static.luchi.cc/luchikey-switch/",
+  downloadUrl: "https://luchikeyai.com/luchikey-switch/",
   /** 应用数据目录（展示用） */
   dataDir: "~/.luchikey-switch",
   /**
@@ -57,15 +57,15 @@ export const EDITION = {
 } as const;
 
 export type LuchiKeyDomain =
-  | "luchi.cc"
   | "luchikeyai.com"
+  | "luchi.cc"
   | "luchikey.org"
   | "luchikey.cn"
   | "luchikey.com";
 
 export const OFFICIAL_SITE_DOMAINS: readonly LuchiKeyDomain[] = [
-  "luchi.cc",
   "luchikeyai.com",
+  "luchi.cc",
   "luchikey.org",
   "luchikey.cn",
   "luchikey.com",
@@ -148,25 +148,28 @@ function hostForRole(
         return "my.luchikey.org";
     }
   }
-  if (role === "static" && pathname.startsWith("/luchikey-switch")) {
+  if (
+    (role === "static" || role === "sub2api") &&
+    pathname.startsWith("/luchikey-switch")
+  ) {
     return `static.${targetDomain}`;
   }
   if (role === "apex") return targetDomain;
   return `${role}.${targetDomain}`;
 }
 
-/** 根据当前网关 host/URL 判定所属主域；支持 `luchi.cc` / `luchikey.org` / `luchikey.cn` / `luchikey.com`，其余默认 `luchi.cc`。 */
+/** 根据当前网关 host/URL 判定所属主域；支持 `luchikeyai.com` / `luchi.cc` / `luchikey.org` / `luchikey.cn` / `luchikey.com`，其余默认 `luchikeyai.com`。 */
 export function resolveLuchiKeyDomain(
   relayHostOrUrl?: string | null,
 ): LuchiKeyDomain {
   const raw = relayHostOrUrl?.trim();
-  if (!raw) return "luchi.cc";
+  if (!raw) return "luchikeyai.com";
   let host = raw.toLowerCase();
   if (host.includes("://")) {
     try {
       host = new URL(host).hostname.toLowerCase();
     } catch {
-      return "luchi.cc";
+      return "luchikeyai.com";
     }
   } else {
     host = host.replace(/\/.*$/, "").replace(/:\d+$/, "");
@@ -174,6 +177,9 @@ export function resolveLuchiKeyDomain(
   host = host.replace(/\.+$/, "");
   if (host === "luchikeyai.com" || host.endsWith(".luchikeyai.com")) {
     return "luchikeyai.com";
+  }
+  if (host === "luchi.cc" || host.endsWith(".luchi.cc")) {
+    return "luchi.cc";
   }
   if (host === "luchikey.org" || host.endsWith(".luchikey.org")) {
     return "luchikey.org";
@@ -184,7 +190,7 @@ export function resolveLuchiKeyDomain(
   if (host === "luchikey.com" || host.endsWith(".luchikey.com")) {
     return "luchikey.com";
   }
-  return "luchi.cc";
+  return "luchikeyai.com";
 }
 
 /** 将站点 URL 按当前网关域名映射到同家族主域（`luchi.cc` / `luchikey.org` / `luchikey.cn` / `luchikey.com`）；`pay.*` 强制升级为 `https:`。 */
