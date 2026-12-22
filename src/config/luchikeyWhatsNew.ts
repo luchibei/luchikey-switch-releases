@@ -13,6 +13,41 @@ export interface LuchiKeyWhatsNewEntry {
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.58": {
+    version: "1.0.58",
+    items: [
+      {
+        title: {
+          zh: "首页卡片与快捷栏接入一键重启桌面版",
+          en: "One-click desktop restart on Home & QuickBar",
+        },
+        detail: {
+          zh: "在首页切换中转站/官方、改模型、开生图、升级 WebSocket 或使用顶部快捷栏切换后，可直接点击提示里的按钮重启 Codex / Claude Desktop / Antigravity。",
+          en: "Restart Codex, Claude Desktop, or Antigravity directly from toast notifications after switching mode, model, image gen, or WebSocket on Home or QuickBar.",
+        },
+      },
+      {
+        title: {
+          zh: "新增升级后「更新亮点」弹窗",
+          en: "Upgrade Highlights dialog",
+        },
+        detail: {
+          zh: "自动更新重启后仅展示一次当前版本的核心改进；全新安装静默记录版本，不打扰首次使用。",
+          en: "Shows key improvements once after upgrading; fresh installs record the version silently without interrupting onboarding.",
+        },
+      },
+      {
+        title: {
+          zh: "zstd 上传压缩补齐 400 解压拒绝回退",
+          en: "zstd 400 decompression-rejection fallback",
+        },
+        detail: {
+          zh: "中转站压缩请求若遇到明确拒绝压缩体的 400 错误，会自动无损还原原文重试并冷却对应域名；普通 400 参数校验错误原样透传。",
+          en: "Automatically retries uncompressed and cools down the host when an upstream explicitly rejects a zstd body with 400; normal 400 validation errors pass through unchanged.",
+        },
+      },
+    ],
+  },
   "1.0.57": {
     version: "1.0.57",
     items: [
