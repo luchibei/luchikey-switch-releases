@@ -26,21 +26,28 @@ function dedupeKeyOf(
   kind: Kind,
   message: Message,
   options?: ExternalToast,
+  scope?: string,
 ): string | undefined {
   if (typeof message !== "string") return undefined;
+  const prefix = scope ? `${kind}:${scope}:${message}` : `${kind}:${message}`;
   const description = options?.description;
   if (description === undefined || description === null) {
-    return `${kind}:${message}\0`;
+    return `${prefix}\0`;
   }
   if (typeof description === "string" || typeof description === "number") {
-    return `${kind}:${message}\0${String(description)}`;
+    return `${prefix}\0${String(description)}`;
   }
   // 非纯文本 ReactNode / 工厂函数描述不去重，避免吞掉不同错误详情
   return undefined;
 }
 
-function show(kind: Kind, message: Message, options?: ExternalToast) {
-  const key = dedupeKeyOf(kind, message, options);
+function show(
+  kind: Kind,
+  message: Message,
+  options?: ExternalToast,
+  scope?: string,
+) {
+  const key = dedupeKeyOf(kind, message, options, scope);
   const now = Date.now();
   if (active.size > 64) {
     for (const [entryKey, entry] of active) {
@@ -75,6 +82,14 @@ function show(kind: Kind, message: Message, options?: ExternalToast) {
     });
   }
   return id;
+}
+
+export function showScopedSuccess(
+  scope: string,
+  message: Message,
+  options?: ExternalToast,
+) {
+  return show("success", message, options, scope);
 }
 
 export const toast = Object.assign(

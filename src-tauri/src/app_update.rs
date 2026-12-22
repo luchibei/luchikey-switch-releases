@@ -625,9 +625,9 @@ fn prioritize_updater_endpoints(
     mut urls: Vec<url::Url>,
     effective_origin: Option<&str>,
 ) -> Vec<url::Url> {
-    // 无登录态时默认优先 `.cc`，避免首跳打 `.com` 在国内超时。
+    // 无登录态时默认优先 `luchikeyai.com`，避免首跳打 `.com` 在国内超时。
     let target_domain =
-        crate::edition::resolve_luchikey_domain(effective_origin).unwrap_or("luchi.cc");
+        crate::edition::resolve_luchikey_domain(effective_origin).unwrap_or("luchikeyai.com");
     let suffix = format!(".{target_domain}");
     urls.sort_by_key(|u| {
         let matches = u
@@ -969,14 +969,14 @@ fn fallback_mirror_download_urls(url: &url::Url) -> Vec<url::Url> {
     let Some(host) = url.host_str().map(str::to_ascii_lowercase) else {
         return Vec::new();
     };
-    let targets: &[&str] = if host == "luchi.cc" || host.ends_with(".luchi.cc") {
+    let targets: &[&str] = if host == "luchikeyai.com" || host.ends_with(".luchikeyai.com") {
         &[
-            crate::edition::HOME_AI_URL,
+            crate::edition::HOME_CC_URL,
             crate::edition::HOME_ORG_URL,
             crate::edition::HOME_CN_URL,
             crate::edition::HOME_FALLBACK_URL,
         ]
-    } else if host == "luchikeyai.com" || host.ends_with(".luchikeyai.com") {
+    } else if host == "luchi.cc" || host.ends_with(".luchi.cc") {
         &[
             crate::edition::HOME_URL,
             crate::edition::HOME_ORG_URL,
@@ -985,22 +985,22 @@ fn fallback_mirror_download_urls(url: &url::Url) -> Vec<url::Url> {
         ]
     } else if host == "luchikey.org" || host.ends_with(".luchikey.org") {
         &[
-            crate::edition::HOME_AI_URL,
             crate::edition::HOME_URL,
+            crate::edition::HOME_CC_URL,
             crate::edition::HOME_CN_URL,
             crate::edition::HOME_FALLBACK_URL,
         ]
     } else if host == "luchikey.cn" || host.ends_with(".luchikey.cn") {
         &[
-            crate::edition::HOME_AI_URL,
             crate::edition::HOME_URL,
+            crate::edition::HOME_CC_URL,
             crate::edition::HOME_ORG_URL,
             crate::edition::HOME_FALLBACK_URL,
         ]
     } else if host == "luchikey.com" || host.ends_with(".luchikey.com") {
         &[
-            crate::edition::HOME_AI_URL,
             crate::edition::HOME_URL,
+            crate::edition::HOME_CC_URL,
             crate::edition::HOME_ORG_URL,
             crate::edition::HOME_CN_URL,
         ]
@@ -1511,27 +1511,28 @@ mod tests {
             url::Url::parse("https://static.luchikey.com/luchikey-switch/latest.json").unwrap(),
             url::Url::parse("https://static.luchikey.cn/luchikey-switch/latest.json").unwrap(),
             url::Url::parse("https://static.luchi.cc/luchikey-switch/latest.json").unwrap(),
+            url::Url::parse("https://luchikeyai.com/luchikey-switch/latest.json").unwrap(),
         ];
-        let unauthed_cc_first: Vec<String> = prioritize_updater_endpoints(com_first, None)
+        let unauthed_ai_first: Vec<String> = prioritize_updater_endpoints(com_first, None)
             .into_iter()
             .map(String::from)
             .collect();
         assert_eq!(
-            unauthed_cc_first[0],
-            "https://static.luchi.cc/luchikey-switch/latest.json"
+            unauthed_ai_first[0],
+            "https://luchikeyai.com/luchikey-switch/latest.json"
         );
     }
 
     #[test]
-    fn resolve_initial_download_url_prefers_hit_then_relay_then_cc() {
+    fn resolve_initial_download_url_prefers_hit_then_relay_then_ai() {
         let com_dl =
             url::Url::parse("https://static.luchikey.com/luchikey-switch/v1.0.38/setup.exe")
                 .unwrap();
 
-        // 无登录态且无检查命中记录时，默认切到 .cc 避免首跳打 .com
+        // 无登录态且无检查命中记录时，默认切到 luchikeyai.com 避免首跳打 .com
         assert_eq!(
             resolve_initial_download_url(&com_dl, None, None).as_str(),
-            "https://static.luchi.cc/luchikey-switch/v1.0.38/setup.exe"
+            "https://luchikeyai.com/luchikey-switch/v1.0.38/setup.exe"
         );
         // 有检查命中记录时优先使用检查命中域
         assert_eq!(

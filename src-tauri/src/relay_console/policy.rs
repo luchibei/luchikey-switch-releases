@@ -420,11 +420,11 @@ mod tests {
     fn console_url_defaults_to_the_home_page() {
         assert_eq!(
             console_url(None).unwrap().as_str(),
-            "https://sub2api.luchi.cc/"
+            "https://luchikeyai.com/"
         );
         assert_eq!(
             console_url(Some("  ")).unwrap().as_str(),
-            "https://sub2api.luchi.cc/"
+            "https://luchikeyai.com/"
         );
     }
 
@@ -432,11 +432,11 @@ mod tests {
     fn console_url_accepts_site_paths() {
         assert_eq!(
             console_url(Some("/keys")).unwrap().as_str(),
-            "https://sub2api.luchi.cc/keys"
+            "https://luchikeyai.com/keys"
         );
         assert_eq!(
             console_url(Some("/usage?range=7d")).unwrap().as_str(),
-            "https://sub2api.luchi.cc/usage?range=7d"
+            "https://luchikeyai.com/usage?range=7d"
         );
     }
 

@@ -75,7 +75,7 @@ vi.mock("@/lib/toast", () => ({ toast }));
 import { WalletMoreLinks } from "@/components/luchikey/wallet/WalletMoreLinks";
 import { takeCouponsViewRequest } from "@/components/luchikey/wallet/coupons/couponsIntent";
 
-const SHOP_URL = "https://shop.luchi.cc/?src=cc&theme=light&lang=zh-CN";
+const SHOP_URL = "https://home.luchikey.org/?src=ai&theme=light&lang=zh-CN";
 
 const DETAIL: AffiliateDetail = {
   code: "ABCDEFGHJKLM",

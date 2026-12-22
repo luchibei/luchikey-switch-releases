@@ -5236,7 +5236,7 @@ mod tests {
 
         // First dial: primary (index 0) returns 502 -> rotates to secondary (index 1) -> succeeds!
         let mut dialed = dial_upstream_ws_with_luchikey_targets(
-            "sub2api.luchi.cc",
+            "luchikeyai.com",
             refs,
             &health,
             &headers,
@@ -5272,7 +5272,7 @@ mod tests {
 
         // Second dial within TTL: MUST go directly to secondary (index 1) without hitting primary again!
         let dialed2 = dial_upstream_ws_with_luchikey_targets(
-            "sub2api.luchi.cc",
+            "luchikeyai.com",
             refs,
             &health,
             &headers,
@@ -5294,7 +5294,7 @@ mod tests {
             LUCHIKEY_FAILOVER_TTL + Duration::from_secs(5),
         );
         let dialed3 = dial_upstream_ws_with_luchikey_targets(
-            "sub2api.luchi.cc",
+            "luchikeyai.com",
             refs,
             &health,
             &headers,
@@ -5960,7 +5960,7 @@ mod tests {
         ];
 
         let mut dialed = dial_upstream_ws_with_luchikey_targets(
-            "sub2api.luchi.cc",
+            "luchikeyai.com",
             refs,
             &health,
             &HeaderMap::new(),
@@ -6741,7 +6741,7 @@ mod tests {
 
         let health = WsLuchiKeyDomainHealth::new();
         let result = dial_upstream_ws_with_luchikey_targets(
-            "sub2api.luchi.cc",
+            "luchikeyai.com",
             [&first, &other, &other],
             &health,
             &HeaderMap::new(),
@@ -7206,7 +7206,7 @@ mod tests {
             LUCHIKEY_FAILOVER_TTL + Duration::from_secs(5),
         );
         let mut dialed = dial_upstream_ws_with_luchikey_targets(
-            "sub2api.luchi.cc",
+            "luchikeyai.com",
             [&bad_gw, &working, &working],
             &health_http,
             &HeaderMap::new(),
@@ -7232,7 +7232,7 @@ mod tests {
             LUCHIKEY_FAILOVER_TTL + Duration::from_secs(5),
         );
         let mut dialed2 = dial_upstream_ws_with_luchikey_targets(
-            "sub2api.luchi.cc",
+            "luchikeyai.com",
             [&closed, &working, &working],
             &health_transport,
             &HeaderMap::new(),
@@ -7644,7 +7644,7 @@ mod tests {
 
         let health = WsLuchiKeyDomainHealth::new();
         let mut dialed = dial_upstream_ws_with_luchikey_targets(
-            "sub2api.luchi.cc",
+            "luchikeyai.com",
             [
                 &format!("ws://127.0.0.1:{portal_302_port}/v1/responses"),
                 &format!("ws://127.0.0.1:{portal_html_port}/v1/responses"),
@@ -7674,7 +7674,7 @@ mod tests {
         .await;
         let health_499 = WsLuchiKeyDomainHealth::new();
         let err = dial_upstream_ws_with_luchikey_targets(
-            "sub2api.luchi.cc",
+            "luchikeyai.com",
             [
                 &format!("ws://127.0.0.1:{bad_gw_port}/v1/responses"),
                 &format!("ws://127.0.0.1:{cancel_port}/v1/responses"),

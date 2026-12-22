@@ -24,23 +24,23 @@ const MAX_COOLDOWN_ENTRIES: usize = 64;
 static COMPRESS_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_ASYNC_COMPRESSIONS);
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
 pub(crate) const LUCHIKEY_DOMAIN_SUFFIXES: [&str; 5] = [
-    ".luchi.cc",
     ".luchikeyai.com",
+    ".luchi.cc",
     ".luchikey.org",
     ".luchikey.cn",
     ".luchikey.com",
 ];
 
 /// 将任意 LuchiKey 网关域名解析为 `(逻辑家族前缀, 域名索引)`。
-/// 其中 `.luchikey.org` 的网关子域为 `app`、`luchikeyai.com` 为无前缀 apex 域（其余域为 `sub2api`），
-/// 统一归一化为 `"sub2api"` 以便与 `sub2api.luchi.cc` / `.cn` / `.com` 互相故障转移与粘滞。
+/// 其中 `luchikeyai.com` 为无前缀 apex 域、`.luchikey.org` 的网关子域为 `app`（其余域为 `sub2api`），
+/// 统一归一化为 `"sub2api"` 以便与 `luchikeyai.com` / `sub2api.luchi.cc` / `.cn` / `.com` 互相故障转移与粘滞。
 pub(crate) fn luchikey_gateway_family_and_domain(host: &str) -> Option<(String, usize)> {
     if !is_luchikey_gateway_host(host) {
         return None;
     }
     let normalized = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if normalized == "luchikeyai.com" {
-        return Some(("sub2api".to_string(), 1));
+        return Some(("sub2api".to_string(), 0));
     }
     for (idx, suffix) in LUCHIKEY_DOMAIN_SUFFIXES.iter().enumerate() {
         if let Some(prefix) = normalized.strip_suffix(suffix) {
@@ -1025,11 +1025,11 @@ mod tests {
     #[test]
     fn luchikey_gateway_org_maps_app_and_sub2api_interchangeably() {
         assert_eq!(
-            luchikey_gateway_family_and_domain("sub2api.luchi.cc"),
+            luchikey_gateway_family_and_domain("luchikeyai.com"),
             Some(("sub2api".to_string(), 0))
         );
         assert_eq!(
-            luchikey_gateway_family_and_domain("luchikeyai.com"),
+            luchikey_gateway_family_and_domain("sub2api.luchi.cc"),
             Some(("sub2api".to_string(), 1))
         );
         assert_eq!(
@@ -1047,11 +1047,11 @@ mod tests {
 
         assert_eq!(
             luchikey_gateway_host_for_domain("sub2api", 0),
-            "sub2api.luchi.cc"
+            "luchikeyai.com"
         );
         assert_eq!(
             luchikey_gateway_host_for_domain("sub2api", 1),
-            "luchikeyai.com"
+            "sub2api.luchi.cc"
         );
         assert_eq!(
             luchikey_gateway_host_for_domain("sub2api", 2),
@@ -1065,7 +1065,7 @@ mod tests {
             luchikey_gateway_host_for_domain("sub2api", 4),
             "sub2api.luchikey.com"
         );
-        assert_eq!(luchikey_gateway_host_for_domain("api", 0), "api.luchi.cc");
+        assert_eq!(luchikey_gateway_host_for_domain("api", 1), "api.luchi.cc");
     }
 
     fn headers_ce(h: &http::HeaderMap) -> Option<&str> {

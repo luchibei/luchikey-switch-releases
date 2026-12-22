@@ -40,8 +40,8 @@ describe("RELAY_CONSOLE_PAGES", () => {
 
 describe("relayConsoleUrl", () => {
   it("builds the full address of a console page", () => {
-    expect(relayConsoleUrl("keys")).toBe("https://sub2api.luchi.cc/keys");
-    expect(relayConsoleUrl()).toBe("https://sub2api.luchi.cc/");
+    expect(relayConsoleUrl("keys")).toBe("https://luchikeyai.com/keys");
+    expect(relayConsoleUrl()).toBe("https://luchikeyai.com/");
   });
 });
 
@@ -66,7 +66,7 @@ describe("openRelayConsole", () => {
     relayConsoleApi.open.mockRejectedValue(new Error("webview failed"));
     await expect(openRelayConsole("purchase", "x")).resolves.toBe("browser");
     expect(settingsApi.openExternal).toHaveBeenCalledWith(
-      "https://sub2api.luchi.cc/purchase",
+      "https://luchikeyai.com/purchase",
     );
   });
 

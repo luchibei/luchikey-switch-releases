@@ -57,9 +57,7 @@ describe("edition constants", () => {
     expect(EDITION.dataDir).toBe("~/.luchikey-switch");
     expect(EDITION.deepLinkScheme).toBe("luchikey");
     expect(EDITION.selfUpdateEnabled).toBe(true);
-    expect(EDITION.downloadUrl).toBe(
-      "https://static.luchi.cc/luchikey-switch/",
-    );
+    expect(EDITION.downloadUrl).toBe("https://luchikeyai.com/luchikey-switch/");
   });
 
   it("knows the three relay tools and their fixed card ids", () => {
@@ -96,7 +94,7 @@ describe("relay presets", () => {
     const claude = providerPresets[providerPresets.length - 1];
     expect(claude.settingsConfig).toEqual({
       env: {
-        ANTHROPIC_BASE_URL: "https://sub2api.luchi.cc",
+        ANTHROPIC_BASE_URL: "https://luchikeyai.com",
         ANTHROPIC_AUTH_TOKEN: "",
       },
     });
@@ -108,7 +106,7 @@ describe("relay presets", () => {
     const gemini = geminiProviderPresets[geminiProviderPresets.length - 1];
     expect(gemini.settingsConfig).toEqual({
       env: {
-        GOOGLE_GEMINI_BASE_URL: "https://sub2api.luchi.cc",
+        GOOGLE_GEMINI_BASE_URL: "https://luchikeyai.com",
         GEMINI_MODEL: RELAY_DEFAULT_MODELS.gemini,
       },
     });
@@ -136,7 +134,7 @@ describe("preset filter", () => {
     expect(
       isPresetVisibleInEdition({
         name: "LuchiKey",
-        websiteUrl: "https://sub2api.luchi.cc",
+        websiteUrl: "https://luchikeyai.com",
         category: "third_party",
       }),
     ).toBe(true);
@@ -280,7 +278,6 @@ describe("preset filter", () => {
       "gemini-4-hydrogen",
       "gemini-4-neon",
       "gemini-4-carbon",
-      "gemini-4-argon",
     ]);
 
     for (const hidden of [
@@ -327,8 +324,8 @@ describe("relay Codex config", () => {
     expect(config.model_context_window).toBe(272000);
     expect(config.model_providers.custom).toEqual({
       name: "LuchiKey",
-      base_url: "https://sub2api.luchi.cc/v1",
-      model_catalog_url: "https://sub2api.luchi.cc/v1/models?format=codex",
+      base_url: "https://luchikeyai.com/v1",
+      model_catalog_url: "https://luchikeyai.com/v1/models?format=codex",
       wire_api: "responses",
       supports_websockets: true,
       requires_openai_auth: true,
@@ -392,7 +389,7 @@ describe("relay Codex config", () => {
       any
     >;
     expect(emptyModel.model_providers.custom.model_catalog_url).toBe(
-      "https://sub2api.luchi.cc/v1/models?format=codex",
+      "https://luchikeyai.com/v1/models?format=codex",
     );
   });
 
@@ -477,7 +474,7 @@ describe("relay Codex config", () => {
     ) as Record<string, any>;
     expect(offConfig.model_providers.custom.http_headers).toBeUndefined();
     expect(offConfig.model_providers.custom.model_catalog_url).toBe(
-      "https://sub2api.luchi.cc/v1/models?format=codex",
+      "https://luchikeyai.com/v1/models?format=codex",
     );
 
     const offProvider = buildRelayProvider(
@@ -511,7 +508,7 @@ describe("relay provider cards", () => {
   it("builds each tool's settings in the shape upstream's importer writes", () => {
     expect(buildRelaySettingsConfig("claude", "sk-a")).toEqual({
       env: {
-        ANTHROPIC_BASE_URL: "https://sub2api.luchi.cc",
+        ANTHROPIC_BASE_URL: "https://luchikeyai.com",
         ANTHROPIC_AUTH_TOKEN: "sk-a",
       },
     });
@@ -523,7 +520,7 @@ describe("relay provider cards", () => {
       buildRelaySettingsConfig("gemini", "sk-c", { gemini: "gemini-4-argon" }),
     ).toEqual({
       env: {
-        GOOGLE_GEMINI_BASE_URL: "https://sub2api.luchi.cc",
+        GOOGLE_GEMINI_BASE_URL: "https://luchikeyai.com",
         GEMINI_API_KEY: "sk-c",
         GEMINI_MODEL: "gemini-4-argon",
       },
@@ -535,7 +532,7 @@ describe("relay provider cards", () => {
     expect(provider).toMatchObject({
       id: "luchikey-codex",
       name: "LuchiKey",
-      websiteUrl: "https://sub2api.luchi.cc",
+      websiteUrl: "https://luchikeyai.com",
       category: "third_party",
       createdAt: 1234,
       sortIndex: 0,
@@ -625,7 +622,7 @@ describe("edition branding and surface guards", () => {
   });
 
   it("supports .cn fallback baseUrl in codexRelayBaseUrl, buildRelayCodexConfig, and isRelayPreset", () => {
-    expect(codexRelayBaseUrl()).toBe("https://sub2api.luchi.cc/v1");
+    expect(codexRelayBaseUrl()).toBe("https://luchikeyai.com/v1");
     expect(codexRelayBaseUrl("https://sub2api.luchikey.cn/antigravity")).toBe(
       "https://sub2api.luchikey.cn/v1",
     );

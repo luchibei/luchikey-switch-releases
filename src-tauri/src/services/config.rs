@@ -12,7 +12,8 @@ static BACKUP_NONCE: AtomicU64 = AtomicU64::new(0);
 pub struct ConfigService;
 
 impl ConfigService {
-    /// 为当前 config.json 创建备份，返回备份 ID（若文件不存在则返回空字符串）。
+    /// 为历史遗留的 `config.json` 创建备份，返回备份 ID（若文件不存在则返回空字符串）。
+    /// 注：当前版本的主数据已迁移至 SQLite（`luchikey-switch.db`），此方法仅作为兼容/测试辅助保留。
     ///
     /// 使用毫秒时间戳 + 单调递增序号防同秒/同毫秒碰撞，并通过 `atomic_write_private`
     /// 原子落盘（临时文件 + 重命名，Unix 收紧为 0600 私有权限）。

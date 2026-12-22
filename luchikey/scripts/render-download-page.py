@@ -1131,8 +1131,8 @@ def build_html(
         </div>
       </div>
       <nav class="top-links" aria-label="常用入口">
-        <a class="nav-pill" id="lk-console-link" href="https://sub2api.luchikey.com" target="_blank" rel="noopener noreferrer">控制台首页</a>
-        <a class="nav-pill" id="lk-docs-link" href="https://sub2api.luchikey.com/api-docs" target="_blank" rel="noopener noreferrer">接口文档</a>
+        <a class="nav-pill" id="lk-console-link" href="https://luchikeyai.com" target="_blank" rel="noopener noreferrer">控制台首页</a>
+        <a class="nav-pill" id="lk-docs-link" href="https://luchikeyai.com/api-docs" target="_blank" rel="noopener noreferrer">接口文档</a>
         <a class="nav-pill" id="lk-mirror-link" hidden style="display:none"></a>
       </nav>
     </header>
@@ -1417,13 +1417,13 @@ def build_html(
         var targetHost = "";
         var label = "";
         if (host === ccHost) {{
-          relayOrigin = "https://" + ["sub2api", "luchi", "cc"].join(".");
+          relayOrigin = "https://" + ["luchikeyai", "com"].join(".");
           targetHost = cnHost;
           label = "国内备用 (.cn)";
         }} else if (host === orgHost) {{
-          relayOrigin = "https://" + ["sub2api", "luchikey", "org"].join(".");
+          relayOrigin = "https://" + ["app", "luchikey", "org"].join(".");
           targetHost = ccHost;
-          label = "主站线路 (.cc)";
+          label = "主下载站 (.cc)";
         }} else if (host === comHost) {{
           relayOrigin = "https://" + ["sub2api", "luchikey", "com"].join(".");
           targetHost = cnHost;
@@ -1431,7 +1431,7 @@ def build_html(
         }} else if (host === cnHost) {{
           relayOrigin = "https://" + ["sub2api", "luchikey", "cn"].join(".");
           targetHost = ccHost;
-          label = "主站线路 (.cc)";
+          label = "主下载站 (.cc)";
         }} else {{
           return;
         }}

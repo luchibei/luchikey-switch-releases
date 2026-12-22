@@ -189,14 +189,14 @@ describe("EditionAboutSection", () => {
     );
   });
 
-  it("opens 接口文档 at https://sub2api.luchi.cc/api-docs", async () => {
+  it("opens 接口文档 at https://luchikeyai.com/api-docs", async () => {
     const user = userEvent.setup();
     render(<EditionAboutSection isPortable={false} />);
 
     await user.click(screen.getByRole("button", { name: "接口文档" }));
 
     expect(settingsApi.openExternal).toHaveBeenCalledWith(
-      "https://sub2api.luchi.cc/api-docs",
+      "https://luchikeyai.com/api-docs",
     );
   });
 
@@ -212,7 +212,7 @@ describe("EditionAboutSection", () => {
     await user.click(screen.getByRole("button", { name: "获取新版本" }));
     await waitFor(() =>
       expect(settingsApi.openExternal).toHaveBeenCalledWith(
-        "https://static.luchi.cc/luchikey-switch/",
+        "https://luchikeyai.com/luchikey-switch/",
       ),
     );
   });
@@ -563,7 +563,7 @@ describe("EditionAboutSection", () => {
       }),
     );
     expect(settingsApi.openExternal).toHaveBeenCalledWith(
-      "https://static.luchi.cc/luchikey-switch/",
+      "https://luchikeyai.com/luchikey-switch/",
     );
     await user.click(screen.getByRole("button", { name: "common.retry" }));
     expect(checkUpdate).toHaveBeenCalledTimes(1);
