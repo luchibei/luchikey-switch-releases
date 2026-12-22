@@ -209,7 +209,7 @@ describe("checkRelayKey", () => {
       chatModelCount: 1,
     });
     expect(fetchModelsForConfig).toHaveBeenCalledWith(
-      "https://sub2api.luchi.cc",
+      "https://luchikeyai.com",
       "sk-good",
     );
   });
@@ -240,7 +240,7 @@ describe("checkRelayKey", () => {
       checkRelayKey("sk-pref", "https://sub2api.luchikey.cn"),
     ).resolves.toEqual({
       status: "ok",
-      relayOrigin: "https://sub2api.luchi.cc",
+      relayOrigin: "https://luchikeyai.com",
       apps: ["codex"],
       models: { codex: "gpt-6.2-sol" },
       catalog: { codex: ["gpt-6.2-sol"], gemini: [] },
@@ -253,7 +253,7 @@ describe("checkRelayKey", () => {
     );
     expect(fetchModelsForConfig).toHaveBeenNthCalledWith(
       2,
-      "https://sub2api.luchi.cc",
+      "https://luchikeyai.com",
       "sk-pref",
     );
 
@@ -307,7 +307,7 @@ describe("withRelayKey", () => {
       withRelayKey("claude", { env: { ANTHROPIC_API_KEY: "sk-old" } }, "sk-new")
         .env,
     ).toEqual({
-      ANTHROPIC_BASE_URL: "https://sub2api.luchi.cc",
+      ANTHROPIC_BASE_URL: "https://luchikeyai.com",
       ANTHROPIC_API_KEY: "sk-new",
     });
   });
@@ -365,12 +365,12 @@ describe("recognising cards", () => {
   };
 
   it("reads the endpoint from each tool's own place", () => {
-    expect(providerBaseUrl("claude", relay)).toBe("https://sub2api.luchi.cc");
+    expect(providerBaseUrl("claude", relay)).toBe("https://luchikeyai.com");
     expect(providerBaseUrl("codex", buildRelayProvider("codex", "k"))).toBe(
-      "https://sub2api.luchi.cc/v1",
+      "https://luchikeyai.com/v1",
     );
     expect(providerBaseUrl("gemini", buildRelayProvider("gemini", "k"))).toBe(
-      "https://sub2api.luchi.cc",
+      "https://luchikeyai.com",
     );
     expect(providerBaseUrl("codex", codexOfficial)).toBeUndefined();
   });
@@ -757,7 +757,7 @@ describe("review fixes", () => {
       { env: { ANTHROPIC_BASE_URL: "https://other.example.com" } },
       "sk-new",
     );
-    expect(claude.env.ANTHROPIC_BASE_URL).toBe("https://sub2api.luchi.cc");
+    expect(claude.env.ANTHROPIC_BASE_URL).toBe("https://luchikeyai.com");
 
     const codex = withRelayKey(
       "codex",
@@ -769,7 +769,7 @@ describe("review fixes", () => {
       "sk-new",
     );
     expect(providerBaseUrl("codex", { settingsConfig: codex })).toBe(
-      "https://sub2api.luchi.cc/v1",
+      "https://luchikeyai.com/v1",
     );
     expect(currentRelayModel("codex", codex)).toBe("gpt-7");
 
@@ -778,7 +778,7 @@ describe("review fixes", () => {
       { env: { GOOGLE_GEMINI_BASE_URL: "https://other.example.com" } },
       "sk-new",
     );
-    expect(gemini.env.GOOGLE_GEMINI_BASE_URL).toBe("https://sub2api.luchi.cc");
+    expect(gemini.env.GOOGLE_GEMINI_BASE_URL).toBe("https://luchikeyai.com");
   });
 
   it("switches a re-keyed card to a model the new key can use", async () => {

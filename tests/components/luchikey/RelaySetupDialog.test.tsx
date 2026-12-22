@@ -172,7 +172,7 @@ describe("RelaySetupDialog", () => {
       await screen.findByText("这把 Key 可用于：Claude Code、Codex"),
     ).toBeInTheDocument();
     expect(fetchModelsForConfig).toHaveBeenLastCalledWith(
-      "https://sub2api.luchi.cc",
+      "https://luchikeyai.com",
       KEY,
     );
     expect(checkbox("Claude Code").checked).toBe(true);
@@ -203,7 +203,7 @@ describe("RelaySetupDialog", () => {
     // 用的是这把 Key 实际有的模型，常规模型使用裸 ?format=codex 保留多分组聚合，且保留生图扩展标记
     expect(provider.settingsConfig.config).toContain('model = "gpt-7-test"');
     expect(provider.settingsConfig.config).toContain(
-      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex"',
+      'model_catalog_url = "https://luchikeyai.com/v1/models?format=codex"',
     );
     expect(provider.settingsConfig.config).toContain(
       '"x-openai-actor-authorization" = "local-image-extension"',
@@ -458,7 +458,7 @@ describe("RelaySetupDialog", () => {
       "local-image-extension",
     );
     expect(created.settingsConfig.config).toContain(
-      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex"',
+      'model_catalog_url = "https://luchikeyai.com/v1/models?format=codex"',
     );
   });
 
@@ -487,7 +487,7 @@ describe("RelaySetupDialog", () => {
     };
     expect(updated.settingsConfig.config).toContain('model = "gpt-6.3-astra"');
     expect(updated.settingsConfig.config).toContain(
-      'model_catalog_url = "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.3-astra"',
+      'model_catalog_url = "https://luchikeyai.com/v1/models?format=codex&model=gpt-6.3-astra"',
     );
     expect(updated.settingsConfig.config).toContain(
       '"x-openai-actor-authorization" = "local-image-extension"',

@@ -1,9 +1,9 @@
 //! 托盘菜单（v7）
 //!
 //! 结构：问题区（出问题才有）→ 反馈行（托盘里刚做完要重启才生效的操作）→ 打开 LuchiKey →
-//! LuchiKey 账号与快捷入口 → 切换式应用的子菜单（Claude Code、Claude Desktop、Codex、Gemini CLI、
-//! Grok Build；在「应用」页隐藏的不列）→ 轻量模式 → 打开官方网站 / 退出 LuchiKey。累加式应用（OpenCode / OpenClaw /
-//! Hermes / Pi / MiniMax Code）不进托盘；托盘里不切模式、不启停路由服务。
+//! LuchiKey 账号与快捷入口 → 切换式和累加式应用的子菜单（共 19 个，`TRAY_APPS`；在「应用」页隐藏的不列，
+//! 累加式应用使用 `TrayMode::Additive`）→ 轻量模式 → 打开官方网站 / 退出 LuchiKey。
+//! 托盘里不切模式、不启停路由服务。
 //!
 //! 分三层：`collect_*` 从数据库和设备状态读出快照，`build_menu_model` 把快照变成纯数据的菜单
 //! 模型（单测覆盖这一层），`attach_*` 把模型挂到 Tauri 原生菜单上。
@@ -91,7 +91,7 @@ pub(crate) fn init_app_handle(app: tauri::AppHandle, initial_native_menu: bool) 
 
 // ─── 文案 ────────────────────────────────────────────────────────────────────
 
-/// 托盘菜单文本（四语）。托盘文案不走前端的 i18n JSON；和界面同义的词照抄前端的译法。
+/// 托盘菜单文本（八语：zh/zh-TW/en/de/ja/ko/ru/tr）。托盘文案不走前端的 i18n JSON；和界面同义的词照抄前端的译法。
 ///
 /// 模板占位：`{app}` `{name}` `{port}` `{mode}` `{reason}` `{count}` `{value}` `{when}`；
 /// 档名用 `{label}`，中文模板用 `{labelSp}`（档名以字母数字结尾时自动补一个空格）。
@@ -2931,7 +2931,7 @@ fn app_children(
     let mut children = Vec::new();
 
     let header = match snapshot.mode {
-        // 没有路由模式的应用只有直连，写出来没有信息量（托盘里的应用现在都有路由模式）
+        // 没有路由模式的应用只有直连，写出来没有信息量
         TrayMode::Direct if !snapshot.app.spec().route_mode => None,
         TrayMode::Direct => Some(texts.header_direct.to_string()),
         TrayMode::Route => Some(texts.header_route.to_string()),

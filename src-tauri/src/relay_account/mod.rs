@@ -280,6 +280,10 @@ mod origin_tests {
         );
         assert_eq!(
             gateway_origin(false, Some("https://sub2api.luchi.cc/")),
+            crate::edition::HOME_CC_URL
+        );
+        assert_eq!(
+            gateway_origin(false, Some("https://luchikeyai.com/")),
             HOME_URL
         );
         assert_eq!(

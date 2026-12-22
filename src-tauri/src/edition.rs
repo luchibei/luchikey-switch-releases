@@ -410,10 +410,7 @@ mod tests {
             map_url_for_host(HOME_CN_URL, Some("sub2api.luchi.cc")),
             HOME_CC_URL
         );
-        assert_eq!(
-            map_url_for_host(HOME_URL, Some("luchikeyai.com")),
-            HOME_URL
-        );
+        assert_eq!(map_url_for_host(HOME_URL, Some("luchikeyai.com")), HOME_URL);
         assert_eq!(
             map_url_for_host(HOME_CN_URL, Some("luchikeyai.com")),
             HOME_URL

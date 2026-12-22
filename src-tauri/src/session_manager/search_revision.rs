@@ -153,6 +153,7 @@ fn revision(
             "local_runtime_messages",
         ],
         "zcode" => &["message", "part"],
+        "openclaw" => &["transcript_events", "session_transcript_active_events"],
         _ => return Err(rusqlite::Error::InvalidQuery),
     };
     let tx = conn.unchecked_transaction()?;
@@ -295,6 +296,8 @@ mod tests {
             ("mcode", "local_runtime_message_row_migrations"),
             ("zcode", "message"),
             ("zcode", "part"),
+            ("openclaw", "transcript_events"),
+            ("openclaw", "session_transcript_active_events"),
         ] {
             let conn = Connection::open_in_memory().unwrap();
             conn.execute_batch(&format!(

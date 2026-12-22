@@ -895,14 +895,20 @@ mod unit_tests {
             crate::edition::HOME_URL,
         )
         .unwrap();
-        assert_eq!(img, "https://image.luchi.cc/?handoff=handoff_token_012345");
+        assert_eq!(
+            img,
+            "https://image.luchikey.cn/?handoff=handoff_token_012345"
+        );
         let chat = build_handoff_url(
             StudioTarget::Chat,
             "handoff_token_012345",
             crate::edition::HOME_URL,
         )
         .unwrap();
-        assert_eq!(chat, "https://chat.luchi.cc/?handoff=handoff_token_012345");
+        assert_eq!(
+            chat,
+            "https://chat.luchikey.cn/?handoff=handoff_token_012345"
+        );
         let img_cn = build_handoff_url(
             StudioTarget::Image,
             "handoff_token_012345",
@@ -1100,7 +1106,7 @@ mod unit_tests {
         );
         assert_eq!(
             opened.last().map(String::as_str),
-            Some("https://shop.luchi.cc/?src=cc&theme=dark&lang=en-US")
+            Some("https://home.luchikey.org/?src=ai&theme=dark&lang=en-US")
         );
 
         // 2) 已登录时通过 studio-handoff(target="shop") 打开一次性回调 URL
@@ -1132,7 +1138,7 @@ mod unit_tests {
         assert_eq!(signed_in_outcome.fallback_kind, None);
         assert_eq!(
             opened.last().map(String::as_str),
-            Some("https://shop.luchi.cc/auth/luchikey-callback?code=shop_handoff_token_012345&src=cc&theme=dark&lang=zh-CN")
+            Some("https://home.luchikey.org/auth/luchikey-callback?code=shop_handoff_token_012345&src=ai&theme=dark&lang=zh-CN")
         );
 
         task.abort();

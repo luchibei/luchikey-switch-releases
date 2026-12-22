@@ -52,7 +52,7 @@ import {
   pelicanApiUrls,
 } from "@/components/luchikey/pelican/pelicanApiExamples";
 
-const MANIFEST = "https://sub2api.luchi.cc/api/v1/public/pelican-showcase";
+const MANIFEST = "https://luchikeyai.com/api/v1/public/pelican-showcase";
 
 function renderPage() {
   const onNavigate = vi.fn();

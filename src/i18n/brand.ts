@@ -319,8 +319,7 @@ const zh: Messages = {
       signedOut: "已退出控制台登录",
       signOutFailed: "退出登录失败：{{error}}",
       openedInBrowser: "没能在应用里打开控制台，已改用浏览器打开。",
-      openFailed:
-        "打不开控制台，请稍后重试，或在浏览器里访问 luchikeyai.com。",
+      openFailed: "打不开控制台，请稍后重试，或在浏览器里访问 luchikeyai.com。",
     },
     localRoutingNotice: {
       title: "开启 Codex 本地路由加速上传？",

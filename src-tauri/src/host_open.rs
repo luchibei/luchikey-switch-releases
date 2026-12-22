@@ -331,6 +331,16 @@ fn register_linux_appimage_deeplinks_in_mount(
     )
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) fn is_executable(path: &Path) -> bool {
+    appimage::is_executable(path)
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn spawn_host_executable(executable: &Path, label: &str) -> Result<(), String> {
+    appimage::spawn_host_executable(executable, label)
+}
+
 /// 只在 Linux + AppImage 下生效的部分。
 #[cfg(target_os = "linux")]
 mod appimage {
@@ -421,6 +431,30 @@ mod appimage {
         Ok(())
     }
 
+    pub(super) fn spawn_host_executable(executable: &Path, label: &str) -> Result<(), String> {
+        let mut cmd = Command::new(executable);
+        if let Some(root) = mount_root() {
+            scrub_command_env(&mut cmd, &root, |key| std::env::var_os(key));
+        }
+        cmd.stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        detach(&mut cmd);
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to launch {label}: {e}"))?;
+        let label = label.to_owned();
+        std::thread::spawn(move || match child.wait() {
+            Ok(status) if !status.success() => {
+                log::warn!("{label} exited with status {status}");
+            }
+            Ok(_) => {}
+            Err(e) => log::warn!("Failed waiting for {label}: {e}"),
+        });
+        Ok(())
+    }
+
     fn detach(cmd: &mut Command) {
         use std::os::unix::process::CommandExt;
 
@@ -502,7 +536,7 @@ mod appimage {
         host_tool(LAUNCHER, path_env, root)
     }
 
-    fn is_executable(path: &Path) -> bool {
+    pub(super) fn is_executable(path: &Path) -> bool {
         use std::os::unix::fs::PermissionsExt;
 
         std::fs::metadata(path)
@@ -534,7 +568,11 @@ mod appimage {
     {
         let mut cmd = Command::new(program);
         cmd.args(args);
+        scrub_command_env(&mut cmd, root, env);
+        cmd
+    }
 
+    fn scrub_command_env(cmd: &mut Command, root: &Path, env: impl Fn(&str) -> Option<OsString>) {
         let mut apply = |key: &str, scrub: fn(&OsStr, &Path) -> Option<OsString>| {
             let Some(value) = env(key) else { return };
             match scrub(&value, root) {
@@ -553,7 +591,6 @@ mod appimage {
         for key in FORCED_VARS {
             cmd.env_remove(key);
         }
-        cmd
     }
 
     // 以下 scrub_* 返回 `Some(值)` 表示照此传给子进程，`None` 表示整条删除。

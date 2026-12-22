@@ -1104,7 +1104,7 @@ impl RequestForwarder {
     /// response headers (first-byte timeout); the body is left to the stream
     /// processor's idle timeout.
     #[allow(clippy::too_many_arguments)]
-    pub(super) async fn send_upstream(
+    pub(super) async fn send_without_chatgpt_compression(
         &self,
         url: &str,
         target_for_log: &str,
@@ -1734,6 +1734,7 @@ impl RequestForwarder {
             .map(is_socks_proxy_url)
             .unwrap_or(false);
 
+        // 发送请求
         Ok(if let Some(mut client) = pooled_client {
             // OpenAI / Copilot / Codex 类后端及自家 LuchiKey 5 域网关（Nginx + Sub2API，
             // RFC 7540/9113 HTTP/2 header 全小写无关）均走 reqwest HTTP/2 连接池，享受
@@ -2755,10 +2756,10 @@ mod tests {
                 h
             };
 
-            // Request 1: .cc (connect refused) -> .cn (502) -> .com (200 OK)
+            // Request 1: .ai (connect refused) -> .cc (502) -> .org (200 OK)
             let resp1 = forwarder
                 .send_upstream_with_luchikey_targets(
-                    "sub2api.luchi.cc",
+                    "luchikeyai.com",
                     [&cc_url, &cn_url, &com_url],
                     &health,
                     &http::Method::POST,
@@ -2781,7 +2782,7 @@ mod tests {
             // Request 2: health memory routes directly to .com with ZERO extra hits to .cn
             let resp2 = forwarder
                 .send_upstream_with_luchikey_targets(
-                    "sub2api.luchi.cc",
+                    "luchikeyai.com",
                     [&cc_url, &cn_url, &com_url],
                     &health,
                     &http::Method::POST,
@@ -2841,7 +2842,7 @@ mod tests {
     ) -> Result<ProxyResponse, ProxyError> {
         forwarder
             .send_upstream_with_luchikey_targets(
-                "sub2api.luchi.cc",
+                "luchikeyai.com",
                 urls,
                 health,
                 &method,
@@ -3022,7 +3023,7 @@ mod tests {
         let health_all_bad = LuchiKeyDomainHealth::new();
         let resp_all_bad = forwarder
             .send_upstream_with_luchikey_targets(
-                "sub2api.luchi.cc",
+                "luchikeyai.com",
                 [&s1_url, &s2_url, &s3_url],
                 &health_all_bad,
                 &http::Method::POST,
@@ -3062,7 +3063,7 @@ mod tests {
             let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
             let resp = forwarder
                 .send_upstream_with_luchikey_targets(
-                    "sub2api.luchi.cc",
+                    "luchikeyai.com",
                     [&cc_url, &cn_url, &com_url],
                     &health,
                     &http::Method::POST,
@@ -3409,9 +3410,7 @@ mod tests {
         let (com_url, com_hits, _, com_srv) =
             spawn_behavior_server(MockBehavior::Status(200, r#"{"ok":"com"}"#)).await;
 
-        crate::proxy::request_compression::record_host_gzip_415_for_host(
-            "shared-zero.luchi.cc",
-        );
+        crate::proxy::request_compression::record_host_gzip_415_for_host("shared-zero.luchi.cc");
         let health = LuchiKeyDomainHealth::new();
         let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
         let mut headers = http::HeaderMap::new();
@@ -3460,7 +3459,7 @@ mod tests {
         );
         let resp2 = forwarder
             .send_upstream_with_luchikey_targets(
-                "shared-zero.luchi.cc",
+                "shared-zero.luchikeyai.com",
                 [&cc_url, &cn_url, &com_url],
                 &health2,
                 &http::Method::POST,
@@ -3538,9 +3537,7 @@ mod tests {
         );
         assert_eq!(plan2.order[0], 1);
         assert_eq!(
-            health
-                .preferred_host_for_host("luchikeyai.com")
-                .as_deref(),
+            health.preferred_host_for_host("luchikeyai.com").as_deref(),
             Some("sub2api.luchi.cc")
         );
     }
@@ -3676,7 +3673,7 @@ mod tests {
         let forwarder = test_forwarder(Duration::from_secs(5), Duration::from_secs(5));
         let resp = forwarder
             .send_upstream_with_luchikey_targets(
-                "reprobe-http.luchi.cc",
+                "reprobe-http.luchikeyai.com",
                 [&cc_url, &ai_url, &org_url],
                 &health,
                 &http::Method::GET,
@@ -3865,7 +3862,7 @@ mod tests {
 
         let resp = forwarder
             .send_upstream_with_luchikey_targets(
-                "sub2api.luchi.cc",
+                "luchikeyai.com",
                 [&portal_302_url, &portal_html_url, &good_url],
                 &health,
                 &http::Method::POST,
@@ -3911,7 +3908,7 @@ mod tests {
 
         let resp = forwarder
             .send_upstream_with_luchikey_targets(
-                "sub2api.luchi.cc",
+                "luchikeyai.com",
                 [&bad_url, &cancel_url, &good_url],
                 &health,
                 &http::Method::POST,
@@ -3953,7 +3950,7 @@ mod tests {
 
         let resp = forwarder
             .send_upstream_with_luchikey_targets(
-                "sub2api.luchi.cc",
+                "luchikeyai.com",
                 [&timeout_html_url, &backup_url, &third_url],
                 &health,
                 &http::Method::POST,
@@ -4061,7 +4058,7 @@ mod tests {
 
             let resp = forwarder
                 .send_upstream_with_luchikey_targets(
-                    "sub2api.luchi.cc",
+                    "luchikeyai.com",
                     [&err_url, &backup_url, &third_url],
                     &health,
                     &http::Method::POST,
@@ -4115,7 +4112,7 @@ mod tests {
 
         let resp = forwarder
             .send_upstream_with_luchikey_targets(
-                "sub2api.luchi.cc",
+                "luchikeyai.com",
                 [&portal_511_url, &good_url, &third_url],
                 &health,
                 &http::Method::POST,

@@ -478,7 +478,7 @@ pub(crate) fn get_proxy_port() -> u16 {
 ///
 /// # Arguments
 /// * `proxy_url` - 代理 URL，如 `http://127.0.0.1:7890` 或 `socks5://127.0.0.1:1080`
-///   传入 None 或空字符串表示直连
+///   传入 None 或空字符串表示跟随系统代理（强制直连请使用 `direct_client()`）
 pub fn init(proxy_url: Option<&str>) -> Result<(), String> {
     apply_proxy(proxy_url)
 }
@@ -489,7 +489,7 @@ pub fn init(proxy_url: Option<&str>) -> Result<(), String> {
 /// 用于在持久化之前验证配置的有效性。
 ///
 /// # Arguments
-/// * `proxy_url` - 代理 URL，None 或空字符串表示直连
+/// * `proxy_url` - 代理 URL，None 或空字符串表示跟随系统代理
 ///
 /// # Returns
 /// 验证成功返回 Ok(())，失败返回错误信息
@@ -518,7 +518,7 @@ pub(crate) fn is_initialized_for(proxy_url: Option<&str>) -> bool {
 /// 应在 validate_proxy 成功后调用。
 ///
 /// # Arguments
-/// * `proxy_url` - 代理 URL，None 或空字符串表示直连
+/// * `proxy_url` - 代理 URL，None 或空字符串表示跟随系统代理
 pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     let _apply_guard = APPLY_PROXY_LOCK
         .lock()
@@ -1592,7 +1592,7 @@ fn host_is_loopback(host: &str) -> bool {
 
 /// 获取当前代理 URL
 ///
-/// 返回当前配置的代理 URL，None 表示直连。
+/// 返回当前配置的代理 URL，None 表示未显式配置代理（默认跟随系统代理）。
 pub fn get_current_proxy_url() -> Option<String> {
     PROXY_STATE
         .read()

@@ -33,11 +33,12 @@ export function shopUrlFor({
   relayHostOrUrl?: string | null;
   path?: string;
 }): string {
-  const base = mapEditionUrlForHost(EDITION.shopUrl, relayHostOrUrl);
+  const effectiveHost = relayHostOrUrl?.trim() || EDITION.relayBaseUrl;
+  const base = mapEditionUrlForHost(EDITION.shopUrl, effectiveHost);
   const url = path
     ? new URL(path.replace(/^\/+/, ""), `${base.replace(/\/+$/, "")}/`)
     : new URL(base);
-  url.searchParams.set("src", shopSourceFamilyForHost(relayHostOrUrl));
+  url.searchParams.set("src", shopSourceFamilyForHost(effectiveHost));
   url.searchParams.set("theme", dark ? "dark" : "light");
   url.searchParams.set(
     "lang",

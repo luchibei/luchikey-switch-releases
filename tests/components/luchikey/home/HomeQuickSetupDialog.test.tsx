@@ -192,10 +192,10 @@ describe("HomeQuickSetupDialog Codex model_catalog_url integration", () => {
     >;
     expect(parsed.model).toBe("gpt-6.3-astra");
     expect(parsed.model_providers.custom.base_url).toBe(
-      "https://sub2api.luchi.cc/v1",
+      "https://luchikeyai.com/v1",
     );
     expect(parsed.model_providers.custom.model_catalog_url).toBe(
-      "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.3-astra",
+      "https://luchikeyai.com/v1/models?format=codex&model=gpt-6.3-astra",
     );
     expect(parsed.model_providers.custom.http_headers).toEqual({
       "x-openai-actor-authorization": "local-image-extension",
@@ -243,7 +243,7 @@ describe("HomeQuickSetupDialog Codex model_catalog_url integration", () => {
     >;
     expect(parsed.model).toBe("gpt-6.3-astra");
     expect(parsed.model_providers.custom.model_catalog_url).toBe(
-      "https://sub2api.luchi.cc/v1/models?format=codex&model=gpt-6.3-astra",
+      "https://luchikeyai.com/v1/models?format=codex&model=gpt-6.3-astra",
     );
     expect(parsed.model_providers.custom.http_headers).toBeUndefined();
     expect(parsed.model_providers.custom.supports_websockets).toBe(true);
