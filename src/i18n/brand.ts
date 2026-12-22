@@ -207,6 +207,11 @@ const zh: Messages = {
       ...(CLIENT_MESSAGES.zh.nav as Messages),
       ...(PRICING_MESSAGES.zh.nav as Messages),
     },
+    whatsNew: {
+      title: "LuchiKey Switch v{{version}} 更新亮点",
+      subtitle: "已为你完成升级，以下是本次主要改进：",
+      confirm: "知道了",
+    },
     bar: {
       title: "LuchiKey 中转站",
       statusRelay: "当前：中转站",
@@ -494,6 +499,11 @@ const zhTW: Messages = {
     nav: {
       ...(CLIENT_MESSAGES["zh-TW"].nav as Messages),
       ...(PRICING_MESSAGES["zh-TW"].nav as Messages),
+    },
+    whatsNew: {
+      title: "LuchiKey Switch v{{version}} 更新亮點",
+      subtitle: "已為你完成升級，以下是本次主要改進：",
+      confirm: "知道了",
     },
     bar: {
       title: "LuchiKey 中轉站",
@@ -803,6 +813,11 @@ const en: Messages = {
     nav: {
       ...(CLIENT_MESSAGES.en.nav as Messages),
       ...(PRICING_MESSAGES.en.nav as Messages),
+    },
+    whatsNew: {
+      title: "What's New in LuchiKey Switch v{{version}}",
+      subtitle: "Updated successfully. Here are the key improvements:",
+      confirm: "Got it",
     },
     bar: {
       title: "LuchiKey relay",

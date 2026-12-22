@@ -140,6 +140,7 @@ import { AfterLogin } from "@/components/luchikey/account/AfterLogin";
 import { McpDeepLinkDialog } from "@/components/luchikey/accountPage/mcp/McpDeepLinkDialog";
 import { NoticePopup } from "@/components/luchikey/notices/NoticePopup";
 import { LocalRoutingNotice } from "@/components/luchikey/LocalRoutingNotice";
+import { LuchiKeyWhatsNewDialog } from "@/components/luchikey/LuchiKeyWhatsNewDialog";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
 import { useOptionalRelayAccount } from "@/components/luchikey/account/RelayAccountProvider";
 import { LuchiKeyShell } from "@/components/luchikey/shell/LuchiKeyShell";
@@ -2576,6 +2577,7 @@ function App() {
             {WhatsNewNotice && <WhatsNewNotice />}
           </Suspense>
         )}
+        {!EDITION.showUpstreamNotices && <LuchiKeyWhatsNewDialog />}
         <DesktopAppRestartHost />
       </WindowChromeProvider>
     </AppTooltipProvider>

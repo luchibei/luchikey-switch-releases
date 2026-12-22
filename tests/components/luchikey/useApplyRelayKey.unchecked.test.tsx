@@ -21,7 +21,11 @@ vi.mock("@/lib/luchikey/relay", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/luchikey/relay")>()),
   ...relay,
 }));
-vi.mock("@/lib/toast", () => ({ toast }));
+vi.mock("@/lib/toast", () => ({
+  toast,
+  showScopedSuccess: (_app: string, msg: string, opts?: unknown) =>
+    toast.success(msg, opts),
+}));
 
 import { useApplyRelayKey } from "@/components/luchikey/useRelayActions";
 

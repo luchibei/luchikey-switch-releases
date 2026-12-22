@@ -20,9 +20,11 @@ import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { PillButton } from "@/components/luchikey/kit";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { extractCodexExperimentalBearerToken } from "@/utils/codexConfigUtils";
 import type { Provider } from "@/types";
+import { appHas } from "@/config/appSpecs";
 import {
   LUCHIKEY_SHELL_ENABLED,
   RELAY_APPS,
@@ -271,16 +273,31 @@ export function RelayQuickBar({
         switched.map((result) => result.appId),
         i18n.language,
       );
-      toast.success(
+      const message =
         target === "relay"
           ? t("luchikey.switch.toRelay", { apps })
-          : t("luchikey.switch.toOfficial", { apps }),
-        {
+          : t("luchikey.switch.toOfficial", { apps });
+      const restartableApps = switched
+        .map((result) => result.appId)
+        .filter((a) => appHas(a, "desktopApp"));
+      if (restartableApps.length === 1) {
+        showDesktopRestartableToast({
+          app: restartableApps[0],
+          message,
+          t,
+          options: {
+            description: t("luchikey.switch.restartHint"),
+            duration: SUCCESS_TOAST_MS,
+            closeButton: true,
+          },
+        });
+      } else {
+        toast.success(message, {
           description: t("luchikey.switch.restartHint"),
           duration: SUCCESS_TOAST_MS,
           closeButton: true,
-        },
-      );
+        });
+      }
       notifySwitchResultExtras(switched, t);
     } else if (unchanged.length > 0 && failed.length === 0) {
       const apps = appNames(

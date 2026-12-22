@@ -326,6 +326,37 @@ pub(crate) fn rollback_compressed_request_for_415(
     Ok(decoded)
 }
 
+/// Returns true when an HTTP 400 response body indicates the upstream rejected a
+/// proxy-compressed `zstd` request body (as opposed to a normal validation error).
+pub(crate) fn is_zstd_400_rejection_body(body: &[u8]) -> bool {
+    let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(body) else {
+        return false;
+    };
+    if parsed.get("detail").and_then(serde_json::Value::as_str) == Some("Bad Request") {
+        let has_specific_field = parsed
+            .as_object()
+            .is_some_and(|obj| obj.keys().any(|k| k != "detail"));
+        if !has_specific_field {
+            return true;
+        }
+    }
+    let error = parsed.get("error").unwrap_or(&parsed);
+    ["code", "message", "detail"]
+        .iter()
+        .filter_map(|field| error.get(field).and_then(serde_json::Value::as_str))
+        .chain(
+            ["code", "message", "detail"]
+                .iter()
+                .filter_map(|field| parsed.get(field).and_then(serde_json::Value::as_str)),
+        )
+        .map(str::to_ascii_lowercase)
+        .any(|text| {
+            ["content-encoding", "body_encoding", "zstd", "decompress"]
+                .iter()
+                .any(|marker| text.contains(marker))
+        })
+}
+
 /// Conditionally compresses large (`>= 64 KiB`) JSON `POST`/`PUT`/`PATCH` request bodies
 /// targeting LuchiKey gateway hosts (`*.luchi.cc`, `*.luchikey.cn`, `*.luchikey.com`).
 ///
@@ -1066,6 +1097,27 @@ mod tests {
             "sub2api.luchikey.com"
         );
         assert_eq!(luchikey_gateway_host_for_domain("api", 1), "api.luchi.cc");
+    }
+
+    #[test]
+    fn zstd_400_rejection_matches_compression_errors_only() {
+        assert!(is_zstd_400_rejection_body(br#"{"detail":"Bad Request"}"#));
+        assert!(is_zstd_400_rejection_body(
+            br#"{"error":{"message":"failed to decompress zstd body"}}"#
+        ));
+        assert!(is_zstd_400_rejection_body(
+            br#"{"error":{"code":"unsupported_content-encoding"}}"#
+        ));
+        assert!(is_zstd_400_rejection_body(
+            br#"{"message":"invalid body_encoding"}"#
+        ));
+        assert!(!is_zstd_400_rejection_body(
+            br#"{"error":{"message":"invalid model parameter"}}"#
+        ));
+        assert!(!is_zstd_400_rejection_body(
+            br#"{"detail":"Bad Request","error":{"message":"max_tokens too large"}}"#
+        ));
+        assert!(!is_zstd_400_rejection_body(b"Bad Request"));
     }
 
     fn headers_ce(h: &http::HeaderMap) -> Option<&str> {
