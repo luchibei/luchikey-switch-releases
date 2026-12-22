@@ -1517,79 +1517,124 @@ impl RequestForwarder {
                 )
                 .await;
 
-            // 若代理主动启用了上传压缩而上游返回 415 Unsupported Media Type：
-            // 立刻对该主机写入冷却期、无损还原原始请求体并去掉 Content-Encoding 后原地重试一次。
+            // 若代理主动启用了上传压缩而上游返回 415 Unsupported Media Type 或明确拒绝
+            // 压缩体的 400 Bad Request：立刻对该主机写入冷却期、无损还原原始请求体并去掉
+            // Content-Encoding 后原地重试一次。普通 400 参数校验错误原样返回、绝不重发或冷却。
             let send_result = match send_result {
                 Ok(response)
                     if compressed_by_proxy
-                        && response.status() == http::StatusCode::UNSUPPORTED_MEDIA_TYPE =>
+                        && matches!(
+                            response.status(),
+                            http::StatusCode::UNSUPPORTED_MEDIA_TYPE
+                                | http::StatusCode::BAD_REQUEST
+                        ) =>
                 {
-                    if let Some(host) = policy_host {
-                        crate::proxy::request_compression::record_host_gzip_415_for_host(host);
-                    }
-                    let now = tokio::time::Instant::now();
-                    let deadline_passed = effective_deadline.is_some_and(|at| at <= now);
-                    if !deadline_passed {
-                        let restored_bytes = if let Some(plain) = shared_plain_body.as_ref() {
-                            http::HeaderValue::from_str(&plain.len().to_string())
-                                .map(|len_header| {
-                                    headers.remove(http::header::CONTENT_ENCODING);
-                                    headers.insert(http::header::CONTENT_LENGTH, len_header);
-                                    plain.clone()
-                                })
-                                .map_err(|e| {
-                                    ProxyError::ForwardFailed(format!(
-                                        "Invalid restored Content-Length header: {e}"
-                                    ))
-                                })
-                        } else {
-                            crate::proxy::request_compression::rollback_compressed_request_for_415(
-                                headers, &body,
-                            )
-                            .map(|restored| {
-                                let restored = bytes::Bytes::from(restored);
-                                shared_plain_body = Some(restored.clone());
-                                restored
-                            })
+                    let status = response.status();
+                    let (response, should_retry) = if status == http::StatusCode::BAD_REQUEST {
+                        let resp_headers = response.headers().clone();
+                        let resp_body = match tokio::time::timeout(
+                            Duration::from_secs(5),
+                            response.bytes_with_limit(64 * 1024),
+                        )
+                        .await
+                        {
+                            Ok(Ok(b)) => b,
+                            _ => bytes::Bytes::new(),
                         };
-                        match restored_bytes {
-                            Ok(restored) => {
-                                let log_target = candidate.log_target();
-                                log::warn!(
-                                    "[RequestCompression] Upstream {log_target} returned 415 for a compressed request; cooling down host and retrying uncompressed",
-                                );
-                                // 尽量排空小体积 415 响应体，保持底层长连接可复用
-                                let _ = response.bytes_with_limit(16 * 1024).await;
-                                let retry_timeout = effective_deadline
-                                    .map(|at| {
-                                        at.saturating_duration_since(tokio::time::Instant::now())
-                                    })
-                                    .unwrap_or(timeout);
-                                self.send_once(
-                                    &candidate.uri,
-                                    &candidate.url,
-                                    Some(log_target.as_ref()),
-                                    method,
-                                    headers,
-                                    extensions,
-                                    restored,
-                                    request_is_streaming,
-                                    preserve_exact_header_case,
-                                    effective_deadline,
-                                    retry_timeout,
-                                )
-                                .await
-                            }
-                            Err(err) => {
-                                log::warn!(
-                                    "[RequestCompression] Failed to restore body after 415 for {}: {err}",
-                                    candidate.log_target()
-                                );
-                                Ok(response)
-                            }
-                        }
+                        let decoded = get_content_encoding(&resp_headers).and_then(|encoding| {
+                            crate::proxy::content_encoding::decompress_body_with_limit(
+                                &encoding,
+                                &resp_body,
+                                64 * 1024,
+                            )
+                            .ok()
+                            .flatten()
+                        });
+                        let rejected =
+                            crate::proxy::request_compression::is_zstd_400_rejection_body(
+                                decoded.as_deref().unwrap_or(&resp_body),
+                            );
+                        (
+                            ProxyResponse::buffered(status, resp_headers, resp_body),
+                            rejected,
+                        )
                     } else {
+                        (response, true)
+                    };
+                    if !should_retry {
                         Ok(response)
+                    } else {
+                        if let Some(host) = policy_host {
+                            crate::proxy::request_compression::record_host_gzip_415_for_host(host);
+                        }
+                        let now = tokio::time::Instant::now();
+                        let deadline_passed = effective_deadline.is_some_and(|at| at <= now);
+                        if !deadline_passed {
+                            let restored_bytes = if let Some(plain) = shared_plain_body.as_ref() {
+                                http::HeaderValue::from_str(&plain.len().to_string())
+                                    .map(|len_header| {
+                                        headers.remove(http::header::CONTENT_ENCODING);
+                                        headers.insert(http::header::CONTENT_LENGTH, len_header);
+                                        plain.clone()
+                                    })
+                                    .map_err(|e| {
+                                        ProxyError::ForwardFailed(format!(
+                                            "Invalid restored Content-Length header: {e}"
+                                        ))
+                                    })
+                            } else {
+                                crate::proxy::request_compression::rollback_compressed_request_for_415(
+                                    headers, &body,
+                                )
+                                .map(|restored| {
+                                    let restored = bytes::Bytes::from(restored);
+                                    shared_plain_body = Some(restored.clone());
+                                    restored
+                                })
+                            };
+                            match restored_bytes {
+                                Ok(restored) => {
+                                    let log_target = candidate.log_target();
+                                    log::warn!(
+                                        "[RequestCompression] Upstream {log_target} returned {} for a compressed request; cooling down host and retrying uncompressed",
+                                        status.as_u16()
+                                    );
+                                    // 尽量排空小体积拒绝响应体，保持底层长连接可复用
+                                    let _ = response.bytes_with_limit(16 * 1024).await;
+                                    let retry_timeout = effective_deadline
+                                        .map(|at| {
+                                            at.saturating_duration_since(
+                                                tokio::time::Instant::now(),
+                                            )
+                                        })
+                                        .unwrap_or(timeout);
+                                    self.send_once(
+                                        &candidate.uri,
+                                        &candidate.url,
+                                        Some(log_target.as_ref()),
+                                        method,
+                                        headers,
+                                        extensions,
+                                        restored,
+                                        request_is_streaming,
+                                        preserve_exact_header_case,
+                                        effective_deadline,
+                                        retry_timeout,
+                                    )
+                                    .await
+                                }
+                                Err(err) => {
+                                    log::warn!(
+                                        "[RequestCompression] Failed to restore body after {} for {}: {err}",
+                                        status.as_u16(),
+                                        candidate.log_target()
+                                    );
+                                    Ok(response)
+                                }
+                            }
+                        } else {
+                            Ok(response)
+                        }
                     }
                 }
                 other => other,
@@ -4193,5 +4238,170 @@ mod tests {
             health.active_origin_for_sub2api().as_deref(),
             Some("https://sub2api.luchikey.com")
         );
+    }
+
+    async fn spawn_zstd_400_server(
+        reject_body: &'static str,
+    ) -> (String, Arc<Mutex<Vec<bool>>>, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_compressed = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen_compressed);
+        let handle = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let seen_inner = Arc::clone(&seen_clone);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let header_end = loop {
+                        let Ok(n) = stream.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let header_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let mut content_len = 0usize;
+                    let mut is_zstd = false;
+                    for line in header_str.lines().skip(1) {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            } else if k.eq_ignore_ascii_case("content-encoding")
+                                && v.trim().eq_ignore_ascii_case(UPLOAD_ENCODING)
+                            {
+                                is_zstd = true;
+                            }
+                        }
+                    }
+                    while buf.len() < header_end + content_len {
+                        let Ok(n) = stream.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    seen_inner.lock().unwrap().push(is_zstd);
+                    let (status, body) = if is_zstd {
+                        ("HTTP/1.1 400 Bad Request", reject_body)
+                    } else {
+                        ("HTTP/1.1 200 OK", r#"{"ok":true}"#)
+                    };
+                    let resp = format!(
+                        "{status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (
+            format!("http://{addr}/v1/responses"),
+            seen_compressed,
+            handle,
+        )
+    }
+
+    #[tokio::test]
+    async fn send_upstream_zstd_400_rejection_retries_uncompressed_and_cools_down() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        global_host_cooldown().clear();
+        let test_host = "retry400-zstd.luchi.cc";
+        let payload = large_json_bytes(MIN_COMPRESS_BYTES + 8192);
+        let (url, seen, server) =
+            spawn_zstd_400_server(r#"{"error":{"message":"failed to decompress zstd body"}}"#)
+                .await;
+        let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+        let host_authority = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let mut h = http::HeaderMap::new();
+        h.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(host_authority).unwrap(),
+        );
+        h.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+
+        let resp = forwarder
+            .send_upstream_with_policy_host(
+                &url,
+                test_host,
+                &http::Method::POST,
+                h,
+                &http::Extensions::new(),
+                payload,
+                false,
+                false,
+                None,
+                Some(test_host),
+            )
+            .await
+            .expect("zstd 400 rejection must retry uncompressed");
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        assert_eq!(*seen.lock().unwrap(), vec![true, false]);
+        assert!(is_host_in_gzip_cooldown(test_host));
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn send_upstream_normal_400_does_not_retry_or_cool_down() {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        global_host_cooldown().clear();
+        let test_host = "normal400-zstd.luchi.cc";
+        let payload = large_json_bytes(MIN_COMPRESS_BYTES + 8192);
+        let err_json = r#"{"error":{"message":"invalid model parameter"}}"#;
+        let (url, seen, server) = spawn_zstd_400_server(err_json).await;
+        let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+        let host_authority = url
+            .strip_prefix("http://")
+            .unwrap()
+            .split('/')
+            .next()
+            .unwrap();
+        let mut h = http::HeaderMap::new();
+        h.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(host_authority).unwrap(),
+        );
+        h.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+
+        let resp = forwarder
+            .send_upstream_with_policy_host(
+                &url,
+                test_host,
+                &http::Method::POST,
+                h,
+                &http::Extensions::new(),
+                payload,
+                false,
+                false,
+                None,
+                Some(test_host),
+            )
+            .await
+            .expect("normal 400 should be returned without transport error");
+        assert_eq!(resp.status(), http::StatusCode::BAD_REQUEST);
+        let body = resp.bytes_with_limit(64 * 1024).await.unwrap();
+        assert_eq!(body.as_ref(), err_json.as_bytes());
+        assert_eq!(*seen.lock().unwrap(), vec![true]);
+        assert!(!is_host_in_gzip_cooldown(test_host));
+        server.abort();
     }
 }

@@ -58,7 +58,11 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
 }));
-vi.mock("@/lib/toast", () => ({ toast }));
+vi.mock("@/lib/toast", () => ({
+  toast,
+  showScopedSuccess: (_app: string, msg: string, opts?: unknown) =>
+    toast.success(msg, opts),
+}));
 
 import { RelayQuickBar } from "@/components/luchikey/RelayQuickBar";
 import { relayQueryKeys } from "@/components/luchikey/account/queries";

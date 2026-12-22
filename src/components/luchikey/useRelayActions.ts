@@ -14,6 +14,7 @@ import { notifySwitchWarnings } from "@/hooks/useProviderActions";
 import { proxyKeys } from "@/lib/query/proxy";
 import { usageKeys } from "@/lib/query/usage";
 import { toast } from "@/lib/toast";
+import { appHas } from "@/config/appSpecs";
 import { EDITION, type RelayAppId } from "@/config/edition";
 import type { CodexWebSocketUpgrade } from "@/types/proxy";
 import {
@@ -31,6 +32,7 @@ import {
   relayBaseUrlFor,
 } from "@/lib/luchikey/keyTools";
 import { codexHistorySplitToastExtras } from "@/utils/codexHistorySplitHint";
+import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { routeSwitchNotification } from "@/utils/routeSwitchNotification";
 import { relayQueryKeys } from "./account/queries";
@@ -139,6 +141,7 @@ export function useRefreshTools() {
 /** 把一个工具切到中转站或官方账号，并提示结果。 */
 export function useRelaySwitch() {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const refresh = useRefreshTools();
   return useCallback(
     async (
@@ -167,12 +170,19 @@ export function useRelaySwitch() {
             : t("luchikey.switch.alreadyOfficial", { apps }),
         );
       } else {
-        toast.success(
-          target === "relay"
-            ? t("luchikey.switch.toRelay", { apps })
-            : t("luchikey.switch.toOfficial", { apps }),
-          { description: t("luchikey.switch.restartHint"), duration: 6000 },
-        );
+        showDesktopRestartableToast({
+          app: appId,
+          message:
+            target === "relay"
+              ? t("luchikey.switch.toRelay", { apps })
+              : t("luchikey.switch.toOfficial", { apps }),
+          t,
+          options: {
+            description: t("luchikey.switch.restartHint"),
+            duration: 6000,
+          },
+          queryClient,
+        });
         notifySwitchResultExtras([result], t);
         if (appId === "codex" && target === "official") {
           showCodexOfficialHintOnce(t);
@@ -180,7 +190,7 @@ export function useRelaySwitch() {
       }
       return result;
     },
-    [refresh, t],
+    [queryClient, refresh, t],
   );
 }
 
@@ -275,6 +285,7 @@ export interface ToggleCodexImageOptions {
 /** 一键开启或关闭 Codex 中转站原生生图扩展并刷新工具列表与托盘菜单。 */
 export function useToggleCodexImageGeneration() {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const refresh = useRefreshTools();
   return useCallback(
     async (
@@ -310,24 +321,34 @@ export function useToggleCodexImageGeneration() {
             : t("luchikey.tools.codexImageAlreadyOff"),
         );
       } else {
-        toast.success(
-          enabled
-            ? t("luchikey.tools.codexImageEnabledToast")
-            : t("luchikey.tools.codexImageDisabledToast"),
-          {
-            description: options?.inactive
-              ? t("luchikey.tools.codexImageInactiveRestartHint", {
-                  defaultValue: "将在切回中转站并完全重启 Codex 后生效。",
-                })
-              : t("luchikey.tools.codexImageRestartHint"),
+        const message = enabled
+          ? t("luchikey.tools.codexImageEnabledToast")
+          : t("luchikey.tools.codexImageDisabledToast");
+        if (options?.inactive) {
+          toast.success(message, {
+            description: t("luchikey.tools.codexImageInactiveRestartHint", {
+              defaultValue: "将在切回中转站并完全重启 Codex 后生效。",
+            }),
             duration: 6000,
             closeButton: true,
-          },
-        );
+          });
+        } else {
+          showDesktopRestartableToast({
+            app: "codex",
+            message,
+            t,
+            options: {
+              description: t("luchikey.tools.codexImageRestartHint"),
+              duration: 6000,
+              closeButton: true,
+            },
+            queryClient,
+          });
+        }
       }
       return result;
     },
-    [refresh, t],
+    [queryClient, refresh, t],
   );
 }
 
@@ -348,10 +369,16 @@ export function useUpgradeCodexWebSocket() {
     try {
       const result = await proxyApi.upgradeCodexWebSocket();
       if (result.status === "upgraded") {
-        toast.success(t("luchikey.tools.codexWsUpgraded"), {
-          description: t("luchikey.tools.codexImageRestartHint"),
-          duration: 8000,
-          closeButton: true,
+        showDesktopRestartableToast({
+          app: "codex",
+          message: t("luchikey.tools.codexWsUpgraded"),
+          t,
+          options: {
+            description: t("luchikey.tools.codexImageRestartHint"),
+            duration: 8000,
+            closeButton: true,
+          },
+          queryClient,
         });
       } else if (result.status === "kept") {
         toast.warning(t("luchikey.tools.codexWsKept"), {
@@ -462,19 +489,34 @@ export function useApplyRelayKey() {
       }
       const succeeded = results.filter((item) => item.ok);
       if (succeeded.length > 0) {
-        toast.success(
-          t("luchikey.setup.switched", {
-            apps: formatAppList(
-              succeeded.map((item) => APP_DISPLAY_NAME[item.appId]),
-              i18n.language,
-            ),
-          }),
-          {
+        const message = t("luchikey.setup.switched", {
+          apps: formatAppList(
+            succeeded.map((item) => APP_DISPLAY_NAME[item.appId]),
+            i18n.language,
+          ),
+        });
+        const restartableApps = succeeded
+          .map((item) => item.appId)
+          .filter((a) => appHas(a, "desktopApp"));
+        if (restartableApps.length === 1) {
+          showDesktopRestartableToast({
+            app: restartableApps[0],
+            message,
+            t,
+            options: {
+              description: t("luchikey.switch.restartHint"),
+              duration: 6000,
+              closeButton: true,
+            },
+            queryClient,
+          });
+        } else {
+          toast.success(message, {
             description: t("luchikey.switch.restartHint"),
             duration: 6000,
             closeButton: true,
-          },
-        );
+          });
+        }
         notifySwitchResultExtras(succeeded, t);
         if (check.status === "error") {
           // 三个域名都没连上：Key 没核对过，模型也只能写默认的，不能只报「已切换」

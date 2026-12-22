@@ -12,6 +12,7 @@ import {
   withCodexModel,
 } from "@/lib/luchikey/relay";
 import { toast } from "@/lib/toast";
+import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
 
@@ -207,10 +208,19 @@ export function useQuickModelSwitch() {
           );
         }
       } else if (!result.unchanged) {
-        toast.success(
-          t("luchikey.dashboard.modelSwitched", { app, model: model.trim() }),
-          { description: t("luchikey.switch.restartHint"), duration: 5000 },
-        );
+        showDesktopRestartableToast({
+          app: appId,
+          message: t("luchikey.dashboard.modelSwitched", {
+            app,
+            model: model.trim(),
+          }),
+          t,
+          options: {
+            description: t("luchikey.switch.restartHint"),
+            duration: 5000,
+          },
+          queryClient: queryClient ?? undefined,
+        });
       }
       return result;
     },

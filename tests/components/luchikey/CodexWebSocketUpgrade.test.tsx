@@ -25,7 +25,11 @@ const toast = vi.hoisted(() => ({
   info: vi.fn(),
   error: vi.fn(),
 }));
-vi.mock("@/lib/toast", () => ({ toast }));
+vi.mock("@/lib/toast", () => ({
+  toast,
+  showScopedSuccess: (_app: string, msg: string, opts?: unknown) =>
+    toast.success(msg, opts),
+}));
 
 beforeAll(async () => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
