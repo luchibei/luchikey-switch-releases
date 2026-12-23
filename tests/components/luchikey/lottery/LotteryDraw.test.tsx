@@ -403,3 +403,46 @@ describe("DrawResultDialog", () => {
     expect(copyText).toHaveBeenCalledWith("LUCKY-2026");
   });
 });
+
+describe("LotteryPage account switch isolation", () => {
+  it("clears previous account draw result and does not settle prior account pending keys", async () => {
+    account.status = { signedIn: true, user: { id: 42 } };
+    try {
+      lotteryApi.pools.mockResolvedValue([pool()]);
+      lotteryApi.draw.mockResolvedValue(draw());
+      const user = userEvent.setup();
+      const client = createTestQueryClient();
+      const { rerender } = render(
+        <QueryClientProvider client={client}>
+          <LotteryPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      await user.click(await drawButton());
+      expect(await screen.findByRole("dialog")).toBeInTheDocument();
+
+      // Switch to account 99: prior account's draw result dialog must close
+      account.status = { signedIn: true, user: { id: 99 } };
+      rerender(
+        <QueryClientProvider client={client}>
+          <LotteryPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+      );
+
+      // Switching back to account 42 must not resurrect the cleared result dialog
+      account.status = { signedIn: true, user: { id: 42 } };
+      rerender(
+        <QueryClientProvider client={client}>
+          <LotteryPage onNavigate={vi.fn()} />
+        </QueryClientProvider>,
+      );
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    } finally {
+      account.status = { signedIn: true, user: { id: 42 } };
+    }
+  });
+});

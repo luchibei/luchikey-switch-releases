@@ -99,12 +99,22 @@ export function useLotteryDraw() {
   const [result, setResult] = useState<DrawBatchResult | null>(null);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const prevUserIdRef = useRef<number | null>(userId);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
   }, []);
+
+  // Clear previous account's draw result/failure on account switch or sign-out
+  useEffect(() => {
+    if (prevUserIdRef.current === userId) return;
+    prevUserIdRef.current = userId;
+    setFailure(null);
+    setResult(null);
+    if (!inFlightRef.current) setProgress(null);
+  }, [userId]);
 
   const finish = useCallback(
     (
@@ -441,12 +451,12 @@ export function useLotteryDraw() {
   /** 结果显示完了（揭晓动画播完、跳过，或关掉弹窗）：这一批的键可以删了 */
   const settleResult = useCallback(() => {
     const settle = result?.settle;
-    if (!settle) return;
+    if (!settle || settle.userId !== userId) return;
     dropPendingDraw(settle.userId, settle.poolId);
     setResult((current) =>
       current && current.settle ? { ...current, settle: null } : current,
     );
-  }, [result]);
+  }, [result, userId]);
 
   const closeResult = useCallback(() => {
     settleResult();
