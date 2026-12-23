@@ -34,6 +34,47 @@ export function resolveWhatsNewLang(
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.60": {
+    version: "1.0.60",
+    items: [
+      {
+        title: {
+          zh: "多账号切换与隐私状态全面隔离",
+          "zh-TW": "多帳號切換與隱私狀態全面隔離",
+          en: "Strict multi-account & privacy isolation",
+        },
+        detail: {
+          zh: "切换账号或站点时自动重置首页配置向导、兑换/抽奖/卡券/发票弹窗、账单通知、退款草稿与托盘过期状态；订单刷新后卡密自动重新遮罩，避免跨账号串显。",
+          "zh-TW": "切換帳號或站點時自動重設首頁設定精靈、兌換/抽獎/卡券/發票彈窗、帳單通知、退款草稿與托盤過期狀態；訂單重新整理後卡密自動重新遮罩，避免跨帳號串顯。",
+          en: "Switching accounts or sites now cleanly resets setup dialogs, redeem/lottery/coupon/invoice state, notices, refund drafts, and tray expiry, and re-masks refreshed shop card codes.",
+        },
+      },
+      {
+        title: {
+          zh: "工作台入口、搜索与网络自检体验打磨",
+          "zh-TW": "工作台入口、搜尋與網路自檢體驗打磨",
+          en: "Studio entry, search & self-check polish",
+        },
+        detail: {
+          zh: "「工作台」菜单新增加载中防连点状态与网络自检结果同步；订单搜索无结果支持一键清除并自动归还输入框焦点，密钥/状态搜索清空同样保持焦点。",
+          "zh-TW": "「工作台」選單新增載入中防連點狀態與網路自檢結果同步；訂單搜尋無結果支援一鍵清除並自動歸還輸入框焦點，金鑰/狀態搜尋清空同樣保持焦點。",
+          en: "Added busy/anti-double-click feedback to the Studio menu, synced network self-check relay state, added search-empty reset copy, and restored input focus after clearing searches.",
+        },
+      },
+      {
+        title: {
+          zh: "无障碍、防误触与请求收敛优化",
+          "zh-TW": "無障礙、防誤觸與請求收斂最佳化",
+          en: "Accessibility & request efficiency fixes",
+        },
+        detail: {
+          zh: "补齐 v1.0.59 繁体中文亮点文案、图形验证码刷新实时播报与发票字段错误关联；修复远程下拉框未打开即触发搜索、剪贴板粘贴竞态及关闭弹窗残留草稿问题。",
+          "zh-TW": "補齊 v1.0.59 繁體中文亮點文案、圖形驗證碼重新整理即時播報與發票欄位錯誤關聯；修復遠端下拉選單未開啟即觸發搜尋、剪貼簿貼上競態及關閉彈窗殘留草稿問題。",
+          en: "Completed zh-TW copy for v1.0.59, added captcha live status announcements and invoice error ARIA bindings, deferred closed remote searches, and guarded clipboard paste races.",
+        },
+      },
+    ],
+  },
   "1.0.59": {
     version: "1.0.59",
     items: [
