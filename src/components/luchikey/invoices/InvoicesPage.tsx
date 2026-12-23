@@ -89,7 +89,10 @@ export function InvoicesPage({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const queryClient = useQueryClient();
-  const { signedIn, loading, openLogin, reportError } = useRelayAccount();
+  const { signedIn, loading, status, openLogin, reportError } =
+    useRelayAccount();
+  const ownerId = signedIn ? (status?.user?.id ?? null) : null;
+  const prevOwnerIdRef = useRef<number | null>(ownerId);
   const support = useSupportCenter();
 
   const summaryQuery = useInvoiceSummary(signedIn);
@@ -157,6 +160,27 @@ export function InvoicesPage({
       mountedRef.current = false;
     };
   }, []);
+
+  // Reset selections, open dialogs, and pending deep links on sign-out or account switch
+  useEffect(() => {
+    const switched = prevOwnerIdRef.current !== ownerId;
+    prevOwnerIdRef.current = ownerId;
+    if (signedIn && !switched) return;
+    deepLinkReqIdRef.current += 1;
+    setGatewaySelection(new Map());
+    setShopSelection(new Map());
+    setProfilesOpen(false);
+    setApplyOpen(false);
+    setApplyOrders([]);
+    setFeePayInvoice(null);
+    setDetailTarget(null);
+    setEditTarget(null);
+    setCancelTarget(null);
+    setDeepLinkNotice(null);
+    setInvoicePage(1);
+    setGatewayPage(1);
+    setShopPage(1);
+  }, [signedIn, ownerId]);
 
   const listQuery = useInvoiceList(
     statusFilter,

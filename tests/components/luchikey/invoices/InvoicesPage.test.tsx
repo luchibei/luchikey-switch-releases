@@ -645,4 +645,43 @@ describe("InvoicesPage", () => {
       within(dialog).queryByTestId("lk-invoice-prefilled-latest"),
     ).not.toBeInTheDocument();
   });
+
+  it("closes open apply dialog and resets state when switching accounts", async () => {
+    const user = userEvent.setup();
+    account.status.user.id = 1;
+    try {
+      const client = createTestQueryClient();
+      const { rerender } = render(
+        <QueryClientProvider client={client}>
+          <InvoicesPage />
+        </QueryClientProvider>,
+      );
+
+      await user.click(await screen.findByRole("button", { name: "申请开票" }));
+      expect(
+        await screen.findByTestId("lk-invoice-apply-dialog"),
+      ).toBeInTheDocument();
+
+      account.status = {
+        ...account.status,
+        user: { ...account.status.user, id: 2 },
+      };
+      rerender(
+        <QueryClientProvider client={client}>
+          <InvoicesPage />
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() =>
+        expect(
+          screen.queryByTestId("lk-invoice-apply-dialog"),
+        ).not.toBeInTheDocument(),
+      );
+    } finally {
+      account.status = {
+        ...account.status,
+        user: { ...account.status.user, id: 1 },
+      };
+    }
+  });
 });
