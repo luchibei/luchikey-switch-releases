@@ -26,10 +26,12 @@ import { proxyApi } from "@/lib/api/proxy";
 import { relayAccountApi } from "@/lib/api/relayAccount";
 import { relayCall, str } from "@/lib/api/relayGateway";
 import { formatDateTime } from "@/lib/luchikey/format";
+import { setPreferredRelayOrigin } from "@/lib/luchikey/preferredRelayOrigin";
 import { proxyKeys } from "@/lib/query/proxy";
 import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { relayQueryKeys } from "./account/queries";
+import { useOptionalRelayAccount } from "./account/RelayAccountProvider";
 import { switchToFreeProxyPortAndStart } from "./localRoutingOffer";
 
 const RegionalPreferredEndpointSchema = z
@@ -182,6 +184,7 @@ export function NetworkSelfCheckPanel({
 }: NetworkSelfCheckPanelProps) {
   const { t, i18n } = useTranslation();
   const queryClient = useContext(QueryClientContext);
+  const relayAccount = useOptionalRelayAccount();
   const [running, setRunning] = useState(false);
   const [repairBusy, setRepairBusy] = useState<
     null | "pin" | "proxy" | "port" | "copy"
@@ -237,7 +240,12 @@ export function NetworkSelfCheckPanel({
     repairBusyRef.current = true;
     setRepairBusy("pin");
     try {
-      await relayAccountApi.setPreferredOrigin(origin);
+      const nextStatus = await relayAccountApi.setPreferredOrigin(origin);
+      setPreferredRelayOrigin(nextStatus?.effectiveOrigin ?? origin);
+      if (nextStatus) {
+        queryClient?.setQueryData(relayQueryKeys.status, nextStatus);
+      }
+      relayAccount?.dismissGatewayError?.();
       await queryClient?.invalidateQueries({
         queryKey: relayQueryKeys.status,
       });
@@ -258,7 +266,7 @@ export function NetworkSelfCheckPanel({
       repairBusyRef.current = false;
       if (mountedRef.current) setRepairBusy(null);
     }
-  }, [mountedRef, queryClient, report?.preferredOrigin, t]);
+  }, [mountedRef, queryClient, relayAccount, report?.preferredOrigin, t]);
 
   const handleStartProxy = useCallback(async () => {
     if (!report || runningRef.current || repairBusyRef.current) return;

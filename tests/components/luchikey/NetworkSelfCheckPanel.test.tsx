@@ -1,10 +1,17 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { QueryClientProvider } from "@tanstack/react-query";
 import i18n from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { NetworkSelfCheckReport } from "@/lib/api/networkSelfCheck";
 import { formatDateTime } from "@/lib/luchikey/format";
+import {
+  getRawPreferredRelayOrigin,
+  resetPreferredRelayOriginForTests,
+} from "@/lib/luchikey/preferredRelayOrigin";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
+import { createTestQueryClient } from "../../utils/testQueryClient";
 
 const runNetworkSelfCheckMock = vi.hoisted(() => vi.fn());
 const relayCallMock = vi.hoisted(() => vi.fn());
@@ -82,6 +89,7 @@ beforeEach(() => {
   runNetworkSelfCheckMock.mockReset().mockResolvedValue(REPORT);
   relayCallMock.mockReset().mockRejectedValue(new Error("skip regional hint"));
   setPreferredOriginMock.mockReset().mockResolvedValue({ signedIn: true });
+  resetPreferredRelayOriginForTests();
   proxyApiMock.startProxyServer
     .mockReset()
     .mockResolvedValue({ address: "127.0.0.1", port: 15721, started_at: "" });
@@ -250,5 +258,31 @@ describe("NetworkSelfCheckPanel", () => {
     await waitFor(() =>
       expect(proxyApiMock.startProxyServer).toHaveBeenCalledTimes(1),
     );
+  });
+
+  it("syncs module preferredRelayOrigin and cached status immediately after pinning a mirror", async () => {
+    const nextStatus = {
+      signedIn: true,
+      preferredOrigin: "https://sub2api.luchi.cc",
+      effectiveOrigin: "https://sub2api.luchi.cc",
+    };
+    setPreferredOriginMock.mockResolvedValueOnce(nextStatus);
+    const client = createTestQueryClient();
+    const user = userEvent.setup();
+    render(
+      <QueryClientProvider client={client}>
+        <NetworkSelfCheckPanel />
+      </QueryClientProvider>,
+    );
+
+    await user.click(screen.getByTestId("network-self-check-run"));
+    await user.click(
+      await screen.findByTestId("network-self-check-pin-mirror"),
+    );
+
+    await waitFor(() => {
+      expect(getRawPreferredRelayOrigin()).toBe("https://sub2api.luchi.cc");
+      expect(client.getQueryData(relayQueryKeys.status)).toEqual(nextStatus);
+    });
   });
 });
