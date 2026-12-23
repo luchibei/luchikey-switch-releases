@@ -1,6 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { ArrowUpRight, MessagesSquare, Sparkles } from "lucide-react";
-import { IconCircleButton } from "@/components/luchikey/kit";
+import { ArrowUpRight, ChevronDown, MessagesSquare, Sparkles } from "lucide-react";
 import { HoverTip } from "@/components/ui/hover-tip";
 import {
   DropdownMenu,
@@ -27,16 +26,24 @@ export function StudioMenu() {
   return (
     <DropdownMenu>
       <HoverTip
-        content={t("luchikey.studio.menuLabel")}
+        content={t("luchikey.studio.sectionHint")}
         disableHoverableContent
       >
         <DropdownMenuTrigger asChild>
-          <IconCircleButton
-            aria-label={t("luchikey.studio.menuLabel")}
+          <button
+            type="button"
+            data-testid="studio-menu-trigger"
+            aria-label={t("luchikey.studio.buttonLabel")}
             title=""
-            icon={Sparkles}
-            variant="white"
-          />
+            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--lk-badge-purple-fg)]/25 bg-[var(--lk-badge-purple-bg)] px-3 text-[13px] font-semibold text-[var(--lk-badge-purple-fg)] lk-shadow-chip motion-safe:transition-colors hover:brightness-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-badge-purple-fg)]/50 dark:hover:brightness-110"
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span>{t("luchikey.studio.buttonLabel")}</span>
+            <ChevronDown
+              className="h-3 w-3 shrink-0 opacity-75"
+              aria-hidden="true"
+            />
+          </button>
         </DropdownMenuTrigger>
       </HoverTip>
       <DropdownMenuContent align="end" className="min-w-[230px]">
