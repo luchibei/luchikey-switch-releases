@@ -1,4 +1,4 @@
-import { useEffect, useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { Pencil } from "lucide-react";
@@ -21,6 +21,10 @@ import {
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import {
   isValidTaxNo,
   normalizeInvoiceTitle,
@@ -63,6 +67,16 @@ export function InvoiceEditDialog({
     taxNo?: string;
     itemName?: string;
   }>({});
+  const mountedRef = useRef(true);
+  const activeInvoiceIdRef = useRef<number | null>(invoice?.id ?? null);
+  activeInvoiceIdRef.current = invoice?.id ?? null;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const ids = {
     title: useId(),
@@ -143,11 +157,13 @@ export function InvoiceEditDialog({
       return;
     }
 
+    const targetInvoiceId = invoice.id;
+    const sessionTarget = captureProfileTarget(queryClient);
     setSaving(true);
     setFormError(null);
     setFieldErrors({});
     try {
-      const updated = await invoicesApi.updateHeader(invoice.id, {
+      const updated = await invoicesApi.updateHeader(targetInvoiceId, {
         title: trimmedTitle,
         taxNo: normalizedTax,
         itemName: trimmedItem,
@@ -155,24 +171,31 @@ export function InvoiceEditDialog({
         unit: unit.trim(),
         remark: remark.trim(),
       });
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: invoiceQueryKeys.listAll }),
         queryClient.invalidateQueries({
-          queryKey: invoiceQueryKeys.detail(invoice.id),
+          queryKey: invoiceQueryKeys.detail(targetInvoiceId),
         }),
       ]);
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       toast.success(
         t("luchikey.invoices.edit.savedToast", {
           defaultValue: "发票抬头已更新",
         }),
       );
+      if (!mountedRef.current || activeInvoiceIdRef.current !== targetInvoiceId)
+        return;
       onUpdated?.(updated);
       onClose();
     } catch (error) {
-      setFormError(relayErrorMessage(t, error));
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
+      if (mountedRef.current && activeInvoiceIdRef.current === targetInvoiceId) {
+        setFormError(relayErrorMessage(t, error));
+      }
       reportError(error);
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
