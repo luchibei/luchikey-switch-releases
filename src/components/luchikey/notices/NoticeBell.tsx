@@ -25,8 +25,10 @@ const NO_DRAG_STYLE: CSSProperties = isMac()
  * 没登录时不显示。
  */
 export function NoticeBell() {
-  const { signedIn } = useRelayAccount();
-  return signedIn ? <SignedInBell /> : null;
+  const { signedIn, status } = useRelayAccount();
+  return signedIn ? (
+    <SignedInBell key={status?.user?.id ?? "none"} />
+  ) : null;
 }
 
 function SignedInBell() {

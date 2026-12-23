@@ -290,4 +290,34 @@ describe("NoticeBell lottery draws", () => {
     );
     await waitFor(() => expect(bell).toHaveFocus());
   });
+
+  it("closes the open notice dialog when switching signed-in accounts", async () => {
+    const user = userEvent.setup();
+    account.status = { ...(signedIn() as object), user: { id: 1 } };
+    const client = createTestQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <NoticeBell />
+      </QueryClientProvider>,
+    );
+
+    const bell = await screen.findByRole("button", { name: "公告" });
+    await user.click(bell);
+    expect(
+      await screen.findByRole("dialog", { name: "公告" }),
+    ).toBeInTheDocument();
+
+    account.status = { ...(signedIn() as object), user: { id: 2 } };
+    rerender(
+      <QueryClientProvider client={client}>
+        <NoticeBell />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(
+        screen.queryByRole("dialog", { name: "公告" }),
+      ).not.toBeInTheDocument(),
+    );
+  });
 });
