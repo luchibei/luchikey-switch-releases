@@ -10,6 +10,7 @@ import { CircleDollarSign, History, TicketPercent } from "lucide-react";
 import { FormErrorAlert, PillButton } from "@/components/luchikey/kit";
 import type { UserCoupon } from "@/lib/api/relayCoupons";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { useRelayAccount } from "../../account/RelayAccountProvider";
 import { scrollPageToElement } from "../../shell/pageScroll";
 import { OrderDetailDialog } from "../payment/OrderDetailDialog";
 import { usePaymentCenter } from "../payment/PaymentCenter";
@@ -45,9 +46,20 @@ const SCROLL_MARGIN = 16;
  */
 export function CouponsSection() {
   const { t } = useTranslation();
+  const account = useRelayAccount();
+  const accountId = account?.status?.user?.id ?? null;
+  const prevAccountIdRef = useRef<number | null>(accountId);
   const [tab, setTab] = useState<CouponTab>("available");
   const [orderId, setOrderId] = useState<number | null>(null);
   const [usageOpen, setUsageOpen] = useState(false);
+
+  // Close open order/usage dialogs when switching accounts
+  useEffect(() => {
+    if (prevAccountIdRef.current === accountId) return;
+    prevAccountIdRef.current = accountId;
+    setOrderId(null);
+    setUsageOpen(false);
+  }, [accountId]);
   const usageButton = useReturnFocus(usageOpen);
   // 券卡上的「查看订单」：订单对话框关掉后焦点回到点开它的那个按钮
   const orderOpener = useReturnFocusToOpener();

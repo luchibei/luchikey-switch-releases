@@ -31,7 +31,10 @@ const payment = vi.hoisted(() => ({
   resumeOrder: vi.fn(),
   openOrders: vi.fn(),
 }));
-const account = vi.hoisted(() => ({ reportError: vi.fn() }));
+const account = vi.hoisted(() => ({
+  reportError: vi.fn(),
+  status: { user: { id: 1 } },
+}));
 
 vi.mock("@/lib/api/relayCoupons", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayCoupons")>()),
@@ -487,6 +490,42 @@ describe("CouponsSection", () => {
     await user.click(screen.getByRole("button", { name: "common.retry" }));
     expect(await screen.findByText("券 2")).toBeInTheDocument();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("closes open order detail dialog when switching accounts", async () => {
+    account.status = { user: { id: 1 } };
+    try {
+      couponsApi.mine.mockResolvedValue(
+        pageOf([coupon(1, { status: "used", orderId: 88 })]),
+      );
+      paymentApi.order.mockResolvedValue(ORDER_88);
+      const user = userEvent.setup();
+      const client = createTestQueryClient();
+      const { rerender } = render(
+        <QueryClientProvider client={client}>
+          <CouponsSection />
+        </QueryClientProvider>,
+      );
+
+      await user.click(await screen.findByRole("button", { name: "已使用" }));
+      await user.click(
+        await screen.findByRole("button", { name: /查看订单/ }),
+      );
+      expect(await screen.findByRole("dialog")).toBeInTheDocument();
+
+      account.status = { user: { id: 2 } };
+      rerender(
+        <QueryClientProvider client={client}>
+          <CouponsSection />
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() =>
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument(),
+      );
+    } finally {
+      account.status = { user: { id: 1 } };
+    }
   });
 });
 
