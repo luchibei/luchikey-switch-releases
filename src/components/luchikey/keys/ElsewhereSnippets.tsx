@@ -152,14 +152,21 @@ export function ElsewhereSnippets({
         anchor.href = url;
         anchor.download = "codex-models.json";
         anchor.click();
-        URL.revokeObjectURL(url);
-      } else {
-        await copyText(content);
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        toast.success(t("luchikey.keyTools.elsewhere.catalogDownloaded"));
+        return;
       }
+      await copyText(content);
       toast.success(t("luchikey.keyTools.elsewhere.catalogDownloaded"));
     } catch {
-      await copyText(content).catch(() => {});
-      toast.success(t("luchikey.keyTools.elsewhere.catalogDownloaded"));
+      try {
+        await copyText(content);
+        toast.success(t("luchikey.keyTools.elsewhere.catalogDownloaded"));
+        return;
+      } catch {
+        // fall through to error toast
+      }
+      toast.error(t("common.copyFailed", { defaultValue: "下载或复制失败，请稍后重试" }));
     }
   };
 
