@@ -685,6 +685,7 @@
     "importSuccess": "Import erfolgreich!",
     "importFailed": "Import fehlgeschlagen",
     "syncLiveFailed": "Importiert, aber die Synchronisierung mit dem aktuellen Anbieter ist fehlgeschlagen. Bitte wählen Sie den Anbieter erneut manuell aus.",
+    "importRefreshWarning": "Konfiguration importiert. Öffnen Sie die App erneut, um die Ansicht zu aktualisieren. Ein erneuter Import ist nicht nötig.",
     "importPartialSuccess": "Konfiguration importiert, aber die Synchronisierung mit dem aktuellen Anbieter ist fehlgeschlagen.",
     "importPartialHint": "Bitte wählen Sie den Anbieter manuell erneut aus, um die Live-Konfiguration zu aktualisieren.",
     "configExported": "Konfiguration exportiert nach:",

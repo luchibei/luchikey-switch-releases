@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { settingsApi } from "@/lib/api";
@@ -8,6 +8,7 @@ export type ImportStatus =
   | "importing"
   | "success"
   | "partial-success"
+  | "refresh-warning"
   | "error";
 
 export interface UseImportExportOptions {
@@ -20,6 +21,7 @@ export interface UseImportExportResult {
   errorMessage: string | null;
   backupId: string | null;
   isImporting: boolean;
+  isBusy: boolean;
   selectImportFile: () => Promise<void>;
   clearSelection: () => void;
   importConfig: () => Promise<void>;
@@ -37,9 +39,27 @@ export function useImportExport(
   const [status, setStatus] = useState<ImportStatus>("idle");
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [backupId, setBackupId] = useState<string | null>(null);
-  const [isImporting, setIsImporting] = useState(false);
+  const [operation, setOperation] = useState<
+    "select" | "import" | "export" | null
+  >(null);
+  const busy = useRef(false);
+  const selection = useRef("");
+
+  // A native dialog can outlive a render. Acquire the lock before any await.
+  const begin = useCallback((kind: "select" | "import" | "export") => {
+    if (busy.current) return false;
+    busy.current = true;
+    setOperation(kind);
+    return true;
+  }, []);
+  const finish = useCallback(() => {
+    busy.current = false;
+    setOperation(null);
+  }, []);
 
   const clearSelection = useCallback(() => {
+    if (busy.current) return;
+    selection.current = "";
     setSelectedFile("");
     setStatus("idle");
     setErrorMessage(null);
@@ -47,10 +67,13 @@ export function useImportExport(
   }, []);
 
   const selectImportFile = useCallback(async () => {
+    if (!begin("select")) return;
     try {
       const filePath = await settingsApi.openFileDialog();
       if (filePath) {
+        selection.current = filePath;
         setSelectedFile(filePath);
+        setBackupId(null);
         setStatus("idle");
         setErrorMessage(null);
       }
@@ -61,10 +84,13 @@ export function useImportExport(
           defaultValue: "选择文件失败",
         }),
       );
+    } finally {
+      finish();
     }
-  }, [t]);
+  }, [begin, finish, t]);
 
   const importConfig = useCallback(async () => {
+    if (busy.current || selectedFile !== selection.current) return;
     if (!selectedFile) {
       toast.error(
         t("settings.selectFileFailed", {
@@ -74,9 +100,7 @@ export function useImportExport(
       return;
     }
 
-    if (isImporting) return;
-
-    setIsImporting(true);
+    if (!begin("import")) return;
     setStatus("importing");
     setErrorMessage(null);
 
@@ -94,30 +118,35 @@ export function useImportExport(
         return;
       }
 
+      // The native import has committed. A failed view refresh must not offer
+      // to repeat the import or obscure a separate provider sync warning.
+      selection.current = "";
+      setSelectedFile("");
       setBackupId(result.backupId ?? null);
-      await onImportSuccess?.();
-
       const postSyncWarning = result.warning?.trim();
-      if (!postSyncWarning) {
-        setStatus("success");
-        toast.success(
-          t("settings.importSuccess", {
-            defaultValue: "配置导入成功",
-          }),
+      let refreshWarning = "";
+      try {
+        await onImportSuccess?.();
+      } catch {
+        refreshWarning = t("settings.importRefreshWarning");
+      }
+
+      if (postSyncWarning || refreshWarning) {
+        const details = [postSyncWarning, refreshWarning]
+          .filter(Boolean)
+          .join("\n");
+        setStatus(postSyncWarning ? "partial-success" : "refresh-warning");
+        setErrorMessage(details);
+        toast.warning(
+          postSyncWarning
+            ? t("settings.importPartialSuccess") + "\n" + details
+            : details,
           { closeButton: true },
         );
       } else {
-        console.warn(
-          "[useImportExport] Post-import sync completed with warning",
-          postSyncWarning,
-        );
-        setStatus("partial-success");
-        setErrorMessage(postSyncWarning);
-        toast.warning(
-          `${t("settings.importPartialSuccess", {
-            defaultValue:
-              "配置已导入，但同步到当前供应商失败。请手动重新选择一次供应商。",
-          })}\n${postSyncWarning}`,
+        setStatus("success");
+        toast.success(
+          t("settings.importSuccess", { defaultValue: "配置导入成功" }),
           { closeButton: true },
         );
       }
@@ -134,11 +163,12 @@ export function useImportExport(
         }),
       );
     } finally {
-      setIsImporting(false);
+      finish();
     }
-  }, [isImporting, onImportSuccess, selectedFile, t]);
+  }, [begin, finish, onImportSuccess, selectedFile, t]);
 
   const exportConfig = useCallback(async () => {
+    if (!begin("export")) return;
     try {
       const now = new Date();
       const stamp = `${now.getFullYear()}${String(now.getMonth() + 1).padStart(2, "0")}${String(now.getDate()).padStart(2, "0")}_${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}${String(now.getSeconds()).padStart(2, "0")}`;
@@ -172,10 +202,13 @@ export function useImportExport(
           message: error instanceof Error ? error.message : String(error ?? ""),
         }),
       );
+    } finally {
+      finish();
     }
-  }, [t]);
+  }, [begin, finish, t]);
 
   const resetStatus = useCallback(() => {
+    if (busy.current) return;
     setStatus("idle");
     setErrorMessage(null);
     setBackupId(null);
@@ -186,7 +219,8 @@ export function useImportExport(
     status,
     errorMessage,
     backupId,
-    isImporting,
+    isImporting: operation === "import",
+    isBusy: operation !== null,
     selectImportFile,
     clearSelection,
     importConfig,

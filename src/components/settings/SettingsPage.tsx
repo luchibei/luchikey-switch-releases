@@ -134,6 +134,7 @@ export function SettingsPage({
     errorMessage,
     backupId,
     isImporting,
+    isBusy: backupBusy,
     selectImportFile,
     importConfig,
     exportConfig,
@@ -668,6 +669,7 @@ export function SettingsPage({
                   errorMessage={errorMessage}
                   backupId={backupId}
                   isImporting={isImporting}
+                  isBusy={backupBusy}
                   onSelectFile={selectImportFile}
                   onImport={importConfig}
                   onExport={exportConfig}

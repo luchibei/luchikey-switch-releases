@@ -685,6 +685,7 @@
     "importSuccess": "匯入成功！",
     "importFailed": "匯入失敗",
     "syncLiveFailed": "已匯入，但同步至目前供應商失敗，請手動重新選擇一次供應商。",
+    "importRefreshWarning": "設定已匯入，但畫面未更新。請重新開啟應用程式查看最新設定，無須再次匯入。",
     "importPartialSuccess": "設定已匯入，但同步至目前供應商失敗。",
     "importPartialHint": "請手動重新選擇一次供應商以重新整理對應設定。",
     "configExported": "設定已匯出至：",

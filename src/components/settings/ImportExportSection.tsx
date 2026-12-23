@@ -1,4 +1,3 @@
-import { useMemo } from "react";
 import {
   AlertCircle,
   CheckCircle2,
@@ -17,6 +16,7 @@ interface ImportExportSectionProps {
   errorMessage: string | null;
   backupId: string | null;
   isImporting: boolean;
+  isBusy?: boolean;
   onSelectFile: () => Promise<void>;
   onImport: () => Promise<void>;
   onExport: () => Promise<void>;
@@ -29,6 +29,7 @@ export function ImportExportSection({
   errorMessage,
   backupId,
   isImporting,
+  isBusy = false,
   onSelectFile,
   onImport,
   onExport,
@@ -36,11 +37,7 @@ export function ImportExportSection({
 }: ImportExportSectionProps) {
   const { t } = useTranslation();
 
-  const selectedFileName = useMemo(() => {
-    if (!selectedFile) return "";
-    const segments = selectedFile.split(/[\\/]/);
-    return segments[segments.length - 1] || selectedFile;
-  }, [selectedFile]);
+  const locked = isImporting || isBusy;
 
   return (
     <section className="space-y-4">
@@ -61,7 +58,7 @@ export function ImportExportSection({
               variant="solid"
               className={`w-full h-auto py-3 px-4 ${selectedFile && !isImporting ? "flex-col items-start" : "items-center"}`}
               onClick={!selectedFile ? onSelectFile : onImport}
-              disabled={isImporting}
+              disabled={locked}
             >
               <div className="flex items-center gap-2 w-full justify-center">
                 {isImporting ? (
@@ -81,8 +78,11 @@ export function ImportExportSection({
               </div>
               {selectedFile && !isImporting && (
                 <div className="mt-2 w-full text-left">
-                  <p className="text-xs font-mono opacity-80 truncate">
-                    📄 {selectedFileName}
+                  <p
+                    dir="auto"
+                    className="text-xs font-mono opacity-80 whitespace-normal break-all"
+                  >
+                    {selectedFile}
                   </p>
                 </div>
               )}
@@ -91,7 +91,7 @@ export function ImportExportSection({
               <button
                 type="button"
                 onClick={onClear}
-                disabled={isImporting}
+                disabled={locked}
                 className="absolute -top-2 -right-2 h-6 w-6 rounded-full bg-danger hover:brightness-110 disabled:opacity-50 disabled:cursor-not-allowed text-white flex items-center justify-center shadow-lg transition-colors z-10"
                 aria-label={t("common.clear")}
               >
@@ -107,6 +107,7 @@ export function ImportExportSection({
               variant="neutral"
               className="w-full h-full py-3 px-4 items-center"
               onClick={onExport}
+              disabled={locked}
             >
               <Save className="h-4 w-4" />
               {t("settings.exportConfig")}
@@ -114,11 +115,13 @@ export function ImportExportSection({
           </div>
         </div>
 
-        <ImportStatusMessage
-          status={status}
-          errorMessage={errorMessage}
-          backupId={backupId}
-        />
+        <div role="status" aria-live="polite">
+          <ImportStatusMessage
+            status={status}
+            errorMessage={errorMessage}
+            backupId={backupId}
+          />
+        </div>
       </div>
     </section>
   );
@@ -175,14 +178,20 @@ function ImportStatusMessage({
     );
   }
 
-  if (status === "partial-success") {
+  if (status === "partial-success" || status === "refresh-warning") {
     return (
       <div
         className={`${baseClass} border-transparent bg-warning-soft text-warning-text `}
       >
         <AlertCircle className="mt-0.5 h-5 w-5 flex-shrink-0" />
         <div className="space-y-1.5">
-          <p className="font-semibold">{t("settings.importPartialSuccess")}</p>
+          <p className="font-semibold">
+            {t(
+              status === "refresh-warning"
+                ? "settings.importSuccess"
+                : "settings.importPartialSuccess",
+            )}
+          </p>
           {backupId ? (
             <p className="text-xs text-warning-text">
               {t("settings.backupId")}: {backupId}
@@ -193,7 +202,11 @@ function ImportStatusMessage({
               {errorMessage}
             </p>
           ) : null}
-          <p className="text-warning-text">{t("settings.importPartialHint")}</p>
+          {status === "partial-success" && (
+            <p className="text-warning-text">
+              {t("settings.importPartialHint")}
+            </p>
+          )}
         </div>
       </div>
     );

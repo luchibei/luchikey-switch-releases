@@ -685,6 +685,7 @@
     "importSuccess": "导入成功！",
     "importFailed": "导入失败",
     "syncLiveFailed": "已导入，但同步到当前供应商失败，请手动重新选择一次供应商。",
+    "importRefreshWarning": "配置已导入，但界面没有刷新。请重新打开应用查看最新配置，无需再次导入。",
     "importPartialSuccess": "配置已导入，但同步到当前供应商失败。",
     "importPartialHint": "请手动重新选择一次供应商以刷新对应配置。",
     "configExported": "配置已导出到：",

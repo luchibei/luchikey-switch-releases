@@ -685,6 +685,7 @@
     "importSuccess": "Import Successful!",
     "importFailed": "Import Failed",
     "syncLiveFailed": "Imported, but failed to sync to the current provider. Please reselect the provider manually.",
+    "importRefreshWarning": "Configuration imported. Reopen the app to refresh the display. No need to import again.",
     "importPartialSuccess": "Config imported, but failed to sync to the current provider.",
     "importPartialHint": "Please manually reselect the provider to refresh the live configuration.",
     "configExported": "Config exported to:",

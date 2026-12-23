@@ -685,6 +685,7 @@
     "importSuccess": "インポート成功！",
     "importFailed": "インポート失敗",
     "syncLiveFailed": "インポートしましたが、現在のプロバイダーへの同期に失敗しました。手動で再選択してください。",
+    "importRefreshWarning": "設定はインポート済みです。アプリを開き直して表示を更新してください。再インポートは不要です。",
     "importPartialSuccess": "設定はインポートされましたが、現在のプロバイダーへの同期に失敗しました。",
     "importPartialHint": "ライブ設定を更新するため、もう一度プロバイダーを選択してください。",
     "configExported": "設定をエクスポートしました:",

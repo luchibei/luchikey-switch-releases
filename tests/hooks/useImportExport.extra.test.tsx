@@ -48,6 +48,113 @@ describe("useImportExport Hook (edge cases)", () => {
     vi.useRealTimers();
   });
 
+  it.each([undefined, "provider sync failed"])(
+    "consumes a committed selection once and allows deliberate reselection (warning: %s)",
+    async (warning) => {
+      openFileDialogMock.mockResolvedValue("/one/config.sql");
+      importConfigMock.mockResolvedValue({
+        success: true,
+        backupId: "before",
+        warning,
+      });
+      const { result } = renderHook(() => useImportExport());
+      await act(async () => {
+        await result.current.selectImportFile();
+      });
+      const savedImport = result.current.importConfig;
+      await act(async () => {
+        await Promise.all([savedImport(), savedImport()]);
+      });
+      expect(importConfigMock).toHaveBeenCalledTimes(1);
+      expect(result.current.selectedFile).toBe("");
+      expect(result.current.backupId).toBe("before");
+      expect(result.current.status).toBe(
+        warning ? "partial-success" : "success",
+      );
+      await act(async () => {
+        await savedImport();
+      });
+      expect(importConfigMock).toHaveBeenCalledTimes(1);
+      openFileDialogMock.mockResolvedValue("/two/config.sql");
+      await act(async () => {
+        await result.current.selectImportFile();
+      });
+      expect(result.current.selectedFile).toBe("/two/config.sql");
+      expect(result.current.backupId).toBeNull();
+      await act(async () => {
+        await result.current.importConfig();
+      });
+      expect(importConfigMock).toHaveBeenLastCalledWith("/two/config.sql");
+    },
+  );
+
+  it("blocks a competing backup operation until the dialog closes, then permits retry", async () => {
+    openFileDialogMock.mockResolvedValue("/one/config.sql");
+    let finish!: (path: string | null) => void;
+    saveFileDialogMock.mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          finish = resolve;
+        }),
+    );
+    const { result } = renderHook(() => useImportExport());
+    await act(async () => {
+      await result.current.selectImportFile();
+    });
+    let saving!: Promise<void>;
+    act(() => {
+      saving = result.current.exportConfig();
+      void result.current.exportConfig();
+      void result.current.importConfig();
+      void result.current.selectImportFile();
+      result.current.clearSelection();
+    });
+    expect(saveFileDialogMock).toHaveBeenCalledTimes(1);
+    expect(openFileDialogMock).toHaveBeenCalledTimes(1);
+    expect(importConfigMock).not.toHaveBeenCalled();
+    expect(result.current.selectedFile).toBe("/one/config.sql");
+    expect(result.current.isBusy).toBe(true);
+    await act(async () => {
+      finish(null);
+      await saving;
+    });
+    expect(result.current.isBusy).toBe(false);
+    importConfigMock.mockResolvedValue({ success: false, message: "invalid" });
+    await act(async () => {
+      await result.current.importConfig();
+    });
+    expect(importConfigMock).toHaveBeenCalledTimes(1);
+    expect(result.current.selectedFile).toBe("/one/config.sql");
+  });
+
+  it.each([undefined, "sync failed"])(
+    "distinguishes a refresh error after successful import from a failed import (warning: %s)",
+    async (warning) => {
+      openFileDialogMock.mockResolvedValue("/one/config.sql");
+      importConfigMock.mockResolvedValue({
+        success: true,
+        backupId: "before",
+        warning,
+      });
+      const onImportSuccess = vi.fn().mockRejectedValue(new Error("refresh"));
+      const { result } = renderHook(() => useImportExport({ onImportSuccess }));
+      await act(async () => {
+        await result.current.selectImportFile();
+      });
+      await act(async () => {
+        await result.current.importConfig();
+      });
+      expect(result.current.status).toBe(
+        warning ? "partial-success" : "refresh-warning",
+      );
+      expect(result.current.backupId).toBe("before");
+      expect(result.current.selectedFile).toBe("");
+      expect(toastErrorMock).not.toHaveBeenCalled();
+      expect(toastWarningMock).toHaveBeenCalledTimes(1);
+      if (warning) expect(result.current.errorMessage).toContain(warning);
+    },
+  );
+
   it("keeps state unchanged when file dialog resolves to null", async () => {
     openFileDialogMock.mockResolvedValue(null);
     const { result } = renderHook(() => useImportExport());

@@ -685,6 +685,7 @@
     "importSuccess": "İçe Aktarma Başarılı!",
     "importFailed": "İçe Aktarma Başarısız",
     "syncLiveFailed": "İçe aktarıldı ancak geçerli sağlayıcıyla eşitle edilemedi. Lütfen sağlayıcıyı manuel olarak yeniden seçin.",
+    "importRefreshWarning": "Yapılandırma içe aktarıldı. Ekranı yenilemek için uygulamayı yeniden açın. Tekrar içe aktarmanız gerekmez.",
     "importPartialSuccess": "Yapılandırma içe aktarıldı ancak geçerli sağlayıcıyla eşitle edilemedi.",
     "importPartialHint": "Canlı yapılandırmayı yenilemek için lütfen sağlayıcıyı manuel olarak yeniden seçin.",
     "configExported": "Yapılandırma şuraya aktarıldı:",

@@ -56,6 +56,7 @@ describe("ImportExportSection Component", () => {
     );
 
     expect(screen.getByText(/config\.json/)).toBeInTheDocument();
+    expect(screen.getByText("/tmp/test/config.json")).toBeInTheDocument();
     const importButton = screen.getByRole("button", {
       name: /settings\.import/,
     });
@@ -83,6 +84,9 @@ describe("ImportExportSection Component", () => {
       screen.getByRole("button", { name: "settings.importing" }),
     ).toBeDisabled();
     expect(screen.getByText("common.loading")).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "settings.exportConfig" }),
+    ).toBeDisabled();
   });
 
   it("should display backup information on successful import", () => {
