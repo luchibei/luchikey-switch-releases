@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { LayoutList, ListChecks, Rows3, Search, X } from "lucide-react";
 import {
@@ -139,6 +139,7 @@ function SearchBox({
 }: Pick<KeysToolbarProps, "query" | "onQueryChange">) {
   const { t } = useTranslation();
   const id = useId();
+  const inputRef = useRef<HTMLInputElement>(null);
   return (
     <div role="search" className="relative min-w-[180px] flex-[1_1_220px]">
       <label htmlFor={id} className="sr-only">
@@ -149,6 +150,7 @@ function SearchBox({
         className="lk-icon pointer-events-none absolute start-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[var(--lk-ink-3)]"
       />
       <input
+        ref={inputRef}
         id={id}
         type="search"
         value={query}
@@ -170,7 +172,10 @@ function SearchBox({
         <button
           type="button"
           aria-label={t("luchikey.keyTools.clearSearch")}
-          onClick={() => onQueryChange("")}
+          onClick={() => {
+            onQueryChange("");
+            inputRef.current?.focus();
+          }}
           className="absolute end-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-full text-[var(--lk-ink-3)] hover:bg-[var(--lk-fill-hover)] hover:text-[var(--lk-ink-1)]"
         >
           <X aria-hidden="true" className="lk-icon h-3.5 w-3.5" />
