@@ -75,13 +75,27 @@ fn is_valid_auth_code(code: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+fn ct_eq_str(a: &str, b: &str) -> bool {
+    !a.is_empty() && bool::from(subtle::ConstantTimeEq::ct_eq(a.as_bytes(), b.as_bytes()))
+}
+
 fn parse_callback_query(query: &str) -> Option<BrowserAuthCallback> {
     let mut code = None;
     let mut state = None;
     for (k, v) in url::form_urlencoded::parse(query.as_bytes()) {
         match k.as_ref() {
-            "code" if !v.is_empty() => code = Some(v.into_owned()),
-            "state" if !v.is_empty() => state = Some(v.into_owned()),
+            "code" if !v.is_empty() => {
+                if code.is_some() {
+                    return None;
+                }
+                code = Some(v.into_owned());
+            }
+            "state" if !v.is_empty() => {
+                if state.is_some() {
+                    return None;
+                }
+                state = Some(v.into_owned());
+            }
             _ => {}
         }
     }
@@ -338,7 +352,7 @@ impl RelayAccount {
                     }
                     dl = &mut deeplink_rx => {
                         match dl {
-                            Ok(cb) if cb.state == state => return Ok(cb),
+                            Ok(cb) if ct_eq_str(&cb.state, &state) => return Ok(cb),
                             _ => {
                                 if *cancel_rx.borrow() {
                                     return Err(RelayError::with_reason(
@@ -433,7 +447,7 @@ async fn handle_callback_connection(
     }
     let raw = String::from_utf8_lossy(&buf[..total]);
     match parse_http_callback_request(&raw) {
-        Some(cb) if cb.state == expected_state => {
+        Some(cb) if ct_eq_str(&cb.state, expected_state) => {
             let resp = html_response(
                 "200 OK",
                 "LuchiKey 授权完成",
@@ -780,5 +794,23 @@ mod tests {
         let cb = cb_rx.recv().await.expect("callback should be delivered");
         assert_eq!(cb.code, "handoff_code_1234567890");
         server.await.unwrap();
+    }
+
+    #[test]
+    fn sec_sw_l02_01_ct_eq_and_reject_duplicate_callback_params() {
+        assert!(ct_eq_str("abc123", "abc123"));
+        assert!(!ct_eq_str("abc123", "abc124"));
+        assert!(!ct_eq_str("abc123", "abc12"));
+        assert!(!ct_eq_str("", ""));
+        assert!(parse_callback_query("code=valid_code_123456&state=state-ok").is_some());
+        assert!(
+            parse_callback_query("code=first_code_123456&code=second_code_12345&state=state-ok")
+                .is_none(),
+            "duplicate code parameter must be rejected"
+        );
+        assert!(
+            parse_callback_query("code=valid_code_123456&state=s1&state=s2").is_none(),
+            "duplicate state parameter must be rejected"
+        );
     }
 }
