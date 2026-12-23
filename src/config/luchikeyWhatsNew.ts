@@ -40,10 +40,12 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
       {
         title: {
           zh: "顶栏升级为「工作台」文字入口",
+          "zh-TW": "頂欄升級為「工作台」文字入口",
           en: "Labeled Studio entry pill in the top bar",
         },
         detail: {
           zh: "顶部菜单栏原来的纯图标生图按钮升级为带文字标签与下拉箭头的「工作台」胶囊，打开客户端即可一眼发现并一键免密进入生图或对话工作台。",
+          "zh-TW": "頂部選單欄原本的純圖示生圖按鈕升級為帶文字標籤與下拉箭頭的「工作台」膠囊，開啟用戶端即可一眼發現並一鍵免密進入生圖或對話工作台。",
           en: "Replaced the icon-only sparkle button in the top bar with a clearly labeled Studio pill and dropdown cue so you can jump straight into Image or Chat Studio in one click.",
         },
       },

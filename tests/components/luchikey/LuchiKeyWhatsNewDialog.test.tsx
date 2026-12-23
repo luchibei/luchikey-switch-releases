@@ -2,7 +2,10 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { LuchiKeyWhatsNewDialog } from "@/components/luchikey/LuchiKeyWhatsNewDialog";
-import { LUCHIKEY_WHATS_NEW_STORAGE_KEY } from "@/config/luchikeyWhatsNew";
+import {
+  LUCHIKEY_WHATS_NEW,
+  LUCHIKEY_WHATS_NEW_STORAGE_KEY,
+} from "@/config/luchikeyWhatsNew";
 
 const getVersionMock = vi.fn<() => Promise<string>>();
 
@@ -77,6 +80,39 @@ describe("LuchiKeyWhatsNewDialog", () => {
       ).toBeInTheDocument();
     } finally {
       await i18next.changeLanguage(prevLang || "zh");
+    }
+  });
+
+  it("renders Traditional Chinese highlights for v1.0.59", async () => {
+    const i18next = (await import("i18next")).default;
+    const prevLang = i18next.language;
+    await i18next.changeLanguage("zh-TW");
+    try {
+      window.localStorage.setItem(LUCHIKEY_WHATS_NEW_STORAGE_KEY, "1.0.58");
+      getVersionMock.mockResolvedValue("1.0.59");
+
+      render(<LuchiKeyWhatsNewDialog />);
+
+      expect(await screen.findByRole("dialog")).toBeInTheDocument();
+      expect(screen.getByText("頂欄升級為「工作台」文字入口")).toBeInTheDocument();
+      expect(
+        screen.getByText(/頂部選單欄原本的純圖示生圖按鈕升級為/),
+      ).toBeInTheDocument();
+    } finally {
+      await i18next.changeLanguage(prevLang || "zh");
+    }
+  });
+
+  it("defines non-empty zh, zh-TW, and en copy for every whats-new entry", () => {
+    for (const [version, entry] of Object.entries(LUCHIKEY_WHATS_NEW)) {
+      expect(entry.version).toBe(version);
+      expect(entry.items.length).toBeGreaterThan(0);
+      for (const item of entry.items) {
+        for (const lang of ["zh", "zh-TW", "en"] as const) {
+          expect(item.title[lang]?.trim().length).toBeGreaterThan(0);
+          expect(item.detail[lang]?.trim().length).toBeGreaterThan(0);
+        }
+      }
     }
   });
 });
