@@ -173,6 +173,11 @@ export function RedeemBox() {
       prevOwnerRef.current = ownerId;
       clearShopVisit();
       setShopReturned(false);
+      setCode("");
+      setFailure(null);
+      setInfoNotice(null);
+      setPasteNotice(null);
+      hideLotteryLine();
     }
   }, [ownerId]);
 

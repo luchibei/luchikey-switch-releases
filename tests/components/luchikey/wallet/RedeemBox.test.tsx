@@ -235,4 +235,40 @@ describe("RedeemBox Batch 2 features", () => {
       ).toBeInTheDocument(),
     );
   });
+
+  it("clears entered code and error state when switching accounts", async () => {
+    account.status = { signedIn: true, user: { id: 1 } };
+    try {
+      relayAccountApi.redeem.mockRejectedValueOnce({
+        kind: "invalidRequest",
+        message: "bad code",
+      });
+      const user = userEvent.setup();
+      const client = createTestQueryClient();
+      const { rerender } = render(
+        <QueryClientProvider client={client}>
+          <RedeemBox />
+        </QueryClientProvider>,
+      );
+
+      const input = screen.getByRole("textbox", { name: "兑换码" });
+      await user.type(input, "USER1-SECRET");
+      await user.click(screen.getByRole("button", { name: "兑换" }));
+      expect(await screen.findByRole("alert")).toBeInTheDocument();
+
+      account.status = { signedIn: true, user: { id: 2 } };
+      rerender(
+        <QueryClientProvider client={client}>
+          <RedeemBox />
+        </QueryClientProvider>,
+      );
+
+      await waitFor(() => {
+        expect(input).toHaveValue("");
+        expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+      });
+    } finally {
+      account.status = { signedIn: true, user: { id: 1 } };
+    }
+  });
 });
