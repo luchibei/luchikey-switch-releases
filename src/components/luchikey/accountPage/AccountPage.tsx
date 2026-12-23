@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { Fragment, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -189,7 +189,7 @@ export function AccountPage() {
             </div>
           )}
           {signedIn && profile.data && (
-            <>
+            <Fragment key={profile.data.id}>
               <AccountJumpBar />
               {!securitySummary.isError && securitySummary.data?.restricted && (
                 <div
@@ -233,7 +233,7 @@ export function AccountPage() {
               <SessionsSection
                 email={profile.data.emailBound ? profile.data.email : ""}
               />
-            </>
+            </Fragment>
           )}
         </div>
       </div>

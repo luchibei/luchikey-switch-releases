@@ -298,4 +298,27 @@ describe("AccountPage", () => {
     expect(list).toHaveTextContent("$3.50");
     expect(list).toHaveTextContent("待抵扣");
   });
+
+  it("remounts account-scoped sections when switching profile ids", async () => {
+    const client = createTestQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <AccountPage />
+      </QueryClientProvider>,
+    );
+    const firstSection = await screen.findByTestId("two-factor-row");
+
+    profileApi.get.mockResolvedValueOnce({ ...PROFILE, id: 999 });
+    await client.invalidateQueries({ queryKey: ["luchikey-relay", "profile"] });
+    rerender(
+      <QueryClientProvider client={client}>
+        <AccountPage />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      const nextSection = screen.getByTestId("two-factor-row");
+      expect(nextSection).not.toBe(firstSection);
+    });
+  });
 });
