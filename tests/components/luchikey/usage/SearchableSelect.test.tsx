@@ -168,4 +168,29 @@ describe("SearchableSelect", () => {
     await user.tab();
     expect(trigger).not.toHaveFocus();
   });
+
+  it("does not trigger remote onSearch while the popover is closed", () => {
+    vi.useFakeTimers();
+    const onSearch = vi.fn();
+    render(
+      <SearchableSelect
+        value={null}
+        onChange={vi.fn()}
+        options={[]}
+        allLabel="全部 Key"
+        searchPlaceholder="搜索 Key"
+        emptyLabel="没有匹配的结果"
+        ariaLabel="API Key"
+        remote
+        onSearch={onSearch}
+      />,
+    );
+
+    vi.advanceTimersByTime(500);
+    expect(onSearch).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("combobox", { name: "API Key" }));
+    vi.advanceTimersByTime(350);
+    expect(onSearch).toHaveBeenCalledWith("");
+  });
 });

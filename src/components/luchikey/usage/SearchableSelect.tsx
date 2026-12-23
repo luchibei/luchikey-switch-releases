@@ -78,12 +78,12 @@ export function SearchableSelect({
   const triggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
-    if (!remote || !onSearch) return;
+    if (!open || !remote || !onSearch) return;
     const timer = window.setTimeout(() => {
       onSearch(search);
     }, REMOTE_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
-  }, [remote, onSearch, search]);
+  }, [open, remote, onSearch, search]);
 
   const selectedOption =
     value !== null ? options.find((opt) => opt.value === value) : undefined;
