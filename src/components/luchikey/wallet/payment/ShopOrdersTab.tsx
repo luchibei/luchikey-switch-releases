@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { useInfiniteQuery } from "@tanstack/react-query";
@@ -426,6 +426,11 @@ function FulfillmentEntryRow({
   const { t } = useTranslation();
   const codeCopy = useCopyFeedback();
   const [revealed, setRevealed] = useState(false);
+
+  // Never keep the previous card code unmasked if a refresh replaces this slot
+  useEffect(() => {
+    setRevealed(false);
+  }, [entry.raw]);
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-[var(--lk-fill)] px-3 py-2">

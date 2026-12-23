@@ -898,4 +898,70 @@ describe("ShopOrdersTab localized statuses, 503 degradation, and safe multi-code
       expect(openShopSsoMock).toHaveBeenCalledWith("light", "zh-CN"),
     );
   });
+
+  it("remasks card code when refresh replaces the fulfillment payload at the same index", async () => {
+    const user = userEvent.setup();
+    const baseOrder = {
+      orderNo: "SH-REVEAL-1",
+      createdAt: "2026-12-20T00:00:00Z",
+      paidAt: "2026-12-20T00:00:00Z",
+      status: "delivered",
+      currency: "CNY",
+      totalAmount: 10,
+      onlinePaidAmount: 10,
+      walletPaidAmount: 0,
+      refundedAmount: 0,
+      hasRefundRecord: false,
+      products: [
+        {
+          productId: 1,
+          slug: "card",
+          title: "Card",
+          quantity: 1,
+          unitPrice: 10,
+          skuName: null,
+        },
+      ],
+      redemptionUrl: null,
+      redemptionKind: null,
+      invoiceEligible: false,
+      invoiceBlockedReason: "",
+      invoiceNo: null,
+      invoiceStatus: null,
+    };
+    relayCallMock
+      .mockResolvedValueOnce({
+        items: [{ ...baseOrder, fulfillmentPayload: "CODE-OLD-1111" }],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        pages: 1,
+      })
+      .mockResolvedValueOnce({
+        items: [{ ...baseOrder, fulfillmentPayload: "CODE-NEW-2222" }],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        pages: 1,
+      });
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <ShopOrdersTab onClose={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    await user.click(await screen.findByRole("button", { name: "显示卡密" }));
+    expect(screen.getByText("CODE-OLD-1111")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "刷新" }));
+    await waitFor(() => {
+      expect(screen.queryByText("CODE-OLD-1111")).toBeNull();
+      expect(screen.queryByText("CODE-NEW-2222")).toBeNull();
+      expect(screen.getByRole("button", { name: "显示卡密" })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+    });
+  });
 });
