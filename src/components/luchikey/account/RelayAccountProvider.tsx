@@ -573,13 +573,28 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
           probing = false;
         });
     };
-    const timer = setInterval(probeBalance, RECHARGE_POLL_MS);
+    const pollWhenVisible = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      probeBalance();
+    };
+    const timer = setInterval(pollWhenVisible, RECHARGE_POLL_MS);
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+        probeBalance();
+      }
+    };
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", handleVisibilityChange);
+    }
     const unsubscribeFocus = focusManager.subscribe((focused) => {
-      if (focused !== false) probeBalance();
+      if (focused !== false) pollWhenVisible();
     });
     return () => {
       active = false;
       clearInterval(timer);
+      if (typeof document !== "undefined") {
+        document.removeEventListener("visibilitychange", handleVisibilityChange);
+      }
       unsubscribeFocus();
     };
   }, [signedIn, watchOwnerId, watchUntil, queryClient, t, i18n.language]);
