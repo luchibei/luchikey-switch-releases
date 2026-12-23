@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { Bookmark, Pencil, Plus, Star, Trash2 } from "lucide-react";
@@ -24,6 +24,10 @@ import {
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import {
   isValidTaxNo,
   normalizeInvoiceTitle,
@@ -60,6 +64,25 @@ export function InvoiceProfilesDialog({
   }>({});
   const [deleting, setDeleting] = useState<InvoiceProfile | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (open) return;
+    setEditing(null);
+    setTitle("");
+    setTaxNo("");
+    setIsDefault(false);
+    setFormError(null);
+    setFieldError({});
+    setDeleting(null);
+  }, [open]);
 
   const ids = {
     title: useId(),
@@ -124,6 +147,7 @@ export function InvoiceProfilesDialog({
       return;
     }
 
+    const sessionTarget = captureProfileTarget(queryClient);
     setSaving(true);
     setFormError(null);
     setFieldError({});
@@ -138,23 +162,27 @@ export function InvoiceProfilesDialog({
       } else {
         await invoicesApi.updateProfile(editing.id, payload);
       }
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       await invalidate();
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       toast.success(
         t("luchikey.invoices.profiles.savedToast", {
           defaultValue: "常用抬头已保存",
         }),
       );
-      resetForm();
+      if (mountedRef.current) resetForm();
     } catch (error) {
-      setFormError(relayErrorMessage(t, error));
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
+      if (mountedRef.current) setFormError(relayErrorMessage(t, error));
       reportError(error);
     } finally {
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 
   const handleSetDefault = async (profile: InvoiceProfile) => {
     if (busyId !== null) return;
+    const sessionTarget = captureProfileTarget(queryClient);
     setBusyId(profile.id);
     setFormError(null);
     try {
@@ -163,42 +191,53 @@ export function InvoiceProfilesDialog({
         taxNo: profile.taxNo,
         isDefault: true,
       });
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       await invalidate();
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       toast.success(
         t("luchikey.invoices.profiles.savedToast", {
           defaultValue: "常用抬头已保存",
         }),
       );
     } catch (error) {
-      setFormError(relayErrorMessage(t, error));
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
+      if (mountedRef.current) setFormError(relayErrorMessage(t, error));
       reportError(error);
     } finally {
-      setBusyId(null);
+      if (mountedRef.current) setBusyId(null);
     }
   };
 
   const handleDelete = async (profile: InvoiceProfile) => {
     if (busyId !== null) return;
+    const sessionTarget = captureProfileTarget(queryClient);
     setBusyId(profile.id);
     setFormError(null);
     try {
       await invoicesApi.deleteProfile(profile.id);
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       await invalidate();
-      if (editing && editing !== "new" && editing.id === profile.id) {
-        resetForm();
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
+      if (mountedRef.current) {
+        if (editing && editing !== "new" && editing.id === profile.id) {
+          resetForm();
+        }
+        setDeleting(null);
       }
-      setDeleting(null);
       toast.success(
         t("luchikey.invoices.profiles.deletedToast", {
           defaultValue: "已删除常用抬头",
         }),
       );
     } catch (error) {
-      setDeleting(null);
-      setFormError(relayErrorMessage(t, error));
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
+      if (mountedRef.current) {
+        setDeleting(null);
+        setFormError(relayErrorMessage(t, error));
+      }
       reportError(error);
     } finally {
-      setBusyId(null);
+      if (mountedRef.current) setBusyId(null);
     }
   };
 
@@ -208,7 +247,7 @@ export function InvoiceProfilesDialog({
     <Dialog
       open={open}
       onOpenChange={(next) => {
-        if (!next && saving) return;
+        if (!next && (saving || busyId !== null)) return;
         if (!next) resetForm();
         onOpenChange(next);
       }}
@@ -511,8 +550,11 @@ export function InvoiceProfilesDialog({
         <DialogActions>
           <PillButton
             variant="muted"
-            disabled={saving}
-            onClick={() => onOpenChange(false)}
+            disabled={saving || busyId !== null}
+            onClick={() => {
+              resetForm();
+              onOpenChange(false);
+            }}
           >
             {t("common.close")}
           </PillButton>

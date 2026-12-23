@@ -87,7 +87,9 @@ vi.mock("@/components/luchikey/wallet/payment/QrCode", () => ({
 vi.mock("@/lib/toast", () => ({ toast }));
 
 import { InvoicesPage } from "@/components/luchikey/invoices/InvoicesPage";
+import { InvoiceEditDialog } from "@/components/luchikey/invoices/InvoiceEditDialog";
 import { InvoiceFeePayDialog } from "@/components/luchikey/invoices/InvoiceFeePayDialog";
+import { InvoiceProfilesDialog } from "@/components/luchikey/invoices/InvoiceProfilesDialog";
 import { openInvoicesPage } from "@/components/luchikey/invoices/invoiceIntent";
 
 const SUMMARY: InvoiceSummary = {
@@ -683,5 +685,98 @@ describe("InvoicesPage", () => {
         user: { ...account.status.user, id: 1 },
       };
     }
+  });
+
+  it("resets InvoiceProfilesDialog editing state when closed via the Close button", async () => {
+    const user = userEvent.setup();
+    invoicesApi.listProfiles.mockResolvedValue([]);
+    const client = createTestQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <InvoiceProfilesDialog open onOpenChange={() => undefined} />
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByTestId("lk-invoice-profiles-dialog");
+    await user.click(within(dialog).getByRole("button", { name: "新增抬头" }));
+    expect(within(dialog).getByLabelText(/发票抬头/)).toBeInTheDocument();
+
+    await user.click(
+      within(dialog).getByRole("button", { name: "common.close" }),
+    );
+    rerender(
+      <QueryClientProvider client={client}>
+        <InvoiceProfilesDialog open={false} onOpenChange={() => undefined} />
+      </QueryClientProvider>,
+    );
+    rerender(
+      <QueryClientProvider client={client}>
+        <InvoiceProfilesDialog open onOpenChange={() => undefined} />
+      </QueryClientProvider>,
+    );
+
+    const reopened = await screen.findByTestId("lk-invoice-profiles-dialog");
+    expect(within(reopened).queryByLabelText(/发票抬头/)).not.toBeInTheDocument();
+  });
+
+  it("drops stale InvoiceEditDialog completion after switching to another invoice", async () => {
+    const user = userEvent.setup();
+    let resolveUpdate!: (inv: Invoice) => void;
+    invoicesApi.updateHeader.mockImplementationOnce(
+      () =>
+        new Promise<Invoice>((resolve) => {
+          resolveUpdate = resolve;
+        }),
+    );
+    const invA: Invoice = {
+      ...ISSUED_INVOICE,
+      id: 81,
+      status: "pending",
+      title: "甲公司",
+    };
+    const invB: Invoice = {
+      ...ISSUED_INVOICE,
+      id: 82,
+      status: "pending",
+      title: "乙公司",
+    };
+    const onUpdated = vi.fn();
+    const onClose = vi.fn();
+    const client = createTestQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <InvoiceEditDialog
+          invoice={invA}
+          onClose={onClose}
+          onUpdated={onUpdated}
+        />
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByTestId("lk-invoice-edit-dialog");
+    await user.click(
+      within(dialog).getByRole("button", { name: /保存修改|保存/ }),
+    );
+    expect(invoicesApi.updateHeader).toHaveBeenCalledWith(
+      81,
+      expect.objectContaining({ title: "甲公司" }),
+    );
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <InvoiceEditDialog
+          invoice={invB}
+          onClose={onClose}
+          onUpdated={onUpdated}
+        />
+      </QueryClientProvider>,
+    );
+    resolveUpdate({ ...invA, title: "甲公司-新" });
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(onUpdated).not.toHaveBeenCalled();
+    expect(onClose).not.toHaveBeenCalled();
+    expect(within(dialog).getByLabelText(/发票抬头/)).toHaveValue("乙公司");
   });
 });
