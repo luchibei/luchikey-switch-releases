@@ -2,6 +2,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type CSSProperties,
 } from "react";
@@ -147,9 +148,16 @@ export function HomePage({
     preferImageKey?: boolean;
   } | null>(null);
 
+  const accountId = signedIn ? (status?.user?.id ?? null) : null;
+  const prevAccountIdRef = useRef<number | null>(accountId);
   useEffect(() => {
-    if (!signedIn) setQuickSetup(null);
-  }, [signedIn]);
+    const switched = prevAccountIdRef.current !== accountId;
+    prevAccountIdRef.current = accountId;
+    if (!signedIn || switched) {
+      setQuickSetup(null);
+      if (switched) setSetupApp(null);
+    }
+  }, [signedIn, accountId]);
 
   const refresh = () => {
     void dashboardQuery.refetch();
@@ -354,6 +362,7 @@ export function HomePage({
 
       {signedIn && (
         <HomeQuickSetupDialog
+          key={accountId ?? "none"}
           appId={quickSetup?.appId ?? null}
           currentKey={quickSetup?.currentKey}
           preferImageKey={quickSetup?.preferImageKey}

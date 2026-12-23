@@ -273,7 +273,7 @@ function renderHome({
       </RelayAccountProvider>
     </QueryClientProvider>,
   );
-  return { onNavigate, onOpenApp };
+  return { onNavigate, onOpenApp, queryClient };
 }
 
 const tile = (app: string) => screen.getByTestId(`lk-tool-card-${app}`);
@@ -1335,5 +1335,31 @@ describe("HomePage", () => {
       providersByApp.codex = prevCodex;
       currentByApp.codex = prevCurrent;
     }
+  });
+
+  it("closes open HomeQuickSetupDialog when switching signed-in accounts", async () => {
+    const user = userEvent.setup();
+    const { queryClient } = renderHome();
+    await waitForTools();
+
+    const gemini = tile("gemini");
+    await user.click(within(gemini).getByRole("button", { name: "配置中转站" }));
+    expect(
+      await screen.findByTestId("lk-home-quick-setup-dialog"),
+    ).toBeInTheDocument();
+
+    relayAccountApi.status.mockResolvedValue({
+      ...signedInStatus,
+      user: { ...signedInStatus.user, id: 999, email: "other@example.com" },
+    });
+    await queryClient.invalidateQueries({
+      queryKey: ["luchikey-relay", "status"],
+    });
+
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("lk-home-quick-setup-dialog"),
+      ).not.toBeInTheDocument(),
+    );
   });
 });
