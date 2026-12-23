@@ -289,4 +289,53 @@ describe("tray panel UsageTab", () => {
       expect(tab.className).toContain("text-foreground/75");
     }
   });
+
+  it("clears local sessionExpired state and refetches when switching signed-in account", async () => {
+    relayMocks.dashboard
+      .mockRejectedValueOnce({ kind: "sessionExpired", status: 401, message: "expired" })
+      .mockResolvedValueOnce({
+        balance: 50,
+        availableBalance: 50,
+        activeTemporaryBalance: 0,
+        temporaryBalanceExpiresAt: null,
+        totalApiKeys: 1,
+        activeApiKeys: 1,
+        todayRequests: 2,
+        todayActualCost: 0.9,
+        totalActualCost: 5,
+      });
+    const client = createTestQueryClient();
+    client.setQueryData(["settings"], {});
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <UsageTab
+          refreshKey={1}
+          visible
+          luchikeySignedIn
+          luchikeyUserId={1}
+          luchikeyOrigin="https://sub2api.luchikey.com"
+        />
+      </QueryClientProvider>,
+    );
+
+    const expiredErr = await screen.findByTestId("tray-usage-relay-error");
+    expect(expiredErr).toHaveAttribute("data-error-kind", "sessionExpired");
+
+    rerender(
+      <QueryClientProvider client={client}>
+        <UsageTab
+          refreshKey={1}
+          visible
+          luchikeySignedIn
+          luchikeyUserId={2}
+          luchikeyOrigin="https://sub2api.luchikey.com"
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(
+      await screen.findByTestId("tray-relay-today-cost"),
+    ).toHaveTextContent("$0.90");
+    expect(screen.queryByTestId("tray-usage-relay-error")).toBeNull();
+  });
 });

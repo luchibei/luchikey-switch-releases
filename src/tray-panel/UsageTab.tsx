@@ -294,6 +294,15 @@ export function UsageTab({
   const relayCacheOrigin = luchikeyOrigin ?? "";
 
   const [localSessionExpired, setLocalSessionExpired] = useState(false);
+  const lastRelayIdentityKeyRef = useRef(
+    `${relayCacheIdentity}|${relayCacheOrigin}`,
+  );
+  useEffect(() => {
+    const nextKey = `${relayCacheIdentity}|${relayCacheOrigin}`;
+    if (lastRelayIdentityKeyRef.current === nextKey) return;
+    lastRelayIdentityKeyRef.current = nextKey;
+    setLocalSessionExpired(false);
+  }, [relayCacheIdentity, relayCacheOrigin]);
   const effectiveSessionExpired = relaySessionExpired || localSessionExpired;
   const relayQueriesEnabled =
     visible && luchikeySignedIn && relayStatusReady && !effectiveSessionExpired;
