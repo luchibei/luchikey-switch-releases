@@ -13,6 +13,21 @@ export interface LuchiKeyWhatsNewEntry {
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.59": {
+    version: "1.0.59",
+    items: [
+      {
+        title: {
+          zh: "顶栏升级为「工作台」文字入口",
+          en: "Labeled Studio entry pill in the top bar",
+        },
+        detail: {
+          zh: "顶部菜单栏原来的纯图标生图按钮升级为带文字标签与下拉箭头的「工作台」胶囊，打开客户端即可一眼发现并一键免密进入生图或对话工作台。",
+          en: "Replaced the icon-only sparkle button in the top bar with a clearly labeled Studio pill and dropdown cue so you can jump straight into Image or Chat Studio in one click.",
+        },
+      },
+    ],
+  },
   "1.0.58": {
     version: "1.0.58",
     items: [
