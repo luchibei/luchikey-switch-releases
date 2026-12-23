@@ -63,9 +63,13 @@ vi.mock("@/lib/api/settings", () => ({
   },
 }));
 
+const checkForUpdateMock = vi.hoisted(() =>
+  vi.fn(async () => ({ status: "up-to-date" as const })),
+);
+
 vi.mock("@/lib/updater", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/updater")>()),
-  checkForUpdate: vi.fn(async () => ({ status: "up-to-date" })),
+  checkForUpdate: checkForUpdateMock,
 }));
 
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
@@ -80,6 +84,7 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
 describe("R3 UpdateContext download progress isolation", () => {
   beforeEach(() => {
     listeners.clear();
+    checkForUpdateMock.mockClear();
     autoUpdateStatusMock.mockReset().mockResolvedValue({
       supported: true,
       enabled: true,
@@ -91,12 +96,14 @@ describe("R3 UpdateContext download progress isolation", () => {
 
   it("does not re-render useUpdate() consumers on download progress ticks and memoizes effectiveUpdateInfo", async () => {
     let shellRenders = 0;
+    let latestIsChecking = false;
     const seenInfos: Array<unknown> = [];
     const seenProgress: Array<DownloadProgress | null> = [];
 
     function ShellConsumer() {
       const update = useUpdate();
       shellRenders += 1;
+      latestIsChecking = update.isChecking;
       seenInfos.push(update.updateInfo);
       return (
         <span data-testid="ver">
@@ -121,6 +128,8 @@ describe("R3 UpdateContext download progress isolation", () => {
     await waitFor(() => {
       expect(listeners.has(UPDATE_DOWNLOAD_PROGRESS_EVENT)).toBe(true);
       expect(seenInfos.at(-1)).toMatchObject({ availableVersion: "1.2.3" });
+      expect(checkForUpdateMock).toHaveBeenCalledTimes(1);
+      expect(latestIsChecking).toBe(false);
     });
 
     const rendersBeforeTicks = shellRenders;

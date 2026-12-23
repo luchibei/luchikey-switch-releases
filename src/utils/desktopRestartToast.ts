@@ -6,7 +6,7 @@ import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { appHas } from "@/config/appSpecs";
 import { desktopAppApi } from "@/lib/api/desktopApp";
 import type { AppId } from "@/lib/api/types";
-import { showScopedSuccess, toast } from "@/lib/toast";
+import * as toastModule from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 export const SKIP_DESKTOP_RESTART_CONFIRM_KEY =
@@ -117,7 +117,9 @@ export async function executeDesktopAppRestart({
   restartingApps.add(app);
   try {
     await desktopAppApi.restart(app);
-    toast.success(t("appPage.desktopApp.restarted", { name: displayName }), {
+    toastModule.toast.success(
+      t("appPage.desktopApp.restarted", { name: displayName }),
+      {
       closeButton: true,
     });
     if (queryClient) {
@@ -132,7 +134,7 @@ export async function executeDesktopAppRestart({
     }
   } catch (error) {
     const message = extractErrorMessage(error) || t("common.unknown");
-    toast.error(
+    toastModule.toast.error(
       t("appPage.desktopApp.restartFailed", {
         name: displayName,
         error: message,
@@ -193,10 +195,17 @@ export function showDesktopRestartableToast({
   requireRunning?: boolean;
   appendRestartHint?: boolean;
 }): string | number {
+  let scopedSuccess: typeof toastModule.showScopedSuccess | undefined;
+  try {
+    scopedSuccess = toastModule.showScopedSuccess;
+  } catch {
+    scopedSuccess = undefined;
+  }
   const fireSuccess =
-    typeof showScopedSuccess === "function"
-      ? (msg: string, opts?: ExternalToast) => showScopedSuccess(app, msg, opts)
-      : (msg: string, opts?: ExternalToast) => toast.success(msg, opts);
+    typeof scopedSuccess === "function"
+      ? (msg: string, opts?: ExternalToast) => scopedSuccess!(app, msg, opts)
+      : (msg: string, opts?: ExternalToast) =>
+          toastModule.toast.success(msg, opts);
   const id = fireSuccess(message, options);
   if (!appHas(app, "desktopApp") || options?.action) {
     return id;

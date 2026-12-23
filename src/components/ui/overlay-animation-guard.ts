@@ -8,6 +8,7 @@ export const OVERLAY_MOTION_CLASS =
 export interface OverlayAnimationGuard {
   isTransitioning: () => boolean;
   beginTransition: () => void;
+  clearTransition: () => void;
 }
 
 export function useOverlayAnimationGuard(): OverlayAnimationGuard {
@@ -34,7 +35,8 @@ export function useOverlayAnimationGuard(): OverlayAnimationGuard {
     () => ({
       isTransitioning: () => transitioningRef.current,
       beginTransition,
+      clearTransition,
     }),
-    [beginTransition],
+    [beginTransition, clearTransition],
   );
 }

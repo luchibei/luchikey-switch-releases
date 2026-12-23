@@ -141,7 +141,7 @@ export function useRefreshTools() {
 /** 把一个工具切到中转站或官方账号，并提示结果。 */
 export function useRelaySwitch() {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
+  const queryClient = useContext(QueryClientContext);
   const refresh = useRefreshTools();
   return useCallback(
     async (
@@ -181,7 +181,7 @@ export function useRelaySwitch() {
             description: t("luchikey.switch.restartHint"),
             duration: 6000,
           },
-          queryClient,
+          queryClient: queryClient ?? undefined,
         });
         notifySwitchResultExtras([result], t);
         if (appId === "codex" && target === "official") {
@@ -285,7 +285,7 @@ export interface ToggleCodexImageOptions {
 /** 一键开启或关闭 Codex 中转站原生生图扩展并刷新工具列表与托盘菜单。 */
 export function useToggleCodexImageGeneration() {
   const { t } = useTranslation();
-  const queryClient = useQueryClient();
+  const queryClient = useContext(QueryClientContext);
   const refresh = useRefreshTools();
   return useCallback(
     async (
@@ -342,7 +342,7 @@ export function useToggleCodexImageGeneration() {
               duration: 6000,
               closeButton: true,
             },
-            queryClient,
+            queryClient: queryClient ?? undefined,
           });
         }
       }

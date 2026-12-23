@@ -409,6 +409,7 @@ export function UpdateProvider({
     if (!enabled) return;
     // 延迟1秒后检查，避免影响启动体验
     const timer = setTimeout(() => {
+      if (isCheckingRef.current || lastCheckOkAtRef.current > 0) return;
       checkUpdate().catch((err) =>
         notifyBackgroundTaskFailed("updateCheck", err),
       );

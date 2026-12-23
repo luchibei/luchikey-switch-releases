@@ -16,14 +16,23 @@ function Popover({
   ...props
 }: React.ComponentPropsWithoutRef<typeof PopoverPrimitive.Root>) {
   const animation = useOverlayAnimationGuard();
+  const lastTransitionOpenRef = React.useRef<boolean | null>(null);
 
   const handleOpenChange = React.useCallback(
     (open: boolean) => {
+      lastTransitionOpenRef.current = open;
       animation.beginTransition();
       onOpenChange?.(open);
     },
     [animation, onOpenChange],
   );
+
+  React.useEffect(() => {
+    if (props.open === false && lastTransitionOpenRef.current === true) {
+      lastTransitionOpenRef.current = false;
+      animation.clearTransition();
+    }
+  }, [animation, props.open]);
 
   return (
     <PopoverAnimationContext.Provider value={animation}>
