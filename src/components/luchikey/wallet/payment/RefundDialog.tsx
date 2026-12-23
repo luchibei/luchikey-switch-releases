@@ -41,12 +41,21 @@ export function RefundDialog({
   const [sending, setSending] = useState(false);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const activeOrderIdRef = useRef<number | null>(order?.id ?? null);
+  activeOrderIdRef.current = order?.id ?? null;
+  const orderId = order?.id ?? null;
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
   }, []);
+
+  // Reset draft reason and error when switching orders or closing externally
+  useEffect(() => {
+    setReason("");
+    setError(null);
+  }, [orderId]);
 
   const close = () => {
     setReason("");
@@ -61,24 +70,33 @@ export function RefundDialog({
       setError(t("luchikey.orders.needReason"));
       return;
     }
+    const targetOrderId = order.id;
     inFlightRef.current = true;
     setSending(true);
     const target = captureProfileTarget(queryClient);
     try {
-      await paymentApi.requestRefund(order.id, text);
+      await paymentApi.requestRefund(targetOrderId, text);
       if (!isSameSessionTarget(queryClient, target)) return;
       toast.success(t("luchikey.orders.refundRequested"));
       await queryClient.invalidateQueries({
         queryKey: ["luchikey-relay", "payment-orders"],
       });
       void queryClient.invalidateQueries({
-        queryKey: relayQueryKeys.paymentOrder(order.id),
+        queryKey: relayQueryKeys.paymentOrder(targetOrderId),
       });
-      if (mountedRef.current && isSameSessionTarget(queryClient, target)) {
+      if (
+        mountedRef.current &&
+        isSameSessionTarget(queryClient, target) &&
+        activeOrderIdRef.current === targetOrderId
+      ) {
         close();
       }
     } catch (err) {
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+      if (
+        !mountedRef.current ||
+        !isSameSessionTarget(queryClient, target) ||
+        activeOrderIdRef.current !== targetOrderId
+      ) {
         return;
       }
       setError(paymentErrorText(t, err));
