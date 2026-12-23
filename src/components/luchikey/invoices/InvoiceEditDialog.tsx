@@ -21,7 +21,13 @@ import {
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
-import { isValidTaxNo, normalizeTaxNo, runeLength } from "./invoiceFormat";
+import {
+  isValidTaxNo,
+  normalizeInvoiceTitle,
+  normalizeTaxNo,
+  parsePastedInvoiceHeader,
+  runeLength,
+} from "./invoiceFormat";
 import { invoiceQueryKeys, useInvoiceProfiles } from "./invoiceQueries";
 
 interface InvoiceEditDialogProps {
@@ -97,7 +103,7 @@ export function InvoiceEditDialog({
     event.preventDefault();
     if (!invoice || saving) return;
 
-    const trimmedTitle = title.trim();
+    const trimmedTitle = normalizeInvoiceTitle(title);
     const normalizedTax = normalizeTaxNo(taxNo);
     const trimmedItem = itemName.trim();
     const nextErrors: { title?: string; taxNo?: string; itemName?: string } =
@@ -234,6 +240,28 @@ export function InvoiceEditDialog({
                 disabled={saving}
                 aria-invalid={fieldErrors.title ? true : undefined}
                 aria-describedby={fieldErrors.title ? ids.titleErr : undefined}
+                onPaste={(e) => {
+                  const pasted = e.clipboardData?.getData("text") ?? "";
+                  if (!pasted) return;
+                  const parsed = parsePastedInvoiceHeader(pasted);
+                  if (parsed?.title && parsed?.taxNo) {
+                    e.preventDefault();
+                    setTitle(parsed.title.slice(0, 100));
+                    setTaxNo(parsed.taxNo);
+                    setFieldErrors((p) => ({
+                      ...p,
+                      title: undefined,
+                      taxNo: undefined,
+                    }));
+                    return;
+                  }
+                  const cleaned = normalizeInvoiceTitle(pasted);
+                  if (cleaned && cleaned !== pasted) {
+                    e.preventDefault();
+                    setTitle(cleaned.slice(0, 100));
+                    setFieldErrors((p) => ({ ...p, title: undefined }));
+                  }
+                }}
                 onChange={(e) => {
                   setTitle(e.target.value);
                   setFieldErrors((p) => ({ ...p, title: undefined }));
@@ -255,7 +283,7 @@ export function InvoiceEditDialog({
                 id={ids.taxNo}
                 className={`${FIELD_CLASS} lk-num uppercase`}
                 value={taxNo}
-                maxLength={24}
+                maxLength={80}
                 disabled={saving}
                 aria-invalid={fieldErrors.taxNo ? true : undefined}
                 aria-describedby={fieldErrors.taxNo ? ids.taxNoErr : undefined}
@@ -268,6 +296,30 @@ export function InvoiceEditDialog({
                         defaultValue: "普票选填，企业报销建议填写",
                       })
                 }
+                onPaste={(e) => {
+                  const pasted = e.clipboardData?.getData("text") ?? "";
+                  if (!pasted) return;
+                  const parsed = parsePastedInvoiceHeader(pasted);
+                  if (parsed?.taxNo && parsed?.title) {
+                    e.preventDefault();
+                    setTaxNo(parsed.taxNo);
+                    if (!title.trim()) {
+                      setTitle(parsed.title.slice(0, 100));
+                    }
+                    setFieldErrors((p) => ({
+                      ...p,
+                      title: undefined,
+                      taxNo: undefined,
+                    }));
+                    return;
+                  }
+                  const cleaned = normalizeTaxNo(pasted);
+                  if (cleaned && cleaned !== pasted) {
+                    e.preventDefault();
+                    setTaxNo(cleaned);
+                    setFieldErrors((p) => ({ ...p, taxNo: undefined }));
+                  }
+                }}
                 onChange={(e) => {
                   setTaxNo(e.target.value);
                   setFieldErrors((p) => ({ ...p, taxNo: undefined }));

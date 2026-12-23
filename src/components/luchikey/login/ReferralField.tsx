@@ -15,6 +15,7 @@ import { FieldNote } from "./FieldNotes";
 import {
   affCodeShaped,
   consoleRegisterPath,
+  extractLabeledAffCode,
   parseInviteLink,
 } from "./inviteLink";
 
@@ -119,9 +120,19 @@ export const ReferralField = forwardRef<HTMLInputElement, ReferralFieldProps>(
             text: t("luchikey.auth.register.affForeignLink"),
           });
         } else {
-          onValueChange(trimmed);
+          const labeled = extractLabeledAffCode(trimmed);
+          onValueChange(labeled ?? trimmed);
           setLotteryInvite(null);
-          setPasteStatus(null);
+          setPasteStatus(
+            labeled
+              ? {
+                  tone: "ok",
+                  text: t("luchikey.auth.register.affFromLink", {
+                    code: labeled,
+                  }),
+                }
+              : null,
+          );
         }
       } catch {
         setPasteStatus({

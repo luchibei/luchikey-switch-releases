@@ -161,14 +161,18 @@ export function suggestEmailTypo(email: string): string | null {
   return fixed ? `${local}@${fixed}` : null;
 }
 
-import { parseInviteLink } from "./inviteLink";
+import { extractLabeledAffCode, parseInviteLink } from "./inviteLink";
 
 /**
- * 推荐人的邀请码也可以整条粘贴邀请链接（`…/register?aff=XXXX`）：只从本站链接取出里面的码。
+ * 推荐人的邀请码也可以整条粘贴邀请链接（`…/register?aff=XXXX`）或“邀请码：【XXXX】”：只从本站链接或明确标签取出里面的码。
  * 链接里没有码或非本站链接时原样留着，让用户看见自己贴了什么（提交前再拦）。
  */
 export function affCodeFrom(text: string, relayHost?: string): string {
   const parsed = parseInviteLink(text, relayHost);
   if (parsed?.kind === "ok") return parsed.aff;
+  if (!parsed || parsed.kind === "notLink") {
+    const labeled = extractLabeledAffCode(text);
+    if (labeled) return labeled;
+  }
   return text;
 }

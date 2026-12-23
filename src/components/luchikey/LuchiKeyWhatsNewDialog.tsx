@@ -14,6 +14,7 @@ import {
 import {
   LUCHIKEY_WHATS_NEW_STORAGE_KEY,
   resolveUpgradeWhatsNew,
+  resolveWhatsNewLang,
   type LuchiKeyWhatsNewEntry,
 } from "@/config/luchikeyWhatsNew";
 
@@ -68,8 +69,7 @@ export function LuchiKeyWhatsNewDialog() {
 
   if (!entry) return null;
 
-  const isZh = (i18n.resolvedLanguage ?? i18n.language).startsWith("zh");
-  const lang = isZh ? "zh" : "en";
+  const lang = resolveWhatsNewLang(i18n.resolvedLanguage ?? i18n.language);
 
   const handleClose = () => {
     safeWriteLastSeenVersion(entry.version);

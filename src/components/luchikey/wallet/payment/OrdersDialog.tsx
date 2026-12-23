@@ -31,6 +31,7 @@ import {
 } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
+  cleanOrderSearchKeyword,
   OrderFilterBar,
   readOrderFilter,
   saveOrderFilter,
@@ -134,7 +135,7 @@ function OrdersBody({
   const [keywordInput, setKeywordInput] = useState("");
   const [keyword, setKeyword] = useState("");
   useEffect(() => {
-    const trimmed = keywordInput.trim();
+    const trimmed = cleanOrderSearchKeyword(keywordInput);
     const timer = window.setTimeout(() => setKeyword(trimmed), 300);
     return () => window.clearTimeout(timer);
   }, [keywordInput]);

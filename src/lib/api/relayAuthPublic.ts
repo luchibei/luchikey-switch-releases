@@ -103,16 +103,33 @@ export function isSiteLinkHost(
  *
  * @param relayHost 应用正连着的网关的主机名（`RelayAccountStatus.host`，不含端口）
  */
+const EMBEDDED_HTTP_URL_RE =
+  /\bhttps?:\/\/[^\s<>"'`\u201c\u201d\u2018\u2019，。；！？）】\]}]+/i;
+const URL_TRAILING_PUNCT_RE = /[.,;:!?，。；！？、'"”’>`）】\]}]+$/;
+
+function extractCandidateUrl(raw: string): URL | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    return new URL(trimmed);
+  } catch {
+    const matched = EMBEDDED_HTTP_URL_RE.exec(trimmed);
+    if (!matched?.[0]) return null;
+    const cleaned = matched[0].replace(URL_TRAILING_PUNCT_RE, "");
+    try {
+      return new URL(cleaned);
+    } catch {
+      return null;
+    }
+  }
+}
+
 export function parseResetLink(
   text: string,
   relayHost?: string,
 ): ResetLink | null {
-  let url: URL;
-  try {
-    url = new URL(text.trim());
-  } catch {
-    return null;
-  }
+  const url = extractCandidateUrl(text);
+  if (!url) return null;
   if (!isSiteLinkHost(url, relayHost)) return null;
   if (!url.pathname.replace(/\/+$/, "").endsWith(RESET_PATH)) return null;
   const email = (url.searchParams.get("email") ?? "").trim();

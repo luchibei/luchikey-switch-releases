@@ -13,7 +13,9 @@ import {
   formatFeeRefundNote,
   isInvoiceBusinessRefusal,
   isValidTaxNo,
+  normalizeInvoiceTitle,
   normalizeTaxNo,
+  parsePastedInvoiceHeader,
 } from "@/components/luchikey/invoices/invoiceFormat";
 import { resolveInvoiceIdempotencyAttempt } from "@/components/luchikey/invoices/InvoiceApplyDialog";
 
@@ -161,11 +163,42 @@ describe("calcInvoiceQuote", () => {
 });
 
 describe("tax_no normalization and validation", () => {
-  it("normalizes whitespace, lowercase, and full-width chars", () => {
+  it("normalizes whitespace, lowercase, full-width chars, labels, and multi-line billing cards", () => {
     expect(normalizeTaxNo(" 9243 1023 mak6m2x39b ")).toBe("92431023MAK6M2X39B");
     expect(normalizeTaxNo("９２４３１０２３ＭＡＫ６Ｍ２Ｘ３９Ｂ")).toBe(
       "92431023MAK6M2X39B",
     );
+    expect(normalizeTaxNo("纳税人识别号：91440300MA5FX1234X")).toBe(
+      "91440300MA5FX1234X",
+    );
+    expect(normalizeTaxNo("统一社会信用代码：【9144 0300 MA5F X123 4X】")).toBe(
+      "91440300MA5FX1234X",
+    );
+    expect(normalizeTaxNo("Tax ID: #91440300MA5FX1234X")).toBe(
+      "91440300MA5FX1234X",
+    );
+    expect(normalizeInvoiceTitle("发票抬头：深圳市路驰科技有限公司")).toBe(
+      "深圳市路驰科技有限公司",
+    );
+    expect(
+      parsePastedInvoiceHeader("Tinder Labs Inc.\n91440300MA5FX1234X"),
+    ).toEqual({
+      title: "Tinder Labs Inc.",
+      taxNo: "91440300MA5FX1234X",
+    });
+    expect(
+      parsePastedInvoiceHeader(
+        [
+          "名称：深圳市路驰科技有限公司",
+          "纳税人识别号：9144 0300 MA5F X123 4X",
+          "开户行：招商银行深圳科技园支行",
+          "账号：7559 1234 5678 9010 1",
+        ].join("\n"),
+      ),
+    ).toEqual({
+      title: "深圳市路驰科技有限公司",
+      taxNo: "91440300MA5FX1234X",
+    });
   });
 
   it("enforces ^[0-9A-Z]{15,20}$ boundary lengths and charset", () => {

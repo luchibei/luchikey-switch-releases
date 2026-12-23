@@ -172,7 +172,12 @@ export function CheckinMonthDetails({
                         </div>
                         <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--lk-ink-3)]">
                           <span>
-                            {t("luchikey.checkinBoard.dailyRecordNote")}
+                            {rec.totalReward > 0
+                              ? t("luchikey.checkinBoard.dailyRecordNote")
+                              : t("luchikey.checkinBoard.zeroRecordNote", {
+                                  defaultValue:
+                                    "今日签到天数已计入（本次未发放临时余额）",
+                                })}
                           </span>
                           {hasMilestone && (
                             <span className="rounded-full bg-[var(--lk-badge-amber-bg)] px-1.5 py-0.5 text-[10.5px] font-semibold leading-none text-[var(--lk-badge-amber-fg)]">
@@ -191,8 +196,17 @@ export function CheckinMonthDetails({
                           )}
                         </div>
                       </div>
-                      <span className="lk-num shrink-0 text-[13px] font-extrabold text-[var(--lk-status-ok-fg)]">
-                        +{formatUsd(rec.totalReward, locale)}
+                      <span
+                        className={cn(
+                          "lk-num shrink-0 text-[13px] font-extrabold",
+                          rec.totalReward > 0
+                            ? "text-[var(--lk-status-ok-fg)]"
+                            : "text-[var(--lk-ink-3)]",
+                        )}
+                      >
+                        {rec.totalReward > 0
+                          ? `+${formatUsd(rec.totalReward, locale)}`
+                          : formatUsd(0, locale)}
                       </span>
                     </li>
                   );

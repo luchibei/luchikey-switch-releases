@@ -9,14 +9,87 @@ import { formatPayAmount } from "@/lib/luchikey/payment";
 
 export const TAX_NO_REGEX = /^[0-9A-Z]{15,20}$/;
 
-/** 规范化税号：兼容全角字符，去掉所有空白并转为大写 */
+const INVOICE_WRAPPER_RE =
+  /^[`"'\u201c\u201d\u2018\u2019【】\[\]()（）]+|[`"'\u201c\u201d\u2018\u2019【】\[\]()（）]+$/g;
+const TAX_NO_LABEL_RE =
+  /^(?:纳税人识别号|统一社会信用代码|社会信用代码|税务登记号|税号|tax\s*(?:id|no\.?|number)|tin)(?:\s*[:：=]\s*#?\s*|\s+)/i;
+const INLINE_TAX_SPLIT_RE =
+  /\s+(?=(?:纳税人识别号|统一社会信用代码|社会信用代码|税务登记号|税号|tax\s*(?:id|no\.?|number)|tin)\s*[:：])/i;
+const INVOICE_TITLE_LABEL_RE =
+  /^(?:发票抬头|开票抬头|企业名称|公司名称|单位名称|抬头名称|抬头|名称|invoice\s*title)\s*[:：]\s*/i;
+const NON_HEADER_BILLING_LINE_RE =
+  /^(?:开户行|开户银行|银行账号|开户账号|银行|账号|卡号|注册地址|单位地址|企业地址|地址|联系电话|注册电话|电话|备注|邮箱|收票邮箱)\s*[:：]/i;
+
+/** 规范化税号：兼容全角字符、标签前缀、括号引号与短横空白，并转为大写 */
 export function normalizeTaxNo(raw: string): string {
-  return raw.normalize("NFKC").replace(/\s+/g, "").toUpperCase();
+  const nfkc = String(raw ?? "").normalize("NFKC").trim();
+  if (!nfkc) return "";
+  const unwrapped = nfkc.replace(INVOICE_WRAPPER_RE, "").trim();
+  const withoutLabel = unwrapped
+    .replace(TAX_NO_LABEL_RE, "")
+    .replace(INVOICE_WRAPPER_RE, "")
+    .replace(/[，。；,;]+$/g, "")
+    .trim();
+  return withoutLabel.replace(/\s+/g, "").toUpperCase();
 }
 
 export function isValidTaxNo(raw: string): boolean {
   const normalized = normalizeTaxNo(raw);
   return TAX_NO_REGEX.test(normalized);
+}
+
+/** 清洗发票抬头：自动剥离粘贴企业开票资料时的“发票抬头：”“公司名称：”等前缀 */
+export function normalizeInvoiceTitle(raw: string): string {
+  const text = String(raw ?? "").trim();
+  if (!text) return "";
+  return text.replace(INVOICE_TITLE_LABEL_RE, "").trim();
+}
+
+/** 解析粘贴的多行或同行企业开票卡片（一次粘贴同时提取发票抬头与税号，忽略地址/开户行账号等行） */
+export function parsePastedInvoiceHeader(
+  raw: string,
+): { title?: string; taxNo?: string } | null {
+  const text = String(raw ?? "").replace(/\r\n?/g, "\n").trim();
+  if (!text) return null;
+  const segments = text
+    .split("\n")
+    .flatMap((line) => line.split(INLINE_TAX_SPLIT_RE))
+    .map((line) => line.trim())
+    .filter(Boolean);
+  if (!segments.length) return null;
+
+  let title: string | undefined;
+  let taxNo: string | undefined;
+
+  for (const line of segments) {
+    if (NON_HEADER_BILLING_LINE_RE.test(line)) continue;
+    if (TAX_NO_LABEL_RE.test(line)) {
+      const candidate = normalizeTaxNo(line);
+      if (!taxNo && candidate) taxNo = candidate;
+      continue;
+    }
+    if (INVOICE_TITLE_LABEL_RE.test(line)) {
+      const candidate = normalizeInvoiceTitle(line);
+      if (!title && candidate) title = candidate;
+      continue;
+    }
+    if (segments.length >= 2) {
+      const taxCandidate = normalizeTaxNo(line);
+      if (
+        !taxNo &&
+        TAX_NO_REGEX.test(taxCandidate) &&
+        !/^\d{16,19}$/.test(taxCandidate)
+      ) {
+        taxNo = taxCandidate;
+        continue;
+      }
+      if (!title) {
+        title = line;
+      }
+    }
+  }
+
+  return title || taxNo ? { title, taxNo } : null;
 }
 
 /** 人民币金额格式化（固定两位小数） */

@@ -55,7 +55,14 @@ vi.mock("@/lib/api/model-fetch", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/model-fetch")>()),
   fetchModelsForConfig,
 }));
-vi.mock("@/lib/toast", () => ({ toast }));
+vi.mock("@/lib/toast", () => ({
+  toast,
+  showScopedSuccess: (
+    _scope: string,
+    message: unknown,
+    options?: unknown,
+  ) => toast.success(message, options),
+}));
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/lib/api/relayAccount")>();
@@ -181,6 +188,90 @@ describe("RelaySetupDialog", () => {
     expect(
       screen.getByText("这把 Key 的分组里没有 Gemini CLI 可用的模型"),
     ).toBeInTheDocument();
+  });
+
+  it("does not apply the previous key's automatic tools when the replacement is offline", async () => {
+    fetchModelsForConfig.mockResolvedValue([
+      { id: "claude-sonnet-4-6", ownedBy: null },
+    ]);
+    const user = userEvent.setup();
+    const { onOpenChange } = renderDialog();
+    const input = screen.getByLabelText("API Key");
+    await user.click(input);
+    await user.paste(KEY);
+    await screen.findByText("这把 Key 可用于：Claude Code");
+    expect(checkbox("Claude Code")).toBeChecked();
+
+    fetchModelsForConfig.mockRejectedValue(new Error("network unreachable"));
+    const replacement = KEY + "-replacement";
+    await user.clear(input);
+    await user.paste(replacement);
+    await screen.findByText(/没能自动识别/);
+    await user.click(screen.getByRole("button", { name: "保存并切换" }));
+    await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));
+    expect(providersApi.add).toHaveBeenCalledTimes(1);
+    const [provider, appId] = providersApi.add.mock.calls[0];
+    expect(appId).toBe("codex");
+    expect(provider.settingsConfig.auth.OPENAI_API_KEY).toBe(replacement);
+    expect(providersApi.switch).toHaveBeenCalledWith("luchikey-codex", "codex");
+  });
+
+  it("clears automatic image restrictions when leaving a text-only account key", async () => {
+    usageApi.publicSettings.mockResolvedValue({
+      codexImageFallbackEnabled: false,
+    });
+    relayAccountApi.groups.mockResolvedValue([
+      { id: 11, name: "Text", platform: "openai", allowImageGeneration: false },
+    ]);
+    relayAccountApi.keys.mockResolvedValue([
+      {
+        id: 12,
+        name: "Text Key",
+        key: KEY,
+        groupId: 11,
+        groupIds: [11],
+        status: "active",
+      },
+    ]);
+    fetchModelsForConfig.mockResolvedValue([
+      { id: "gpt-6.2-sol", ownedBy: null },
+    ]);
+    const user = userEvent.setup();
+    renderDialog({}, { signedIn: true });
+    await user.click(await screen.findByRole("button", { name: /Text Key/ }));
+    await screen.findByText("这把 Key 可用于：Codex");
+    const imageSwitch = screen.getByRole("switch", {
+      name: "允许 Codex 直接生图",
+    });
+    await waitFor(() => expect(imageSwitch).not.toBeChecked());
+    const input = screen.getByLabelText("API Key");
+    await user.clear(input);
+    await user.paste(KEY + "-external");
+    await screen.findByText("这把 Key 可用于：Codex");
+    expect(imageSwitch).toBeChecked();
+  });
+
+  it("keeps explicit tool and image choices when replacing a key", async () => {
+    const user = userEvent.setup();
+    renderDialog();
+    await user.click(checkbox("Gemini CLI"));
+    const imageSwitch = screen.getByRole("switch", {
+      name: "允许 Codex 直接生图",
+    });
+    await user.click(imageSwitch);
+    const input = screen.getByLabelText("API Key");
+    await user.click(input);
+    await user.paste(KEY);
+    await user.clear(input);
+    fetchModelsForConfig.mockResolvedValue([
+      { id: "claude-sonnet-4-6", ownedBy: null },
+    ]);
+    await user.paste(KEY + "-replacement");
+    await screen.findByText("这把 Key 可用于：Claude Code");
+    expect(checkbox("Claude Code")).not.toBeChecked();
+    expect(checkbox("Gemini CLI")).toBeChecked();
+    expect(checkbox("Codex")).toBeChecked();
+    expect(imageSwitch).not.toBeChecked();
   });
 
   it("saves the key for the ticked tools, switches to the relay and closes", async () => {

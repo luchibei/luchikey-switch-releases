@@ -24,9 +24,19 @@ export function CheckinWeek({ status, locale }: CheckinWeekProps) {
           {t("luchikey.checkinBoard.weekFootprint")}
         </h3>
         <div className="flex items-baseline gap-2 text-[12px]">
-          <span className="lk-num font-bold text-[var(--lk-status-ok-fg)]">
+          <span
+            className={cn(
+              "lk-num font-bold",
+              total > 0
+                ? "text-[var(--lk-status-ok-fg)]"
+                : "text-[var(--lk-ink-3)]",
+            )}
+          >
             {t("luchikey.checkinBoard.weekTotal", {
-              amount: `+${formatUsd(total, locale)}`,
+              amount:
+                total > 0
+                  ? `+${formatUsd(total, locale)}`
+                  : formatUsd(0, locale),
             })}
           </span>
           {range && (
@@ -104,8 +114,17 @@ export function CheckinWeek({ status, locale }: CheckinWeekProps) {
               <span className="lk-num flex max-w-full items-center justify-center gap-0.5 truncate text-[10.5px] font-bold leading-3">
                 {rec ? (
                   <>
-                    <span className="truncate text-[var(--lk-status-ok-fg)]">
-                      +{formatUsd(rec.totalReward, locale)}
+                    <span
+                      className={cn(
+                        "truncate",
+                        rec.totalReward > 0
+                          ? "text-[var(--lk-status-ok-fg)]"
+                          : "text-[var(--lk-ink-3)]",
+                      )}
+                    >
+                      {rec.totalReward > 0
+                        ? `+${formatUsd(rec.totalReward, locale)}`
+                        : formatUsd(0, locale)}
                     </span>
                     {hasMilestone && (
                       <Star

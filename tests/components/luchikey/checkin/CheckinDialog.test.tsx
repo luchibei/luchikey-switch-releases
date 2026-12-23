@@ -134,6 +134,8 @@ beforeEach(() => {
 
 afterEach(() => {
   window.matchMedia = originalMatchMedia;
+  window.sessionStorage.clear();
+  window.localStorage.clear();
 });
 
 describe("CheckinDialog", () => {
@@ -638,7 +640,80 @@ describe("CheckinDialog", () => {
         "当前设备已绑定其他账号领取签到奖励",
       );
     });
+    expect(
+      screen.getAllByText("今日已记录签到（未发放额度）").length,
+    ).toBeGreaterThan(0);
+
+    // Even if sessionStorage is cleared (desktop app restart), localStorage preserves today's reason
     window.sessionStorage.clear();
+    checkinApi.status.mockResolvedValueOnce({
+      ...NOT_YET,
+      currentDate: "2026-11-25",
+      today: blockedToday,
+      weekRecords: [blockedToday],
+    });
+    const client3 = createTestQueryClient();
+    client3.setQueryData(relayQueryKeys.status, {
+      signedIn: true,
+      user: { id: 77, email: "u@example.com", username: "" },
+    });
+    render(
+      <QueryClientProvider client={client3}>
+        <CheckinDialog open onOpenChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    await waitFor(() => {
+      const notes = screen.getAllByTestId("lk-checkin-blocked-note");
+      expect(notes[notes.length - 1]).toHaveTextContent(
+        "当前设备已绑定其他账号领取签到奖励",
+      );
+    });
+  });
+
+  it("infers binding limit instead of cap blame when GET returns $0 today with positive hybrid cap", async () => {
+    const webBlockedToday = {
+      ...TODAY,
+      signedDate: "2026-11-26",
+      dailyReward: 0,
+      drawnDailyReward: 0.5,
+      milestoneDays: null,
+      milestoneReward: null,
+      totalReward: 0,
+    };
+    checkinApi.status.mockResolvedValueOnce({
+      ...NOT_YET,
+      currentDate: "2026-11-26",
+      today: webBlockedToday,
+      weekRecords: [webBlockedToday],
+      policy: {
+        enforced: true,
+        hybridEnabled: true,
+        matchPercent: 50,
+        hybridRemainingCapUsd: 12,
+        qualifyingPrincipalBalance: 0,
+        spendableCheckinBalance: 0,
+        netPaidCny: 0,
+        minNetPaidCny: 50,
+        lifetimeCapPercent: 50,
+        lifetimeCapUsd: 0,
+        lifetimeGrantedUsd: 0,
+        remainingLifetimeUsd: 0,
+        recentUsageUsd: 0,
+        recentUsageMinUsd: 1,
+        recentUsageWindowDays: 30,
+        recentUsageQualifies: false,
+        milestones: [],
+      },
+    });
+    renderDialog();
+    const dialog = await screen.findByRole("dialog", { name: "每日签到" });
+    expect(
+      await within(dialog).findByTestId("lk-checkin-blocked-note"),
+    ).toHaveTextContent("受设备或账号限制未发放临时余额");
+    expect(within(dialog).queryByText(/受额度上限实际发放/)).toBeNull();
+    expect(
+      within(dialog).getByText("今日已记录签到（未发放额度）"),
+    ).toBeInTheDocument();
   });
 
   it("toasts checkin outcome when dialog unmounts mid-spin", async () => {

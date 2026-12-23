@@ -5,7 +5,7 @@ import type { TFunction } from "i18next";
 import { ArrowUpRight, CircleAlert, Gift, Info } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { PillButton, RoundBadge } from "@/components/luchikey/kit";
-import { mapEditionUrlForHost } from "@/config/edition";
+import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 import {
   isRelayError,
   relayAccountApi,
@@ -240,8 +240,10 @@ export function RedeemBox() {
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    const trimmed = code.trim();
+    const rawTrimmed = code.trim();
+    const trimmed = extractRedeemCode(rawTrimmed) ?? rawTrimmed;
     if (!trimmed || pending || inFlightRef.current) return;
+    if (trimmed !== code) setCode(trimmed);
     inFlightRef.current = true;
     setPending(true);
     setFailure(null);
@@ -455,7 +457,10 @@ export function RedeemBox() {
           maxLength={REDEEM_CODE_MAX_LENGTH}
           onPaste={(event) => {
             const raw = event.clipboardData?.getData("text") ?? "";
-            if (!/^https?:\/\//i.test(raw.trim())) return;
+            const rawTrimmed = raw.trim();
+            if (!rawTrimmed || /^[A-Za-z0-9_-]{4,128}$/.test(rawTrimmed)) {
+              return;
+            }
             const extracted = extractRedeemCode(raw);
             if (!extracted) return;
             event.preventDefault();
@@ -527,7 +532,8 @@ export function RedeemBox() {
           onClick={() => {
             const url = mapEditionUrlForHost(
               MEMBERSHIP_RECHARGE_SITE,
-              status?.effectiveOrigin ?? status?.host,
+              (status?.effectiveOrigin ?? status?.host)?.trim() ||
+                EDITION.relayBaseUrl,
             );
             void settingsApi.openExternal(url).catch(() => {
               toast.error(t("luchikey.shop.openFailed", { url }));

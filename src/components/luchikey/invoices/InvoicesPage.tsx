@@ -115,7 +115,10 @@ export function InvoicesPage({
   useEffect(() => {
     const trimmed = invoiceNoQuery.trim();
     if (!trimmed) {
-      setDebouncedInvoiceNo("");
+      setDebouncedInvoiceNo((prev) => {
+        if (prev !== "") setInvoicePage(1);
+        return "";
+      });
       return;
     }
     const timer = window.setTimeout(() => {

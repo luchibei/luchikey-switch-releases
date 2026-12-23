@@ -65,6 +65,25 @@ function blockedStorageKey(userId: number | null, date: string): string | null {
   return `${BLOCKED_STORAGE_PREFIX}${userId}:${date.slice(0, 10)}`;
 }
 
+function pruneStaleLocalBlockedKeys(todaySuffix: string): void {
+  try {
+    const storage = window.localStorage;
+    if (!storage) return;
+    const staleKeys: string[] = [];
+    for (let i = 0; i < storage.length; i += 1) {
+      const k = storage.key(i);
+      if (k && k.startsWith(BLOCKED_STORAGE_PREFIX) && !k.endsWith(`:${todaySuffix}`)) {
+        staleKeys.push(k);
+      }
+    }
+    for (const k of staleKeys) {
+      storage.removeItem(k);
+    }
+  } catch {
+    // ignore
+  }
+}
+
 function readRememberedBlockedReason(
   userId: number | null,
   date: string,
@@ -75,7 +94,13 @@ function readRememberedBlockedReason(
     const raw = window.sessionStorage?.getItem(key);
     if (raw) return raw;
   } catch {
-    // 隐私模式或测试环境禁用 sessionStorage 时退回内存映射
+    // ignore
+  }
+  try {
+    const persisted = window.localStorage?.getItem(key);
+    if (persisted) return persisted;
+  } catch {
+    // ignore
   }
   return blockedMemoryFallback.get(key) ?? null;
 }
@@ -94,6 +119,12 @@ function writeRememberedBlockedReason(
   } catch {
     // ignore
   }
+  try {
+    pruneStaleLocalBlockedKeys(date.slice(0, 10));
+    window.localStorage?.setItem(key, stored);
+  } catch {
+    // ignore
+  }
 }
 
 function clearRememberedBlockedReason(
@@ -105,6 +136,11 @@ function clearRememberedBlockedReason(
   blockedMemoryFallback.delete(key);
   try {
     window.sessionStorage?.removeItem(key);
+  } catch {
+    // ignore
+  }
+  try {
+    window.localStorage?.removeItem(key);
   } catch {
     // ignore
   }
@@ -473,12 +509,26 @@ function CheckinBody({
     status.rewardEligible === undefined && todayZeroTotal
       ? readRememberedBlockedReason(userId, status.currentDate)
       : null;
+  const hasExplicitPositivePolicyCap =
+    status.policy != null &&
+    (status.policy.hybridEnabled
+      ? typeof status.policy.hybridRemainingCapUsd === "number" &&
+        status.policy.hybridRemainingCapUsd > 0
+      : status.policy.enforced && status.policy.remainingLifetimeUsd > 0);
+  const inferredPrincipalBlocked =
+    status.rewardEligible === undefined &&
+    rememberedBlockedReason === null &&
+    todayZeroTotal &&
+    (status.today?.drawnDailyReward ?? 0) > 0 &&
+    hasExplicitPositivePolicyCap;
   const effectiveBlockedReason =
     status.rewardEligible === false
       ? status.rewardBlockedReason
-      : rememberedBlockedReason;
+      : rememberedBlockedReason ?? (inferredPrincipalBlocked ? "generic" : null);
   const rewardBlocked =
-    status.rewardEligible === false || rememberedBlockedReason !== null;
+    status.rewardEligible === false ||
+    rememberedBlockedReason !== null ||
+    inferredPrincipalBlocked;
   const handleRecharge = () => {
     onClose();
     payment.openTopUp();
@@ -509,7 +559,11 @@ function CheckinBody({
               {spinning
                 ? t("luchikey.checkin.spinning")
                 : done
-                  ? t("luchikey.checkin.rewardReceived")
+                  ? todayZeroTotal
+                    ? t("luchikey.checkinBoard.zeroRewardHeading", {
+                        defaultValue: "今日已记录签到（未发放额度）",
+                      })
+                    : t("luchikey.checkin.rewardReceived")
                   : t("luchikey.checkin.dailyRange")}
             </p>
             {!spinning && (

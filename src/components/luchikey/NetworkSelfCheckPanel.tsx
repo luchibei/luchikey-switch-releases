@@ -194,40 +194,46 @@ export function NetworkSelfCheckPanel({
     useState<RegionalPreferredEndpoint | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const handleRun = useCallback(async () => {
-    if (runningRef.current) return;
-    runningRef.current = true;
-    setRunning(true);
-    setError(null);
-    try {
-      const [next, regional] = await Promise.all([
-        runNetworkSelfCheck(),
-        relayCall(
-          "network.preferredEndpoint",
-          RegionalPreferredEndpointSchema,
-        ).catch(() => null),
-      ]);
-      if (!mountedRef.current) return;
-      setReport(next);
-      setRegionalHint(
-        regional &&
-          regional.preferredEndpoint &&
-          isSafeHttpsEndpoint(regional.preferredEndpoint)
-          ? regional
-          : null,
-      );
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setError(extractErrorMessage(err) || String(err));
-    } finally {
-      runningRef.current = false;
-      if (mountedRef.current) setRunning(false);
-    }
-  }, [mountedRef]);
+  const handleRun = useCallback(
+    async (source: "manual" | "repair" = "manual") => {
+      if (!mountedRef.current || runningRef.current) return;
+      if (source === "manual" && repairBusyRef.current) return;
+      runningRef.current = true;
+      setRunning(true);
+      setError(null);
+      try {
+        const [next, regional] = await Promise.all([
+          runNetworkSelfCheck(),
+          relayCall(
+            "network.preferredEndpoint",
+            RegionalPreferredEndpointSchema,
+          ).catch(() => null),
+        ]);
+        if (!mountedRef.current) return;
+        setReport(next);
+        setRegionalHint(
+          regional &&
+            regional.preferredEndpoint &&
+            isSafeHttpsEndpoint(regional.preferredEndpoint)
+            ? regional
+            : null,
+        );
+      } catch (err) {
+        if (!mountedRef.current) return;
+        setReport(null);
+        setRegionalHint(null);
+        setError(extractErrorMessage(err) || String(err));
+      } finally {
+        runningRef.current = false;
+        if (mountedRef.current) setRunning(false);
+      }
+    },
+    [mountedRef],
+  );
 
   const handlePinMirror = useCallback(async () => {
     const origin = report?.preferredOrigin;
-    if (!origin || repairBusyRef.current) return;
+    if (!origin || runningRef.current || repairBusyRef.current) return;
     repairBusyRef.current = true;
     setRepairBusy("pin");
     try {
@@ -255,7 +261,7 @@ export function NetworkSelfCheckPanel({
   }, [mountedRef, queryClient, report?.preferredOrigin, t]);
 
   const handleStartProxy = useCallback(async () => {
-    if (!report || repairBusyRef.current) return;
+    if (!report || runningRef.current || repairBusyRef.current) return;
     repairBusyRef.current = true;
     setRepairBusy("proxy");
     try {
@@ -267,7 +273,7 @@ export function NetworkSelfCheckPanel({
           defaultValue: `本地代理已启动（:${info?.port ?? report.proxyPort}）`,
         }),
       );
-      await handleRun();
+      await handleRun("repair");
     } catch (err) {
       toast.error(
         t("luchikey.networkSelfCheck.proxyStartFailed", {
@@ -282,7 +288,7 @@ export function NetworkSelfCheckPanel({
   }, [handleRun, mountedRef, queryClient, report, t]);
 
   const handleSwitchFreePort = useCallback(async () => {
-    if (!report || repairBusyRef.current) return;
+    if (!report || runningRef.current || repairBusyRef.current) return;
     repairBusyRef.current = true;
     setRepairBusy("port");
     try {
@@ -297,7 +303,7 @@ export function NetworkSelfCheckPanel({
           defaultValue: `已切换到空闲端口 :${port} 并启动本地代理`,
         }),
       );
-      await handleRun();
+      await handleRun("repair");
     } catch (err) {
       toast.error(
         t("luchikey.networkSelfCheck.portSwitchFailed", {
@@ -312,7 +318,7 @@ export function NetworkSelfCheckPanel({
   }, [handleRun, mountedRef, queryClient, report, t]);
 
   const handleCopySummary = useCallback(async () => {
-    if (!report || repairBusyRef.current) return;
+    if (!report || runningRef.current || repairBusyRef.current) return;
     repairBusyRef.current = true;
     setRepairBusy("copy");
     try {
@@ -370,7 +376,7 @@ export function NetworkSelfCheckPanel({
           type="button"
           variant="neutral"
           size="compact"
-          disabled={running}
+          disabled={running || repairBusy !== null}
           data-testid="network-self-check-run"
           onClick={() => void handleRun()}
         >
@@ -565,9 +571,9 @@ export function NetworkSelfCheckPanel({
             <div className="flex items-center gap-1.5 text-fg-2">
               <span className="min-w-0 break-words">
                 {t("luchikey.networkSelfCheck.systemProxy", {
-                  proxy:
-                    report.systemProxyDetected ||
-                    t("luchikey.networkSelfCheck.none", { defaultValue: "无" }),
+                  proxy: report.systemProxyDetected
+                    ? redactSystemProxy(report.systemProxyDetected)
+                    : t("luchikey.networkSelfCheck.none", { defaultValue: "无" }),
                   defaultValue: "系统代理：{{proxy}}",
                 })}
               </span>

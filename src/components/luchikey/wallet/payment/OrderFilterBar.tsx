@@ -66,6 +66,26 @@ export function isMoreOrderFilter(filter: OrderFilter): boolean {
   return (MORE_ORDER_FILTERS as readonly string[]).includes(filter);
 }
 
+const ORDER_KEYWORD_PREFIX_RE =
+  /^(?:(?:充值(?:订?单)?编?号|充值(?:訂?單)?編?號|订单编?号|訂單編?號|单号|單號|order(?:\s*(?:no\.?|number|id))?)\s*[:：]?\s*#?\s*|#\s*)/i;
+const ORDER_KEYWORD_WRAPPER_RE =
+  /^[`"'\u201c\u201d\u2018\u2019【】\[\]（）()]+|[`"'\u201c\u201d\u2018\u2019【】\[\]（）()]+$/g;
+const ORDER_KEYWORD_TOKEN_RE =
+  /^([A-Za-z0-9][A-Za-z0-9_-]{2,})[\s,，。；;'"”’】)\]]*$/;
+
+export function cleanOrderSearchKeyword(raw: string): string {
+  const text = String(raw ?? "")
+    .replace(/[\u00a0\u200b-\u200d\ufeff\u3000]/g, " ")
+    .trim();
+  if (!text) return "";
+  const stripped = text
+    .replace(ORDER_KEYWORD_PREFIX_RE, "")
+    .replace(ORDER_KEYWORD_WRAPPER_RE, "")
+    .trim();
+  const matched = ORDER_KEYWORD_TOKEN_RE.exec(stripped);
+  return matched?.[1] ?? (stripped || text);
+}
+
 /** 我的订单顶部筛选行：三个快捷胶囊 + 「更多状态」下拉 + 按订单号搜索 + 右侧手动刷新按钮 */
 export function OrderFilterBar({
   filter,
@@ -142,6 +162,14 @@ export function OrderFilterBar({
           <input
             type="search"
             value={keyword}
+            onPaste={(event) => {
+              const pasted = event.clipboardData?.getData("text") ?? "";
+              const cleaned = cleanOrderSearchKeyword(pasted);
+              if (cleaned && cleaned !== pasted) {
+                event.preventDefault();
+                onKeywordChange(cleaned);
+              }
+            }}
             onChange={(event) => onKeywordChange(event.target.value)}
             placeholder={t(
               "luchikey.walletMoney.ordersExtra.searchPlaceholder",

@@ -57,6 +57,7 @@ import {
 } from "@/lib/luchikey/keyTools";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
+import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useOptionalRelayAccount } from "./account/RelayAccountProvider";
 import {
@@ -153,6 +154,7 @@ export function RelaySetupDialog({
   const manualSelectionRef = useRef(false);
   const preserveInitialAppKeyRef = useRef<string | null>(null);
   const manualCodexImageRef = useRef(false);
+  const initialCodexImageRef = useRef(true);
   const savingRef = useRef(false);
 
   // 每次打开都从头开始：不把上次粘贴的 Key 留在界面上；已有 Codex 中转站卡时继承当前生图开关状态
@@ -170,9 +172,10 @@ export function RelaySetupDialog({
     setShowKey(false);
     setSelected([initialApp]);
     setActivate(true);
-    setCodexImageEnabled(
-      existingCodex ? isCodexRelayImageEnabled(existingCodex) : true,
-    );
+    initialCodexImageRef.current = existingCodex
+      ? isCodexRelayImageEnabled(existingCodex)
+      : true;
+    setCodexImageEnabled(initialCodexImageRef.current);
     setAccountKeyInfo({});
     setCheck({ status: "idle" });
     setSaving(false);
@@ -219,20 +222,24 @@ export function RelaySetupDialog({
     codexFallback,
   ]);
 
-  const handlePickAccountKey = (
-    pickedKey: string,
-    tools: readonly RelayAppId[],
+  const handleChangeKey = (
+    value: string,
+    tools: readonly RelayAppId[] = [],
   ) => {
     setFormError(null);
-    setApiKey(pickedKey);
-    // 仅在所选 Key 兼容当前入口工具时自动同步勾选，避免点不兼容 Key 时静默取消勾选 initialApp
-    if (tools.length > 0 && !tools.includes(initialApp)) {
-      preserveInitialAppKeyRef.current = pickedKey.trim();
-      return;
+    setApiKey(value);
+    const nextKey = value.trim();
+    if (nextKey === trimmedKey) return;
+
+    // 换 Key 时只保留用户的选择，识别失败时不能沿用上一把 Key 的能力。
+    latestKey.current = nextKey;
+    const incompatible = tools.length > 0 && !tools.includes(initialApp);
+    preserveInitialAppKeyRef.current = incompatible ? nextKey : null;
+    if (!manualSelectionRef.current) {
+      setSelected(tools.length && !incompatible ? tools : [initialApp]);
     }
-    preserveInitialAppKeyRef.current = null;
-    if (!manualSelectionRef.current && tools.length > 0) {
-      setSelected(tools);
+    if (!manualCodexImageRef.current) {
+      setCodexImageEnabled(initialCodexImageRef.current);
     }
   };
 
@@ -411,18 +418,32 @@ export function RelaySetupDialog({
           succeeded.map((result) => result.appId),
           i18n.language,
         );
-        toast.success(
-          activate
-            ? t("luchikey.setup.switched", { apps })
-            : t("luchikey.setup.saved", { apps }),
-          {
-            description: activate
-              ? t("luchikey.switch.restartHint")
-              : undefined,
-            duration: 6000,
-            closeButton: true,
-          },
-        );
+        if (activate && succeeded.length === 1) {
+          showDesktopRestartableToast({
+            app: succeeded[0].appId,
+            message: t("luchikey.setup.switched", { apps }),
+            t,
+            options: {
+              description: t("luchikey.switch.restartHint"),
+              duration: 6000,
+              closeButton: true,
+            },
+            queryClient,
+          });
+        } else {
+          toast.success(
+            activate
+              ? t("luchikey.setup.switched", { apps })
+              : t("luchikey.setup.saved", { apps }),
+            {
+              description: activate
+                ? t("luchikey.switch.restartHint")
+                : undefined,
+              duration: 6000,
+              closeButton: true,
+            },
+          );
+        }
         notifySwitchResultExtras(succeeded, t);
         if (verified.status === "error") {
           toast.warning(t("luchikey.relayFlows.uncheckedKey"), {
@@ -534,9 +555,7 @@ export function RelaySetupDialog({
                               key={item.id}
                               type="button"
                               disabled={saving}
-                              onClick={() =>
-                                handlePickAccountKey(item.key, tools)
-                              }
+                              onClick={() => handleChangeKey(item.key, tools)}
                               className={cn(
                                 "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-[12.5px] transition-colors",
                                 active
@@ -616,11 +635,7 @@ export function RelaySetupDialog({
                     className={cn(FIELD_CLASS, "h-11 pe-12 font-mono")}
                     disabled={saving}
                     autoFocus
-                    onChange={(event) => {
-                      preserveInitialAppKeyRef.current = null;
-                      setFormError(null);
-                      setApiKey(event.target.value);
-                    }}
+                    onChange={(event) => handleChangeKey(event.target.value)}
                   />
                   <IconCircleButton
                     variant="ghost"
@@ -768,7 +783,7 @@ export function RelaySetupDialog({
               const groups = accountGroupsQuery.data ?? [];
               const tools =
                 groups.length > 0 ? supportedTools(created, groups) : [];
-              handlePickAccountKey(created.key, tools);
+              handleChangeKey(created.key, tools);
               setCreateKeyOpen(false);
             }
           }}

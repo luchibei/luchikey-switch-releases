@@ -96,6 +96,65 @@ beforeEach(() => {
 });
 
 describe("NetworkSelfCheckPanel", () => {
+  it("discards outdated repairs after a failed check and allows a fresh check", async () => {
+    runNetworkSelfCheckMock
+      .mockResolvedValueOnce({
+        ...REPORT,
+        proxyRunning: false,
+        loopbackConflict: "port occupied",
+      })
+      .mockRejectedValueOnce(new Error("offline"));
+    const user = userEvent.setup();
+    render(<NetworkSelfCheckPanel />);
+    const run = screen.getByTestId("network-self-check-run");
+    await user.click(run);
+    expect(
+      await screen.findByTestId("network-self-check-switch-port"),
+    ).toBeEnabled();
+
+    await user.click(run);
+    expect(await screen.findByRole("alert")).toHaveTextContent("offline");
+    expect(screen.queryByTestId("network-self-check-result")).toBeNull();
+    expect(screen.queryByTestId("network-self-check-switch-port")).toBeNull();
+    expect(run).toBeEnabled();
+    await user.click(run);
+    expect(
+      await screen.findByTestId("network-self-check-result"),
+    ).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(runNetworkSelfCheckMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("reserves the next check for the completed repair", async () => {
+    let finishStart!: () => void;
+    proxyApiMock.startProxyServer.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishStart = resolve;
+        }),
+    );
+    runNetworkSelfCheckMock.mockResolvedValueOnce({
+      ...REPORT,
+      proxyRunning: false,
+      loopbackReachable: false,
+    });
+    const user = userEvent.setup();
+    render(<NetworkSelfCheckPanel />);
+    const run = screen.getByTestId("network-self-check-run");
+    await user.click(run);
+    await user.click(
+      await screen.findByTestId("network-self-check-start-proxy"),
+    );
+    expect(run).toBeDisabled();
+    await user.click(run);
+    expect(runNetworkSelfCheckMock).toHaveBeenCalledTimes(1);
+    finishStart();
+    await waitFor(() => expect(run).toBeEnabled());
+    expect(runNetworkSelfCheckMock).toHaveBeenCalledTimes(2);
+    expect(screen.queryByTestId("network-self-check-start-proxy")).toBeNull();
+    expect(screen.getByTestId("network-self-check-result")).toBeVisible();
+  });
+
   it("formats checkedAt with formatDateTime, spans PAC warning across two columns, and prevents concurrent runs", async () => {
     let resolveCheck!: (report: NetworkSelfCheckReport) => void;
     runNetworkSelfCheckMock.mockImplementationOnce(
@@ -148,7 +207,10 @@ describe("NetworkSelfCheckPanel", () => {
       ),
     );
 
-    // 2. Copy sanitized diagnostic summary (credentials stripped)
+    // 2. Rendered UI and copied diagnostic summary both strip proxy credentials
+    expect(
+      screen.getByTestId("network-self-check-result"),
+    ).not.toHaveTextContent("secretpass");
     await user.click(screen.getByTestId("network-self-check-copy-summary"));
     await waitFor(() => expect(copyTextMock).toHaveBeenCalledTimes(1));
     const copied = copyTextMock.mock.calls[0][0] as string;

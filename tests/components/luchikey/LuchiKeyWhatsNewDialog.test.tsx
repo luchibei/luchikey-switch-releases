@@ -60,4 +60,23 @@ describe("LuchiKeyWhatsNewDialog", () => {
     });
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
+
+  it("renders Traditional Chinese bullet highlights when language is zh-TW", async () => {
+    const i18next = (await import("i18next")).default;
+    const prevLang = i18next.language;
+    await i18next.changeLanguage("zh-TW");
+    try {
+      window.localStorage.setItem(LUCHIKEY_WHATS_NEW_STORAGE_KEY, "1.0.57");
+      getVersionMock.mockResolvedValue("1.0.58");
+
+      render(<LuchiKeyWhatsNewDialog />);
+
+      expect(await screen.findByRole("dialog")).toBeInTheDocument();
+      expect(
+        screen.getByText("首頁卡片與快捷欄接入一鍵重啟桌面版"),
+      ).toBeInTheDocument();
+    } finally {
+      await i18next.changeLanguage(prevLang || "zh");
+    }
+  });
 });

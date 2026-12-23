@@ -21,6 +21,48 @@ import { paymentErrorText } from "./paymentText";
 
 /** 交易哈希：0x 开头的 64 位十六进制（EVM 链），或 64 位十六进制（TRON） */
 const TX_HASH_PATTERN = /^(0x)?[0-9a-fA-F]{64}$/;
+const EXPLORER_TX_RE =
+  /(?:\/(?:tx|transaction|transactions)\/|[?#&](?:tx|txid|hash)=)(0x[0-9a-fA-F]{64}|[0-9a-fA-F]{64})(?=$|[/?#&\s"'`\u201d\u2019】)\]，。；：！？）])/i;
+const LABELED_TX_PREFIX_RE =
+  /^(?:(?:交易哈希|交易ID|链上哈希|哈希|tx\s*hash|txid|tx|transaction\s*hash|hash)\s*(?:[:：=]\s*#?|#)\s*)/i;
+const TX_WRAPPER_RE =
+  /^[`"'\u201c\u201d\u2018\u2019【】\[\]（）()]+|[`"'\u201c\u201d\u2018\u2019【】\[\]（）()]+$/g;
+
+export function extractCryptoTxHash(
+  raw: string,
+  network?: string | null,
+): string {
+  const text = String(raw ?? "")
+    .replace(/[\u00a0\u200b-\u200d\ufeff\u3000]/g, " ")
+    .trim();
+  if (!text) return "";
+
+  let candidate = "";
+  const explorerMatched = EXPLORER_TX_RE.exec(text);
+  if (explorerMatched?.[1]) {
+    candidate = explorerMatched[1];
+  } else {
+    const stripped = text
+      .replace(LABELED_TX_PREFIX_RE, "")
+      .replace(TX_WRAPPER_RE, "")
+      .trim();
+    if (TX_HASH_PATTERN.test(stripped)) {
+      candidate = stripped;
+    } else {
+      return stripped;
+    }
+  }
+
+  const net = String(network ?? "").trim().toLowerCase();
+  const bare = candidate.replace(/^0x/i, "");
+  if (/tron|trc20/.test(net)) {
+    return bare;
+  }
+  if (/erc20|ethereum|\beth\b|bsc|bep20|base|polygon|arbitrum|optimism|xlayer|plasma/.test(net)) {
+    return `0x${bare}`;
+  }
+  return candidate;
+}
 
 /** USDT：网络、要转的确切金额、收款地址（都能复制）、地址二维码、交易哈希 */
 export function CryptoDetails({
@@ -131,7 +173,10 @@ export function CryptoHashForm({
 
   const submit = async () => {
     if (inFlightRef.current || submitting || cooldown > 0) return;
-    const value = hash.trim();
+    const value = extractCryptoTxHash(hash, order.cryptoNetwork);
+    if (value && value !== hash) {
+      setHash(value);
+    }
     if (!TX_HASH_PATTERN.test(value)) {
       setResult(null);
       setError(t("luchikey.pay.badHash"));
@@ -194,9 +239,20 @@ export function CryptoHashForm({
         <Input
           id={hashId}
           disabled={submitting}
+          aria-invalid={error ? true : undefined}
           className={`${FIELD_CLASS} min-w-0 flex-1 font-mono text-[12px]`}
           placeholder={t("luchikey.pay.hashPlaceholder")}
           value={hash}
+          onPaste={(event) => {
+            const pasted = event.clipboardData?.getData("text") ?? "";
+            const extracted = extractCryptoTxHash(pasted, order.cryptoNetwork);
+            if (extracted && extracted !== pasted && TX_HASH_PATTERN.test(extracted)) {
+              event.preventDefault();
+              setHash(extracted);
+              setError(null);
+              setBlocked(false);
+            }
+          }}
           onChange={(event) => {
             setHash(event.target.value);
             setError(null);

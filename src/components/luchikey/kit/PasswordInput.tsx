@@ -37,6 +37,8 @@ export const PasswordInput = forwardRef<HTMLInputElement, PasswordInputProps>(
           <IconCircleButton
             variant="ghost"
             icon={visible ? EyeOff : Eye}
+            disabled={props.disabled}
+            aria-pressed={visible}
             aria-label={
               visible
                 ? t("luchikey.login.hidePassword")

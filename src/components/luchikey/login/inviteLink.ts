@@ -29,6 +29,23 @@ export function lotteryInviteShaped(token: string): boolean {
   return LOTTERY_INVITE_RE.test(token.trim());
 }
 
+const EMBEDDED_INVITE_URL_RE =
+  /\bhttps?:\/\/[^\s<>"'`\u201c\u201d\u2018\u2019，。；！？）】\]}]+/i;
+const INVITE_URL_TRAILING_PUNCT_RE = /[.,;:!?，。；！？、'"”’>`）】\]}]+$/;
+const LABELED_AFF_CODE_RE =
+  /(?:推荐码|推薦碼|邀请码|邀請碼|referral\s*code|invite\s*code|aff\s*code)\s*(?:(?:[:：]|is|=)\s*#?|#)\s*[`"'\u201c\u201d\u2018\u2019【\[\(（]*([A-Za-z0-9_-]{4,32})(?=$|[\s`"'\u201c\u201d\u2018\u2019】\]\)），。；！？])/i;
+
+/** 从带标签文案（如“邀请码：【FRIEND42】”）提取合规推荐码；未命中返回 null */
+export function extractLabeledAffCode(text: string): string | null {
+  const trimmed = text.trim();
+  if (!trimmed || trimmed.length > MAX_LINK_CHARS) return null;
+  const matched = LABELED_AFF_CODE_RE.exec(trimmed);
+  if (matched?.[1] && AFF_CODE_RE.test(matched[1])) {
+    return matched[1];
+  }
+  return null;
+}
+
 /** 从剪贴板或用户输入中解析本站邀请链接（超 2048 字返回 null） */
 export function parseInviteLink(
   text: string,
@@ -41,7 +58,15 @@ export function parseInviteLink(
   try {
     url = new URL(trimmed);
   } catch {
-    return { kind: "notLink" };
+    const embedded = EMBEDDED_INVITE_URL_RE.exec(trimmed);
+    if (!embedded?.[0]) {
+      return { kind: "notLink" };
+    }
+    try {
+      url = new URL(embedded[0].replace(INVITE_URL_TRAILING_PUNCT_RE, ""));
+    } catch {
+      return { kind: "notLink" };
+    }
   }
 
   if (!isSiteLinkHost(url, relayHost)) {

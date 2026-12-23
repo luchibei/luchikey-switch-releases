@@ -61,7 +61,9 @@ import {
   formatCny,
   isInvoiceBusinessRefusal,
   isValidTaxNo,
+  normalizeInvoiceTitle,
   normalizeTaxNo,
+  parsePastedInvoiceHeader,
   runeLength,
 } from "./invoiceFormat";
 import {
@@ -365,13 +367,13 @@ export function InvoiceApplyDialog({
   );
 
   const normalizedTax = normalizeTaxNo(taxNo);
-  const trimmedTitle = title.trim();
+  const trimmedTitle = normalizeInvoiceTitle(title);
   const canSaveProfile =
     profiles.length < INVOICE_PROFILES_MAX &&
     trimmedTitle.length > 0 &&
     !profiles.some(
       (p) =>
-        p.title.trim() === trimmedTitle &&
+        normalizeInvoiceTitle(p.title) === trimmedTitle &&
         normalizeTaxNo(p.taxNo) === normalizedTax,
     );
 
@@ -1204,6 +1206,28 @@ export function InvoiceApplyDialog({
                     "luchikey.invoices.apply.headerTitlePlaceholder",
                     { defaultValue: "个人姓名或企业全称" },
                   )}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData("text") ?? "";
+                    if (!pasted) return;
+                    const parsed = parsePastedInvoiceHeader(pasted);
+                    if (parsed?.title && parsed?.taxNo) {
+                      e.preventDefault();
+                      setTitle(parsed.title.slice(0, 100));
+                      setTaxNo(parsed.taxNo);
+                      setFieldErrors((p) => ({
+                        ...p,
+                        title: undefined,
+                        taxNo: undefined,
+                      }));
+                      return;
+                    }
+                    const cleaned = normalizeInvoiceTitle(pasted);
+                    if (cleaned && cleaned !== pasted) {
+                      e.preventDefault();
+                      setTitle(cleaned.slice(0, 100));
+                      setFieldErrors((p) => ({ ...p, title: undefined }));
+                    }
+                  }}
                   onChange={(e) => {
                     setTitle(e.target.value);
                     setFieldErrors((p) => ({ ...p, title: undefined }));
@@ -1225,7 +1249,7 @@ export function InvoiceApplyDialog({
                   id={ids.taxNo}
                   className={`${FIELD_CLASS} lk-num uppercase`}
                   value={taxNo}
-                  maxLength={24}
+                  maxLength={80}
                   disabled={submitting}
                   aria-invalid={fieldErrors.taxNo ? true : undefined}
                   aria-describedby={
@@ -1240,6 +1264,30 @@ export function InvoiceApplyDialog({
                           defaultValue: "普票选填，企业报销建议填写",
                         })
                   }
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData("text") ?? "";
+                    if (!pasted) return;
+                    const parsed = parsePastedInvoiceHeader(pasted);
+                    if (parsed?.taxNo && parsed?.title) {
+                      e.preventDefault();
+                      setTaxNo(parsed.taxNo);
+                      if (!title.trim()) {
+                        setTitle(parsed.title.slice(0, 100));
+                      }
+                      setFieldErrors((p) => ({
+                        ...p,
+                        title: undefined,
+                        taxNo: undefined,
+                      }));
+                      return;
+                    }
+                    const cleaned = normalizeTaxNo(pasted);
+                    if (cleaned && cleaned !== pasted) {
+                      e.preventDefault();
+                      setTaxNo(cleaned);
+                      setFieldErrors((p) => ({ ...p, taxNo: undefined }));
+                    }
+                  }}
                   onChange={(e) => {
                     setTaxNo(e.target.value);
                     setFieldErrors((p) => ({ ...p, taxNo: undefined }));
