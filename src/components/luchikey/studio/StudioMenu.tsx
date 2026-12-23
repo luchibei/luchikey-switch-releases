@@ -1,5 +1,11 @@
 import { useTranslation } from "react-i18next";
-import { ArrowUpRight, ChevronDown, MessagesSquare, Sparkles } from "lucide-react";
+import {
+  ArrowUpRight,
+  ChevronDown,
+  Loader2,
+  MessagesSquare,
+  Sparkles,
+} from "lucide-react";
 import { HoverTip } from "@/components/ui/hover-tip";
 import {
   DropdownMenu,
@@ -17,6 +23,9 @@ export function StudioMenu() {
   const { status } = useRelayAccount();
   const { open, openPlain, signedIn, isOpening } = useOpenStudio();
   const relayOrigin = status?.effectiveOrigin ?? status?.host;
+  const openingImage = isOpening("image");
+  const openingChat = isOpening("chat");
+  const anyOpening = openingImage || openingChat;
 
   const trigger = (target: "image" | "chat") => {
     if (signedIn) void open(target);
@@ -34,10 +43,18 @@ export function StudioMenu() {
             type="button"
             data-testid="studio-menu-trigger"
             aria-label={t("luchikey.studio.buttonLabel")}
+            aria-busy={anyOpening || undefined}
             title=""
             className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--lk-badge-purple-fg)]/25 bg-[var(--lk-badge-purple-bg)] px-3 text-[13px] font-semibold text-[var(--lk-badge-purple-fg)] lk-shadow-chip motion-safe:transition-colors hover:brightness-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-badge-purple-fg)]/50 dark:hover:brightness-110"
           >
-            <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            {anyOpening ? (
+              <Loader2
+                className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin"
+                aria-hidden="true"
+              />
+            ) : (
+              <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            )}
             <span>{t("luchikey.studio.buttonLabel")}</span>
             <ChevronDown
               className="h-3 w-3 shrink-0 opacity-75"
@@ -52,34 +69,64 @@ export function StudioMenu() {
         </DropdownMenuLabel>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          disabled={isOpening("image")}
+          disabled={openingImage}
           onSelect={() => trigger("image")}
         >
-          <Sparkles className="me-2 h-4 w-4 text-[var(--lk-badge-purple-fg)]" />
+          {openingImage ? (
+            <Loader2
+              className="me-2 h-4 w-4 text-[var(--lk-badge-purple-fg)] motion-safe:animate-spin"
+              aria-hidden="true"
+            />
+          ) : (
+            <Sparkles
+              className="me-2 h-4 w-4 text-[var(--lk-badge-purple-fg)]"
+              aria-hidden="true"
+            />
+          )}
           <div className="min-w-0 flex-1">
             <div className="text-[13px] font-semibold">
               {t("luchikey.studio.imageTitle")}
             </div>
             <div className="text-[11px] text-fg-2">
-              {studioTargetHost("image", relayOrigin)}
+              {openingImage
+                ? t("luchikey.studio.opening")
+                : studioTargetHost("image", relayOrigin)}
             </div>
           </div>
-          <ArrowUpRight className="ms-2 h-3.5 w-3.5 text-fg-2" />
+          <ArrowUpRight
+            className="ms-2 h-3.5 w-3.5 text-fg-2"
+            aria-hidden="true"
+          />
         </DropdownMenuItem>
         <DropdownMenuItem
-          disabled={isOpening("chat")}
+          disabled={openingChat}
           onSelect={() => trigger("chat")}
         >
-          <MessagesSquare className="me-2 h-4 w-4 text-[var(--lk-badge-cyan-fg)]" />
+          {openingChat ? (
+            <Loader2
+              className="me-2 h-4 w-4 text-[var(--lk-badge-cyan-fg)] motion-safe:animate-spin"
+              aria-hidden="true"
+            />
+          ) : (
+            <MessagesSquare
+              className="me-2 h-4 w-4 text-[var(--lk-badge-cyan-fg)]"
+              aria-hidden="true"
+            />
+          )}
           <div className="min-w-0 flex-1">
             <div className="text-[13px] font-semibold">
               {t("luchikey.studio.chatTitle")}
             </div>
             <div className="text-[11px] text-fg-2">
-              {studioTargetHost("chat", relayOrigin)}
+              {openingChat
+                ? t("luchikey.studio.opening")
+                : studioTargetHost("chat", relayOrigin)}
             </div>
           </div>
-          <ArrowUpRight className="ms-2 h-3.5 w-3.5 text-fg-2" />
+          <ArrowUpRight
+            className="ms-2 h-3.5 w-3.5 text-fg-2"
+            aria-hidden="true"
+          />
         </DropdownMenuItem>
       </DropdownMenuContent>
     </DropdownMenu>

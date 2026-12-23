@@ -186,4 +186,60 @@ describe("StudioMenu", () => {
     await user.click(imageItem);
     await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(1));
   });
+
+  it("shows aria-busy and opening feedback while a studio launch is in flight", async () => {
+    let resolveLaunch!: (value: { outcome: string; fallbackKind: null }) => void;
+    mockInvoke.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveLaunch = resolve;
+        }),
+    );
+
+    const user = userEvent.setup();
+    render(<StudioMenu />);
+    const trigger = screen.getByTestId("studio-menu-trigger");
+    expect(trigger).not.toHaveAttribute("aria-busy");
+
+    await user.click(trigger);
+    await user.click(await screen.findByText("创作工作台"));
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-busy", "true"));
+
+    // Wait past DropdownMenu's 200ms overlay transition guard before reopening
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await user.click(trigger);
+    expect(await screen.findByText("正在准备免密入口…")).toBeInTheDocument();
+
+    resolveLaunch({ outcome: "signedIn", fallbackKind: null });
+    await waitFor(() => expect(trigger).not.toHaveAttribute("aria-busy"));
+  });
+
+  it("drops stale signed-out openPlain completion after resetStudioLaunchState", async () => {
+    let resolveExternal!: () => void;
+    openExternal.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveExternal = resolve;
+        }),
+    );
+
+    const user = userEvent.setup();
+    accountState.signedIn = false;
+    render(<StudioMenu />);
+    const trigger = screen.getByTestId("studio-menu-trigger");
+    await user.click(trigger);
+    await user.click(await screen.findByText("创作工作台"));
+    await waitFor(() => expect(trigger).toHaveAttribute("aria-busy", "true"));
+
+    resetStudioLaunchState();
+    await waitFor(() => expect(trigger).not.toHaveAttribute("aria-busy"));
+
+    // Stale completion must not set cooldown for the new epoch
+    resolveExternal();
+    await Promise.resolve();
+    await new Promise((resolve) => setTimeout(resolve, 250));
+    await user.click(trigger);
+    await user.click(await screen.findByText("创作工作台"));
+    await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(2));
+  });
 });

@@ -97,20 +97,25 @@ export function useOpenStudio() {
     const now = Date.now();
     if (now - lastOpenedAt[target] < COOLDOWN_MS) return;
 
+    const requestEpoch = launchEpoch;
     setTargetOpening(target, true);
     try {
       await settingsApi.openExternal(
         studioTargetUrl(target, status?.effectiveOrigin ?? status?.host),
       );
+      if (requestEpoch !== launchEpoch) return;
       lastOpenedAt[target] = Date.now();
     } catch (error) {
+      if (requestEpoch !== launchEpoch) return;
       toast.error(
         t("luchikey.studio.openFailed", {
           error: relayErrorMessage(t, error),
         }),
       );
     } finally {
-      setTargetOpening(target, false);
+      if (requestEpoch === launchEpoch) {
+        setTargetOpening(target, false);
+      }
     }
   };
 
