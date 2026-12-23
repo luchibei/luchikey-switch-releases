@@ -619,4 +619,30 @@ describe("InvoicesPage", () => {
       ),
     );
   });
+
+  it("clears the latest-invoice prefill notice when user manually edits header title", async () => {
+    const user = userEvent.setup();
+    invoicesApi.listProfiles.mockResolvedValue([]);
+    invoicesApi.list.mockResolvedValue({
+      items: [ISSUED_INVOICE],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+    });
+    renderPage();
+
+    await user.click(await screen.findByRole("button", { name: "申请开票" }));
+    const dialog = await screen.findByTestId("lk-invoice-apply-dialog");
+    expect(
+      await within(dialog).findByTestId("lk-invoice-prefilled-latest"),
+    ).toBeInTheDocument();
+
+    const titleInput = within(dialog).getByLabelText(/发票抬头/);
+    await user.clear(titleInput);
+    await user.type(titleInput, "新公司有限公司");
+    expect(
+      within(dialog).queryByTestId("lk-invoice-prefilled-latest"),
+    ).not.toBeInTheDocument();
+  });
 });

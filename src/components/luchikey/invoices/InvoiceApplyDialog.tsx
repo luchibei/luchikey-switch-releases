@@ -228,6 +228,8 @@ export function InvoiceApplyDialog({
   }, []);
 
   const ids = {
+    ordersErr: useId(),
+    entityErr: useId(),
     title: useId(),
     titleErr: useId(),
     taxNo: useId(),
@@ -960,7 +962,7 @@ export function InvoiceApplyDialog({
               )}
 
               {fieldErrors.orders && (
-                <FieldError id="lk-inv-orders-err">
+                <FieldError id={ids.ordersErr}>
                   {fieldErrors.orders}
                 </FieldError>
               )}
@@ -1037,6 +1039,10 @@ export function InvoiceApplyDialog({
                     aria-label={t("luchikey.invoices.apply.entity", {
                       defaultValue: "开票主体",
                     })}
+                    aria-invalid={fieldErrors.entity ? true : undefined}
+                    aria-describedby={
+                      fieldErrors.entity ? ids.entityErr : undefined
+                    }
                     value={entity}
                     disabled={submitting}
                     onChange={(e) => {
@@ -1053,7 +1059,7 @@ export function InvoiceApplyDialog({
                   </select>
                 )}
                 {fieldErrors.entity && (
-                  <FieldError id="lk-inv-entity-err">
+                  <FieldError id={ids.entityErr}>
                     {fieldErrors.entity}
                   </FieldError>
                 )}
@@ -1214,6 +1220,7 @@ export function InvoiceApplyDialog({
                       e.preventDefault();
                       setTitle(parsed.title.slice(0, 100));
                       setTaxNo(parsed.taxNo);
+                      setPrefilledFromLatest(false);
                       setFieldErrors((p) => ({
                         ...p,
                         title: undefined,
@@ -1225,11 +1232,13 @@ export function InvoiceApplyDialog({
                     if (cleaned && cleaned !== pasted) {
                       e.preventDefault();
                       setTitle(cleaned.slice(0, 100));
+                      setPrefilledFromLatest(false);
                       setFieldErrors((p) => ({ ...p, title: undefined }));
                     }
                   }}
                   onChange={(e) => {
                     setTitle(e.target.value);
+                    setPrefilledFromLatest(false);
                     setFieldErrors((p) => ({ ...p, title: undefined }));
                   }}
                 />
@@ -1274,6 +1283,7 @@ export function InvoiceApplyDialog({
                       if (!title.trim()) {
                         setTitle(parsed.title.slice(0, 100));
                       }
+                      setPrefilledFromLatest(false);
                       setFieldErrors((p) => ({
                         ...p,
                         title: undefined,
@@ -1285,11 +1295,13 @@ export function InvoiceApplyDialog({
                     if (cleaned && cleaned !== pasted) {
                       e.preventDefault();
                       setTaxNo(cleaned);
+                      setPrefilledFromLatest(false);
                       setFieldErrors((p) => ({ ...p, taxNo: undefined }));
                     }
                   }}
                   onChange={(e) => {
                     setTaxNo(e.target.value);
+                    setPrefilledFromLatest(false);
                     setFieldErrors((p) => ({ ...p, taxNo: undefined }));
                   }}
                 />
