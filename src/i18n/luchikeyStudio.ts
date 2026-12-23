@@ -2,6 +2,7 @@ type Messages = { [key: string]: string | Messages };
 
 const zh: Messages = {
   studio: {
+    buttonLabel: "工作台",
     menuLabel: "AI 工作室",
     sectionTitle: "在线工作室",
     sectionHint: "免密一键进入网页工作台，使用账号额度",
@@ -29,6 +30,7 @@ const zh: Messages = {
 
 const zhTW: Messages = {
   studio: {
+    buttonLabel: "工作台",
     menuLabel: "AI 工作室",
     sectionTitle: "線上工作室",
     sectionHint: "免密一鍵進入網頁工作台，使用帳號額度",
@@ -56,6 +58,7 @@ const zhTW: Messages = {
 
 const en: Messages = {
   studio: {
+    buttonLabel: "Studio",
     menuLabel: "AI Studio",
     sectionTitle: "Online Studios",
     sectionHint: "One-click browser launch using your account session",

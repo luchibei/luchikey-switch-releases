@@ -1,12 +1,15 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import { HomeStudioSection } from "@/components/luchikey/studio/HomeStudioSection";
+import { StudioMenu } from "@/components/luchikey/studio/StudioMenu";
 import { resetStudioLaunchState } from "@/components/luchikey/studio/useOpenStudio";
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+  i18n.addResourceBundle("en", "translation", EDITION_MESSAGES.en, true, true);
 });
 
 const { mockInvoke, accountState, openExternal } = vi.hoisted(() => ({
@@ -130,5 +133,57 @@ describe("HomeStudioSection", () => {
     resolveLaunch({ outcome: "notSignedIn", fallbackKind: null });
     await Promise.resolve();
     expect(openExternal).not.toHaveBeenCalled();
+  });
+});
+
+describe("StudioMenu", () => {
+  beforeEach(() => {
+    resetStudioLaunchState();
+    accountState.signedIn = true;
+    mockInvoke.mockReset();
+    mockInvoke.mockResolvedValue({ outcome: "signedIn", fallbackKind: null });
+    openExternal.mockReset().mockResolvedValue(undefined);
+  });
+
+  it("renders a labeled 工作台 pill trigger and launches image studio", async () => {
+    const user = userEvent.setup();
+    render(<StudioMenu />);
+    const trigger = screen.getByTestId("studio-menu-trigger");
+    expect(trigger).toHaveTextContent("工作台");
+
+    await user.click(trigger);
+
+    const imageItem = await screen.findByText("创作工作台");
+    await user.click(imageItem);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("relay_open_studio", {
+        target: "image",
+      });
+    });
+  });
+
+  it("launches chat studio from the 工作台 menu", async () => {
+    const user = userEvent.setup();
+    render(<StudioMenu />);
+    const trigger = screen.getByTestId("studio-menu-trigger");
+    await user.click(trigger);
+    const chatItem = await screen.findByText("对话工作台");
+    await user.click(chatItem);
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith("relay_open_studio", {
+        target: "chat",
+      });
+    });
+  });
+
+  it("opens studio webpage directly when signed out", async () => {
+    const user = userEvent.setup();
+    accountState.signedIn = false;
+    render(<StudioMenu />);
+    const trigger = screen.getByTestId("studio-menu-trigger");
+    await user.click(trigger);
+    const imageItem = await screen.findByText("创作工作台");
+    await user.click(imageItem);
+    await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(1));
   });
 });
