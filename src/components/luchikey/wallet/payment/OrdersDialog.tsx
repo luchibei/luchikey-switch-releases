@@ -301,20 +301,35 @@ function OrdersBody({
           ) : items.length === 0 ? (
             <div className="flex flex-col items-center gap-2 py-6 text-center">
               <p className="m-0 text-[13px] text-[var(--lk-ink-3)]">
-                {filter
-                  ? t("luchikey.orders.emptyFiltered", {
-                      status: t(`luchikey.coupons.orders.status.${filter}`),
+                {keyword
+                  ? t("luchikey.walletMoney.ordersExtra.emptySearch", {
+                      keyword,
                     })
-                  : t("luchikey.orders.empty")}
+                  : filter
+                    ? t("luchikey.orders.emptyFiltered", {
+                        status: t(`luchikey.coupons.orders.status.${filter}`),
+                      })
+                    : t("luchikey.orders.empty")}
               </p>
               <div className="flex flex-wrap items-center justify-center gap-2">
-                {!balanceDisabled && (
+                {!balanceDisabled && !keyword && (
                   <PillButton
                     variant="soft"
                     icon={CircleDollarSign}
                     onClick={onTopUp}
                   >
                     {t("luchikey.orders.topUp")}
+                  </PillButton>
+                )}
+                {keyword && (
+                  <PillButton
+                    variant="link"
+                    onClick={() => {
+                      setKeywordInput("");
+                      setKeyword("");
+                    }}
+                  >
+                    {t("luchikey.walletMoney.ordersExtra.clearSearch")}
                   </PillButton>
                 )}
                 {filter && (

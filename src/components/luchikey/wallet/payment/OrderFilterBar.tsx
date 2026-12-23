@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { RefreshCw, Search, X } from "lucide-react";
 import {
@@ -104,6 +105,7 @@ export function OrderFilterBar({
 }) {
   const { t } = useTranslation();
   const moreActive = isMoreOrderFilter(filter);
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   return (
     <div className="flex flex-col gap-2">
@@ -160,6 +162,7 @@ export function OrderFilterBar({
             className="pointer-events-none absolute start-3 h-3.5 w-3.5 text-[var(--lk-ink-3)]"
           />
           <input
+            ref={searchInputRef}
             type="search"
             value={keyword}
             onPaste={(event) => {
@@ -181,7 +184,10 @@ export function OrderFilterBar({
             <button
               type="button"
               aria-label={t("luchikey.walletMoney.ordersExtra.clearSearch")}
-              onClick={() => onKeywordChange("")}
+              onClick={() => {
+                onKeywordChange("");
+                searchInputRef.current?.focus();
+              }}
               className="absolute end-2 inline-flex h-5 w-5 items-center justify-center rounded-full text-[var(--lk-ink-3)] hover:bg-[var(--lk-fill-hover)] hover:text-[var(--lk-ink-1)]"
             >
               <X aria-hidden="true" className="h-3.5 w-3.5" />

@@ -52,6 +52,7 @@ vi.mock("@/components/luchikey/support/SupportCenter", () => ({
 }));
 
 import { OrdersDialog } from "@/components/luchikey/wallet/payment/OrdersDialog";
+import { RefundDialog } from "@/components/luchikey/wallet/payment/RefundDialog";
 
 /** 金额各不相同，好按「充值 $N.00」找到那一行 */
 const order = (
@@ -505,5 +506,79 @@ describe("OrdersDialog more filters, refresh, and refund facts", () => {
     expect(
       within(dialog).getByPlaceholderText("请写一下为什么要退款"),
     ).toBeInTheDocument();
+  });
+
+  it("shows search empty state with clear-search button and returns focus on inline clear", async () => {
+    paymentApi.myOrders
+      .mockResolvedValueOnce({
+        items: [order(10, "COMPLETED")],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        pages: 1,
+      })
+      .mockResolvedValueOnce(NO_ORDERS)
+      .mockResolvedValueOnce({
+        items: [order(10, "COMPLETED")],
+        total: 1,
+        page: 1,
+        pageSize: 20,
+        pages: 1,
+      });
+    const user = userEvent.setup();
+    renderDialog();
+    await screen.findByText("充值 $10.00");
+
+    const search = screen.getByRole("searchbox", { name: "按订单号搜索" });
+    await user.type(search, "LK-NOT-FOUND");
+
+    expect(
+      await screen.findByText("没有匹配「LK-NOT-FOUND」的订单"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("还没有订单")).not.toBeInTheDocument();
+
+    // Clicking the inline clear button restores focus to the search input
+    const clearButtons = screen.getAllByRole("button", { name: "清除搜索" });
+    await user.click(clearButtons[0]);
+    expect(search).toHaveFocus();
+    expect(await screen.findByText("充值 $10.00")).toBeInTheDocument();
+  });
+
+  it("resets draft refund reason when switching orders and drops stale refund response", async () => {
+    let resolveRefund!: () => void;
+    paymentApi.requestRefund.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveRefund = resolve;
+        }),
+    );
+    const onClose = vi.fn();
+    const orderA = order(101, "COMPLETED");
+    const orderB = order(102, "COMPLETED");
+    const user = userEvent.setup();
+    const client = createTestQueryClient();
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <RefundDialog order={orderA} onClose={onClose} />
+      </QueryClientProvider>,
+    );
+
+    const textarea = screen.getByLabelText("原因");
+    await user.type(textarea, "Order A reason");
+    await user.click(screen.getByRole("button", { name: "提交申请" }));
+    expect(paymentApi.requestRefund).toHaveBeenCalledWith(101, "Order A reason");
+
+    // Parent switches RefundDialog to order B while order A request is still in flight
+    rerender(
+      <QueryClientProvider client={client}>
+        <RefundDialog order={orderB} onClose={onClose} />
+      </QueryClientProvider>,
+    );
+    expect(screen.getByLabelText("原因")).toHaveValue("");
+
+    resolveRefund();
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onClose).not.toHaveBeenCalled();
   });
 });
