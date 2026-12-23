@@ -61,7 +61,7 @@ function shouldFallbackToClientExport(error: unknown): boolean {
 }
 
 type ExportState =
-  | { mode: "server" }
+  | { mode: "server" | "saving" }
   | { mode: "client"; progress: ExportProgress };
 
 /**
@@ -89,6 +89,7 @@ export function ExportUsageButton({
   const [exportState, setExportState] = useState<ExportState | null>(null);
   const controller = useRef<AbortController | null>(null);
   const mountedRef = useRef(true);
+  const savingRef = useRef(false);
   const onBusyChangeRef = useRef(onBusyChange);
   onBusyChangeRef.current = onBusyChange;
 
@@ -358,6 +359,11 @@ export function ExportUsageButton({
     signal: AbortSignal,
     filename?: string,
   ) => {
+    // Native file selection and writing cannot be stopped by an AbortSignal.
+    // The ref also covers a click before React commits the disabled button.
+    if (signal.aborted || !mountedRef.current) return null;
+    savingRef.current = true;
+    setExportState({ mode: "saving" });
     try {
       return await usageApi.saveCsv(filename ?? usageCsvName(range), content);
     } catch (error) {
@@ -368,30 +374,37 @@ export function ExportUsageButton({
         }),
       );
       return null;
+    } finally {
+      savingRef.current = false;
     }
   };
 
   if (exportState) {
     const isClient = exportState.mode === "client";
+    const saving = exportState.mode === "saving";
     return (
       <div className="flex items-center gap-2">
         <span
           role="status"
           className="lk-num text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
         >
-          {isClient && exportState.progress.pages > 0
-            ? t("luchikey.usage.export.progress", {
-                page: exportState.progress.page,
-                pages: exportState.progress.pages,
-              })
-            : t("luchikey.usage.export.starting")}
+          {saving
+            ? t("luchikey.usage.export.saving")
+            : isClient && exportState.progress.pages > 0
+              ? t("luchikey.usage.export.progress", {
+                  page: exportState.progress.page,
+                  pages: exportState.progress.pages,
+                })
+              : t("luchikey.usage.export.starting")}
         </span>
         {isClient ? (
           <PillButton
             size="sm"
             variant="muted"
             icon={X}
-            onClick={() => controller.current?.abort()}
+            onClick={() => {
+              if (!savingRef.current) controller.current?.abort();
+            }}
           >
             {t("luchikey.usage.export.cancel")}
           </PillButton>
@@ -401,10 +414,11 @@ export function ExportUsageButton({
             variant="muted"
             icon={X}
             disabled
-            title={t("luchikey.usage.export.serverCancelHint", {
-              defaultValue:
-                "服务端导出进行中暂不支持中途取消，可在保存对话框中取消",
-            })}
+            title={
+              saving
+                ? t("luchikey.usage.export.saving")
+                : t("luchikey.usage.export.serverCancelHint")
+            }
           >
             {t("luchikey.usage.export.cancel")}
           </PillButton>

@@ -233,6 +233,7 @@ const zh: Messages = {
     export: {
       button: "导出 CSV",
       starting: "正在导出…",
+      saving: "请在系统窗口中保存或取消",
       progress: "正在导出：第 {{page}}/{{pages}} 页",
       cancel: "取消导出",
       serverCancelHint:
@@ -513,6 +514,7 @@ const zhTW: Messages = {
     export: {
       button: "匯出 CSV",
       starting: "正在匯出…",
+      saving: "請在系統視窗中儲存或取消",
       progress: "正在匯出：第 {{page}}/{{pages}} 頁",
       cancel: "取消匯出",
       serverCancelHint:
@@ -800,6 +802,7 @@ const en: Messages = {
     export: {
       button: "Export CSV",
       starting: "Exporting…",
+      saving: "Save or cancel in the system dialog",
       progress: "Exporting page {{page}} of {{pages}}",
       cancel: "Cancel export",
       serverCancelHint:

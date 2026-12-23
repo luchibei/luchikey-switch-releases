@@ -778,7 +778,36 @@ describe("AccountUsagePage", () => {
     expect(screen.queryByRole("button", { name: /更多筛选/ })).toBeNull();
   });
 
-  it("keeps server export alive across topTab switch with disabled Cancel, and checks abort after client saveCsv", async () => {
+  it("allows cancellation while a client export is still reading usage", async () => {
+    const user = userEvent.setup();
+    renderPage();
+    await screen.findByRole("button", { name: /^claude-sonnet-4-5/ });
+    let finish!: () => void;
+    usageApi.list.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve({
+              items: LOGS,
+              total: 2,
+              page: 1,
+              pageSize: 100,
+              pages: 1,
+            });
+        }),
+    );
+    await user.click(screen.getByRole("button", { name: "导出 CSV" }));
+    await waitFor(() => expect(finish).toBeTypeOf("function"));
+    const cancel = await screen.findByRole("button", { name: "取消导出" });
+    expect(cancel).toBeEnabled();
+    await user.click(cancel);
+    finish();
+    await waitFor(() => expect(toast.info).toHaveBeenCalledWith("已取消导出"));
+    expect(usageApi.saveCsv).not.toHaveBeenCalled();
+    expect(toast.success).not.toHaveBeenCalled();
+  });
+
+  it("keeps server export alive across topTab switch with disabled Cancel, and respects native save results", async () => {
     usageApi.publicSettings.mockResolvedValue({ errorRequestsVisible: true });
     usageApi.errors.mockResolvedValue({
       items: [],
@@ -826,7 +855,7 @@ describe("AccountUsagePage", () => {
     );
     expect(toast.info).not.toHaveBeenCalledWith("已取消导出");
 
-    // Client fallback: cancelling while saveCsv is awaiting suppresses success toast
+    // Once saveCsv opens the native dialog, only that dialog can cancel.
     await user.click(screen.getByRole("button", { name: "明细" }));
     usageApi.exportCsv.mockRejectedValueOnce({
       kind: "notFound",
@@ -845,13 +874,82 @@ describe("AccountUsagePage", () => {
     const clientCancelBtn = await screen.findByRole("button", {
       name: "取消导出",
     });
-    await waitFor(() => expect(clientCancelBtn).toBeEnabled());
     await waitFor(() => expect(usageApi.saveCsv).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(clientCancelBtn).toBeDisabled());
+    expect(screen.getByText("请在系统窗口中保存或取消")).toBeInTheDocument();
     await user.click(clientCancelBtn);
-    resolveSave("C:/x/aborted.csv");
-    await waitFor(() => expect(toast.info).toHaveBeenCalledWith("已取消导出"));
-    expect(toast.success).not.toHaveBeenCalled();
+    resolveSave("C:/x/saved.csv");
+    await waitFor(() =>
+      expect(toast.success).toHaveBeenCalledWith(
+        "已导出 2 条到 C:/x/saved.csv",
+      ),
+    );
+    expect(toast.info).not.toHaveBeenCalledWith("已取消导出");
   });
+
+  it.each(["saved", "dismissed", "failed"])(
+    "reports the native error-request CSV outcome: %s",
+    async (outcome) => {
+      usageApi.publicSettings.mockResolvedValue({ errorRequestsVisible: true });
+      usageApi.errors.mockResolvedValue({
+        items: [
+          {
+            id: 77,
+            createdAt: "2026-11-24T07:30:00Z",
+            model: "gpt-5",
+            endpoint: "/v1/responses",
+            statusCode: 429,
+            category: "rate_limit",
+            platform: "openai",
+            message: "Too many requests",
+            keyName: "Key",
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 50,
+        pages: 1,
+      });
+      let resolveSave!: (value: string | null) => void;
+      let rejectSave!: (reason: Error) => void;
+      usageApi.saveCsv.mockImplementationOnce(
+        () =>
+          new Promise((resolve, reject) => {
+            resolveSave = resolve;
+            rejectSave = reject;
+          }),
+      );
+      const user = userEvent.setup();
+      renderPage();
+      await user.click(
+        await screen.findByRole("button", { name: /^错误请求/ }),
+      );
+      await user.click(
+        await screen.findByRole("button", { name: "导出报错 CSV" }),
+      );
+      await waitFor(() => expect(usageApi.saveCsv).toHaveBeenCalledTimes(1));
+      const cancel = screen.getByRole("button", { name: "取消导出" });
+      expect(cancel).toBeDisabled();
+      await user.click(cancel);
+      if (outcome === "failed") rejectSave(new Error("read only"));
+      else resolveSave(outcome === "saved" ? "C:/x/errors.csv" : null);
+      await screen.findByRole("button", { name: "导出报错 CSV" });
+      expect(usageApi.saveCsv).toHaveBeenCalledTimes(1);
+      expect(toast.info).not.toHaveBeenCalledWith("已取消导出");
+      if (outcome === "saved") {
+        expect(toast.success).toHaveBeenCalledWith(
+          "已导出 1 条到 C:/x/errors.csv",
+        );
+      } else {
+        expect(toast.success).not.toHaveBeenCalled();
+      }
+      if (outcome === "failed") {
+        expect(toast.error).toHaveBeenCalledWith("文件没保存成功：read only");
+      } else {
+        expect(toast.error).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it("refreshes dashboard RPM/TPM and traffic-keys and resets traffic paging on top Refresh", async () => {
     trafficApi.report.mockImplementation(async (q) => ({
