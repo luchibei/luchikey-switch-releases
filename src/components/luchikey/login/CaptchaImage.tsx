@@ -32,6 +32,7 @@ export function CaptchaImage({
     <button
       type="button"
       disabled={disabled}
+      aria-busy={loading || undefined}
       onClick={onRefresh}
       aria-label={label}
       title={label}
@@ -43,17 +44,24 @@ export function CaptchaImage({
       )}
     >
       {showImage ? (
-        <img
-          src={imageDataUrl}
-          alt={t("luchikey.login.captcha")}
-          width={180}
-          height={52}
-          draggable={false}
-          className={cn(
-            "h-full w-full object-contain",
-            loading && "opacity-40",
+        <>
+          <img
+            src={imageDataUrl}
+            alt={t("luchikey.login.captcha")}
+            width={180}
+            height={52}
+            draggable={false}
+            className={cn(
+              "h-full w-full object-contain",
+              loading && "opacity-40",
+            )}
+          />
+          {loading && (
+            <span role="status" className="sr-only">
+              {t("luchikey.login.captchaLoading")}
+            </span>
           )}
-        />
+        </>
       ) : failed ? (
         <RefreshCw className="lk-icon h-4 w-4" aria-hidden="true" />
       ) : (
