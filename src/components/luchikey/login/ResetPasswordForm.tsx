@@ -102,15 +102,18 @@ export function ResetPasswordForm({
   };
 
   const paste = async () => {
+    if (inFlight.current) return;
     let text: string;
     try {
       text = (await navigator.clipboard.readText()).trim();
     } catch {
+      if (!mountedRef.current || inFlight.current) return;
       // 系统没给读剪贴板：让用户自己在框里粘贴
       setPasteFailed(true);
       linkRef.current?.focus();
       return;
     }
+    if (!mountedRef.current || inFlight.current) return;
     changeLink(text);
     setLinkChecked(true);
     if (!parseResetLink(text, status?.host)) {

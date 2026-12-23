@@ -198,4 +198,22 @@ describe("ResetPasswordForm", () => {
     );
     expect(field).toHaveFocus();
   });
+
+  it("ignores late clipboard read resolution after unmount", async () => {
+    const user = userEvent.setup();
+    let resolveClip!: (text: string) => void;
+    vi.spyOn(navigator.clipboard, "readText").mockImplementationOnce(
+      () =>
+        new Promise<string>((resolve) => {
+          resolveClip = resolve;
+        }),
+    );
+    const { unmount } = render(<ResetPasswordForm onDone={vi.fn()} onResend={vi.fn()} />);
+
+    await user.click(screen.getByRole("button", { name: "粘贴" }));
+    unmount();
+    resolveClip(resetLink());
+    await Promise.resolve();
+    expect(relayAccountApi.resetPassword).not.toHaveBeenCalled();
+  });
 });
