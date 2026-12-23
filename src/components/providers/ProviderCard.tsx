@@ -744,7 +744,7 @@ export function ProviderCard({
               )}
               {hasMultiplePlans && (
                 <HoverTip content={expandLabel}>
-                  <button
+                  <button type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       setIsExpanded(!isExpanded);

@@ -101,7 +101,7 @@ const WorkspaceFilesPanel: React.FC = () => {
           const exists = fileExists[file.filename];
 
           return (
-            <button
+            <button type="button"
               key={file.filename}
               onClick={() => setEditingFile(file.filename)}
               className="flex items-start gap-3 p-4 rounded-xl border border-border bg-surface hover:bg-subtle transition-colors text-left group"
@@ -127,7 +127,7 @@ const WorkspaceFilesPanel: React.FC = () => {
         })}
 
         {/* Daily Memory — inline with workspace files */}
-        <button
+        <button type="button"
           onClick={() => setShowDailyMemory(true)}
           className="flex items-start gap-3 p-4 rounded-xl border border-border bg-surface hover:bg-subtle transition-colors text-left group"
         >

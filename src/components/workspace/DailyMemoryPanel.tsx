@@ -422,7 +422,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                       className="pl-8 pr-8 h-8 text-sm"
                     />
                     {searchTerm && (
-                      <button
+                      <button type="button"
                         onClick={() => handleSearchChange("")}
                         className="absolute right-2 top-1/2 -translate-y-1/2 text-fg-2 hover:text-fg-1 transition-colors"
                       >
@@ -460,7 +460,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
             ) : (
               <div className="space-y-2">
                 {searchResults.map((result) => (
-                  <button
+                  <button type="button"
                     key={result.filename}
                     onClick={() => openFile(result.filename)}
                     className="w-full flex items-start gap-3 p-4 rounded-xl border border-border bg-surface hover:bg-subtle transition-colors text-left group"
@@ -516,7 +516,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
           ) : (
             <div className="space-y-2">
               {files.map((file) => (
-                <button
+                <button type="button"
                   key={file.filename}
                   onClick={() => openFile(file.filename)}
                   className="w-full flex items-start gap-3 p-4 rounded-xl border border-border bg-surface hover:bg-subtle transition-colors text-left group"
