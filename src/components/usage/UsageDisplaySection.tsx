@@ -380,49 +380,28 @@ export function UsageDisplaySection({
           )}
         </div>
         {currency !== "USD" && (
-          <p
-            className={
-              rateInvalid || rateFetchFailed
-                ? "m-0 mt-1.5 text-caption text-danger-text"
-                : "m-0 mt-1.5 text-caption text-fg-3"
-            }
-          >
+          <div className="mt-2 flex flex-col gap-0.5 text-caption text-fg-3">
             {rateInvalid ? (
-              t("usage.display.rateInvalid")
+              <p className="m-0 text-danger-text">
+                {t("usage.display.rateInvalid")}
+              </p>
             ) : rateSource === "auto" ? (
               <>
-                {[
-                  rateFetchFailed
+                <p className={cn("m-0", rateFetchFailed && "text-danger-text")}>
+                  {rateFetchFailed
                     ? t("usage.display.rateAutoFailed")
                     : typeof value?.rateFetchedAt === "number"
                       ? t("usage.display.rateAutoUpdated", {
                           time: formatRelativeTime(value.rateFetchedAt, t),
                         })
-                      : t("usage.display.rateAutoNever"),
-                  t("usage.display.rateAutoHint"),
-                ].join(clauseSeparator)}
-                {clauseSeparator}
-                {/* open.er-api.com 的免费条款要求在使用汇率的页面署名，链接到实际数据源 */}
-                <a
-                  href={rateProvider.url}
-                  rel="noopener noreferrer"
-                  onClick={(event) => {
-                    event.preventDefault();
-                    void settingsApi
-                      .openExternal(rateProvider.url)
-                      .catch((error: unknown) => {
-                        console.error(
-                          "[UsageDisplaySection] Failed to open rate attribution URL",
-                          error,
-                        );
-                        toast.error(
-                          extractErrorMessage(error) || String(error),
-                        );
-                      });
-                  }}
-                  onAuxClick={(event) => {
-                    event.preventDefault();
-                    if (event.button === 1) {
+                      : t("usage.display.rateAutoNever")}
+                  {clauseSeparator}
+                  {/* open.er-api.com 的免费条款要求在使用汇率的页面署名，链接到实际数据源 */}
+                  <a
+                    href={rateProvider.url}
+                    rel="noopener noreferrer"
+                    onClick={(event) => {
+                      event.preventDefault();
                       void settingsApi
                         .openExternal(rateProvider.url)
                         .catch((error: unknown) => {
@@ -434,21 +413,39 @@ export function UsageDisplaySection({
                             extractErrorMessage(error) || String(error),
                           );
                         });
-                    }
-                  }}
-                  className="underline underline-offset-2 hover:text-fg-2"
-                >
-                  {t("usage.display.rateAttribution", {
-                    provider: rateProvider.name,
-                  })}
-                </a>
+                    }}
+                    onAuxClick={(event) => {
+                      event.preventDefault();
+                      if (event.button === 1) {
+                        void settingsApi
+                          .openExternal(rateProvider.url)
+                          .catch((error: unknown) => {
+                            console.error(
+                              "[UsageDisplaySection] Failed to open rate attribution URL",
+                              error,
+                            );
+                            toast.error(
+                              extractErrorMessage(error) || String(error),
+                            );
+                          });
+                      }
+                    }}
+                    className="underline underline-offset-2 hover:text-fg-2"
+                  >
+                    {t("usage.display.rateAttribution", {
+                      provider: rateProvider.name,
+                    })}
+                  </a>
+                </p>
+                <p className="m-0">{t("usage.display.rateAutoHint")}</p>
               </>
             ) : (
-              [t("usage.display.rateHint"), t("usage.display.approxNote")].join(
-                clauseSeparator,
-              )
+              <>
+                <p className="m-0">{t("usage.display.rateHint")}</p>
+                <p className="m-0">{t("usage.display.approxNote")}</p>
+              </>
             )}
-          </p>
+          </div>
         )}
       </div>
     </section>

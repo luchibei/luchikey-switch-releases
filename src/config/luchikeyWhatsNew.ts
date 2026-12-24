@@ -34,6 +34,47 @@ export function resolveWhatsNewLang(
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.63": {
+    version: "1.0.63",
+    items: [
+      {
+        title: {
+          zh: "同步上游 CC Switch v4.0.61：聚合模式四档模型自由绑定",
+          "zh-TW": "同步上游 CC Switch v4.0.61：聚合模式四檔模型自由綁定",
+          en: "Synced CC Switch v4.0.61: Per-tier model binding in Aggregation",
+        },
+        detail: {
+          zh: "Claude Code 聚合模式可为 Haiku、Sonnet、Opus、Fable 四个档位分别指定模型并实时展示生效映射，后台小任务与子代理无需再统一占用最贵模型；同步补全 Claude Opus 5.6 / Sonnet 5.6 与 Mistral 5 价格表。",
+          "zh-TW": "Claude Code 聚合模式可為 Haiku、Sonnet、Opus、Fable 四個檔位分別指定模型並即時顯示生效對應，背景小任務與子代理無需再統一佔用最貴模型；同步補全 Claude Opus 5.6 / Sonnet 5.6 與 Mistral 5 價格表。",
+          en: "Bind each Claude Code aggregation tier (Haiku, Sonnet, Opus, Fable) to any model with live mapping visibility, plus updated pricing for Claude Opus/Sonnet 5.6 and Mistral 5.",
+        },
+      },
+      {
+        title: {
+          zh: "Codex / Claude Code 路由与 Antigravity 体验全面修复",
+          "zh-TW": "Codex / Claude Code 路由與 Antigravity 體驗全面修復",
+          en: "Codex, Claude Code routing & Antigravity reliability fixes",
+        },
+        detail: {
+          zh: "修复 Codex 经路由缺失终端与改文件工具、聚合切回直连 404，以及 Claude Code 接 DeepSeek 丢失思考和接 Gemini 历史错乱；Antigravity 切号更稳且 Windows 升级支持断点续传。",
+          "zh-TW": "修復 Codex 經路由缺少終端與改檔工具、聚合切回直連 404，以及 Claude Code 接 DeepSeek 遺失思考與接 Gemini 歷史錯亂；Antigravity 切號更穩且 Windows 升級支援斷點續傳。",
+          en: "Restored Codex exec/apply_patch tools and post-aggregation sessions, preserved DeepSeek reasoning and Gemini history in Claude Code, and hardened Antigravity account switching & resumable Windows upgrades.",
+        },
+      },
+      {
+        title: {
+          zh: "应用管理、用量日志、Skills 与代理体验优化",
+          "zh-TW": "應用管理、用量日誌、Skills 與代理體驗最佳化",
+          en: "Apps, Usage, Skills & Proxy UX improvements",
+        },
+        detail: {
+          zh: "支持识别 OpenCode 桌面版与 Scoop 全局升级；请求日志新增「思考强度」列、模型列表支持全量分页拉取、Skills 支持标出并清理缺失记录、SOCKS5 代理改由远端解析域名，同时包含 OAuth 回调安全加固与托盘交互优化。",
+          "zh-TW": "支援識別 OpenCode 桌面版與 Scoop 全域升級；請求日誌新增「思考強度」欄、模型列表支援全量分頁拉取、Skills 支援標出並清理缺失紀錄、SOCKS5 代理改由遠端解析網域，同時包含 OAuth 回呼安全加固與托盤互動最佳化。",
+          en: "Added OpenCode Desktop detection, reasoning-effort request log column, paginated model fetching, missing Skill cleanup, SOCKS5 remote DNS resolution, OAuth callback hardening, and macOS tray polish.",
+        },
+      },
+    ],
+  },
   "1.0.61": {
     version: "1.0.61",
     items: [

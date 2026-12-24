@@ -61,6 +61,7 @@ import {
 } from "./StackSubagentFields";
 import { RouteSettingsSheet } from "./RouteSettingsSheet";
 import { StackSettingsSheet } from "./StackSettingsSheet";
+import { ClaudeStackSettingsSheet } from "./ClaudeStackSettingsSheet";
 import { useCodexPauseOfficialLogin } from "./CodexPauseOfficialLogin";
 import { useDesktopConfigMessages } from "./useDesktopConfigMessages";
 import { type AppIdWith, appHas } from "@/config/appSpecs";
@@ -672,7 +673,9 @@ export function SwitchModePanel({
             : undefined
         }
         onOpenStackSettings={
-          app === "codex" && view === "stack" && active === "stack"
+          // Claude Code 的档位绑定可以在进入聚合之前先设好
+          view === "stack" &&
+          (app === "claude" || (app === "codex" && active === "stack"))
             ? () => setStackSettingsOpen(true)
             : undefined
         }
@@ -760,6 +763,13 @@ export function SwitchModePanel({
             (routeId === CODEX_OFFICIAL_PROVIDER_ID ||
               providers[routeId]?.category === "official")
           }
+        />
+      )}
+
+      {app === "claude" && (
+        <ClaudeStackSettingsSheet
+          open={stackSettingsOpen}
+          onOpenChange={setStackSettingsOpen}
         />
       )}
 

@@ -287,21 +287,14 @@ pub async fn test_proxy_url(url: String) -> Result<ProxyTestResult, String> {
 
     let start = Instant::now();
 
-    // 构建带代理的临时客户端（禁用自动重定向，避免泄漏代理凭据或跨跳）
-    let proxy = reqwest::Proxy::all(trimmed).map_err(|_| "Invalid proxy URL".to_string())?;
-
-    let client = reqwest::Client::builder()
-        .proxy(proxy)
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(PROXY_TEST_TIMEOUT_SECS))
-        .connect_timeout(Duration::from_secs(PROXY_TEST_TIMEOUT_SECS))
-        .build()
-        .map_err(|e| {
-            format!(
-                "Failed to build client: {}",
-                crate::error_for_log(&e.to_string())
-            )
-        })?;
+    // 构建带代理的临时客户端（复用 http_client 的 socks5h 远程 DNS 语义，同时禁用自动重定向避免凭据跨跳）
+    let client = http_client::build_client_from(
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(PROXY_TEST_TIMEOUT_SECS))
+            .connect_timeout(Duration::from_secs(PROXY_TEST_TIMEOUT_SECS)),
+        Some(trimmed),
+    )?;
 
     let outcome = probe_first_success(PROXY_TEST_TARGETS, |test_url| {
         let client = client.clone();
@@ -532,6 +525,18 @@ mod tests {
         }
         assert!(PROXY_TEST_TARGETS.contains(&"https://luchikeyai.com"));
         assert!(PROXY_TEST_TARGETS.contains(&"https://app.luchikey.org"));
+    }
+
+    #[tokio::test]
+    async fn test_proxy_url_uses_shared_scheme_validation() {
+        let error = super::test_proxy_url("ftp://user:secret@127.0.0.1:7897".to_string())
+            .await
+            .expect_err("unsupported scheme should be rejected");
+        assert!(error.contains("Invalid proxy scheme"), "{error}");
+        assert!(
+            !error.contains("secret"),
+            "credentials should be masked: {error}"
+        );
     }
 
     #[test]
