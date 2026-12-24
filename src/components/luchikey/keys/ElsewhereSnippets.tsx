@@ -166,7 +166,7 @@ export function ElsewhereSnippets({
       } catch {
         // fall through to error toast
       }
-      toast.error(t("common.copyFailed", { defaultValue: "下载或复制失败，请稍后重试" }));
+      toast.error(t("luchikey.keyTools.elsewhere.catalogDownloadFailed"));
     }
   };
 

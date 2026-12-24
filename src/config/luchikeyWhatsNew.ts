@@ -34,6 +34,47 @@ export function resolveWhatsNewLang(
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.62": {
+    version: "1.0.62",
+    items: [
+      {
+        title: {
+          zh: "模型目录下载与复制失败不再误报成功",
+          "zh-TW": "模型目錄下載與複製失敗不再誤報成功",
+          en: "Catalog download/copy failures no longer reported as success",
+        },
+        detail: {
+          zh: "下载或复制 Codex 模型目录失败时会明确提示失败，不再显示成功；下载链接触发后延迟释放，避免部分环境下文件未保存。",
+          "zh-TW": "下載或複製 Codex 模型目錄失敗時會明確提示失敗，不再顯示成功；下載連結觸發後延遲釋放，避免部分環境下檔案未儲存。",
+          en: "Failed Codex catalog downloads or copies now show an error instead of a success toast, and the download URL is revoked later so the file is saved reliably.",
+        },
+      },
+      {
+        title: {
+          zh: "登录回调安全校验加固",
+          "zh-TW": "登入回呼安全校驗加固",
+          en: "Hardened login callback validation",
+        },
+        detail: {
+          zh: "浏览器登录回调的状态校验改为常量时间比较，并拒绝包含重复参数的回调请求。",
+          "zh-TW": "瀏覽器登入回呼的狀態校驗改為常數時間比較，並拒絕包含重複參數的回呼請求。",
+          en: "Browser login callback state is now compared in constant time, and callbacks with duplicate parameters are rejected.",
+        },
+      },
+      {
+        title: {
+          zh: "按钮类型与细节修复",
+          "zh-TW": "按鈕類型與細節修復",
+          en: "Button type and small fixes",
+        },
+        detail: {
+          zh: "供应商卡片、每日记忆与工作区文件面板的按钮显式声明为普通按钮，避免在表单中被当作提交按钮误触发。",
+          "zh-TW": "供應商卡片、每日記憶與工作區檔案面板的按鈕明確宣告為普通按鈕，避免在表單中被當作送出按鈕誤觸發。",
+          en: "Buttons on provider cards and the daily memory and workspace files panels are explicitly non-submit buttons, so they cannot accidentally submit a surrounding form.",
+        },
+      },
+    ],
+  },
   "1.0.61": {
     version: "1.0.61",
     items: [
