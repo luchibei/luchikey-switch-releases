@@ -34,6 +34,50 @@ export function resolveWhatsNewLang(
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.61": {
+    version: "1.0.61",
+    items: [
+      {
+        title: {
+          zh: "Claude 默认导入桌面端并支持自由切换",
+          "zh-TW": "Claude 預設匯入桌面版並支援自由切換",
+          en: "Claude imports default to Desktop with target selector",
+        },
+        detail: {
+          zh: "网页一键导入与深链接收到 Claude 配置时，默认导入到 Claude Desktop（桌面端），并可直接切换为 Claude Code（终端）或同时导入两者；支持部分失败单独重试与桌面端一键重启提示。",
+          "zh-TW":
+            "網頁一鍵匯入與深連結收到 Claude 設定時，預設匯入到 Claude Desktop（桌面版），並可直接切換為 Claude Code（終端機）或同時匯入兩者；支援部分失敗單獨重試與桌面版一鍵重啟提示。",
+          en: "Deep-link Claude imports now default to Claude Desktop, with a selector to switch to Claude Code (terminal) or import to both, partial-failure retry, and desktop restart toast.",
+        },
+      },
+      {
+        title: {
+          zh: "软件内全链路支持 Claude Desktop",
+          "zh-TW": "軟體內全鏈路支援 Claude Desktop",
+          en: "Full in-app Claude Desktop relay support",
+        },
+        detail: {
+          zh: "首页「我的工具」升级为 4 卡均衡布局并接入 Claude Desktop 安装探测；一键配置、新建 Key 应用步骤、API Key「用于…」菜单与命令面板全线支持桌面端默认优先，升级后侧栏自动显示 Desktop。",
+          "zh-TW":
+            "首頁「我的工具」升級為 4 卡均衡版面並接入 Claude Desktop 安裝偵測；一鍵設定、新建 Key 套用步驟、API Key「用於…」選單與命令面板全線支援桌面版預設優先，升級後側欄自動顯示 Desktop。",
+          en: "Home upgrades to a balanced 4-card grid with Claude Desktop install detection; Relay Setup, New Key Apply Step, API Key menus, and Command Palette all prioritize Claude Desktop and auto-reveal it once after upgrading.",
+        },
+      },
+      {
+        title: {
+          zh: "Claude Desktop 直连凭据与规范卡升级",
+          "zh-TW": "Claude Desktop 直連憑證與規範卡升級",
+          en: "Canonical Claude Desktop card & direct credential hardening",
+        },
+        detail: {
+          zh: "中转站导入复用固定卡片 luchikey-claude-desktop 防重复建卡，直连配置强制使用 ANTHROPIC_AUTH_TOKEN 并自动补齐官方恢复入口。",
+          "zh-TW":
+            "中轉站匯入復用固定卡片 luchikey-claude-desktop 防重複建卡，直連設定強制使用 ANTHROPIC_AUTH_TOKEN 並自動補齊官方還原入口。",
+          en: "Reuses canonical card luchikey-claude-desktop to prevent duplicates, enforces ANTHROPIC_AUTH_TOKEN for direct mode, and ensures the official restore seed exists.",
+        },
+      },
+    ],
+  },
   "1.0.60": {
     version: "1.0.60",
     items: [
@@ -45,7 +89,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "切换账号或站点时自动重置首页配置向导、兑换/抽奖/卡券/发票弹窗、账单通知、退款草稿与托盘过期状态；订单刷新后卡密自动重新遮罩，避免跨账号串显。",
-          "zh-TW": "切換帳號或站點時自動重設首頁設定精靈、兌換/抽獎/卡券/發票彈窗、帳單通知、退款草稿與托盤過期狀態；訂單重新整理後卡密自動重新遮罩，避免跨帳號串顯。",
+          "zh-TW":
+            "切換帳號或站點時自動重設首頁設定精靈、兌換/抽獎/卡券/發票彈窗、帳單通知、退款草稿與托盤過期狀態；訂單重新整理後卡密自動重新遮罩，避免跨帳號串顯。",
           en: "Switching accounts or sites now cleanly resets setup dialogs, redeem/lottery/coupon/invoice state, notices, refund drafts, and tray expiry, and re-masks refreshed shop card codes.",
         },
       },
@@ -57,7 +102,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "「工作台」菜单新增加载中防连点状态与网络自检结果同步；订单搜索无结果支持一键清除并自动归还输入框焦点，密钥/状态搜索清空同样保持焦点。",
-          "zh-TW": "「工作台」選單新增載入中防連點狀態與網路自檢結果同步；訂單搜尋無結果支援一鍵清除並自動歸還輸入框焦點，金鑰/狀態搜尋清空同樣保持焦點。",
+          "zh-TW":
+            "「工作台」選單新增載入中防連點狀態與網路自檢結果同步；訂單搜尋無結果支援一鍵清除並自動歸還輸入框焦點，金鑰/狀態搜尋清空同樣保持焦點。",
           en: "Added busy/anti-double-click feedback to the Studio menu, synced network self-check relay state, added search-empty reset copy, and restored input focus after clearing searches.",
         },
       },
@@ -69,7 +115,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "补齐 v1.0.59 繁体中文亮点文案、图形验证码刷新实时播报与发票字段错误关联；修复远程下拉框未打开即触发搜索、剪贴板粘贴竞态及关闭弹窗残留草稿问题。",
-          "zh-TW": "補齊 v1.0.59 繁體中文亮點文案、圖形驗證碼重新整理即時播報與發票欄位錯誤關聯；修復遠端下拉選單未開啟即觸發搜尋、剪貼簿貼上競態及關閉彈窗殘留草稿問題。",
+          "zh-TW":
+            "補齊 v1.0.59 繁體中文亮點文案、圖形驗證碼重新整理即時播報與發票欄位錯誤關聯；修復遠端下拉選單未開啟即觸發搜尋、剪貼簿貼上競態及關閉彈窗殘留草稿問題。",
           en: "Completed zh-TW copy for v1.0.59, added captcha live status announcements and invoice error ARIA bindings, deferred closed remote searches, and guarded clipboard paste races.",
         },
       },
@@ -86,7 +133,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "顶部菜单栏原来的纯图标生图按钮升级为带文字标签与下拉箭头的「工作台」胶囊，打开客户端即可一眼发现并一键免密进入生图或对话工作台。",
-          "zh-TW": "頂部選單欄原本的純圖示生圖按鈕升級為帶文字標籤與下拉箭頭的「工作台」膠囊，開啟用戶端即可一眼發現並一鍵免密進入生圖或對話工作台。",
+          "zh-TW":
+            "頂部選單欄原本的純圖示生圖按鈕升級為帶文字標籤與下拉箭頭的「工作台」膠囊，開啟用戶端即可一眼發現並一鍵免密進入生圖或對話工作台。",
           en: "Replaced the icon-only sparkle button in the top bar with a clearly labeled Studio pill and dropdown cue so you can jump straight into Image or Chat Studio in one click.",
         },
       },
@@ -103,7 +151,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "在首页切换中转站/官方、改模型、开生图、升级 WebSocket 或使用顶部快捷栏与首次配置弹窗切换后，可直接点击提示里的按钮重启 Codex / Claude Desktop / Antigravity。",
-          "zh-TW": "在首頁切換中轉站/官方、改模型、開生圖、升級 WebSocket 或使用頂部快捷欄與首次設定彈窗切換後，可直接點擊提示裡的按鈕重啟 Codex / Claude Desktop / Antigravity。",
+          "zh-TW":
+            "在首頁切換中轉站/官方、改模型、開生圖、升級 WebSocket 或使用頂部快捷欄與首次設定彈窗切換後，可直接點擊提示裡的按鈕重啟 Codex / Claude Desktop / Antigravity。",
           en: "Restart Codex, Claude Desktop, or Antigravity directly from toast notifications after switching mode, model, image gen, or WebSocket on Home, QuickBar, or initial setup.",
         },
       },
@@ -115,7 +164,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "自动更新重启后仅展示一次当前版本的核心改进；全新安装静默记录版本，不打扰首次使用。",
-          "zh-TW": "自動更新重啟後僅展示一次目前版本的核心改進；全新安裝靜默記錄版本，不打擾首次使用。",
+          "zh-TW":
+            "自動更新重啟後僅展示一次目前版本的核心改進；全新安裝靜默記錄版本，不打擾首次使用。",
           en: "Shows key improvements once after upgrading; fresh installs record the version silently without interrupting onboarding.",
         },
       },
@@ -127,7 +177,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "中转站压缩请求若遇到明确拒绝压缩体的 400 错误，会自动无损还原原文重试并冷却对应域名；普通 400 参数校验错误原样透传。",
-          "zh-TW": "中轉站壓縮請求若遇到明確拒絕壓縮體的 400 錯誤，會自動無損還原原文重試並冷卻對應網域；一般 400 參數校驗錯誤原樣透傳。",
+          "zh-TW":
+            "中轉站壓縮請求若遇到明確拒絕壓縮體的 400 錯誤，會自動無損還原原文重試並冷卻對應網域；一般 400 參數校驗錯誤原樣透傳。",
           en: "Automatically retries uncompressed and cools down the host when an upstream explicitly rejects a zstd body with 400; normal 400 validation errors pass through unchanged.",
         },
       },
@@ -144,7 +195,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "保留 .cc / .org / .cn / .com 五域自动故障转移与零退登兼容，商城跳转参数保持一致。",
-          "zh-TW": "保留 .cc / .org / .cn / .com 五域自動故障轉移與零退登相容，商城跳轉參數保持一致。",
+          "zh-TW":
+            "保留 .cc / .org / .cn / .com 五域自動故障轉移與零退登相容，商城跳轉參數保持一致。",
           en: "Keeps 5-domain automatic failover and zero-logout keyring compatibility, with consistent shop link parameters.",
         },
       },
@@ -156,7 +208,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "合入上游 v4.0.60：切换后支持一键重启 Codex / Claude Desktop / Antigravity，修复压缩请求携带多余 tool_choice 的问题。",
-          "zh-TW": "合入上游 v4.0.60：切換後支援一鍵重啟 Codex / Claude Desktop / Antigravity，修復壓縮請求攜帶多餘 tool_choice 的問題。",
+          "zh-TW":
+            "合入上游 v4.0.60：切換後支援一鍵重啟 Codex / Claude Desktop / Antigravity，修復壓縮請求攜帶多餘 tool_choice 的問題。",
           en: "Includes upstream v4.0.60: restart Codex / Claude Desktop / Antigravity from switch notifications and strip stray tool_choice on compaction.",
         },
       },
@@ -168,7 +221,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "切到 ChatGPT 官方账号经本地路由时自动压缩大请求体，上传量降至约 1/3；中转站链路继续走现有 zstd / WebSocket 加速。",
-          "zh-TW": "切到 ChatGPT 官方帳號經本機路由時自動壓縮大請求體，上傳量降至約 1/3；中轉站鏈路繼續走現有 zstd / WebSocket 加速。",
+          "zh-TW":
+            "切到 ChatGPT 官方帳號經本機路由時自動壓縮大請求體，上傳量降至約 1/3；中轉站鏈路繼續走現有 zstd / WebSocket 加速。",
           en: "Compresses large requests routed to ChatGPT backend to ~1/3 upload size while preserving relay zstd and WebSocket acceleration.",
         },
       },
