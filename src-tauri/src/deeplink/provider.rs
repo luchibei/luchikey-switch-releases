@@ -249,6 +249,17 @@ pub fn import_provider_from_deeplink(
         log::info!("Provider '{provider_id}' set as current for {app_type:?}");
     }
 
+    if matches!(app_type, AppType::ClaudeDesktop) {
+        if let Err(e) = state.db.ensure_official_seed_by_id(
+            crate::database::CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID,
+            AppType::ClaudeDesktop,
+        ) {
+            log::warn!(
+                "Failed to ensure claude-desktop-official seed during deep link import: {e}"
+            );
+        }
+    }
+
     Ok(provider_id)
 }
 
@@ -974,6 +985,7 @@ const CODEX_IMAGE_EXTENSION_HEADERS_LINE: &str =
 fn canonical_luchikey_relay_id(app_type: &AppType) -> Option<&'static str> {
     match app_type {
         AppType::Claude => Some("luchikey-claude"),
+        AppType::ClaudeDesktop => Some("luchikey-claude-desktop"),
         AppType::Codex => Some("luchikey-codex"),
         AppType::Gemini => Some("luchikey-gemini"),
         _ => None,
@@ -999,7 +1011,7 @@ fn non_empty_trimmed_str(value: Option<&serde_json::Value>) -> Option<&str> {
 
 fn provider_points_to_luchikey_or_blank(app_type: &AppType, provider: &Provider) -> bool {
     let base_url = match app_type {
-        AppType::Claude => {
+        AppType::Claude | AppType::ClaudeDesktop => {
             non_empty_trimmed_str(provider.settings_config.pointer("/env/ANTHROPIC_BASE_URL"))
                 .map(str::to_string)
         }

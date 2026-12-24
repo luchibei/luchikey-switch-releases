@@ -526,7 +526,9 @@ export function ToolCardDetails({
       {missingCli && (
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1 gap-y-0.5">
           <StatusPill tone="off" size="sm">
-            {t("luchikey.tools.cliNotInstalled")}
+            {appId === "claude-desktop"
+              ? t("luchikey.tools.desktopNotInstalled")
+              : t("luchikey.tools.cliNotInstalled")}
           </StatusPill>
           {onInstallCli && (
             <PillButton

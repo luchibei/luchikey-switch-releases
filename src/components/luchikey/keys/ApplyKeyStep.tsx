@@ -25,7 +25,10 @@ import {
   isSameSessionTarget,
 } from "../account/accountQueries";
 import { usePublicSettings, useRelayDashboard } from "../account/queries";
-import { formatAppList } from "@/lib/luchikey/relay";
+import {
+  defaultClaudeRelaySelection,
+  formatAppList,
+} from "@/lib/luchikey/relay";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useApplyRelayKey } from "../useRelayActions";
 import { KeyTestResultLine } from "./KeyTestResultLine";
@@ -79,7 +82,9 @@ export function ApplyKeyStep({
       : undefined,
   );
   const codexImageSupport = codexImageInfo.allowed;
-  const [selected, setSelected] = useState<RelayAppId[]>(tools);
+  const [selected, setSelected] = useState<RelayAppId[]>(() =>
+    defaultClaudeRelaySelection(tools),
+  );
   const [applying, setApplying] = useState(false);
   const [revealed, setRevealed] = useState(false);
   const inFlightRef = useRef(false);

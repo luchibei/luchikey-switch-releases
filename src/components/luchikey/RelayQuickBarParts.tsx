@@ -77,7 +77,7 @@ export function RelayBalanceCard({ appId }: RelayBalanceCardProps) {
       balance={data ? formatUsd(data.availableBalance, i18n.language) : ""}
       // 连不上时和钱包栏的卡一样标出是旧数据
       stale={staleText(t, dashboard, i18n.language)}
-      peekKeys={[appId]}
+      peekKeys={[appId === "claude-desktop" ? "claude" : appId]}
     />
   );
 }

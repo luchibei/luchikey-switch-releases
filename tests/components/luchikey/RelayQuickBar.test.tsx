@@ -315,23 +315,27 @@ describe("RelayQuickBar", () => {
     await user.click(screen.getByRole("button", { name: /更多/ }));
     await user.click(
       await screen.findByRole("menuitem", {
-        name: "三个工具全部切到官方账号",
+        name: "全部工具切到官方账号",
       }),
     );
 
-    await waitFor(() => expect(providersApi.switch).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(providersApi.switch).toHaveBeenCalledTimes(3));
+    expect(providersApi.switch).toHaveBeenCalledWith(
+      "claude-desktop-official",
+      "claude-desktop",
+    );
     expect(providersApi.switch).toHaveBeenCalledWith(
       "claude-official",
       "claude",
     );
     expect(providersApi.switch).toHaveBeenCalledWith("codex-official", "codex");
-    for (const app of ["claude", "codex", "gemini"]) {
+    for (const app of ["claude-desktop", "claude", "codex", "gemini"]) {
       expect(invalidate).toHaveBeenCalledWith({ queryKey: ["providers", app] });
     }
     expect(providersApi.updateTrayMenu).toHaveBeenCalled();
     await waitFor(() =>
       expect(toast.success).toHaveBeenCalledWith(
-        "已切到官方账号：Claude Code、Codex",
+        "已切到官方账号：Claude Desktop、Claude Code、Codex",
         expect.anything(),
       ),
     );
@@ -357,7 +361,7 @@ describe("RelayQuickBar", () => {
     await user.click(screen.getByRole("button", { name: /更多/ }));
     await user.click(
       await screen.findByRole("menuitem", {
-        name: "三个工具全部切到中转站",
+        name: "全部工具切到中转站",
       }),
     );
 
@@ -392,7 +396,7 @@ describe("RelayQuickBar", () => {
     await user.click(screen.getByRole("button", { name: /更多/ }));
     await user.click(
       await screen.findByRole("menuitem", {
-        name: "三个工具全部切到中转站",
+        name: "全部工具切到中转站",
       }),
     );
 
@@ -403,7 +407,7 @@ describe("RelayQuickBar", () => {
       ),
     );
     expect(toast.success).toHaveBeenCalledWith(
-      "已切到 LuchiKey 中转站：Claude Code、Gemini CLI",
+      "已切到 LuchiKey 中转站：Claude Desktop、Claude Code、Gemini CLI",
       expect.anything(),
     );
   });

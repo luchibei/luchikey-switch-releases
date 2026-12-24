@@ -111,6 +111,16 @@ export function useRefreshTools() {
                 ]
               : [],
           ),
+          ...(uniqueApps.includes("claude-desktop")
+            ? [
+                queryClient.invalidateQueries({
+                  queryKey: ["claude-desktop-status"],
+                }),
+                queryClient.invalidateQueries({
+                  queryKey: ["app-mode", "claude-desktop"],
+                }),
+              ]
+            : []),
           ...(uniqueApps.includes("claude")
             ? [
                 queryClient.invalidateQueries({

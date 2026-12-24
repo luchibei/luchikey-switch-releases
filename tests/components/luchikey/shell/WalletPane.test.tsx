@@ -526,11 +526,17 @@ describe("WalletPane tool dock", () => {
   it("lists only the relay tools until the settings are read", () => {
     expect(dockApps(undefined, DEFAULT_VISIBLE_APPS, false)).toEqual([
       "claude",
+      "claude-desktop",
       "codex",
       "gemini",
     ]);
     const all = dockApps(undefined, DEFAULT_VISIBLE_APPS, true);
-    expect(all.slice(0, 3)).toEqual(["claude", "codex", "gemini"]);
+    expect(all.slice(0, 4)).toEqual([
+      "claude",
+      "claude-desktop",
+      "codex",
+      "gemini",
+    ]);
     expect(all).toContain("opencode");
   });
 });

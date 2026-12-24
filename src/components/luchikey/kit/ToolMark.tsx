@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { Monitor } from "lucide-react";
 import type { RelayAppId } from "@/config/edition";
 import { cn } from "@/lib/utils";
 
@@ -37,7 +38,7 @@ export function ToolGlyph({ app, size = 22, className }: ToolGlyphProps) {
     className: cn("shrink-0", className),
   } as const;
 
-  if (app === "claude") {
+  if (app === "claude" || app === "claude-desktop") {
     return (
       <svg
         {...common}
@@ -112,6 +113,9 @@ export function ToolMark({
   current = false,
   className,
 }: ToolMarkProps) {
+  const showDesktopBadge = app === "claude-desktop";
+  const badgeSize = Math.max(12, Math.round(size * 0.38));
+  const badgeIconSize = Math.max(8, Math.round(badgeSize * 0.62));
   return (
     <span
       aria-hidden="true"
@@ -119,12 +123,25 @@ export function ToolMark({
       data-ring={ring ? "" : undefined}
       data-current={current ? "" : undefined}
       className={cn(
-        "lk-toolmark inline-flex shrink-0 items-center justify-center rounded-full",
+        "lk-toolmark relative inline-flex shrink-0 items-center justify-center rounded-full",
         className,
       )}
       style={{ width: size, height: size }}
     >
       <ToolGlyph app={app} size={glyphSize ?? Math.round(size * GLYPH_RATIO)} />
+      {showDesktopBadge && (
+        <span
+          aria-hidden="true"
+          className="absolute -bottom-0.5 -right-0.5 inline-flex items-center justify-center rounded-full bg-[var(--lk-mark-surface)] text-[var(--lk-mark-claude)] ring-1 ring-[var(--lk-mark-ring,var(--lk-line))]"
+          style={{ width: badgeSize, height: badgeSize }}
+        >
+          <Monitor
+            aria-hidden="true"
+            style={{ width: badgeIconSize, height: badgeIconSize }}
+            strokeWidth={2.25}
+          />
+        </span>
+      )}
     </span>
   );
 }

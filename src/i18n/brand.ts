@@ -65,6 +65,20 @@ const zh: Messages = {
     },
     codexAuthLabel: "Auth 配置：",
     codexTomlLabel: "TOML 配置：",
+    targetDesktop: "Claude Desktop",
+    targetTerminal: "Claude Code",
+    targetBoth: "同时导入两者",
+    targetDesktopTag: "桌面端",
+    targetTerminalTag: "终端",
+    targetDesktopHint:
+      "默认导入到 Claude 桌面端（3P 配置）。如需终端 CLI 请选择 Claude Code。",
+    targetTerminalHint: "导入到 Claude Code 终端 CLI。",
+    targetBothHint:
+      "同时写入 Claude Desktop 与 Claude Code，各自保留独立配置。",
+    targetDesktopNeedsModelHint:
+      "此链接为非 Anthropic 格式且未指定模型，Claude Desktop 需要模型名才能导入。",
+    targetBothSuccessDescription: "已将 {{name}} 导入到 {{apps}}",
+    targetPartialError: "部分导入完成，但 {{app}} 失败：{{error}}",
   },
   sessionManager: {
     loadFailed: "加载会话列表失败",
@@ -224,8 +238,8 @@ const zh: Messages = {
       changeKey: "更换 Key",
       console: "控制台",
       more: "更多",
-      allToRelay: "三个工具全部切到中转站",
-      allToOfficial: "三个工具全部切到官方账号",
+      allToRelay: "全部工具切到中转站",
+      allToOfficial: "全部工具切到官方账号",
       sessionsHint: "切换不动本地会话，切过去可以接着聊",
       codexImageOn: "直接生图：已开",
       codexImageOff: "直接生图：未开",
@@ -359,6 +373,20 @@ const zhTW: Messages = {
     },
     codexAuthLabel: "Auth 設定：",
     codexTomlLabel: "TOML 設定：",
+    targetDesktop: "Claude Desktop",
+    targetTerminal: "Claude Code",
+    targetBoth: "同時匯入兩者",
+    targetDesktopTag: "桌面版",
+    targetTerminalTag: "終端機",
+    targetDesktopHint:
+      "預設匯入到 Claude 桌面版（3P 設定）。如需終端機 CLI 請選擇 Claude Code。",
+    targetTerminalHint: "匯入到 Claude Code 終端機 CLI。",
+    targetBothHint:
+      "同時寫入 Claude Desktop 與 Claude Code，各自保留獨立設定。",
+    targetDesktopNeedsModelHint:
+      "此連結為非 Anthropic 格式且未指定模型，Claude Desktop 需要模型名稱才能匯入。",
+    targetBothSuccessDescription: "已將 {{name}} 匯入到 {{apps}}",
+    targetPartialError: "部分匯入完成，但 {{app}} 失敗：{{error}}",
   },
   sessionManager: {
     loadFailed: "載入對話列表失敗",
@@ -517,8 +545,8 @@ const zhTW: Messages = {
       changeKey: "更換 Key",
       console: "控制台",
       more: "更多",
-      allToRelay: "三個工具全部切到中轉站",
-      allToOfficial: "三個工具全部切到官方帳號",
+      allToRelay: "全部工具切到中轉站",
+      allToOfficial: "全部工具切到官方帳號",
       sessionsHint: "切換不動本機對話，切過去可以接著聊",
       codexImageOn: "直接生圖：已開",
       codexImageOff: "直接生圖：未開",
@@ -652,6 +680,20 @@ const enNewDeeplink: Messages = {
   },
   codexAuthLabel: "Auth:",
   codexTomlLabel: "TOML Config:",
+  targetDesktop: "Claude Desktop",
+  targetTerminal: "Claude Code",
+  targetBoth: "Import to both",
+  targetDesktopTag: "Desktop",
+  targetTerminalTag: "Terminal",
+  targetDesktopHint:
+    "Defaults to Claude Desktop (3P profile). Choose Claude Code for the terminal CLI.",
+  targetTerminalHint: "Import into the Claude Code terminal CLI.",
+  targetBothHint:
+    "Writes separate configurations for both Claude Desktop and Claude Code.",
+  targetDesktopNeedsModelHint:
+    "This link uses a non-Anthropic format without a model; Claude Desktop requires a model name.",
+  targetBothSuccessDescription: "Imported {{name}} into {{apps}}",
+  targetPartialError: "Partially imported, but {{app}} failed: {{error}}",
 };
 
 const enNewSessionManager: Messages = {
@@ -831,8 +873,8 @@ const en: Messages = {
       changeKey: "Change key",
       console: "Console",
       more: "More",
-      allToRelay: "Switch all three tools to the relay",
-      allToOfficial: "Switch all three tools to official accounts",
+      allToRelay: "Switch all tools to the relay",
+      allToOfficial: "Switch all tools to official accounts",
       sessionsHint:
         "Local sessions are untouched; keep chatting after a switch",
       codexImageOn: "Image gen: on",

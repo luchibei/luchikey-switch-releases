@@ -2608,3 +2608,89 @@ fn codex_inline_config_override_updates_review_model_and_luchikey_context_window
     assert_eq!(doc["review_model"].as_str(), Some("gpt-6.3-astra"));
     assert!(doc.get("model_context_window").is_none());
 }
+
+#[test]
+#[serial_test::serial]
+fn claude_desktop_luchikey_deeplink_uses_canonical_id_and_seeds_official() {
+    use crate::database::CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID;
+    use crate::provider::ClaudeDesktopMode;
+
+    let _home = TempUserHome::new();
+    let state = AppState::new(Arc::new(Database::memory().unwrap()));
+
+    let first_id = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=claude-desktop&name=LuchiKey&endpoint=https%3A%2F%2Fsub2api.luchi.cc&apiKey=sk-cd-1&enabled=false").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(first_id, "luchikey-claude-desktop");
+
+    let saved = state
+        .db
+        .get_provider_by_id("luchikey-claude-desktop", &AppType::ClaudeDesktop)
+        .unwrap()
+        .expect("canonical claude-desktop card exists");
+    assert_eq!(
+        saved
+            .meta
+            .as_ref()
+            .and_then(|m| m.claude_desktop_mode.clone()),
+        Some(ClaudeDesktopMode::Direct)
+    );
+    assert_eq!(
+        saved.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+        "sk-cd-1"
+    );
+    assert!(
+        state
+            .db
+            .get_provider_by_id(CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, &AppType::ClaudeDesktop)
+            .unwrap()
+            .is_some(),
+        "claude-desktop-official seed must exist after deep link import"
+    );
+
+    // Re-import updates in place without duplicating cards.
+    let second_id = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=claude-desktop&name=LuchiKey&endpoint=https%3A%2F%2Fluchikeyai.com&apiKey=sk-cd-2&enabled=false").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(second_id, "luchikey-claude-desktop");
+    let updated = state
+        .db
+        .get_provider_by_id("luchikey-claude-desktop", &AppType::ClaudeDesktop)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        updated.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+        "sk-cd-2"
+    );
+    assert_eq!(
+        updated.settings_config["env"]["ANTHROPIC_BASE_URL"],
+        "https://luchikeyai.com"
+    );
+
+    // If user repurposed `luchikey-claude-desktop` to a third-party URL, do NOT clobber it.
+    let mut repurposed = updated;
+    repurposed.settings_config["env"]["ANTHROPIC_BASE_URL"] = json!("https://other.example");
+    state
+        .db
+        .save_provider(&AppType::ClaudeDesktop, &repurposed)
+        .unwrap();
+    let new_id = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=claude-desktop&name=LuchiKey&endpoint=https%3A%2F%2Fsub2api.luchi.cc&apiKey=sk-cd-3&enabled=false").unwrap(),
+    )
+    .unwrap();
+    assert_ne!(new_id, "luchikey-claude-desktop");
+    assert_eq!(
+        state
+            .db
+            .get_provider_by_id("luchikey-claude-desktop", &AppType::ClaudeDesktop)
+            .unwrap()
+            .unwrap()
+            .settings_config["env"]["ANTHROPIC_BASE_URL"],
+        "https://other.example"
+    );
+}

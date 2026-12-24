@@ -15,14 +15,15 @@ export interface ToolKeyState {
   active: boolean;
 }
 
-/** 三个工具各自配置的中转站 Key，以及现在是不是在用中转站。 */
+/** 四个工具各自配置的中转站 Key，以及现在是不是在用中转站。 */
 export function useToolKeys(): Record<RelayAppId, ToolKeyState> {
+  const claudeDesktop = useProvidersQuery("claude-desktop");
   const claude = useProvidersQuery("claude");
   const codex = useProvidersQuery("codex");
   const gemini = useProvidersQuery("gemini");
 
   return useMemo(() => {
-    const byApp = { claude, codex, gemini };
+    const byApp = { "claude-desktop": claudeDesktop, claude, codex, gemini };
     return Object.fromEntries(
       RELAY_APPS.map((app) => {
         const query = byApp[app];
@@ -66,6 +67,10 @@ export function useToolKeys(): Record<RelayAppId, ToolKeyState> {
       }),
     ) as Record<RelayAppId, ToolKeyState>;
   }, [
+    claudeDesktop.data,
+    claudeDesktop.isError,
+    claudeDesktop.isFetching,
+    claudeDesktop.isLoading,
     claude.data,
     claude.isError,
     claude.isFetching,

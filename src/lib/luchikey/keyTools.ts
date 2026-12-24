@@ -34,23 +34,25 @@ type GroupRule = Pick<
  */
 export function groupTools(group: GroupRule): RelayAppId[] {
   if (!group.platform) return [];
-  if (group.claudeCodeOnly) return ["claude"];
+  if (group.claudeCodeOnly) return ["claude-desktop", "claude"];
   switch (group.platform) {
     case "openai":
-      return group.allowMessagesDispatch ? ["claude", "codex"] : ["codex"];
+      return group.allowMessagesDispatch
+        ? ["claude-desktop", "claude", "codex"]
+        : ["codex"];
     case "gemini":
       return ["gemini"];
     case "antigravity":
-      return ["claude", "gemini"];
+      return ["claude-desktop", "claude", "gemini"];
     case "composite":
-      return ["claude", "codex", "gemini"];
+      return ["claude-desktop", "claude", "codex", "gemini"];
     // Grok 的 Claude Code 要另配模型名；typesafe 只给 SystemOne
     case "grok":
     case "typesafe":
       return [];
-    // anthropic，以及 deepseek、minimax、kimi 等其余平台：标准的 Claude Code 配置
+    // anthropic，以及 deepseek、minimax、kimi 等其余平台：标准的 Claude 配置
     default:
-      return ["claude"];
+      return ["claude-desktop", "claude"];
   }
 }
 
@@ -78,7 +80,7 @@ function unsupportedReason(
   if (groups.length === 0) return "noGroup";
   if (groups.every((group) => group.claudeCodeOnly)) return "claudeOnly";
   if (
-    app === "claude" &&
+    (app === "claude" || app === "claude-desktop") &&
     groups.some((group) => group.platform === "openai") &&
     !groups.some((group) => group.allowMessagesDispatch)
   ) {
@@ -469,7 +471,7 @@ export function relayProviderKey(
 ): string | undefined {
   const settings = settingsConfig ?? {};
   let value: unknown;
-  if (appId === "claude") {
+  if (appId === "claude" || appId === "claude-desktop") {
     const token =
       typeof settings.env?.ANTHROPIC_AUTH_TOKEN === "string"
         ? settings.env.ANTHROPIC_AUTH_TOKEN.trim()

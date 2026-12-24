@@ -1,16 +1,10 @@
-import {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-} from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { House, RefreshCw } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { RELAY_APPS, type RelayAppId } from "@/config/edition";
+import { providersApi } from "@/lib/api";
 import { settingsApi } from "@/lib/api/settings";
 import { focusRangeInUsage } from "@/lib/luchikey/usageFilters";
 import type { PresetRange } from "@/lib/luchikey/usageRange";
@@ -55,14 +49,9 @@ import { ToolCard } from "./ToolCard";
 import { useSharedProxyRunning } from "./useToolTile";
 import { USAGE_HEADING_ID, UsageOverview } from "./UsageOverview";
 
-/**
- * 工具色块最窄多宽：Windows 最小窗口（1000×640）时白纸只有约 680px 宽，三块还能并排；
- * 再窄（macOS 最小 900×600）就两块一排。
- */
-const TOOL_TILE_MIN_WIDTH = 188;
-const TOOL_GRID_STYLE: CSSProperties = {
-  gridTemplateColumns: `repeat(auto-fit, minmax(min(100%, ${TOOL_TILE_MIN_WIDTH}px), 1fr))`,
-};
+/** 4 张工具卡：默认 2×2，宽屏 4×1，避免出现 3+1 孤行。 */
+const TOOL_GRID_CLASS =
+  "grid grid-cols-1 gap-3.5 sm:grid-cols-2 min-[1180px]:grid-cols-4";
 
 /** 滚到下面的「用量概览」（减少动态效果时直接跳过去） */
 function scrollToUsageOverview(): void {
@@ -115,26 +104,41 @@ export function HomePage({
     queryKey: relayQueryKeys.mcpToolVersions,
     queryFn: async () => {
       try {
-        return await settingsApi.getToolVersions([...RELAY_APPS], undefined, {
-          localOnly: true,
-        });
+        return await settingsApi.getToolVersions(
+          RELAY_APPS.filter((a) => a !== "claude-desktop"),
+          undefined,
+          { localOnly: true },
+        );
       } catch {
         return null;
       }
     },
     staleTime: 5 * 60_000,
   });
-  const cliInstalledByApp = useMemo(
-    () =>
-      new Map(
-        (toolVersionsQuery.data ?? []).map((item) => [
-          item.name,
-          // 只装了 Codex 桌面版也能用，别催着装 CLI
-          Boolean(item.version) || item.desktop_bundled_only === true,
-        ]),
-      ),
-    [toolVersionsQuery.data],
-  );
+  const claudeDesktopStatusQuery = useQuery({
+    queryKey: ["claude-desktop-status"],
+    queryFn: async () => {
+      try {
+        return await providersApi.getClaudeDesktopStatus();
+      } catch {
+        return null;
+      }
+    },
+    staleTime: 5 * 60_000,
+  });
+  const cliInstalledByApp = useMemo(() => {
+    const map = new Map<string, boolean>(
+      (toolVersionsQuery.data ?? []).map((item) => [
+        item.name,
+        // 只装了 Codex 桌面版也能用，别催着装 CLI
+        Boolean(item.version) || item.desktop_bundled_only === true,
+      ]),
+    );
+    if (typeof claudeDesktopStatusQuery.data?.installed === "boolean") {
+      map.set("claude-desktop", claudeDesktopStatusQuery.data.installed);
+    }
+    return map;
+  }, [toolVersionsQuery.data, claudeDesktopStatusQuery.data?.installed]);
   const proxyRunning = useSharedProxyRunning();
   const support = useSupportCenter();
   const payment = usePaymentCenter();
@@ -166,6 +170,7 @@ export function HomePage({
     void groupsQuery.refetch();
     void groupRatesQuery.refetch();
     void toolVersionsQuery.refetch();
+    void claudeDesktopStatusQuery.refetch();
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.profile });
     void queryClient.invalidateQueries({ queryKey: ["providers"] });
     void queryClient.refetchQueries({
@@ -311,7 +316,7 @@ export function HomePage({
               </p>
             }
           >
-            <div className="grid gap-3.5" style={TOOL_GRID_STYLE}>
+            <div className={TOOL_GRID_CLASS}>
               {RELAY_APPS.map((appId) => (
                 <ToolCard
                   key={appId}

@@ -74,6 +74,7 @@ export function providerBaseUrl(
   const settings = provider.settingsConfig ?? {};
   switch (appId) {
     case "claude":
+    case "claude-desktop":
       return settings.env?.ANTHROPIC_BASE_URL;
     case "codex":
       return typeof settings.config === "string"
@@ -174,6 +175,16 @@ export function buildOfficialProvider(
         id: OFFICIAL_PROVIDER_IDS.claude,
         name: "Claude Official",
         websiteUrl: "https://www.anthropic.com/claude-code",
+        settingsConfig: { env: {} },
+        icon: "anthropic",
+        iconColor: "#D4915D",
+      };
+    case "claude-desktop":
+      return {
+        ...base,
+        id: OFFICIAL_PROVIDER_IDS["claude-desktop"],
+        name: "Claude Desktop Official",
+        websiteUrl: "https://claude.com/download",
         settingsConfig: { env: {} },
         icon: "anthropic",
         iconColor: "#D4915D",
@@ -348,6 +359,19 @@ export function withRelayKey(
       : EDITION.relayBaseUrl;
   };
   switch (appId) {
+    case "claude-desktop": {
+      const env = { ...(settings.env ?? {}) };
+      // Claude Desktop 直连模式严格要求 ANTHROPIC_AUTH_TOKEN，不能沿用 ANTHROPIC_API_KEY
+      delete env.ANTHROPIC_API_KEY;
+      return {
+        ...settings,
+        env: {
+          ...env,
+          ANTHROPIC_BASE_URL: relayUrl(env.ANTHROPIC_BASE_URL),
+          ANTHROPIC_AUTH_TOKEN: normalizedKey,
+        },
+      };
+    }
     case "claude": {
       const env = { ...(settings.env ?? {}) };
       // 卡片原来用哪个变量放 Key 就还用哪个（优先非空），默认 ANTHROPIC_AUTH_TOKEN；并清除另一个避免残留旧 Key
@@ -501,7 +525,7 @@ export function classifyRelayModels(modelIds: string[]): RelayKeyCapabilities {
   const hasClaude = chatModels.some((id) => CLAUDE_MODEL.test(id));
 
   const apps = RELAY_APPS.filter((app) =>
-    app === "claude"
+    app === "claude" || app === "claude-desktop"
       ? hasClaude
       : app === "codex"
         ? codexModels.length > 0
@@ -684,13 +708,32 @@ export interface ApplyRelayKeyOptions {
  * 换 Key 时已有卡片要不要换模型：识别出了这把 Key 能用的模型、而卡片原来的模型不在里面时，
  * 换成识别出的默认模型。Claude Code 的模型由它自己挑，不管。
  */
+/**
+ * 一把同时支持 Claude Desktop 和 Claude Code 的 Key 在自动勾选时的默认选择：
+ * 默认只勾桌面端 `claude-desktop`，避免把终端也一并覆盖；除非用户明确从 `claude`
+ * （Claude Code）卡片/页面打开配置弹窗。
+ */
+export function defaultClaudeRelaySelection(
+  apps: readonly RelayAppId[],
+  preferApp?: RelayAppId,
+): RelayAppId[] {
+  if (apps.includes("claude-desktop") && apps.includes("claude")) {
+    return preferApp === "claude"
+      ? apps.filter((app) => app !== "claude-desktop")
+      : apps.filter((app) => app !== "claude");
+  }
+  return [...apps];
+}
+
 function replacementModel(
   appId: RelayAppId,
   existing: Provider,
   models: RelayModelChoice,
   catalog: ApplyRelayKeyOptions["catalog"],
 ): string | undefined {
-  if (appId === "claude" || !catalog) return undefined;
+  if (appId === "claude" || appId === "claude-desktop" || !catalog) {
+    return undefined;
+  }
   const available = catalog[appId];
   const current = currentRelayModel(appId, existing.settingsConfig);
   if (available.length === 0 || (current && available.includes(current))) {

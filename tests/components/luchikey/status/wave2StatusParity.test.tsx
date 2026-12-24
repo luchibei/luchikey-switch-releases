@@ -336,6 +336,7 @@ describe("Service Status V1/V2/V3 Wave 2 parity (P0-3, P1-14, P1-15, P1-16)", ()
           },
         ],
         {
+          "claude-desktop": { status: "ready", key: undefined, active: false },
           claude: { status: "ready", key: "sk-active-claude", active: true },
           codex: { status: "ready", key: undefined, active: false },
           gemini: { status: "ready", key: undefined, active: false },

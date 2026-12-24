@@ -15,6 +15,7 @@ import type { RelayAppId } from "@/config/edition";
 describe("useToolKeys state & index helpers", () => {
   it("distinguishes ready/loading/error/unknown states and never treats unready as unused", () => {
     const toolKeys: Record<RelayAppId, ToolKeyState> = {
+      "claude-desktop": { status: "ready", active: false, key: undefined },
       claude: { status: "ready", active: true, key: "sk-key-1" },
       codex: { status: "loading", active: false, key: undefined },
       gemini: { status: "error", active: false, key: undefined },
@@ -28,6 +29,7 @@ describe("useToolKeys state & index helpers", () => {
     expect(index.get("sk-unknown")).toBeUndefined();
 
     const withUnknown: Record<RelayAppId, ToolKeyState> = {
+      "claude-desktop": { status: "ready", active: false, key: undefined },
       claude: { status: "unknown", active: true, key: "sk-key-1" },
       codex: { status: "ready", active: true, key: "sk-key-1" },
       gemini: { status: "ready", active: false, key: "sk-key-1" },

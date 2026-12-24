@@ -340,6 +340,7 @@ export function useHubRunner(
           onNavigate("settings");
         },
         networkSelfCheck: () => setDialog("networkSelfCheck"),
+        switchClaudeDesktopMode: () => void toggleToolMode("claude-desktop"),
         switchClaudeMode: () => void toggleToolMode("claude"),
         switchCodexMode: () => void toggleToolMode("codex"),
         switchGeminiMode: () => void toggleToolMode("gemini"),

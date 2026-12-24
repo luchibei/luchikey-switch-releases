@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
+import { Monitor, Terminal } from "lucide-react";
 import {
   CODING_PLAN_PROVIDERS,
   codingPlanEnabledByDefault,
@@ -8,13 +9,19 @@ import {
 } from "@/config/codingPlanProviders";
 import { getAppLabel } from "@/config/appConfig";
 import { appHas } from "@/config/appSpecs";
-import { providersApi } from "@/lib/api";
+import { providersApi, type AppId } from "@/lib/api";
 import { DeepLinkImportRequest, deeplinkApi } from "@/lib/api/deeplink";
-import { skipClaudeOnboarding, syncClaudePlugin } from "@/lib/luchikey/relay";
+import {
+  formatAppList,
+  skipClaudeOnboarding,
+  syncClaudePlugin,
+} from "@/lib/luchikey/relay";
 import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
 import { toast } from "@/lib/toast";
 import { decodeBase64Utf8 } from "@/lib/utils/base64";
 import { localizeDeeplinkError } from "@/utils/deeplinkError";
+import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
+import { cn } from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import {
   DialogContent,
@@ -79,6 +86,35 @@ async function loadLinkIcon(url: string): Promise<string | undefined> {
   }
 }
 
+export type ClaudeImportTarget = "claude-desktop" | "claude" | "both";
+
+function hasAnyClaudeModel(request: DeepLinkImportRequest): boolean {
+  return [
+    request.model,
+    request.sonnetModel,
+    request.opusModel,
+    request.haikuModel,
+    request.fableModel,
+  ].some((value) => typeof value === "string" && value.trim().length > 0);
+}
+
+/**
+ * Claude 供应商深链接的默认导入目标：默认导到 Claude Desktop（桌面端），
+ * 仅在非 Anthropic 格式且未带任何模型名（后端 `fill_claude_desktop_card` 会拒收）时回落到终端 Claude Code。
+ */
+export function defaultClaudeImportTarget(
+  request: DeepLinkImportRequest,
+): ClaudeImportTarget {
+  if (
+    request.apiFormat &&
+    request.apiFormat !== "anthropic" &&
+    !hasAnyClaudeModel(request)
+  ) {
+    return "claude";
+  }
+  return "claude-desktop";
+}
+
 export interface DeepLinkImportModalProps {
   request: DeepLinkImportRequest;
   activateAfterImport: boolean;
@@ -98,8 +134,26 @@ export function DeepLinkImportModal({
   onImported,
   onCancel,
 }: DeepLinkImportModalProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
+
+  const isClaudeProviderLink =
+    (request.resource === "provider" || !request.resource) &&
+    (request.app === "claude" || request.app === "claude-desktop");
+  const claudeDesktopNeedsModel =
+    isClaudeProviderLink &&
+    Boolean(request.apiFormat && request.apiFormat !== "anthropic") &&
+    !hasAnyClaudeModel(request);
+
+  const [claudeTarget, setClaudeTarget] = useState<ClaudeImportTarget>(() =>
+    defaultClaudeImportTarget(request),
+  );
+  const importedTargetsRef = useRef<Set<string>>(new Set());
+
+  const claudeTargetApps: ("claude-desktop" | "claude")[] =
+    claudeTarget === "both" ? ["claude-desktop", "claude"] : [claudeTarget];
+  const targetApps: NonNullable<DeepLinkImportRequest["app"]>[] =
+    isClaudeProviderLink ? claudeTargetApps : request.app ? [request.app] : [];
 
   // 链接带 iconUrl 时，确认框一打开就下载图标并直接预览，不再单独询问；
   // 导入时等这次下载结束（最多几秒），拿到的图标随请求交给后端，后端保存时再完整校验
@@ -109,6 +163,8 @@ export function DeepLinkImportModal({
   useEffect(() => {
     setImportError(null);
     setLinkIcon(undefined);
+    setClaudeTarget(defaultClaudeImportTarget(request));
+    importedTargetsRef.current = new Set();
     const url = request.resource === "provider" ? request.iconUrl : undefined;
     if (!url) {
       linkIconTaskRef.current = undefined;
@@ -145,11 +201,14 @@ export function DeepLinkImportModal({
     importingRef.current = true;
     setImportError(null);
     const importingRequest = request;
+    const targetsToImport = [...targetApps];
+    let anyTargetSucceeded = false;
+    let failingTarget: AppId | undefined;
     onImportingChange(true);
 
     try {
       // 供应商和提示词的「立即生效」由用户在确认框里决定，覆盖链接里的值
-      let payload: DeepLinkImportRequest =
+      let basePayload: DeepLinkImportRequest =
         importingRequest.resource === "provider" ||
         importingRequest.resource === "prompt"
           ? { ...importingRequest, enabled: activateAfterImport }
@@ -159,100 +218,177 @@ export function DeepLinkImportModal({
         importingRequest.iconUrl
       ) {
         const icon = await linkIconTaskRef.current;
-        payload = {
-          ...payload,
+        basePayload = {
+          ...basePayload,
           icon: icon ?? importingRequest.icon,
           iconUrl: undefined,
         };
       }
-      const result = await deeplinkApi.importFromDeeplink(payload);
-      // Handle different result types
-      if (result.type === "provider") {
-        if (importingRequest.app === "claude" && activateAfterImport) {
-          await skipClaudeOnboarding();
-          await syncClaudePlugin(false);
-        }
-        await queryClient.invalidateQueries({
-          queryKey: ["providers", importingRequest.app],
-        });
-        // 累加式应用导入时可能直接写进了客户端文件：「已添加」分组要跟着重读
-        if (importingRequest.app && appHas(importingRequest.app, "additive")) {
-          await refreshAdditiveLiveState(queryClient, importingRequest.app);
-        }
-        if (importingRequest.app === "opencode") {
-          await queryClient.invalidateQueries({
-            queryKey: ["opencode", "runtime-models"],
+      if (isClaudeProviderLink) {
+        for (const targetApp of claudeTargetApps) {
+          if (importedTargetsRef.current.has(targetApp)) continue;
+          failingTarget = targetApp;
+          const result = await deeplinkApi.importFromDeeplink({
+            ...basePayload,
+            app: targetApp,
+            enabled: activateAfterImport,
           });
+          if (result.type === "provider") {
+            importedTargetsRef.current.add(targetApp);
+            anyTargetSucceeded = true;
+            if (targetApp === "claude" && activateAfterImport) {
+              await skipClaudeOnboarding();
+              await syncClaudePlugin(false);
+            }
+            await queryClient.invalidateQueries({
+              queryKey: ["providers", targetApp],
+            });
+            if (targetApp === "claude-desktop") {
+              await Promise.all([
+                queryClient.invalidateQueries({
+                  queryKey: ["claude-desktop-status"],
+                }),
+                queryClient.invalidateQueries({
+                  queryKey: ["app-mode", "claude-desktop"],
+                }),
+              ]);
+            }
+          }
         }
+        failingTarget = undefined;
         await refreshTrayMenu();
-        toast.success(t("deeplink.importSuccess"), {
-          description: t("deeplink.importSuccessDescription", {
-            name: importingRequest.name,
-          }),
-          closeButton: true,
-        });
-      } else if (result.type === "prompt") {
-        // Prompts don't use React Query, trigger a custom event for refresh
-        window.dispatchEvent(
-          new CustomEvent("prompt-imported", {
-            detail: { app: importingRequest.app },
-          }),
+        const targetsText = formatAppList(
+          targetsToImport.map((app) => getAppLabel(app)),
+          i18n.language,
         );
-        toast.success(t("deeplink.promptImportSuccess"), {
-          description: t("deeplink.promptImportSuccessDescription", {
-            name: importingRequest.name,
-          }),
-          closeButton: true,
-        });
-      } else if (result.type === "mcp") {
-        // 强制刷新 MCP 相关缓存，确保管理页重新从数据库加载
-        await queryClient.invalidateQueries({
-          queryKey: ["mcp", "all"],
-          refetchType: "all",
-        });
-        await queryClient.refetchQueries({
-          queryKey: ["mcp", "all"],
-          type: "all",
-        });
-
-        if (result.failed.length > 0) {
-          toast.warning(t("deeplink.mcpPartialSuccess"), {
-            description: t("deeplink.mcpPartialSuccessDescription", {
-              success: result.importedCount,
-              failed: result.failed.length,
-            }),
+        const description =
+          targetsToImport.length > 1
+            ? t("deeplink.targetBothSuccessDescription", {
+                name: importingRequest.name,
+                apps: targetsText,
+                defaultValue: `已将 ${importingRequest.name} 导入到 ${targetsText}`,
+              })
+            : t("deeplink.importSuccessDescription", {
+                name: importingRequest.name,
+              });
+        if (targetsToImport.includes("claude-desktop") && activateAfterImport) {
+          showDesktopRestartableToast({
+            app: "claude-desktop",
+            message: t("deeplink.importSuccess"),
+            t,
+            options: { description, closeButton: true },
+            queryClient,
           });
         } else {
-          toast.success(t("deeplink.mcpImportSuccess"), {
-            description: t("deeplink.mcpImportSuccessDescription", {
-              count: result.importedCount,
+          toast.success(t("deeplink.importSuccess"), {
+            description,
+            closeButton: true,
+          });
+        }
+      } else {
+        const result = await deeplinkApi.importFromDeeplink(basePayload);
+        // Handle different result types
+        if (result.type === "provider") {
+          if (importingRequest.app === "claude" && activateAfterImport) {
+            await skipClaudeOnboarding();
+            await syncClaudePlugin(false);
+          }
+          await queryClient.invalidateQueries({
+            queryKey: ["providers", importingRequest.app],
+          });
+          // 累加式应用导入时可能直接写进了客户端文件：「已添加」分组要跟着重读
+          if (
+            importingRequest.app &&
+            appHas(importingRequest.app, "additive")
+          ) {
+            await refreshAdditiveLiveState(queryClient, importingRequest.app);
+          }
+          if (importingRequest.app === "opencode") {
+            await queryClient.invalidateQueries({
+              queryKey: ["opencode", "runtime-models"],
+            });
+          }
+          await refreshTrayMenu();
+          toast.success(t("deeplink.importSuccess"), {
+            description: t("deeplink.importSuccessDescription", {
+              name: importingRequest.name,
+            }),
+            closeButton: true,
+          });
+        } else if (result.type === "prompt") {
+          // Prompts don't use React Query, trigger a custom event for refresh
+          window.dispatchEvent(
+            new CustomEvent("prompt-imported", {
+              detail: { app: importingRequest.app },
+            }),
+          );
+          toast.success(t("deeplink.promptImportSuccess"), {
+            description: t("deeplink.promptImportSuccessDescription", {
+              name: importingRequest.name,
+            }),
+            closeButton: true,
+          });
+        } else if (result.type === "mcp") {
+          // 强制刷新 MCP 相关缓存，确保管理页重新从数据库加载
+          await queryClient.invalidateQueries({
+            queryKey: ["mcp", "all"],
+            refetchType: "all",
+          });
+          await queryClient.refetchQueries({
+            queryKey: ["mcp", "all"],
+            type: "all",
+          });
+
+          if (result.failed.length > 0) {
+            toast.warning(t("deeplink.mcpPartialSuccess"), {
+              description: t("deeplink.mcpPartialSuccessDescription", {
+                success: result.importedCount,
+                failed: result.failed.length,
+              }),
+            });
+          } else {
+            toast.success(t("deeplink.mcpImportSuccess"), {
+              description: t("deeplink.mcpImportSuccessDescription", {
+                count: result.importedCount,
+              }),
+              closeButton: true,
+            });
+          }
+        } else if (result.type === "skill") {
+          // Refresh Skills with aggressive strategy
+          queryClient.invalidateQueries({
+            queryKey: ["skills"],
+            refetchType: "all",
+          });
+          await queryClient.refetchQueries({
+            queryKey: ["skills"],
+            type: "all",
+          });
+          toast.success(t("deeplink.skillImportSuccess"), {
+            description: t("deeplink.skillImportSuccessDescription", {
+              repo: importingRequest.repo,
             }),
             closeButton: true,
           });
         }
-      } else if (result.type === "skill") {
-        // Refresh Skills with aggressive strategy
-        queryClient.invalidateQueries({
-          queryKey: ["skills"],
-          refetchType: "all",
-        });
-        await queryClient.refetchQueries({
-          queryKey: ["skills"],
-          type: "all",
-        });
-        toast.success(t("deeplink.skillImportSuccess"), {
-          description: t("deeplink.skillImportSuccessDescription", {
-            repo: importingRequest.repo,
-          }),
-          closeButton: true,
-        });
       }
 
       // Close dialog after all refreshes complete, unless a newer link replaced it meanwhile
       onImported(importingRequest);
     } catch (error) {
       console.error("Failed to import from deep link:", error);
-      const message = localizeDeeplinkError(t, error);
+      const rawMessage = localizeDeeplinkError(t, error);
+      const message =
+        anyTargetSucceeded && failingTarget
+          ? t("deeplink.targetPartialError", {
+              app: getAppLabel(failingTarget),
+              error: rawMessage,
+              defaultValue: `部分导入完成，但 ${getAppLabel(failingTarget)} 失败：${rawMessage}`,
+            })
+          : rawMessage;
+      if (anyTargetSucceeded) {
+        await refreshTrayMenu();
+      }
       if (requestRef.current === importingRequest) {
         setImportError(message);
       }
@@ -279,7 +415,7 @@ export function DeepLinkImportModal({
   const codingPlan =
     !request.usageScript &&
     detectedCodingPlan &&
-    (detectedCodingPlan !== "zenmux" || request.app === "claude")
+    (detectedCodingPlan !== "zenmux" || targetApps.includes("claude"))
       ? CODING_PLAN_PROVIDERS.find((cp) => cp.id === detectedCodingPlan)
       : undefined;
 
@@ -396,12 +532,123 @@ export function DeepLinkImportModal({
             )}
 
             {/* App Type */}
-            <div className="grid grid-cols-3 items-center gap-4">
-              <div className="font-medium text-sm text-fg-2">
+            <div className="grid grid-cols-3 items-start gap-4">
+              <div className="font-medium text-sm text-fg-2 pt-1.5">
                 {t("deeplink.app")}
               </div>
               <div className="col-span-2 text-sm font-medium">
-                {request.app ? getAppLabel(request.app) : null}
+                {isClaudeProviderLink ? (
+                  <div className="space-y-1.5">
+                    <div
+                      role="radiogroup"
+                      aria-label={t("deeplink.app")}
+                      data-testid="deeplink-claude-target-selector"
+                      className="flex flex-col gap-1.5"
+                    >
+                      {(
+                        [
+                          {
+                            value: "claude-desktop" as const,
+                            label: t("deeplink.targetDesktop", {
+                              defaultValue: "Claude Desktop",
+                            }),
+                            tag: t("deeplink.targetDesktopTag", {
+                              defaultValue: "桌面端",
+                            }),
+                            icon: Monitor,
+                          },
+                          {
+                            value: "claude" as const,
+                            label: t("deeplink.targetTerminal", {
+                              defaultValue: "Claude Code",
+                            }),
+                            tag: t("deeplink.targetTerminalTag", {
+                              defaultValue: "终端",
+                            }),
+                            icon: Terminal,
+                          },
+                          {
+                            value: "both" as const,
+                            label: t("deeplink.targetBoth", {
+                              defaultValue: "同时导入两者",
+                            }),
+                            tag: null,
+                            icon: null,
+                          },
+                        ] as const
+                      ).map((option) => {
+                        const selected = claudeTarget === option.value;
+                        const Icon = option.icon;
+                        return (
+                          <button
+                            key={option.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={selected}
+                            disabled={isImporting}
+                            data-testid={`deeplink-target-${option.value}`}
+                            onClick={() => setClaudeTarget(option.value)}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left text-sm transition-colors disabled:opacity-50",
+                              selected
+                                ? "border-action bg-action-soft text-fg-1 font-semibold"
+                                : "border-border bg-surface text-fg-2 hover:text-fg-1",
+                            )}
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              {Icon && (
+                                <Icon
+                                  aria-hidden="true"
+                                  className="h-4 w-4 shrink-0"
+                                />
+                              )}
+                              <span className="truncate">{option.label}</span>
+                            </span>
+                            {option.tag && (
+                              <span
+                                className={cn(
+                                  "shrink-0 rounded px-1.5 py-0.5 text-xs font-medium leading-none",
+                                  selected
+                                    ? "bg-surface text-action-text"
+                                    : "bg-subtle text-fg-2",
+                                )}
+                              >
+                                {option.tag}
+                              </span>
+                            )}
+                          </button>
+                        );
+                      })}
+                    </div>
+                    <p className="text-xs font-normal leading-relaxed text-fg-2">
+                      {claudeTarget === "claude-desktop"
+                        ? t("deeplink.targetDesktopHint", {
+                            defaultValue:
+                              "默认导入到 Claude 桌面端（3P 配置）。如需终端 CLI 请选择 Claude Code。",
+                          })
+                        : claudeTarget === "claude"
+                          ? t("deeplink.targetTerminalHint", {
+                              defaultValue: "导入到 Claude Code 终端 CLI。",
+                            })
+                          : t("deeplink.targetBothHint", {
+                              defaultValue:
+                                "同时写入 Claude Desktop 与 Claude Code，各自保留独立配置。",
+                            })}
+                    </p>
+                    {claudeDesktopNeedsModel && claudeTarget !== "claude" && (
+                      <p className="text-xs font-normal leading-relaxed text-warning-text">
+                        {t("deeplink.targetDesktopNeedsModelHint", {
+                          defaultValue:
+                            "此链接为非 Anthropic 格式且未指定模型，Claude Desktop 需要模型名才能导入。",
+                        })}
+                      </p>
+                    )}
+                  </div>
+                ) : (
+                  <span className="inline-block pt-1.5">
+                    {request.app ? getAppLabel(request.app) : null}
+                  </span>
+                )}
               </div>
             </div>
 

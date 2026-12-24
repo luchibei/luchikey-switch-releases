@@ -38,6 +38,7 @@ import {
   checkRelayKey,
   classifyRelayModels,
   currentRelayModel,
+  defaultClaudeRelaySelection,
   findOfficialProvider,
   findRelayProvider,
   formatAppList,
@@ -93,11 +94,11 @@ beforeEach(() => {
 });
 
 describe("classifyRelayModels", () => {
-  it("maps a Claude group key to Claude Code only", () => {
+  it("maps a Claude group key to Claude Desktop and Claude Code", () => {
     expect(
       classifyRelayModels(["claude-sonnet-4-6", "claude-opus-4-6"]),
     ).toEqual({
-      apps: ["claude"],
+      apps: ["claude-desktop", "claude"],
       models: {},
       catalog: { codex: [], gemini: [] },
       chatModelCount: 2,
@@ -138,7 +139,12 @@ describe("classifyRelayModels", () => {
       "gemini-3.8-flash",
       "grok-4.5",
     ]);
-    expect(result.apps).toEqual(["claude", "codex", "gemini"]);
+    expect(result.apps).toEqual([
+      "claude-desktop",
+      "claude",
+      "codex",
+      "gemini",
+    ]);
     expect(result.models).toEqual({
       codex: "gpt-6.2-sol",
       gemini: "gemini-3.8-flash",
@@ -179,7 +185,7 @@ describe("classifyRelayModels", () => {
         "qwen-3.5-plus",
       ]),
     ).toEqual({
-      apps: ["claude"],
+      apps: ["claude-desktop", "claude"],
       models: {},
       catalog: { codex: [], gemini: [] },
       chatModelCount: 8,
@@ -268,7 +274,7 @@ describe("checkRelayKey", () => {
     await expect(checkRelayKey("sk-com")).resolves.toEqual({
       status: "ok",
       relayOrigin: RELAY_ORIGINS.at(-1),
-      apps: ["claude"],
+      apps: ["claude-desktop", "claude"],
       models: {},
       catalog: { codex: [], gemini: [] },
       chatModelCount: 1,
@@ -1238,5 +1244,61 @@ describe("applyRelayKey and switchRelayMode fixed-ID collision & live sync", () 
       message: "HTTP 402 Payment Required: insufficient_balance",
     });
     expect(fetchModelsForConfig).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("claude-desktop relay support", () => {
+  it("builds a direct Claude Desktop relay provider with canonical id and ANTHROPIC_AUTH_TOKEN", () => {
+    const provider = buildRelayProvider("claude-desktop", "sk-cd");
+    expect(provider.id).toBe("luchikey-claude-desktop");
+    expect(provider.settingsConfig).toEqual({
+      env: {
+        ANTHROPIC_BASE_URL: EDITION.relayBaseUrl,
+        ANTHROPIC_AUTH_TOKEN: "sk-cd",
+      },
+    });
+    expect(provider.meta?.claudeDesktopMode).toBe("direct");
+    expect(provider.meta?.apiFormat).toBe("anthropic");
+    expect(providerBaseUrl("claude-desktop", provider)).toBe(
+      EDITION.relayBaseUrl,
+    );
+  });
+
+  it("forces ANTHROPIC_AUTH_TOKEN and removes stale ANTHROPIC_API_KEY in withRelayKey", () => {
+    const updated = withRelayKey(
+      "claude-desktop",
+      {
+        env: {
+          ANTHROPIC_API_KEY: "sk-old",
+          ANTHROPIC_BASE_URL: "https://luchikeyai.com",
+        },
+      },
+      "sk-new",
+    );
+    expect(updated.env).toEqual({
+      ANTHROPIC_BASE_URL: "https://luchikeyai.com",
+      ANTHROPIC_AUTH_TOKEN: "sk-new",
+    });
+    expect(updated.env.ANTHROPIC_API_KEY).toBeUndefined();
+  });
+
+  it("builds the official Claude Desktop card with its seeded id", () => {
+    const card = buildOfficialProvider("claude-desktop");
+    expect(card.id).toBe("claude-desktop-official");
+    expect(card.name).toBe("Claude Desktop Official");
+    expect(card.category).toBe("official");
+  });
+
+  it("defaults auto-selection to claude-desktop unless claude is explicitly preferred", () => {
+    expect(
+      defaultClaudeRelaySelection(["claude-desktop", "claude", "codex"]),
+    ).toEqual(["claude-desktop", "codex"]);
+    expect(
+      defaultClaudeRelaySelection(["claude-desktop", "claude"], "claude"),
+    ).toEqual(["claude"]);
+    expect(defaultClaudeRelaySelection(["claude", "codex"])).toEqual([
+      "claude",
+      "codex",
+    ]);
   });
 });

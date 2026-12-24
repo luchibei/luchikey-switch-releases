@@ -65,7 +65,8 @@
   border-radius: var(--lk-radius-card);
 }
 
-.lk-tool-tile[data-app="claude"] {
+.lk-tool-tile[data-app="claude"],
+.lk-tool-tile[data-app="claude-desktop"] {
   background: linear-gradient(
     160deg,
     var(--lk-tool-claude-from) 0%,
@@ -404,7 +405,8 @@
   box-shadow: var(--lk-mark-shadow);
 }
 
-.lk-toolmark[data-app="claude"] {
+.lk-toolmark[data-app="claude"],
+.lk-toolmark[data-app="claude-desktop"] {
   --lk-mark-ring: var(--lk-mark-claude-ring);
   color: var(--lk-mark-claude);
 }

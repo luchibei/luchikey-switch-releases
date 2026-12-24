@@ -72,6 +72,10 @@ const zhFeatures: FeatureTexts = {
   settingsAbout: ["设置：关于与更新", "检查客户端更新、版本信息与协议"],
   toggleTheme: ["切换外观主题", "原地切换跟随系统、浅色或深色外观"],
   switchLanguage: ["切换界面语言", "原地切换应用显示语言"],
+  switchClaudeDesktopMode: [
+    "切换 Claude Desktop 中转 / 官方",
+    "在中转站与官方账号之间一键切换 Claude 桌面端",
+  ],
   switchClaudeMode: [
     "切换 Claude Code 中转 / 官方",
     "在中转站与官方账号之间一键切换",
@@ -91,6 +95,10 @@ const zhFeatures: FeatureTexts = {
     "检测镜像域连通性、本地代理端口与 WebSocket 状态",
   ],
   auth: ["授权中心", "管理本机各 CLI 工具的官方账号与托管登录"],
+  toolClaudeDesktop: [
+    "Claude Desktop 配置",
+    "管理 Claude Desktop 供应商、3P 配置与高级设置",
+  ],
   toolClaude: ["Claude Code 配置", "管理 Claude Code 供应商、路由与高级设置"],
   toolCodex: ["Codex 配置", "管理 Codex 供应商、路由与高级设置"],
   toolGemini: ["Gemini CLI 配置", "管理 Gemini CLI 供应商、路由与高级设置"],
@@ -159,6 +167,10 @@ const zhTWFeatures: FeatureTexts = {
   settingsAbout: ["設定：關於與更新", "檢查用戶端更新、版本資訊與授權條款"],
   toggleTheme: ["切換外觀主題", "原地切換跟隨系統、淺色或深色外觀"],
   switchLanguage: ["切換介面語言", "原地切換應用程式顯示語言"],
+  switchClaudeDesktopMode: [
+    "切換 Claude Desktop 中轉 / 官方",
+    "在中轉站與官方帳號之間一鍵切換 Claude 桌面版",
+  ],
   switchClaudeMode: [
     "切換 Claude Code 中轉 / 官方",
     "在中轉站與官方帳號之間一鍵切換",
@@ -178,6 +190,10 @@ const zhTWFeatures: FeatureTexts = {
     "檢測鏡像域連通性、本機代理連接埠與 WebSocket 狀態",
   ],
   auth: ["授權中心", "管理本機各 CLI 工具的官方帳號與託管登入"],
+  toolClaudeDesktop: [
+    "Claude Desktop 設定",
+    "管理 Claude Desktop 供應商、3P 設定與進階設定",
+  ],
   toolClaude: ["Claude Code 設定", "管理 Claude Code 供應商、路由與進階設定"],
   toolCodex: ["Codex 設定", "管理 Codex 供應商、路由與進階設定"],
   toolGemini: ["Gemini CLI 設定", "管理 Gemini CLI 供應商、路由與進階設定"],
@@ -276,6 +292,10 @@ const enFeatures: FeatureTexts = {
     "Switch between System, Light or Dark in place",
   ],
   switchLanguage: ["Switch language", "Change interface language in place"],
+  switchClaudeDesktopMode: [
+    "Switch Claude Desktop: Relay / Official",
+    "Toggle Claude Desktop between relay and official account",
+  ],
   switchClaudeMode: [
     "Switch Claude Code: Relay / Official",
     "Toggle Claude Code between relay and official account",
@@ -312,6 +332,10 @@ const enFeatures: FeatureTexts = {
   auth: [
     "Auth center",
     "Manage official accounts and managed logins for CLI tools",
+  ],
+  toolClaudeDesktop: [
+    "Claude Desktop setup",
+    "Manage Claude Desktop providers, 3P profiles and advanced settings",
   ],
   toolClaude: [
     "Claude Code setup",

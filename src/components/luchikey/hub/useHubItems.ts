@@ -65,6 +65,10 @@ const FALLBACK_FEATURE_TEXT: Record<string, readonly [string, string]> = {
     "检测镜像域连通性、本地代理端口与 WebSocket 状态",
   ],
   auth: ["授权中心", "管理本机各 CLI 工具的官方账号与托管登录"],
+  toolClaudeDesktop: [
+    "Claude Desktop 配置",
+    "管理 Claude Desktop 供应商、3P 配置与高级设置",
+  ],
   toolClaude: ["Claude Code 配置", "管理 Claude Code 供应商、路由与高级设置"],
   toolCodex: ["Codex 配置", "管理 Codex 供应商、路由与高级设置"],
   toolGemini: ["Gemini CLI 配置", "管理 Gemini CLI 供应商、路由与高级设置"],

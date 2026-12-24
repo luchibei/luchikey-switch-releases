@@ -60,8 +60,14 @@ describe("edition constants", () => {
     expect(EDITION.downloadUrl).toBe("https://luchikeyai.com/luchikey-switch/");
   });
 
-  it("knows the three relay tools and their fixed card ids", () => {
-    expect([...RELAY_APPS]).toEqual(["claude", "codex", "gemini"]);
+  it("knows the four relay tools and their fixed card ids", () => {
+    expect([...RELAY_APPS]).toEqual([
+      "claude-desktop",
+      "claude",
+      "codex",
+      "gemini",
+    ]);
+    expect(isRelayApp("claude-desktop")).toBe(true);
     expect(isRelayApp("codex")).toBe(true);
     expect(isRelayApp("opencode")).toBe(false);
     for (const app of RELAY_APPS) {

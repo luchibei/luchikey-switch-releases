@@ -57,11 +57,8 @@ vi.mock("@/lib/api/model-fetch", async (importOriginal) => ({
 }));
 vi.mock("@/lib/toast", () => ({
   toast,
-  showScopedSuccess: (
-    _scope: string,
-    message: unknown,
-    options?: unknown,
-  ) => toast.success(message, options),
+  showScopedSuccess: (_scope: string, message: unknown, options?: unknown) =>
+    toast.success(message, options),
 }));
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => {
   const actual =
@@ -176,13 +173,16 @@ describe("RelaySetupDialog", () => {
     await user.type(screen.getByLabelText("API Key"), KEY);
 
     expect(
-      await screen.findByText("这把 Key 可用于：Claude Code、Codex"),
+      await screen.findByText(
+        "这把 Key 可用于：Claude Desktop、Claude Code、Codex",
+      ),
     ).toBeInTheDocument();
     expect(fetchModelsForConfig).toHaveBeenLastCalledWith(
       "https://luchikeyai.com",
       KEY,
     );
-    expect(checkbox("Claude Code").checked).toBe(true);
+    expect(checkbox("Claude Desktop").checked).toBe(true);
+    expect(checkbox("Claude Code").checked).toBe(false);
     expect(checkbox("Codex").checked).toBe(true);
     expect(checkbox("Gemini CLI").checked).toBe(false);
     expect(
@@ -199,8 +199,9 @@ describe("RelaySetupDialog", () => {
     const input = screen.getByLabelText("API Key");
     await user.click(input);
     await user.paste(KEY);
-    await screen.findByText("这把 Key 可用于：Claude Code");
-    expect(checkbox("Claude Code")).toBeChecked();
+    await screen.findByText("这把 Key 可用于：Claude Desktop、Claude Code");
+    expect(checkbox("Claude Desktop")).toBeChecked();
+    expect(checkbox("Claude Code")).not.toBeChecked();
 
     fetchModelsForConfig.mockRejectedValue(new Error("network unreachable"));
     const replacement = KEY + "-replacement";
@@ -267,7 +268,8 @@ describe("RelaySetupDialog", () => {
       { id: "claude-sonnet-4-6", ownedBy: null },
     ]);
     await user.paste(KEY + "-replacement");
-    await screen.findByText("这把 Key 可用于：Claude Code");
+    await screen.findByText("这把 Key 可用于：Claude Desktop、Claude Code");
+    expect(checkbox("Claude Desktop")).not.toBeChecked();
     expect(checkbox("Claude Code")).not.toBeChecked();
     expect(checkbox("Gemini CLI")).toBeChecked();
     expect(checkbox("Codex")).toBeChecked();
@@ -567,8 +569,10 @@ describe("RelaySetupDialog", () => {
 
     await user.click(screen.getByLabelText("API Key"));
     await user.paste(KEY);
-    await screen.findByText("这把 Key 可用于：Claude Code、Codex");
-    await user.click(checkbox("Claude Code"));
+    await screen.findByText(
+      "这把 Key 可用于：Claude Desktop、Claude Code、Codex",
+    );
+    await user.click(checkbox("Claude Desktop"));
     await user.click(screen.getByRole("button", { name: "保存并切换" }));
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));

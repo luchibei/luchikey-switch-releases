@@ -35,12 +35,14 @@ import {
 import { useMountedRef } from "@/hooks/useMountedRef";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import { appHas } from "@/config/appSpecs";
 import { RELAY_APPS, type RelayAppId } from "@/config/edition";
 import type { RelayAccountStatus, RelayApiKey } from "@/lib/api/relayAccount";
 import type { ProvidersQueryData } from "@/lib/query/queries";
 import {
   applyRelayKey,
   checkRelayKey,
+  defaultClaudeRelaySelection,
   findRelayProvider,
   formatAppList,
   formatRelayKeyCheckError,
@@ -236,7 +238,11 @@ export function RelaySetupDialog({
     const incompatible = tools.length > 0 && !tools.includes(initialApp);
     preserveInitialAppKeyRef.current = incompatible ? nextKey : null;
     if (!manualSelectionRef.current) {
-      setSelected(tools.length && !incompatible ? tools : [initialApp]);
+      setSelected(
+        tools.length && !incompatible
+          ? defaultClaudeRelaySelection(tools, initialApp)
+          : [initialApp],
+      );
     }
     if (!manualCodexImageRef.current) {
       setCodexImageEnabled(initialCodexImageRef.current);
@@ -268,7 +274,7 @@ export function RelaySetupDialog({
             result.status === "ok" &&
             result.apps.length > 0
           ) {
-            setSelected(result.apps);
+            setSelected(defaultClaudeRelaySelection(result.apps, initialApp));
           }
           if (result.status === "ok") {
             void accountKeyContext(trimmedKey)
@@ -342,7 +348,7 @@ export function RelaySetupDialog({
           verified.status === "ok" &&
           verified.apps.length > 0
         ) {
-          apps = verified.apps;
+          apps = defaultClaudeRelaySelection(verified.apps, initialApp);
           if (latestKey.current === trimmedKey) {
             setSelected(apps);
           }
@@ -418,9 +424,12 @@ export function RelaySetupDialog({
           succeeded.map((result) => result.appId),
           i18n.language,
         );
-        if (activate && succeeded.length === 1) {
+        const restartableApps = succeeded
+          .map((result) => result.appId)
+          .filter((a) => appHas(a, "desktopApp"));
+        if (activate && restartableApps.length === 1) {
           showDesktopRestartableToast({
-            app: succeeded[0].appId,
+            app: restartableApps[0],
             message: t("luchikey.setup.switched", { apps }),
             t,
             options: {

@@ -53,28 +53,39 @@ const key = (overrides: Partial<RelayApiKey> = {}): RelayApiKey => ({
 
 describe("groupTools", () => {
   it("follows the console's use-key rules", () => {
-    expect(groupTools(group({ platform: "anthropic" }))).toEqual(["claude"]);
+    expect(groupTools(group({ platform: "anthropic" }))).toEqual([
+      "claude-desktop",
+      "claude",
+    ]);
     expect(
       groupTools(group({ platform: "anthropic", claudeCodeOnly: true })),
-    ).toEqual(["claude"]);
+    ).toEqual(["claude-desktop", "claude"]);
     expect(groupTools(group({ platform: "openai" }))).toEqual(["codex"]);
     expect(
       groupTools(group({ platform: "openai", allowMessagesDispatch: true })),
-    ).toEqual(["claude", "codex"]);
+    ).toEqual(["claude-desktop", "claude", "codex"]);
     expect(groupTools(group({ platform: "gemini" }))).toEqual(["gemini"]);
     expect(groupTools(group({ platform: "antigravity" }))).toEqual([
+      "claude-desktop",
       "claude",
       "gemini",
     ]);
-    // composite 聚合平台原生支持三个工具 (M1-05)
+    // composite 聚合平台原生支持全部四个中转工具 (含 Claude Desktop)
     expect(groupTools(group({ platform: "composite" }))).toEqual([
+      "claude-desktop",
       "claude",
       "codex",
       "gemini",
     ]);
-    // 其余平台：控制台给的是标准的 Claude Code 配置
-    expect(groupTools(group({ platform: "deepseek" }))).toEqual(["claude"]);
-    expect(groupTools(group({ platform: "kimi" }))).toEqual(["claude"]);
+    // 其余平台：控制台给的是标准的 Claude 配置
+    expect(groupTools(group({ platform: "deepseek" }))).toEqual([
+      "claude-desktop",
+      "claude",
+    ]);
+    expect(groupTools(group({ platform: "kimi" }))).toEqual([
+      "claude-desktop",
+      "claude",
+    ]);
     expect(groupTools(group({ platform: "grok" }))).toEqual([]);
     expect(groupTools(group({ platform: "typesafe" }))).toEqual([]);
     expect(groupTools(group({ platform: "" }))).toEqual([]);
@@ -91,6 +102,7 @@ describe("keyToolSupport", () => {
   it("explains why a tool cannot use the key", () => {
     const support = keyToolSupport(key({ groupId: 2 }), groups);
     expect(support).toEqual([
+      { app: "claude-desktop", supported: false, reason: "dispatchOff" },
       { app: "claude", supported: false, reason: "dispatchOff" },
       { app: "codex", supported: true },
       { app: "gemini", supported: false, reason: "platform" },
@@ -104,6 +116,7 @@ describe("keyToolSupport", () => {
 
   it("joins the tools of every group of a multi-group key", () => {
     expect(supportedTools(key({ groupIds: [1, 3] }), groups)).toEqual([
+      "claude-desktop",
       "claude",
       "gemini",
     ]);
@@ -119,11 +132,28 @@ describe("keyToolSupport", () => {
 
   it("marks Claude Code only groups", () => {
     const only = [group({ id: 4, claudeCodeOnly: true })];
-    expect(keyToolSupport(key({ groupId: 4 }), only)[1]).toEqual({
+    expect(
+      keyToolSupport(key({ groupId: 4 }), only).find(
+        (item) => item.app === "codex",
+      ),
+    ).toEqual({
       app: "codex",
       supported: false,
       reason: "claudeOnly",
     });
+  });
+
+  it("reads ANTHROPIC_AUTH_TOKEN and ANTHROPIC_API_KEY for claude-desktop", () => {
+    expect(
+      relayProviderKey("claude-desktop", {
+        env: { ANTHROPIC_AUTH_TOKEN: "sk-cd-token" },
+      }),
+    ).toBe("sk-cd-token");
+    expect(
+      relayProviderKey("claude-desktop", {
+        env: { ANTHROPIC_API_KEY: "sk-cd-apikey" },
+      }),
+    ).toBe("sk-cd-apikey");
   });
 });
 

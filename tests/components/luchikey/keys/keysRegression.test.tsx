@@ -449,6 +449,11 @@ describe("Keys P0/P1/P2 & HV-P1 regressions", () => {
           open
           groups={[claudeGroup, openaiGroup]}
           toolKeys={{
+            "claude-desktop": {
+              status: "ready",
+              active: false,
+              key: undefined,
+            },
             claude: { status: "ready", active: true, key: "sk-reg-1" },
             codex: { status: "ready", active: false, key: undefined },
             gemini: { status: "ready", active: false, key: undefined },
@@ -555,6 +560,11 @@ describe("Keys P0/P1/P2 & HV-P1 regressions", () => {
           groups={[claudeGroup]}
           usageById={new Map()}
           toolKeys={{
+            "claude-desktop": {
+              status: "ready",
+              active: false,
+              key: undefined,
+            },
             claude: { status: "ready", active: false, key: undefined },
             codex: { status: "ready", active: false, key: undefined },
             gemini: { status: "ready", active: false, key: undefined },

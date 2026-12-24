@@ -356,7 +356,7 @@ describe("checkRelayKey sticky origin & Claude chatModelCount", () => {
       "claude-opus-4-6",
       "gpt-image-1",
     ]);
-    expect(caps.apps).toEqual(["claude"]);
+    expect(caps.apps).toEqual(["claude-desktop", "claude"]);
     expect(caps.chatModelCount).toBe(2);
   });
 });

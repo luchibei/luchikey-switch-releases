@@ -71,7 +71,7 @@ export function quickModelOptionsFor(
   currentModel?: string,
   available?: readonly string[] | null,
 ): string[] {
-  if (appId === "claude") return [];
+  if (appId === "claude" || appId === "claude-desktop") return [];
   const seen = new Set<string>();
   const result: string[] = [];
   const push = (model: string | undefined) => {
@@ -110,11 +110,18 @@ export function useQuickModelOptions(
       if (check.status !== "ok") throw new Error(check.status);
       return check.catalog;
     },
-    enabled: open && appId !== "claude" && Boolean(apiKey),
+    enabled:
+      open &&
+      appId !== "claude" &&
+      appId !== "claude-desktop" &&
+      Boolean(apiKey),
     staleTime: KEY_MODELS_STALE_MS,
     retry: false,
   });
-  const available = appId === "claude" ? undefined : query.data?.[appId];
+  const available =
+    appId === "claude" || appId === "claude-desktop"
+      ? undefined
+      : query.data?.[appId];
   return {
     options: quickModelOptionsFor(appId, currentModel, available),
     loading: query.isLoading,

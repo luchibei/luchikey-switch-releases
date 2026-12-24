@@ -435,7 +435,7 @@ describe("KeysPage", () => {
       expect(relayHelpers.applyRelayKey).toHaveBeenCalledWith(
         expect.objectContaining({
           apiKey: "sk-new-0003cccc",
-          apps: ["claude"],
+          apps: ["claude-desktop"],
         }),
       ),
     );

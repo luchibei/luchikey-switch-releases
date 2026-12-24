@@ -53,6 +53,7 @@ export type HubAction =
   | "toggleTheme"
   | "switchLanguage"
   | "networkSelfCheck"
+  | "switchClaudeDesktopMode"
   | "switchClaudeMode"
   | "switchCodexMode"
   | "switchGeminiMode"

@@ -126,12 +126,12 @@ impl Default for VisibleApps {
 }
 
 impl VisibleApps {
-    /// LuchiKey 版新装时主页面显示的应用：中转站支持的三个命令行工具。其余应用照样可用，
-    /// 在「应用」页里手动打开。
+    /// LuchiKey 版新装时主页面显示的应用：Claude Desktop 与三个主力命令行工具。
+    /// 其余应用照样可用，在「应用」页里手动打开。
     pub fn edition_default() -> Self {
         Self {
             claude: true,
-            claude_desktop: false,
+            claude_desktop: true,
             codex: true,
             gemini: true,
             grokbuild: false,
@@ -564,6 +564,9 @@ pub struct LocalMigrations {
     /// 老版本升级用户已有 `luchikey_edition_defaults_v1` 时统一默认隐藏一次，之后尊重用户选择。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub luchikey_hide_v4047_apps_v1: Option<bool>,
+    /// 老版本升级用户已有 `luchikey_edition_defaults_v1` 时统一默认显示一次 Claude Desktop，之后尊重用户选择。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub luchikey_show_claude_desktop_v1: Option<bool>,
     /// macOS 旧版 AppleScript Login Item 清理迁移标记：仅执行一次，消除每次冷启 `osascript` TCC 弹窗。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos_legacy_login_item_cleaned_v1: Option<bool>,
@@ -1299,6 +1302,7 @@ impl AppSettings {
         if migrations.luchikey_edition_defaults_v1.is_none() {
             migrations.luchikey_edition_defaults_v1 = Some(true);
             migrations.luchikey_hide_v4047_apps_v1 = Some(true);
+            migrations.luchikey_show_claude_desktop_v1 = Some(true);
             self.unify_codex_session_history = true;
             self.unify_codex_migrate_existing = Some(true);
             if self.visible_apps.is_none() {
@@ -1311,6 +1315,12 @@ impl AppSettings {
             if let Some(visible) = self.visible_apps.as_mut() {
                 visible.codebuddy = false;
                 visible.zcode = false;
+            }
+        }
+        if migrations.luchikey_show_claude_desktop_v1.is_none() {
+            migrations.luchikey_show_claude_desktop_v1 = Some(true);
+            if let Some(visible) = self.visible_apps.as_mut() {
+                visible.claude_desktop = true;
             }
         }
     }

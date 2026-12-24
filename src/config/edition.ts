@@ -134,6 +134,7 @@ export function buildRelaySettingsConfig(
 ): Record<string, unknown> {
   switch (appId) {
     case "claude":
+    case "claude-desktop":
       return {
         env: {
           ANTHROPIC_BASE_URL: baseUrl,
@@ -185,6 +186,13 @@ export function buildRelayProvider(
     // 排在最前面：这个应用的主角
     sortIndex: 0,
     icon: "luchikey",
-    meta: { usage_script: relayUsageScript() },
+    meta:
+      appId === "claude-desktop"
+        ? {
+            usage_script: relayUsageScript(),
+            claudeDesktopMode: "direct",
+            apiFormat: "anthropic",
+          }
+        : { usage_script: relayUsageScript() },
   };
 }

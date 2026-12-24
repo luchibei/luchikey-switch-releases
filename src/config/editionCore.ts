@@ -276,8 +276,13 @@ export const RELAY_CONSOLE_PAGES = {
 } as const;
 export type RelayConsolePage = keyof typeof RELAY_CONSOLE_PAGES;
 
-/** 中转站支持、能一键配置的三个命令行工具。 */
-export const RELAY_APPS = ["claude", "codex", "gemini"] as const;
+/** 中转站支持、能一键配置的工具（Claude Desktop 排在 Claude Code 前面，默认优先桌面端）。 */
+export const RELAY_APPS = [
+  "claude-desktop",
+  "claude",
+  "codex",
+  "gemini",
+] as const;
 export type RelayAppId = (typeof RELAY_APPS)[number];
 
 export function isRelayApp(appId: AppId | string): appId is RelayAppId {
@@ -286,6 +291,7 @@ export function isRelayApp(appId: AppId | string): appId is RelayAppId {
 
 /** 一键配置建的中转站卡片用固定 id：再配置一次是更新这张卡，不会越配越多。 */
 export const RELAY_PROVIDER_IDS: Record<RelayAppId, string> = {
+  "claude-desktop": "luchikey-claude-desktop",
   claude: "luchikey-claude",
   codex: "luchikey-codex",
   gemini: "luchikey-gemini",
@@ -293,6 +299,7 @@ export const RELAY_PROVIDER_IDS: Record<RelayAppId, string> = {
 
 /** 后端启动时建好的官方卡（`providers_seed.rs`）。 */
 export const OFFICIAL_PROVIDER_IDS: Record<RelayAppId, string> = {
+  "claude-desktop": "claude-desktop-official",
   claude: "claude-official",
   codex: "codex-official",
   gemini: "gemini-official",
