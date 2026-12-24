@@ -4311,6 +4311,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn send_upstream_zstd_400_rejection_retries_uncompressed_and_cools_down() {
         let _ = rustls::crypto::ring::default_provider().install_default();
         global_host_cooldown().clear();
@@ -4358,6 +4359,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[serial_test::serial]
     async fn send_upstream_normal_400_does_not_retry_or_cool_down() {
         let _ = rustls::crypto::ring::default_provider().install_default();
         global_host_cooldown().clear();
