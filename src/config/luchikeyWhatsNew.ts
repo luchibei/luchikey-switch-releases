@@ -39,9 +39,9 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
     items: [
       {
         title: {
-          zh: "同步上游 CC Switch v4.0.61：聚合模式四档模型自由绑定",
-          "zh-TW": "同步上游 CC Switch v4.0.61：聚合模式四檔模型自由綁定",
-          en: "Synced CC Switch v4.0.61: Per-tier model binding in Aggregation",
+          zh: "聚合模式四档模型自由绑定",
+          "zh-TW": "聚合模式四檔模型自由綁定",
+          en: "Per-tier model binding in Aggregation",
         },
         detail: {
           zh: "Claude Code 聚合模式可为 Haiku、Sonnet、Opus、Fable 四个档位分别指定模型并实时展示生效映射，后台小任务与子代理无需再统一占用最贵模型；同步补全 Claude Opus 5.6 / Sonnet 5.6 与 Mistral 5 价格表。",

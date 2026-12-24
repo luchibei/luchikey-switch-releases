@@ -1971,7 +1971,7 @@ pub(super) fn scoop_global_update_denied(
         return None;
     }
     Some(format!(
-        "Global Scoop app {app} needs administrator rights. CC Switch is not elevated, so the \
+        "Global Scoop app {app} needs administrator rights. LuchiKey is not elevated, so the \
          update was not run: Scoop prints \"You need admin rights to update global apps.\" and \
          exits 1, but scoop.cmd drops that exit code and returns 0, which would look like a \
          silent success. Run this in an elevated terminal: scoop update -g {app}"
