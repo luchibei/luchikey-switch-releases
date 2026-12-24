@@ -169,6 +169,7 @@ const zh: Messages = {
       codexCatalogLocal: "本地模型目录文件",
       downloadCatalog: "下载模型目录 JSON",
       catalogDownloaded: "已导出 Codex 模型目录 JSON",
+      catalogDownloadFailed: "下载或复制失败，请稍后重试",
       clients: {
         claudeCode: "Claude Code",
         codex: "Codex",
@@ -621,6 +622,7 @@ const zhTW: Messages = {
       codexCatalogLocal: "本機模型目錄檔案",
       downloadCatalog: "下載模型目錄 JSON",
       catalogDownloaded: "已匯出 Codex 模型目錄 JSON",
+      catalogDownloadFailed: "下載或複製失敗，請稍後重試",
       clients: {
         claudeCode: "Claude Code",
         codex: "Codex",
@@ -1079,6 +1081,7 @@ const en: Messages = {
       codexCatalogLocal: "Local catalog file",
       downloadCatalog: "Download catalog JSON",
       catalogDownloaded: "Codex catalog JSON exported",
+      catalogDownloadFailed: "Download or copy failed, please retry later",
       clients: {
         claudeCode: "Claude Code",
         codex: "Codex",
