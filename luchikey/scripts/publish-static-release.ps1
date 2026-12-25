@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-LuchiKey Switch 静态更新源与下载页一键发布脚本（基于 static.luchikey.com）。
+LuchiKey Switch 静态更新源与下载页一键发布脚本（基于 luchikeyai.com）。
 
 .DESCRIPTION
 1. 本地预检：校验版本号与远端路径合法性、v<Version>/SHA256SUMS.txt（严格单段文件名）、latest.json
@@ -32,7 +32,7 @@ param(
 
   [string]$RemoteRoot = "/var/www/static.luchikey.com/luchikey-switch",
 
-  [string]$PublicBaseUrl = "https://static.luchikey.com/luchikey-switch",
+  [string]$PublicBaseUrl = "https://luchikeyai.com/luchikey-switch",
 
   [string]$CnPublicBaseUrl = "",
 

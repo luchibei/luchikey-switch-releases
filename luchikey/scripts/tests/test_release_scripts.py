@@ -54,6 +54,20 @@ class VerifyMinisignVersionBindingTests(unittest.TestCase):
             ),
             "1.0.5",
         )
+        self.assertEqual(
+            verify_mod.verify_trusted_comment_version(
+                "timestamp:1\tfile:LuchiKey-Switch_1.0.5_x86_64.rpm\tversion:1.0.5",
+                "1.0.5",
+            ),
+            "1.0.5",
+        )
+        self.assertEqual(
+            verify_mod.verify_trusted_comment_version(
+                "timestamp:1\tfile:LuchiKey-Switch_1.0.5-rc.1_x86_64.rpm",
+                "1.0.5-rc.1",
+            ),
+            "1.0.5-rc.1",
+        )
 
     def test_rejects_downgrade_missing_and_conflicting_versions(self) -> None:
         with self.assertRaises(ValueError):
@@ -284,14 +298,18 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             # P1-7: WebView2 Chinese guidance (without offline 100MB bundle)
             self.assertIn("WebView2", rendered)
             self.assertIn("winget install Microsoft.EdgeWebView2Runtime", rendered)
-            # P2-10: mirror switch supports .cc/.org/.cn/.com & dynamic console/docs links
+            # P2-10: mirror switch supports luchikeyai.com/app.luchikey.org/.cc/.cn/.com & dynamic console/docs/curl links
+            self.assertIn('["luchikeyai", "com"].join(".")', rendered)
+            self.assertIn('["app", "luchikey", "org"].join(".")', rendered)
             self.assertIn('["static", "luchi", "cc"].join(".")', rendered)
-            self.assertIn('["static", "luchikey", "org"].join(".")', rendered)
+            self.assertNotIn('["static", "luchikey", "org"].join(".")', rendered)
             self.assertIn('id="lk-console-link"', rendered)
             self.assertIn('id="lk-docs-link"', rendered)
             self.assertIn('id="lk-footer-source"', rendered)
+            self.assertIn('id="lk-mac-curl-code"', rendered)
+            self.assertIn('id="lk-mac-curl-btn"', rendered)
 
-    def test_manifest_defaults_to_cc_origin_and_packaging_guards(self) -> None:
+    def test_manifest_defaults_to_luchikeyai_origin_and_packaging_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             win_dir = root / "win"
@@ -308,15 +326,18 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             manifest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
             self.assertTrue(
                 manifest["platforms"]["windows-x86_64"]["url"].startswith(
-                    "https://static.luchi.cc/luchikey-switch/v1.0.38/"
+                    "https://luchikeyai.com/luchikey-switch/v1.0.38/"
                 )
             )
 
         repo_root = SCRIPTS_DIR.parent.parent
-        # P1-7: Linux portable script quotes Exec= paths with spaces
+        # P1-7 / P2-4: Linux portable script quotes Exec= paths with spaces and escapes $, `, %, \, ", &, |
         linux_pkg = (SCRIPTS_DIR / "package-linux-portable.sh").read_text(encoding="utf-8")
         self.assertIn('Exec="$HOME/.local/bin/luchikey-switch" %u', linux_pkg)
         self.assertIn('Exec=\\"${escaped_bin_dir}/luchikey-switch\\" %u', linux_pkg)
+        self.assertIn("s/\\$/\\\\$/g", linux_pkg)
+        self.assertIn("s/`/\\\\`/g", linux_pkg)
+        self.assertIn("s/%/%%/g", linux_pkg)
 
         # P1-7: WiX cleans HKCU Run only on genuine uninstall (NOT UPGRADINGPRODUCTCODE)
         wxs = (repo_root / "src-tauri" / "wix" / "per-user-main.wxs").read_text(encoding="utf-8")
@@ -457,6 +478,175 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
                     linux_dir=linux_dir,
                     out_root=out_dir,
                 )
+
+    def test_rpm_manifest_entry_and_missing_sig_fails_fast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            win_dir = root / "win"
+            linux_dir = root / "linux"
+            out_dir = root / "out"
+            win_dir.mkdir()
+            linux_dir.mkdir()
+
+            ver = "1.0.40"
+            exe = win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe"
+            exe.write_bytes(b"setup-binary")
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{exe.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-portable.zip").write_bytes(b"portable-zip")
+
+            appimage = linux_dir / f"LuchiKey-Switch_{ver}_amd64.AppImage"
+            appimage.write_bytes(b"appimage-bytes")
+            (linux_dir / f"LuchiKey-Switch_{ver}_amd64.AppImage.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{appimage.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+            rpm = linux_dir / f"LuchiKey-Switch_{ver}_x86_64.rpm"
+            rpm.write_bytes(b"rpm-bytes")
+
+            with self.assertRaises(SystemExit):
+                manifest_mod.build_bundle(
+                    version=ver,
+                    win_dir=win_dir,
+                    mac_dir=None,
+                    linux_dir=linux_dir,
+                    out_root=out_dir / "missing-sig",
+                )
+
+            (linux_dir / f"LuchiKey-Switch_{ver}_x86_64.rpm.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{rpm.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+            manifest_mod.build_bundle(
+                version=ver,
+                win_dir=win_dir,
+                mac_dir=None,
+                linux_dir=linux_dir,
+                out_root=out_dir,
+                required_platforms=["windows-x86_64", "linux-x86_64", "linux-x86_64-rpm"],
+            )
+            manifest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
+            self.assertEqual(
+                manifest["platforms"]["linux-x86_64-rpm"]["url"],
+                f"https://luchikeyai.com/luchikey-switch/v{ver}/{rpm.name}",
+            )
+            self.assertEqual(
+                manifest["platforms"]["linux-x86_64"]["url"],
+                f"https://luchikeyai.com/luchikey-switch/v{ver}/{appimage.name}",
+            )
+            dl = json.loads((out_dir / f"v{ver}" / "downloads.json").read_text(encoding="utf-8"))
+            by_id = {item["id"]: item for item in dl["artifacts"]}
+            self.assertEqual(by_id["linux-x64-rpm"]["updaterPlatform"], "linux-x86_64-rpm")
+            self.assertEqual(by_id["linux-x64-rpm"]["signatureFilename"], f"{rpm.name}.sig")
+
+    def test_download_page_host_switcher_and_mac_curl_rewrite(self) -> None:
+        import re
+        import shutil
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            win_dir = root / "win"
+            mac_dir = root / "mac"
+            out_dir = root / "out"
+            win_dir.mkdir()
+            mac_dir.mkdir()
+
+            ver = "1.0.40"
+            exe = win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe"
+            exe.write_bytes(b"setup-binary")
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{exe.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-portable.zip").write_bytes(b"portable-zip")
+            tar_arm = mac_dir / f"LuchiKey-Switch_{ver}_aarch64.app.tar.gz"
+            tar_arm.write_bytes(b"arm")
+            (mac_dir / f"{tar_arm.name}.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{tar_arm.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+
+            manifest_mod.build_bundle(version=ver, win_dir=win_dir, mac_dir=mac_dir, out_root=out_dir)
+            ver_dir = out_dir / f"v{ver}"
+            html_out = out_dir / "index.html"
+            rc = render_mod.main(
+                [
+                    "--manifest",
+                    str(out_dir / "latest.json"),
+                    "--version-dir",
+                    str(ver_dir),
+                    "--out",
+                    str(html_out),
+                ]
+            )
+            self.assertEqual(rc, 0)
+            rendered = html_out.read_text(encoding="utf-8")
+            self.assertIn('rel="canonical" href="https://luchikeyai.com/luchikey-switch/"', rendered)
+            self.assertIn("更新来源：luchikeyai.com/luchikey-switch", rendered)
+            self.assertIn("应用内直连 luchikeyai.com 自动检测更新", rendered)
+
+            m = re.search(r"<script>(.*?)</script>", rendered, flags=re.DOTALL)
+            assert m is not None
+            script_body = m.group(1)
+            node_bin = shutil.which("node")
+            if node_bin:
+                harness = r"""
+const script = process.env.LK_SCRIPT;
+const cases = [
+  { host: "luchikeyai.com", origin: "https://luchikeyai.com", expectRelay: "https://luchikeyai.com", expectMirror: "https://static.luchikey.cn/luchikey-switch/", expectShown: true },
+  { host: "app.luchikey.org", origin: "https://app.luchikey.org", expectRelay: "https://app.luchikey.org", expectMirror: "https://luchikeyai.com/luchikey-switch/", expectShown: true },
+  { host: "static.luchikey.cn", origin: "https://static.luchikey.cn", expectRelay: "https://sub2api.luchikey.cn", expectMirror: "https://luchikeyai.com/luchikey-switch/", expectShown: true },
+  { host: "static.luchikey.com", origin: "https://static.luchikey.com", expectRelay: "https://sub2api.luchikey.com", expectMirror: "https://static.luchikey.cn/luchikey-switch/", expectShown: true },
+  { host: "static.luchi.cc", origin: "https://static.luchi.cc", expectRelay: "https://sub2api.luchi.cc", expectMirror: "https://luchikeyai.com/luchikey-switch/", expectShown: true },
+  { host: "static.luchikey.org", origin: "https://static.luchikey.org", expectRelay: "", expectMirror: "", expectShown: false },
+];
+const initialCurl = 'curl -fSL "https://luchikeyai.com/luchikey-switch/v1.0.40/LuchiKey-Switch_1.0.40_aarch64.app.tar.gz" -o "$f"';
+for (const c of cases) {
+  const mkEl = (extra = {}) => ({
+    attrs: Object.assign({}, extra.attrs || {}),
+    hidden: Boolean(extra.hidden),
+    textContent: extra.textContent || "",
+    href: extra.href || "",
+    getAttribute(k) { return this.attrs[k] ?? null; },
+    setAttribute(k, v) { this.attrs[k] = String(v); },
+    removeAttribute(k) { delete this.attrs[k]; },
+    addEventListener() {},
+  });
+  const els = {
+    "lk-mirror-link": mkEl({ hidden: true }),
+    "lk-console-link": mkEl({ href: "https://luchikeyai.com" }),
+    "lk-docs-link": mkEl({ href: "https://luchikeyai.com/api-docs" }),
+    "lk-footer-source": mkEl({ textContent: "更新来源：luchikeyai.com/luchikey-switch" }),
+    "lk-mac-curl-code": mkEl({ textContent: initialCurl }),
+    "lk-mac-curl-btn": mkEl({ attrs: { "data-copy": initialCurl } }),
+  };
+  const window = { location: { hostname: c.host, origin: c.origin, pathname: "/luchikey-switch/", search: "", hash: "" } };
+  const document = { getElementById: (id) => els[id] || null, querySelectorAll: () => [] };
+  const fetch = () => new Promise(() => {});
+  new Function("window", "document", "navigator", "fetch", script)(window, document, {}, fetch);
+  const mirror = els["lk-mirror-link"];
+  if (c.expectShown) {
+    if (mirror.hidden) throw new Error(`${c.host}: mirror stayed hidden`);
+    if (mirror.href !== c.expectMirror) throw new Error(`${c.host}: mirror href ${mirror.href} != ${c.expectMirror}`);
+    if (els["lk-console-link"].href !== c.expectRelay) throw new Error(`${c.host}: console ${els["lk-console-link"].href} != ${c.expectRelay}`);
+    if (els["lk-docs-link"].href !== c.expectRelay + "/api-docs") throw new Error(`${c.host}: docs mismatch`);
+    if (!els["lk-footer-source"].textContent.includes(c.host)) throw new Error(`${c.host}: footer missing host`);
+    const expectedCurl = initialCurl.replace("https://luchikeyai.com", c.origin);
+    if (els["lk-mac-curl-code"].textContent !== expectedCurl) throw new Error(`${c.host}: curl code not rewritten`);
+    if (els["lk-mac-curl-btn"].getAttribute("data-copy") !== expectedCurl) throw new Error(`${c.host}: curl data-copy not rewritten`);
+  } else {
+    if (!mirror.hidden) throw new Error(`${c.host}: unexpected mirror shown`);
+  }
+}
+console.log("HOST_SWITCHER_OK");
+"""
+                env = dict(__import__("os").environ)
+                env["LK_SCRIPT"] = script_body
+                proc = subprocess.run([node_bin, "-e", harness], env=env, capture_output=True, text=True, check=True)
+                self.assertIn("HOST_SWITCHER_OK", proc.stdout)
 
     def test_streaming_sha256_and_msi_rendering(self) -> None:
         import hashlib

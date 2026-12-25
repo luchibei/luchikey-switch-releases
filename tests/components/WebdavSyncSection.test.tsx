@@ -401,6 +401,7 @@ describe("WebdavSyncSection", () => {
         autoSync: false,
       }),
       false,
+      false,
     );
     await waitFor(() => {
       expect(settingsApiMock.webdavTestConnection).toHaveBeenCalledWith(
@@ -551,6 +552,7 @@ describe("WebdavSyncSection", () => {
         expect.objectContaining({
           autoSync: true,
         }),
+        false,
         false,
       );
     });
@@ -852,6 +854,7 @@ describe("WebdavSyncSection", () => {
         expect(settingsApiMock.s3SyncSaveSettings).toHaveBeenCalledWith(
           expect.objectContaining({ preset: "s3-minio" }),
           false,
+          false,
         );
       });
     });
@@ -907,6 +910,7 @@ describe("WebdavSyncSection", () => {
             secretAccessKey: "secret-key",
           }),
           true,
+          false,
         );
       });
     });
@@ -940,6 +944,7 @@ describe("WebdavSyncSection", () => {
             autoSync: true,
           }),
           false,
+          false,
         );
       });
     });
@@ -964,6 +969,7 @@ describe("WebdavSyncSection", () => {
             secretAccessKey: "typed-s3-secret",
           }),
           true,
+          false,
         );
       });
 
@@ -1104,6 +1110,7 @@ describe("WebdavSyncSection", () => {
         expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenCalledWith(
           expect.objectContaining({ encryptionKey: "my-cloud-passphrase" }),
           false,
+          true,
         );
       });
     });
@@ -1125,6 +1132,94 @@ describe("WebdavSyncSection", () => {
         expect(settingsApiMock.s3SyncSaveSettings).toHaveBeenCalledWith(
           expect.objectContaining({ encryptionKey: "s3-passphrase" }),
           false,
+          true,
+        );
+      });
+    });
+
+    it("preserves redacted WebDAV encryption key when untouched and allows explicit clear", async () => {
+      renderSection({
+        ...baseConfig,
+        encryptionKey: "",
+        hasEncryptionKey: true,
+      });
+
+      expect(
+        screen.getByTestId("webdav-encryption-key-saved"),
+      ).toBeInTheDocument();
+
+      // Editing another field without touching encryptionKey sends encryptionKeyTouched=false.
+      fireEvent.change(
+        screen.getByPlaceholderText("settings.webdavSync.usernamePlaceholder"),
+        { target: { value: "bob" } },
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.webdavSync.save" }),
+      );
+      await waitFor(() => {
+        expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenLastCalledWith(
+          expect.objectContaining({ username: "bob", encryptionKey: "" }),
+          false,
+          false,
+        );
+      });
+
+      // Clicking Clear marks encryptionKeyTouched=true and submits empty key on Save.
+      fireEvent.click(screen.getByTestId("webdav-encryption-key-clear"));
+      expect(
+        screen.queryByTestId("webdav-encryption-key-saved"),
+      ).not.toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.webdavSync.save" }),
+      );
+      await waitFor(() => {
+        expect(settingsApiMock.webdavSyncSaveSettings).toHaveBeenLastCalledWith(
+          expect.objectContaining({ encryptionKey: "" }),
+          false,
+          true,
+        );
+      });
+    });
+
+    it("preserves redacted S3 encryption key when untouched and allows explicit clear", async () => {
+      renderSection(undefined, {
+        ...baseS3Config,
+        encryptionKey: "",
+        hasEncryptionKey: true,
+      });
+
+      expect(screen.getByTestId("s3-encryption-key-saved")).toBeInTheDocument();
+
+      fireEvent.change(
+        screen.getByPlaceholderText("settings.s3Sync.bucketPlaceholder"),
+        { target: { value: "renamed-bucket" } },
+      );
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.s3Sync.save" }),
+      );
+      await waitFor(() => {
+        expect(settingsApiMock.s3SyncSaveSettings).toHaveBeenLastCalledWith(
+          expect.objectContaining({
+            bucket: "renamed-bucket",
+            encryptionKey: "",
+          }),
+          false,
+          false,
+        );
+      });
+
+      fireEvent.click(screen.getByTestId("s3-encryption-key-clear"));
+      expect(
+        screen.queryByTestId("s3-encryption-key-saved"),
+      ).not.toBeInTheDocument();
+      fireEvent.click(
+        screen.getByRole("button", { name: "settings.s3Sync.save" }),
+      );
+      await waitFor(() => {
+        expect(settingsApiMock.s3SyncSaveSettings).toHaveBeenLastCalledWith(
+          expect.objectContaining({ encryptionKey: "" }),
+          false,
+          true,
         );
       });
     });

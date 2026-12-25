@@ -382,4 +382,45 @@ describe("McpSection", () => {
     });
     expect(toast.success).toHaveBeenCalled();
   });
+
+  it("formats RelayError via relayErrorMessage instead of raw err.message when applying tool config fails", async () => {
+    setupInvokeMocks({ mcpEnabled: true });
+    const baseImpl = mockInvoke.getMockImplementation()!;
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: Record<string, unknown>) => {
+        if (cmd === "upsert_mcp_server") {
+          throw {
+            kind: "rateLimited",
+            message: "raw English upstream rate limit detail",
+            retryAfter: 30,
+          };
+        }
+        return baseImpl(cmd, args);
+      },
+    );
+
+    const client = createTestQueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <McpSection />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("https://sub2api.luchikey.com/api/v1/mcp"),
+      ).toBeTruthy();
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /写入配置|Write config/ }),
+    );
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledTimes(1);
+    });
+    const shown = String(toast.error.mock.calls[0]?.[0] ?? "");
+    expect(shown).not.toContain("raw English upstream rate limit detail");
+    expect(shown).toMatch(/频繁|Too many|30/);
+  });
 });

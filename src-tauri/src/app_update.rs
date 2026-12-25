@@ -913,6 +913,7 @@ async fn run_download_with_progress(
     update: &Update,
     stage: &'static str,
 ) -> Result<Vec<u8>, String> {
+    validate_update_download_url(&update.download_url)?;
     let progress_handle = app.clone();
     let mirror = update.download_url.host_str().map(str::to_string);
     let mirror_for_cb = mirror.clone();
@@ -1030,6 +1031,51 @@ pub async fn download_update_bytes(
     download_update_bytes_inner(app, update).await
 }
 
+/// 校验 `latest.json` 返回的安装包下载地址：仅允许无凭据的 `https://` 且命中官方域名白名单，
+/// 防止未签名清单被篡改后在 Ed25519 验签前向明文 HTTP、第三方或内网地址发起请求。
+fn validate_update_download_url(url: &url::Url) -> Result<(), String> {
+    if !url.username().is_empty() || url.password().is_some() {
+        return Err(format!(
+            "拒绝下载更新：下载地址包含凭据 ({})",
+            crate::url_for_log(url.as_str())
+        ));
+    }
+    let Some(raw_host) = url.host_str() else {
+        return Err("拒绝下载更新：下载地址缺少主机名".to_string());
+    };
+    let host = raw_host.to_ascii_lowercase();
+    if url.scheme() != "https" {
+        return Err(format!(
+            "拒绝下载更新：仅允许 HTTPS 官方镜像下载 ({})",
+            crate::url_for_log(url.as_str())
+        ));
+    }
+    if crate::edition::classify_luchikey_role(&host).is_none() {
+        return Err(format!(
+            "拒绝下载更新：下载地址不在官方域名白名单内 ({})",
+            crate::url_for_log(url.as_str())
+        ));
+    }
+    Ok(())
+}
+
+fn resolve_validated_download_candidates(
+    raw_download_url: &url::Url,
+    effective_origin: Option<&str>,
+    hit_origin: Option<&str>,
+) -> Result<Vec<url::Url>, String> {
+    validate_update_download_url(raw_download_url)?;
+    let initial_url = resolve_initial_download_url(raw_download_url, effective_origin, hit_origin);
+    validate_update_download_url(&initial_url)?;
+    let mut candidate_urls = vec![initial_url.clone()];
+    for fallback in fallback_mirror_download_urls(&initial_url) {
+        if validate_update_download_url(&fallback).is_ok() {
+            candidate_urls.push(fallback);
+        }
+    }
+    Ok(candidate_urls)
+}
+
 async fn download_update_bytes_inner(
     app: &AppHandle,
     mut update: Update,
@@ -1040,15 +1086,12 @@ async fn download_update_bytes_inner(
 
     let effective_origin = effective_relay_origin(app);
     let hit_origin = last_check_hit_origin();
-    update.download_url = resolve_initial_download_url(
+    let candidate_urls = resolve_validated_download_candidates(
         &update.download_url,
         effective_origin.as_deref(),
         hit_origin.as_deref(),
-    );
-
-    let initial_url = update.download_url.clone();
-    let mut candidate_urls = vec![initial_url.clone()];
-    candidate_urls.extend(fallback_mirror_download_urls(&initial_url));
+    )?;
+    update.download_url = candidate_urls[0].clone();
 
     let had_proxy = !update.no_proxy
         && should_attempt_direct_fallback(
@@ -1550,6 +1593,55 @@ mod tests {
                 .as_str(),
             "https://static.luchikey.cn/luchikey-switch/v1.0.38/setup.exe"
         );
+    }
+
+    #[test]
+    fn validate_update_download_url_enforces_https_and_official_luchikey_hosts() {
+        for allowed in [
+            "https://luchikeyai.com/luchikey-switch/v1.0.63/setup.exe",
+            "https://static.luchi.cc/luchikey-switch/v1.0.63/setup.exe",
+            "https://app.luchikey.org/luchikey-switch/v1.0.63/setup.exe",
+            "https://static.luchikey.cn/luchikey-switch/v1.0.63/setup.exe",
+            "https://static.luchikey.com/luchikey-switch/v1.0.63/setup.exe",
+        ] {
+            let url = url::Url::parse(allowed).unwrap();
+            assert!(validate_update_download_url(&url).is_ok(), "{allowed}");
+            let candidates = resolve_validated_download_candidates(&url, None, None)
+                .expect("official https url produces validated candidates");
+            assert!(candidates.len() >= 5, "{candidates:?}");
+            assert!(candidates
+                .iter()
+                .all(|c| validate_update_download_url(c).is_ok()));
+        }
+
+        for rejected in [
+            "http://luchikeyai.com/luchikey-switch/v1.0.63/setup.exe",
+            "http://static.luchi.cc/luchikey-switch/v1.0.63/setup.exe",
+            "https://evil.example/luchikey-switch/v1.0.63/setup.exe",
+            "https://evil.luchikey.com/luchikey-switch/v1.0.63/setup.exe",
+            "https://luchikeyai.com.evil.example/setup.exe",
+            "http://127.0.0.1:8080/setup.exe",
+            "https://127.0.0.1/setup.exe",
+            "https://[::1]/setup.exe",
+            "https://169.254.169.254/latest/meta-data/",
+            "https://user:pass@luchikeyai.com/luchikey-switch/v1.0.63/setup.exe",
+            "file:///etc/passwd",
+        ] {
+            let url = url::Url::parse(rejected).unwrap();
+            assert!(
+                validate_update_download_url(&url).is_err(),
+                "must reject {rejected}"
+            );
+            assert!(
+                resolve_validated_download_candidates(
+                    &url,
+                    Some("https://luchikeyai.com"),
+                    Some("https://static.luchi.cc"),
+                )
+                .is_err(),
+                "candidate builder must reject tampered {rejected}"
+            );
+        }
     }
 
     #[tokio::test]

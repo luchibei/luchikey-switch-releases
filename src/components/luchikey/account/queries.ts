@@ -1,4 +1,8 @@
-import { keepPreviousData, useQuery } from "@tanstack/react-query";
+import {
+  keepPreviousData,
+  useQuery,
+  type QueryClient,
+} from "@tanstack/react-query";
 import { isRelayError, relayAccountApi } from "@/lib/api/relayAccount";
 import { checkinApi } from "@/lib/api/relayCheckin";
 import { usageApi } from "@/lib/api/relayUsage";
@@ -171,6 +175,75 @@ export function retryTransient(failureCount: number, error: unknown): boolean {
   return failureCount < 1 && isTransientError(error);
 }
 
+/**
+ * 公开只读查询（协议、公开设置）在 Rust 侧已对所有镜像域做 hedged read（约 25s 超时），
+ * 超时错误不再二次重试，避免双倍超时卡住登录页；其余非超时瞬时错误或凭据库瞬时锁定仍按 `retryTransient` 重试。
+ */
+export function retryPublicNonTimeout(
+  failureCount: number,
+  error: unknown,
+): boolean {
+  if (isRelayError(error) && error.kind === "timeout") return false;
+  return retryTransient(failureCount, error);
+}
+
+const LOGIN_PREREQUISITE_QUERY_NAMES: ReadonlySet<string> = new Set([
+  "agreement",
+  "public-settings",
+  "captcha",
+]);
+
+export function isLoginPrerequisiteQueryKey(
+  queryKey: readonly unknown[],
+): boolean {
+  return (
+    queryKey[0] === relayQueryKeys.all[0] &&
+    LOGIN_PREREQUISITE_QUERY_NAMES.has(String(queryKey[1]))
+  );
+}
+
+/**
+ * 镜像域切换后恢复查询：
+ * - 登录前置公开查询（协议、公开设置、验证码）即使仍在 `fetching`（卡在旧镜像上）或已 `error`，也先取消再重拉；
+ * - 其余查询仅补刷已 `error` 且未在请求中的查询。
+ */
+export function recoverQueriesOnMirrorSwitch(queryClient: QueryClient): void {
+  const prereqQueries = queryClient.getQueryCache().findAll({
+    queryKey: relayQueryKeys.all,
+    predicate: (query) =>
+      isLoginPrerequisiteQueryKey(query.queryKey) &&
+      (query.state.fetchStatus === "fetching" ||
+        (query.isActive() && query.state.status === "error")),
+  });
+
+  if (prereqQueries.length > 0) {
+    const prereqHashes = new Set(prereqQueries.map((query) => query.queryHash));
+    const matchPrereq = (query: { queryHash: string }) =>
+      prereqHashes.has(query.queryHash);
+    // 不能 await cancelQueries：Tauri invoke 忽略 AbortSignal，旧镜像挂起时 cancelQueries 会等到旧 Promise 结束。
+    // 也不能依赖 refetchQueries 的默认过滤：无观察者且尚未完成过的 fetchQuery 会被 query.isDisabled() 跳过。
+    // 同步触发 cancelQueries（将 fetchStatus 重置为 idle）后，立刻对命中查询调用 query.fetch 重拉。
+    void queryClient.cancelQueries({
+      queryKey: relayQueryKeys.all,
+      predicate: matchPrereq,
+    });
+    for (const query of prereqQueries) {
+      if (query.isStatic()) continue;
+      void query.fetch(undefined, { cancelRefetch: true }).catch(() => {
+        // 失败状态已写入 query cache，由对应 UI 显示重试入口
+      });
+    }
+  }
+
+  void queryClient.refetchQueries({
+    queryKey: relayQueryKeys.all,
+    predicate: (query) =>
+      !isLoginPrerequisiteQueryKey(query.queryKey) &&
+      query.state.status === "error" &&
+      query.state.fetchStatus !== "fetching",
+  });
+}
+
 /** 余额等首页数据多久算新鲜 */
 const DASHBOARD_STALE_MS = 30_000;
 /** 窗口一直开着时多久自己刷新一次余额和今日花费（窗口看不见时不刷新） */
@@ -299,7 +372,7 @@ export function useGatewaySettings(enabled = true) {
     queryFn: () => usageApi.publicSettings(),
     enabled,
     staleTime: SETTINGS_STALE_MS,
-    retry: retryTransient,
+    retry: retryPublicNonTimeout,
   });
 }
 
@@ -309,6 +382,6 @@ export function useLoginAgreement(enabled: boolean) {
     queryFn: () => relayAccountApi.loginAgreement(),
     enabled,
     staleTime: 10 * 60_000,
-    retry: retryTransient,
+    retry: retryPublicNonTimeout,
   });
 }

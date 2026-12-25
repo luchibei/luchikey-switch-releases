@@ -24,6 +24,7 @@ ALLOWED_RELEASE_SUFFIXES = (
     ".app.tar.gz.sig",
     ".deb",
     ".rpm",
+    ".rpm.sig",
     ".appimage",
     ".appimage.sig",
     ".tar.gz",
@@ -215,8 +216,8 @@ def classify_artifact(
             "size": size,
             "sha256": sha256,
             "recommended": False,
-            "updaterPlatform": None,
-            "signatureFilename": None,
+            "updaterPlatform": "linux-x86_64-rpm" if "linux-x86_64-rpm" in platforms else None,
+            "signatureFilename": sig_name if has_sig else None,
         }
     if lower.endswith(".tar.gz"):
         return {
@@ -246,7 +247,7 @@ def build_bundle(
     notes: str | None = None,
     pub_date: str | None = None,
     required_platforms: list[str] | None = None,
-    base_origin: str = "https://static.luchi.cc/luchikey-switch",
+    base_origin: str = "https://luchikeyai.com/luchikey-switch",
 ) -> None:
     base_url = f"{base_origin.rstrip('/')}/v{version}"
     ver_dir = out_root / f"v{version}"
@@ -306,6 +307,13 @@ def build_bundle(
         }
         platforms["linux-x86_64-appimage"] = appimage_entry
         platforms["linux-x86_64"] = dict(appimage_entry)
+
+    rpm_name = f"LuchiKey-Switch_{version}_x86_64.rpm"
+    if (ver_dir / rpm_name).is_file():
+        platforms["linux-x86_64-rpm"] = {
+            "signature": read_signature(ver_dir, rpm_name),
+            "url": f"{base_url}/{rpm_name}",
+        }
 
     for required in required_platforms or ["windows-x86_64"]:
         if required not in platforms:
@@ -381,8 +389,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--base-origin",
-        default="https://static.luchi.cc/luchikey-switch",
-        help="Base static URL prefix for platform download URLs (default: https://static.luchi.cc/luchikey-switch)",
+        default="https://luchikeyai.com/luchikey-switch",
+        help="Base static URL prefix for platform download URLs (default: https://luchikeyai.com/luchikey-switch)",
     )
     args = parser.parse_args(argv)
 

@@ -259,7 +259,7 @@ describe("LoginScreen", () => {
     expect(card).not.toHaveTextContent("$");
     for (const point of [
       "查看余额、充值、兑换，不用打开网页",
-      "新建 API Key，一键用于 Claude Code、Codex、Gemini CLI",
+      "新建 API Key，一键用于 Claude Desktop、Claude Code、Codex、Gemini CLI",
       "中转站和官方账号随时切换，本地会话照常可用",
     ]) {
       expect(within(loginScreen).getByText(point)).toBeTruthy();

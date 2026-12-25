@@ -62,7 +62,8 @@ const zh: Messages = {
   login: {
     tagline: "余额、Key、切换，一个客户端搞定",
     point1: "查看余额、充值、兑换，不用打开网页",
-    point2: "新建 API Key，一键用于 Claude Code、Codex、Gemini CLI",
+    point2:
+      "新建 API Key，一键用于 Claude Desktop、Claude Code、Codex、Gemini CLI",
     point3: "中转站和官方账号随时切换，本地会话照常可用",
     title: "登录 LuchiKey",
     subtitle: "使用 LuchiKey 账号的邮箱和密码",
@@ -88,6 +89,7 @@ const zh: Messages = {
     agreementClose: "关闭",
     agreementAccept: "同意",
     agreementLoadFailed: "协议没加载出来，请检查网络后重试",
+    switchMirrorAuto: "切回自动选线",
     submit: "登录",
     submitting: "正在登录…",
     forgot: "忘记密码",
@@ -964,7 +966,8 @@ const zhTW: Messages = {
   login: {
     tagline: "餘額、Key、切換，一個用戶端搞定",
     point1: "查看餘額、儲值、兌換，不用開啟網頁",
-    point2: "建立 API Key，一鍵用於 Claude Code、Codex、Gemini CLI",
+    point2:
+      "建立 API Key，一鍵用於 Claude Desktop、Claude Code、Codex、Gemini CLI",
     point3: "中轉站和官方帳號隨時切換，本機工作階段照常可用",
     title: "登入 LuchiKey",
     subtitle: "使用 LuchiKey 帳號的信箱和密碼",
@@ -990,6 +993,7 @@ const zhTW: Messages = {
     agreementClose: "關閉",
     agreementAccept: "同意",
     agreementLoadFailed: "協議沒有載入，請檢查網路後重試",
+    switchMirrorAuto: "切回自動選線",
     submit: "登入",
     submitting: "正在登入…",
     forgot: "忘記密碼",
@@ -1868,7 +1872,8 @@ const en: Messages = {
   login: {
     tagline: "Balance, keys and switching in one app",
     point1: "Check your balance, top up and redeem without a browser",
-    point2: "Create API keys and use them in Claude Code, Codex and Gemini CLI",
+    point2:
+      "Create API keys and use them in Claude Desktop, Claude Code, Codex and Gemini CLI",
     point3:
       "Switch between the relay and official accounts; local sessions keep working",
     title: "Sign in to LuchiKey",
@@ -1897,6 +1902,7 @@ const en: Messages = {
     agreementAccept: "Agree",
     agreementLoadFailed:
       "The agreement did not load. Check your network and retry",
+    switchMirrorAuto: "Switch to auto-select",
     submit: "Sign in",
     submitting: "Signing in…",
     forgot: "Forgot password",

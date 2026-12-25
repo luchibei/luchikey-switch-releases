@@ -198,9 +198,14 @@ pub(crate) fn render_linux_deeplink_desktop_entry(
         mime_types.push(';');
     }
 
-    // FreeDesktop Desktop Entry Exec 双引号内需转义反斜杠、双引号、反引号与美元符。
+    // FreeDesktop Desktop Entry Exec 双引号内需转义反斜杠、双引号、反引号与美元符，
+    // 且字面量 `%` 须转义为 `%%` 以免被桌面启动器展开为字段码（如 `%u`、`%20`）。
     let mut escaped_exec = String::with_capacity(exec_path.len());
     for ch in exec_path.chars() {
+        if ch == '%' {
+            escaped_exec.push_str("%%");
+            continue;
+        }
         if matches!(ch, '\\' | '"' | '`' | '$') {
             escaped_exec.push('\\');
         }
@@ -968,11 +973,15 @@ mod url_tests {
         assert!(entry.contains("MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch;\n"));
         assert!(entry.contains("NoDisplay=true\n"));
 
-        // Escapes quotes / dollar signs in Exec path.
-        let escaped =
-            render_linux_deeplink_desktop_entry("App", "/tmp/a\"b$c/app.AppImage", &["luchikey"])
-                .expect("escaped exec");
-        assert!(escaped.contains("Exec=\"/tmp/a\\\"b\\$c/app.AppImage\" %u\n"));
+        // Escapes quotes / dollar signs / percent signs in Exec path.
+        let escaped = render_linux_deeplink_desktop_entry(
+            "App",
+            "/tmp/a\"b$c`d\\e/my%20app/%u/100%/app.AppImage",
+            &["luchikey"],
+        )
+        .expect("escaped exec");
+        assert!(escaped
+            .contains("Exec=\"/tmp/a\\\"b\\$c\\`d\\\\e/my%%20app/%%u/100%%/app.AppImage\" %u\n"));
 
         // Rejects control characters and invalid schemes.
         assert!(

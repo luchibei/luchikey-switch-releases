@@ -54,7 +54,7 @@ def normalize_notes(raw_notes: str, version: str) -> list[str]:
     if lines and not (len(lines) == 1 and lines[0] == f"LuchiKey Switch v{version}"):
         return lines
     return [
-        "应用内直连 static.luchikey.com 自动检测更新并校验证书签名与版本绑定",
+        "应用内直连 luchikeyai.com 自动检测更新并校验证书签名与版本绑定",
         "支持 Windows 安装版静默覆盖升级与绿色便携版免安装运行",
         "自适应系统托盘图标与代理长连接压缩优化",
     ]
@@ -366,8 +366,8 @@ def build_html(
             <div class="mac-guide-item">
               <div class="mac-guide-step"><strong>方式 1（推荐 · 终端一行直装，完全不弹“已损坏”）</strong>：命令行下载不带浏览器隔离标记，自动识别 Apple Silicon / Intel 并安装打开。</div>
               <div class="cmd-box">
-                <code>{curl_esc}</code>
-                <button type="button" class="copy-btn" data-copy="{curl_esc}" data-label="macOS 终端一行直装命令">复制直装命令</button>
+                <code id="lk-mac-curl-code">{curl_esc}</code>
+                <button type="button" id="lk-mac-curl-btn" class="copy-btn" data-copy="{curl_esc}" data-label="macOS 终端一行直装命令">复制直装命令</button>
               </div>
             </div>"""
         )
@@ -1274,7 +1274,7 @@ def build_html(
 
     <footer class="footer">
       <span>基于开源项目 <a href="https://github.com/farion1231/cc-switch" target="_blank" rel="noopener noreferrer">CC Switch</a>（MIT License）构建。</span>
-      <span id="lk-footer-source">更新来源：static.luchikey.com/luchikey-switch</span>
+      <span id="lk-footer-source">更新来源：luchikeyai.com/luchikey-switch</span>
     </footer>
   </main>
 
@@ -1409,31 +1409,52 @@ def build_html(
         var docsEl = document.getElementById("lk-docs-link");
         var footerEl = document.getElementById("lk-footer-source");
         var host = String((window.location && window.location.hostname) || "").toLowerCase();
+        var aiHost = ["luchikeyai", "com"].join(".");
+        var orgHost = ["app", "luchikey", "org"].join(".");
         var ccHost = ["static", "luchi", "cc"].join(".");
-        var orgHost = ["static", "luchikey", "org"].join(".");
         var comHost = ["static", "luchikey", "com"].join(".");
         var cnHost = ["static", "luchikey", "cn"].join(".");
         var relayOrigin = "";
         var targetHost = "";
         var label = "";
-        if (host === ccHost) {{
-          relayOrigin = "https://" + ["luchikeyai", "com"].join(".");
+        if (host === aiHost) {{
+          relayOrigin = "https://" + aiHost;
           targetHost = cnHost;
           label = "国内备用 (.cn)";
         }} else if (host === orgHost) {{
-          relayOrigin = "https://" + ["app", "luchikey", "org"].join(".");
-          targetHost = ccHost;
-          label = "主下载站 (.cc)";
+          relayOrigin = "https://" + orgHost;
+          targetHost = aiHost;
+          label = "主下载站 (luchikeyai.com)";
+        }} else if (host === ccHost) {{
+          relayOrigin = "https://" + ["sub2api", "luchi", "cc"].join(".");
+          targetHost = aiHost;
+          label = "主下载站 (luchikeyai.com)";
         }} else if (host === comHost) {{
           relayOrigin = "https://" + ["sub2api", "luchikey", "com"].join(".");
           targetHost = cnHost;
           label = "国内线路 (.cn)";
         }} else if (host === cnHost) {{
           relayOrigin = "https://" + ["sub2api", "luchikey", "cn"].join(".");
-          targetHost = ccHost;
-          label = "主下载站 (.cc)";
+          targetHost = aiHost;
+          label = "主下载站 (luchikeyai.com)";
         }} else {{
           return;
+        }}
+        var macCurlCode = document.getElementById("lk-mac-curl-code");
+        var macCurlBtn = document.getElementById("lk-mac-curl-btn");
+        var curOrigin = String((window.location && window.location.origin) || "");
+        if (curOrigin && /^https:\\/\\//i.test(curOrigin)) {{
+          var basePrefix = curOrigin + "/luchikey-switch/v";
+          var curlUrlRe = /https:\\/\\/[^\\/"\\s]+\\/luchikey-switch\\/v/g;
+          if (macCurlCode && macCurlCode.textContent) {{
+            macCurlCode.textContent = macCurlCode.textContent.replace(curlUrlRe, basePrefix);
+          }}
+          if (macCurlBtn) {{
+            var rawCopy = macCurlBtn.getAttribute("data-copy");
+            if (rawCopy) {{
+              macCurlBtn.setAttribute("data-copy", rawCopy.replace(curlUrlRe, basePrefix));
+            }}
+          }}
         }}
         if (consoleEl) consoleEl.href = relayOrigin;
         if (docsEl) docsEl.href = relayOrigin + "/api-docs";
@@ -1464,7 +1485,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--logo-path", type=pathlib.Path, default=None)
     parser.add_argument(
         "--base-url",
-        default="https://static.luchikey.com/luchikey-switch/",
+        default="https://luchikeyai.com/luchikey-switch/",
         help="Public base URL for canonical/OpenGraph tags",
     )
     parser.add_argument("--notes", default="")

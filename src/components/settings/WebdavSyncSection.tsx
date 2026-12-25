@@ -292,6 +292,7 @@ export function WebdavSyncSection({
   const [actionState, setActionState] = useState<ActionState>("idle");
   const [dirty, setDirty] = useState(false);
   const [passwordTouched, setPasswordTouched] = useState(false);
+  const [encryptionKeyTouched, setEncryptionKeyTouched] = useState(false);
   const [showWebdavPassword, setShowWebdavPassword] = useState(false);
   const [showS3Secret, setShowS3Secret] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
@@ -299,10 +300,12 @@ export function WebdavSyncSection({
   const pendingPasswordPreservationRef = useRef<{
     key: string;
     password: string;
+    encryptionKey: string;
   } | null>(null);
   const pendingS3SecretPreservationRef = useRef<{
     key: string;
     secretAccessKey: string;
+    encryptionKey: string;
     sourceConfig: S3SyncSettings | undefined;
   } | null>(null);
 
@@ -356,6 +359,7 @@ export function WebdavSyncSection({
     s3Config ? (s3Config.enabled ?? true) : true,
   );
   const [s3SecretTouched, setS3SecretTouched] = useState(false);
+  const [s3EncryptionKeyTouched, setS3EncryptionKeyTouched] = useState(false);
   const [s3Dirty, setS3Dirty] = useState(false);
   const { handlers: unsavedHandlers, clearDirty: clearUnsavedSyncDirty } =
     useScopedUnsavedChangesTracker(true);
@@ -439,14 +443,23 @@ export function WebdavSyncSection({
         remoteRoot: nextRemoteRoot,
         profile: nextProfile,
       });
+      const matchesPendingKey =
+        pendingPasswordPreservationRef.current?.key === nextKey;
       const shouldPreserveRedactedPassword =
         !config.password &&
-        pendingPasswordPreservationRef.current?.key === nextKey &&
-        !!pendingPasswordPreservationRef.current.password;
+        matchesPendingKey &&
+        !!pendingPasswordPreservationRef.current?.password;
+      const shouldPreserveRedactedEncryptionKey =
+        !config.encryptionKey &&
+        matchesPendingKey &&
+        !!pendingPasswordPreservationRef.current?.encryptionKey;
 
       const nextPassword = shouldPreserveRedactedPassword
         ? pendingPasswordPreservationRef.current!.password
         : (config.password ?? "");
+      const nextEncryptionKey = shouldPreserveRedactedEncryptionKey
+        ? pendingPasswordPreservationRef.current!.encryptionKey
+        : (config.encryptionKey ?? "");
 
       pendingPasswordPreservationRef.current = null;
 
@@ -457,10 +470,11 @@ export function WebdavSyncSection({
         remoteRoot: nextRemoteRoot,
         profile: nextProfile,
         autoSync: config.autoSync ?? false,
-        encryptionKey: config.encryptionKey ?? "",
+        encryptionKey: nextEncryptionKey,
       };
     });
     setPasswordTouched(false);
+    setEncryptionKeyTouched(false);
     setPresetId(detectPreset(config.baseUrl ?? ""));
   }, [config, dirty]);
 
@@ -494,13 +508,22 @@ export function WebdavSyncSection({
       remoteRoot: nextRemoteRoot,
       profile: nextProfile,
     });
+    const matchesPendingKey =
+      pendingS3SecretPreservationRef.current?.key === nextKey;
     const shouldPreserveRedactedSecret =
       !s3Config.secretAccessKey &&
-      pendingS3SecretPreservationRef.current?.key === nextKey &&
-      !!pendingS3SecretPreservationRef.current.secretAccessKey;
+      matchesPendingKey &&
+      !!pendingS3SecretPreservationRef.current?.secretAccessKey;
+    const shouldPreserveRedactedEncryptionKey =
+      !s3Config.encryptionKey &&
+      matchesPendingKey &&
+      !!pendingS3SecretPreservationRef.current?.encryptionKey;
     const nextSecretAccessKey = shouldPreserveRedactedSecret
       ? pendingS3SecretPreservationRef.current!.secretAccessKey
       : (s3Config.secretAccessKey ?? "");
+    const nextEncryptionKey = shouldPreserveRedactedEncryptionKey
+      ? pendingS3SecretPreservationRef.current!.encryptionKey
+      : (s3Config.encryptionKey ?? "");
     pendingS3SecretPreservationRef.current = null;
 
     setS3Region(nextRegion);
@@ -512,15 +535,19 @@ export function WebdavSyncSection({
     setS3RemoteRoot(nextRemoteRoot);
     setS3Profile(nextProfile);
     setS3AutoSync(s3Config.autoSync ?? false);
-    setS3EncryptionKey(s3Config.encryptionKey ?? "");
+    setS3EncryptionKey(nextEncryptionKey);
     setS3Enabled(s3Config.enabled ?? true);
     setS3SecretTouched(false);
+    setS3EncryptionKeyTouched(false);
   }, [s3Config, s3Dirty]);
 
   const updateField = useCallback((field: keyof typeof form, value: string) => {
     setForm((prev) => ({ ...prev, [field]: value }));
     if (field === "password") {
       setPasswordTouched(true);
+    }
+    if (field === "encryptionKey") {
+      setEncryptionKeyTouched(true);
     }
     setDirty(true);
     setJustSaved(false);
@@ -622,9 +649,10 @@ export function WebdavSyncSection({
       remoteRoot: form.remoteRoot.trim() || EDITION.syncRemoteRoot,
       profile: form.profile.trim() || "default",
       autoSync: form.autoSync,
-      encryptionKey: form.encryptionKey,
+      // 未重新触碰加密密钥时，提交空值让后端沿用已保存密钥
+      encryptionKey: encryptionKeyTouched ? form.encryptionKey : "",
     };
-  }, [form, passwordTouched]);
+  }, [form, passwordTouched, encryptionKeyTouched]);
 
   // ─── Handlers ───────────────────────────────────────────
 
@@ -657,16 +685,23 @@ export function WebdavSyncSection({
     }
     setActionState("saving");
     awaitingClearedConfigRef.current = false;
-    pendingPasswordPreservationRef.current = form.password
-      ? {
-          key: buildPasswordPreservationKey(settings),
-          password: form.password,
-        }
-      : null;
+    pendingPasswordPreservationRef.current =
+      form.password || form.encryptionKey
+        ? {
+            key: buildPasswordPreservationKey(settings),
+            password: form.password,
+            encryptionKey: form.encryptionKey,
+          }
+        : null;
     try {
-      await settingsApi.webdavSyncSaveSettings(settings, passwordTouched);
+      await settingsApi.webdavSyncSaveSettings(
+        settings,
+        passwordTouched,
+        encryptionKeyTouched,
+      );
       setDirty(false);
       setPasswordTouched(false);
+      setEncryptionKeyTouched(false);
       // Show "saved" indicator for 2 seconds
       setJustSaved(true);
       if (justSavedTimerRef.current) clearTimeout(justSavedTimerRef.current);
@@ -700,7 +735,15 @@ export function WebdavSyncSection({
     } finally {
       setActionState("idle");
     }
-  }, [buildSettings, form.password, passwordTouched, queryClient, t]);
+  }, [
+    buildSettings,
+    form.password,
+    form.encryptionKey,
+    passwordTouched,
+    encryptionKeyTouched,
+    queryClient,
+    t,
+  ]);
 
   /** Forget the saved WebDAV config on this device; remote data is kept. */
   const handleClearConfirm = useCallback(async () => {
@@ -722,6 +765,7 @@ export function WebdavSyncSection({
       setPresetId(detectPreset(""));
       setDirty(false);
       setPasswordTouched(false);
+      setEncryptionKeyTouched(false);
       setJustSaved(false);
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
       toast.success(t("settings.webdavSync.clearSuccess"));
@@ -931,7 +975,8 @@ export function WebdavSyncSection({
       remoteRoot: s3RemoteRoot.trim() || EDITION.syncRemoteRoot,
       profile: s3Profile.trim() || "default",
       preset: s3Preset,
-      encryptionKey: s3EncryptionKey,
+      // 未重新触碰加密密钥时，提交空值让后端沿用已保存密钥
+      encryptionKey: s3EncryptionKeyTouched ? s3EncryptionKey : "",
     };
   }, [
     s3Enabled,
@@ -946,6 +991,7 @@ export function WebdavSyncSection({
     s3Profile,
     s3Preset,
     s3EncryptionKey,
+    s3EncryptionKeyTouched,
   ]);
 
   // ─── S3 Handlers ──────────────────────────────────────────
@@ -979,17 +1025,24 @@ export function WebdavSyncSection({
     }
     setS3ActionState("saving");
     awaitingClearedS3ConfigRef.current = false;
-    pendingS3SecretPreservationRef.current = s3SecretAccessKey
-      ? {
-          key: buildS3SecretPreservationKey(s3Settings),
-          secretAccessKey: s3SecretAccessKey,
-          sourceConfig: s3Config,
-        }
-      : null;
+    pendingS3SecretPreservationRef.current =
+      s3SecretAccessKey || s3EncryptionKey
+        ? {
+            key: buildS3SecretPreservationKey(s3Settings),
+            secretAccessKey: s3SecretAccessKey,
+            encryptionKey: s3EncryptionKey,
+            sourceConfig: s3Config,
+          }
+        : null;
     try {
-      await settingsApi.s3SyncSaveSettings(s3Settings, s3SecretTouched);
+      await settingsApi.s3SyncSaveSettings(
+        s3Settings,
+        s3SecretTouched,
+        s3EncryptionKeyTouched,
+      );
       setS3Dirty(false);
       setS3SecretTouched(false);
+      setS3EncryptionKeyTouched(false);
       setS3JustSaved(true);
       if (s3JustSavedTimerRef.current)
         clearTimeout(s3JustSavedTimerRef.current);
@@ -1027,7 +1080,9 @@ export function WebdavSyncSection({
     buildS3Settings,
     s3Config,
     s3SecretAccessKey,
+    s3EncryptionKey,
     s3SecretTouched,
+    s3EncryptionKeyTouched,
     queryClient,
     t,
   ]);
@@ -1053,6 +1108,7 @@ export function WebdavSyncSection({
       setS3Enabled(true);
       setS3Dirty(false);
       setS3SecretTouched(false);
+      setS3EncryptionKeyTouched(false);
       setS3JustSaved(false);
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
       toast.success(t("settings.s3Sync.clearSuccess"));
@@ -1258,7 +1314,7 @@ export function WebdavSyncSection({
           enabled: false,
           autoSync: false,
         };
-        await settingsApi.webdavSyncSaveSettings(disabledWebdav, false);
+        await settingsApi.webdavSyncSaveSettings(disabledWebdav, false, false);
       } else {
         // Disable S3
         const disabledS3: S3SyncSettings = {
@@ -1266,7 +1322,7 @@ export function WebdavSyncSection({
           enabled: false,
           autoSync: false,
         };
-        await settingsApi.s3SyncSaveSettings(disabledS3, false);
+        await settingsApi.s3SyncSaveSettings(disabledS3, false, false);
         setS3Enabled(false);
         setS3AutoSync(false);
       }
@@ -1539,16 +1595,43 @@ export function WebdavSyncSection({
                   {t("settings.webdavSync.encryptionKeyHint")}
                 </span>
               </label>
-              <Input
-                id={`${baseId}-webdav-encryption-key`}
-                type="password"
-                value={form.encryptionKey}
-                onChange={(e) => updateField("encryptionKey", e.target.value)}
-                placeholder={t("settings.webdavSync.encryptionKeyPlaceholder")}
-                className="text-xs flex-1"
-                autoComplete="off"
-                disabled={isLoading}
-              />
+              <div className="flex flex-1 items-center gap-2">
+                <Input
+                  id={`${baseId}-webdav-encryption-key`}
+                  type="password"
+                  value={form.encryptionKey}
+                  onChange={(e) => updateField("encryptionKey", e.target.value)}
+                  placeholder={t(
+                    "settings.webdavSync.encryptionKeyPlaceholder",
+                  )}
+                  className="text-xs flex-1"
+                  autoComplete="off"
+                  disabled={isLoading}
+                />
+                {Boolean(config?.hasEncryptionKey) &&
+                  !encryptionKeyTouched &&
+                  !form.encryptionKey && (
+                    <>
+                      <span
+                        data-testid="webdav-encryption-key-saved"
+                        className="inline-flex shrink-0 items-center gap-1 text-xs text-success-text"
+                      >
+                        <Check className="h-3 w-3" />
+                        {t("settings.webdavSync.saved")}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="webdav-encryption-key-clear"
+                        onClick={() => updateField("encryptionKey", "")}
+                        disabled={isLoading}
+                      >
+                        {t("common.clear")}
+                      </Button>
+                    </>
+                  )}
+              </div>
             </div>
 
             <div className="flex items-start gap-4">
@@ -1920,19 +2003,51 @@ export function WebdavSyncSection({
                   {t("settings.webdavSync.encryptionKeyHint")}
                 </span>
               </label>
-              <Input
-                id={`${baseId}-s3-encryption-key`}
-                type="password"
-                value={s3EncryptionKey}
-                onChange={(e) => {
-                  setS3EncryptionKey(e.target.value);
-                  markS3Dirty();
-                }}
-                placeholder={t("settings.webdavSync.encryptionKeyPlaceholder")}
-                className="text-xs flex-1"
-                autoComplete="off"
-                disabled={isS3Loading}
-              />
+              <div className="flex flex-1 items-center gap-2">
+                <Input
+                  id={`${baseId}-s3-encryption-key`}
+                  type="password"
+                  value={s3EncryptionKey}
+                  onChange={(e) => {
+                    setS3EncryptionKey(e.target.value);
+                    setS3EncryptionKeyTouched(true);
+                    markS3Dirty();
+                  }}
+                  placeholder={t(
+                    "settings.webdavSync.encryptionKeyPlaceholder",
+                  )}
+                  className="text-xs flex-1"
+                  autoComplete="off"
+                  disabled={isS3Loading}
+                />
+                {Boolean(s3Config?.hasEncryptionKey) &&
+                  !s3EncryptionKeyTouched &&
+                  !s3EncryptionKey && (
+                    <>
+                      <span
+                        data-testid="s3-encryption-key-saved"
+                        className="inline-flex shrink-0 items-center gap-1 text-xs text-success-text"
+                      >
+                        <Check className="h-3 w-3" />
+                        {t("settings.webdavSync.saved")}
+                      </span>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="s3-encryption-key-clear"
+                        onClick={() => {
+                          setS3EncryptionKey("");
+                          setS3EncryptionKeyTouched(true);
+                          markS3Dirty();
+                        }}
+                        disabled={isS3Loading}
+                      >
+                        {t("common.clear")}
+                      </Button>
+                    </>
+                  )}
+              </div>
             </div>
 
             {/* Auto Sync toggle */}

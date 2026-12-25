@@ -31,6 +31,8 @@ pub(crate) trait SyncBackend {
     fn status_mut(settings: &mut Self::Settings) -> &mut WebDavSyncStatus;
     /// The credential the frontend sends empty when the user did not edit it.
     fn secret_mut(settings: &mut Self::Settings) -> &mut String;
+    /// The cloud encryption key the frontend sends empty when the user did not edit it.
+    fn encryption_key_mut(settings: &mut Self::Settings) -> &mut String;
     fn normalize_and_validate(settings: &mut Self::Settings) -> Result<(), AppError>;
     /// Keeps this backend's auto sync from reacting to DB writes while alive.
     fn suppress_auto_sync() -> impl Send;
@@ -75,10 +77,15 @@ fn resolve_secret_for_request<B: SyncBackend>(
     mut incoming: B::Settings,
     existing: Option<B::Settings>,
     preserve_empty_secret: bool,
+    preserve_empty_encryption_key: bool,
 ) -> B::Settings {
     if let Some(mut existing_settings) = existing {
         if preserve_empty_secret && B::secret_mut(&mut incoming).is_empty() {
             *B::secret_mut(&mut incoming) = std::mem::take(B::secret_mut(&mut existing_settings));
+        }
+        if preserve_empty_encryption_key && B::encryption_key_mut(&mut incoming).is_empty() {
+            *B::encryption_key_mut(&mut incoming) =
+                std::mem::take(B::encryption_key_mut(&mut existing_settings));
         }
     }
     incoming
@@ -120,7 +127,7 @@ pub(crate) async fn test_connection<B: SyncBackend>(
     preserve_empty_secret: Option<bool>,
 ) -> Result<Value, String> {
     let preserve_empty = preserve_empty_secret.unwrap_or(true);
-    let resolved = resolve_secret_for_request::<B>(settings, B::load(), preserve_empty);
+    let resolved = resolve_secret_for_request::<B>(settings, B::load(), preserve_empty, true);
     B::check_connection(&resolved).await?;
     Ok(json!({
         "success": true,
@@ -196,11 +203,13 @@ pub(crate) async fn sync_download<B: SyncBackend>(
 pub(crate) async fn sync_save_settings<B: SyncBackend>(
     settings: B::Settings,
     password_touched: Option<bool>,
+    encryption_key_touched: Option<bool>,
 ) -> Result<Value, String>
 where
     B::Settings: Clone,
 {
     let password_touched = password_touched.unwrap_or(false);
+    let encryption_key_touched = encryption_key_touched.unwrap_or(false);
     settings::try_mutate_settings(|app_settings| {
         let slot = B::settings_slot_mut(app_settings);
         let mut existing = slot.clone();
@@ -208,8 +217,12 @@ where
         // write lock so concurrent status commits (e.g. `last_remote_manifest_hash`) cannot be
         // overwritten between read and write.
         let existing_status = existing.as_mut().map(|s| B::status_mut(s).clone());
-        let mut sync_settings =
-            resolve_secret_for_request::<B>(settings, existing, !password_touched);
+        let mut sync_settings = resolve_secret_for_request::<B>(
+            settings,
+            existing,
+            !password_touched,
+            !encryption_key_touched,
+        );
         if let Some(status) = existing_status {
             *B::status_mut(&mut sync_settings) = status;
         }
@@ -439,12 +452,29 @@ mod tests {
             serde_json::from_value::<B::Settings>(value).expect("deserialize settings")
         };
 
-        let preserved = resolve_secret_for_request::<B>(empty_secret(), Some(sample(true)), true);
+        let preserved =
+            resolve_secret_for_request::<B>(empty_secret(), Some(sample(true)), true, true);
         assert_eq!(secret_of(&preserved), secret_of(&sample(true)));
         assert_eq!(without_status(&preserved), without_status(&sample(true)));
 
-        let cleared = resolve_secret_for_request::<B>(empty_secret(), Some(sample(true)), false);
+        let cleared =
+            resolve_secret_for_request::<B>(empty_secret(), Some(sample(true)), false, true);
         assert_eq!(secret_of(&cleared), json!(""));
+
+        let mut with_enc = sample(true);
+        *B::encryption_key_mut(&mut with_enc) = "my-e2ee-key".to_string();
+        let mut empty_enc_incoming = sample(true);
+        *B::encryption_key_mut(&mut empty_enc_incoming) = String::new();
+        let mut preserved_enc = resolve_secret_for_request::<B>(
+            serde_json::from_value(serde_json::to_value(&empty_enc_incoming).unwrap()).unwrap(),
+            Some(serde_json::from_value(serde_json::to_value(&with_enc).unwrap()).unwrap()),
+            true,
+            true,
+        );
+        assert_eq!(B::encryption_key_mut(&mut preserved_enc), "my-e2ee-key");
+        let mut cleared_enc =
+            resolve_secret_for_request::<B>(empty_enc_incoming, Some(with_enc), true, false);
+        assert_eq!(B::encryption_key_mut(&mut cleared_enc), "");
     }
 
     fn persist_sync_error_updates_status_without_overwriting_credentials<B: SyncBackend>(
@@ -544,7 +574,7 @@ mod tests {
             serde_json::from_value(incoming_val).expect("deserialize incoming");
         B::status_mut(&mut incoming).last_remote_manifest_hash = Some("stale-hash".to_string());
 
-        let result = sync_save_settings::<B>(incoming, Some(false))
+        let result = sync_save_settings::<B>(incoming, Some(false), None)
             .await
             .expect("atomic save succeeds");
         assert_eq!(result, json!({ "success": true }));
@@ -581,7 +611,7 @@ mod tests {
         for _ in 0..8usize {
             let mut stale = sample(true);
             B::status_mut(&mut stale).last_remote_manifest_hash = None;
-            sync_save_settings::<B>(stale, Some(false))
+            sync_save_settings::<B>(stale, Some(false), Some(false))
                 .await
                 .expect("interleaved save succeeds");
         }
@@ -596,6 +626,53 @@ mod tests {
             final_hash.is_some_and(|h| h.starts_with("concurrent-hash-")),
             "concurrent status commit must never be clobbered to None/stale: {final_hash:?}"
         );
+    }
+
+    async fn save_settings_preserves_and_updates_encryption_key<B: SyncBackend>(
+        sample: fn(bool) -> B::Settings,
+    ) where
+        B::Settings: Clone + Serialize + DeserializeOwned,
+    {
+        use_test_home::<B>("encryption-key");
+        let mut seeded = sample(true);
+        *B::encryption_key_mut(&mut seeded) = "stored-e2ee-key".to_string();
+        B::store(Some(seeded)).expect("seed settings with encryption key");
+
+        // 1. Omitting encryptionKeyTouched (None) or passing Some(false) with empty incoming key
+        //    preserves the existing encryption_key.
+        let mut untouched_none = sample(true);
+        *B::encryption_key_mut(&mut untouched_none) = String::new();
+        sync_save_settings::<B>(untouched_none, Some(false), None)
+            .await
+            .expect("save with omitted encryptionKeyTouched");
+        let mut after_none = B::load().expect("reload after None");
+        assert_eq!(B::encryption_key_mut(&mut after_none), "stored-e2ee-key");
+
+        let mut untouched_false = sample(true);
+        *B::encryption_key_mut(&mut untouched_false) = String::new();
+        sync_save_settings::<B>(untouched_false, Some(false), Some(false))
+            .await
+            .expect("save with encryptionKeyTouched=false");
+        let mut after_false = B::load().expect("reload after false");
+        assert_eq!(B::encryption_key_mut(&mut after_false), "stored-e2ee-key");
+
+        // 2. Passing encryptionKeyTouched=true with a new key updates it.
+        let mut updated = sample(true);
+        *B::encryption_key_mut(&mut updated) = "rotated-e2ee-key".to_string();
+        sync_save_settings::<B>(updated, Some(false), Some(true))
+            .await
+            .expect("save with updated encryption key");
+        let mut after_update = B::load().expect("reload after update");
+        assert_eq!(B::encryption_key_mut(&mut after_update), "rotated-e2ee-key");
+
+        // 3. Passing encryptionKeyTouched=true with empty string explicitly clears it.
+        let mut cleared = sample(true);
+        *B::encryption_key_mut(&mut cleared) = String::new();
+        sync_save_settings::<B>(cleared, Some(false), Some(true))
+            .await
+            .expect("save clearing encryption key");
+        let mut after_clear = B::load().expect("reload after clear");
+        assert_eq!(B::encryption_key_mut(&mut after_clear), "");
     }
 
     /// Every behavior test runs for each backend, so a backend can only
@@ -650,6 +727,13 @@ mod tests {
                         $secret_field,
                     )
                     .await;
+                }
+
+                #[tokio::test]
+                #[serial]
+                async fn save_settings_preserves_and_updates_encryption_key() {
+                    super::save_settings_preserves_and_updates_encryption_key::<$backend>($sample)
+                        .await;
                 }
             }
         };

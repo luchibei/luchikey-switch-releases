@@ -93,23 +93,23 @@ pub(crate) fn sanitize_diagnostic_text(text: &str) -> String {
                 "$1 [REDACTED]",
             ),
             (
-                r#"(?i)("(?:[\w-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|private[_-]?key|auth[_-]?token|bearer[_-]?token|session[_-]?token|totp[_-]?secret|experimental_bearer_token|recovery[_-]?codes|password|passwd|secret|cookie|set-cookie|authorization|x-api-key|x-goog-api-key)[\w-]*|token|secretKey|accessKey)"\s*:\s*")[^"\r\n]*(")"#,
+                r#"(?i)("(?:[\w-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|private[_-]?key|encryption[_-]?key|auth[_-]?token|bearer[_-]?token|session[_-]?token|setup[_-]?token|temp[_-]?token|handoff[_-]?code|verify[_-]?code|totp[_-]?code|otp[_-]?code|totp[_-]?secret|experimental_bearer_token|recovery[_-]?codes|password|passwd|secret|cookie|set-cookie|authorization|x-api-key|x-goog-api-key|x[_-]?auth[_-]?token)[\w-]*|token|secretKey|accessKey)"\s*:\s*")[^"\r\n]*(")"#,
                 "${1}[REDACTED]${2}",
             ),
             (
-                r#"(?i)(\\"(?:[\w-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|private[_-]?key|auth[_-]?token|bearer[_-]?token|session[_-]?token|totp[_-]?secret|experimental_bearer_token|recovery[_-]?codes|password|passwd|secret|cookie|set-cookie|authorization|x-api-key|x-goog-api-key)[\w-]*|token|secretKey|accessKey)\\"\s*:\s*\\")[^"\r\n\\]*(\\")"#,
+                r#"(?i)(\\"(?:[\w-]*(?:api[_-]?key|access[_-]?token|refresh[_-]?token|id[_-]?token|client[_-]?secret|secret[_-]?access[_-]?key|access[_-]?key[_-]?id|secret[_-]?key|private[_-]?key|encryption[_-]?key|auth[_-]?token|bearer[_-]?token|session[_-]?token|setup[_-]?token|temp[_-]?token|handoff[_-]?code|verify[_-]?code|totp[_-]?code|otp[_-]?code|totp[_-]?secret|experimental_bearer_token|recovery[_-]?codes|password|passwd|secret|cookie|set-cookie|authorization|x-api-key|x-goog-api-key|x[_-]?auth[_-]?token)[\w-]*|token|secretKey|accessKey)\\"\s*:\s*\\")[^"\r\n\\]*(\\")"#,
                 "${1}[REDACTED]${2}",
             ),
             (
-                r#"(?i)\b(Cookie|Set-Cookie|X-Api-Key|X-Goog-Api-Key|Authorization|Proxy-Authorization)\s*:\s*[^\r\n]+"#,
+                r#"(?i)\b(Cookie|Set-Cookie|X-Api-Key|X-Goog-Api-Key|X-Auth-Token|Authorization|Proxy-Authorization)\s*:\s*[^\r\n]+"#,
                 "$1: [REDACTED]",
             ),
             (
-                r#"(?i)\b([A-Za-z0-9_]*(?:api_key|access_key_id|secret_access_key|secret_key|private_key|auth_token|access_token|refresh_token|bearer_token|session_token|id_token|client_secret|totp_secret|recovery_codes|password|passwd|secret|cookie)[A-Za-z0-9_]*)\s*:\s*(?:Some\(\s*"[^"\r\n]*"\s*\)|"[^"\r\n]*")"#,
+                r#"(?i)\b([A-Za-z0-9_]*(?:api_key|access_key_id|secret_access_key|secret_key|private_key|encryption[_-]?key|auth_token|access_token|refresh_token|bearer_token|session_token|id_token|setup[_-]?token|temp[_-]?token|x[_-]?auth[_-]?token|handoff[_-]?code|verify[_-]?code|totp[_-]?code|otp[_-]?code|client_secret|totp_secret|recovery_codes|password|passwd|secret|cookie)[A-Za-z0-9_]*)\s*:\s*(?:Some\(\s*"[^"\r\n]*"\s*\)|"[^"\r\n]*")"#,
                 "$1: \"[REDACTED]\"",
             ),
             (
-                r#"(?i)\b([A-Za-z0-9_]*(?:API[_-]?KEY|SECRET[_-]?ACCESS[_-]?KEY|ACCESS[_-]?KEY[_-]?ID|SECRET[_-]?KEY|PRIVATE[_-]?KEY|AUTH[_-]?TOKEN|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN|BEARER[_-]?TOKEN|SESSION[_-]?TOKEN|ID[_-]?TOKEN|CLIENT[_-]?SECRET|TOTP[_-]?SECRET|PASSWORD|PASSWD|SECRET|COOKIE)[A-Za-z0-9_]*)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;\r\n]+)"#,
+                r#"(?i)\b([A-Za-z0-9_]*(?:API[_-]?KEY|SECRET[_-]?ACCESS[_-]?KEY|ACCESS[_-]?KEY[_-]?ID|SECRET[_-]?KEY|PRIVATE[_-]?KEY|ENCRYPTION[_-]?KEY|AUTH[_-]?TOKEN|ACCESS[_-]?TOKEN|REFRESH[_-]?TOKEN|BEARER[_-]?TOKEN|SESSION[_-]?TOKEN|ID[_-]?TOKEN|SETUP[_-]?TOKEN|TEMP[_-]?TOKEN|X[_-]?AUTH[_-]?TOKEN|HANDOFF[_-]?CODE|VERIFY[_-]?CODE|TOTP[_-]?CODE|OTP[_-]?CODE|CLIENT[_-]?SECRET|TOTP[_-]?SECRET|PASSWORD|PASSWD|SECRET|COOKIE)[A-Za-z0-9_]*)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s,;\r\n]+)"#,
                 "$1=[REDACTED]",
             ),
             (
@@ -118,6 +118,10 @@ pub(crate) fn sanitize_diagnostic_text(text: &str) -> String {
             ),
             (
                 r"(?:\b(?:AKIA|ASIA)[0-9A-Z]{16}\b|\bxai-[A-Za-z0-9_-]{16,}\b|\bhf_[A-Za-z0-9]{16,}\b|sk-[A-Za-z0-9._~+/-]{6,}|AIza[A-Za-z0-9_-]{8,}|rt_[0-9a-f]{32,}|mcp_code_[A-Za-z0-9_-]{20,}|github_pat_[A-Za-z0-9_]{6,}|gh[pousr]_[A-Za-z0-9_]{6,}|eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+|otpauth://[^\s'\x22]+)",
+                "[REDACTED]",
+            ),
+            (
+                r"\b[A-Za-z0-9_][A-Za-z0-9._%+-]*@[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)*\.[A-Za-z]{2,}\b",
                 "[REDACTED]",
             ),
         ]
@@ -510,6 +514,57 @@ mod tests {
         ] {
             assert!(!sanitized.contains(leak), "leaked {leak}: {sanitized}");
         }
+    }
+
+    #[test]
+    fn sanitize_diagnostic_text_redacts_emails_encryption_key_and_onetime_auth_secrets() {
+        let raw = r#"user alice.smith+1@example.co.uk mailto:bob@sub.domain.org
+{"encryptionKey":"enc-json-1","encryption_key":"enc-json-2","setupToken":"setup-j1","temp_token":"temp-j2","handoffCode":"ho-j3","verify_code":"vc-j4","totp_code":"tc-j5","otpCode":"oc-j6","x-auth-token":"xat-j7"}
+{\"encryptionKey\":\"enc-esc-1\",\"tempToken\":\"temp-esc-2\"}
+X-Auth-Token: xat-hdr-8
+Sync { encryption_key: "enc-dbg-9", setup_token: Some("setup-dbg-10"), temp_token: "temp-dbg-11", handoff_code: "ho-dbg-12", verify_code: "vc-dbg-13", totp_code: "tc-dbg-14", otp_code: "oc-dbg-15" }
+ENCRYPTION_KEY=enc-env-16 setup-token=setup-env-17 temp_token=temp-env-18 handoff-code=ho-env-19 verify_code=vc-env-20 totp-code=tc-env-21 otp_code=oc-env-22 x-auth-token=xat-env-23
+proxy http://bob:pw@proxy.example.com:8080 crate@1.2.3"#;
+        let sanitized = sanitize_diagnostic_text(raw);
+        for leak in [
+            "alice.smith+1@example.co.uk",
+            "bob@sub.domain.org",
+            "enc-json-1",
+            "enc-json-2",
+            "setup-j1",
+            "temp-j2",
+            "ho-j3",
+            "vc-j4",
+            "tc-j5",
+            "oc-j6",
+            "xat-j7",
+            "enc-esc-1",
+            "temp-esc-2",
+            "xat-hdr-8",
+            "enc-dbg-9",
+            "setup-dbg-10",
+            "temp-dbg-11",
+            "ho-dbg-12",
+            "vc-dbg-13",
+            "tc-dbg-14",
+            "oc-dbg-15",
+            "enc-env-16",
+            "setup-env-17",
+            "temp-env-18",
+            "ho-env-19",
+            "vc-env-20",
+            "tc-env-21",
+            "oc-env-22",
+            "xat-env-23",
+            "bob:pw",
+        ] {
+            assert!(!sanitized.contains(leak), "leaked {leak}: {sanitized}");
+        }
+        assert!(
+            sanitized.contains("http://[REDACTED]@proxy.example.com:8080"),
+            "{sanitized}"
+        );
+        assert!(sanitized.contains("crate@1.2.3"), "{sanitized}");
     }
 
     #[test]

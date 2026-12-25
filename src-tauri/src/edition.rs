@@ -126,7 +126,7 @@ pub fn is_cn_relay_host(relay_host_or_url: Option<&str>) -> bool {
     resolve_luchikey_domain(relay_host_or_url) == Some("luchikey.cn")
 }
 
-fn classify_luchikey_role(host: &str) -> Option<&'static str> {
+pub(crate) fn classify_luchikey_role(host: &str) -> Option<&'static str> {
     match host {
         "luchikeyai.com" | "www.luchikeyai.com" => return Some("sub2api"),
         "app.luchikey.org" => return Some("sub2api"),

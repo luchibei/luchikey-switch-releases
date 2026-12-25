@@ -42,6 +42,9 @@ impl SyncBackend for S3Backend {
     fn secret_mut(settings: &mut S3SyncSettings) -> &mut String {
         &mut settings.secret_access_key
     }
+    fn encryption_key_mut(settings: &mut S3SyncSettings) -> &mut String {
+        &mut settings.encryption_key
+    }
     fn normalize_and_validate(settings: &mut S3SyncSettings) -> Result<(), AppError> {
         settings.normalize();
         settings.validate()
@@ -95,8 +98,10 @@ pub async fn s3_sync_download(
 pub async fn s3_sync_save_settings(
     settings: S3SyncSettings,
     #[allow(non_snake_case)] passwordTouched: Option<bool>,
+    #[allow(non_snake_case)] encryptionKeyTouched: Option<bool>,
 ) -> Result<Value, String> {
-    sync_support::sync_save_settings::<S3Backend>(settings, passwordTouched).await
+    sync_support::sync_save_settings::<S3Backend>(settings, passwordTouched, encryptionKeyTouched)
+        .await
 }
 
 #[tauri::command]

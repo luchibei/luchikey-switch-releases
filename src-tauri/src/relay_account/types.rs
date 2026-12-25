@@ -65,8 +65,8 @@ pub struct CaptchaChallenge {
     pub expires_in: u64,
 }
 
-/// 当前账号（`/auth/me`）。余额以首页统计里的「可用余额」为准，这里不取。
-#[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
+/// 当前账号（`/auth/me`）。余额以首页统计里的「可用余额」为准，这里不取。`Debug` 不打印邮箱。
+#[derive(Clone, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all(serialize = "camelCase"))]
 pub struct AccountUser {
     pub id: i64,
@@ -74,6 +74,16 @@ pub struct AccountUser {
     pub email: String,
     #[serde(default)]
     pub username: String,
+}
+
+impl std::fmt::Debug for AccountUser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AccountUser")
+            .field("id", &self.id)
+            .field("email", &"<redacted>")
+            .field("username", &self.username)
+            .finish()
+    }
 }
 
 /// 首页统计（`/usage/dashboard/stats`）。
@@ -573,4 +583,43 @@ pub enum KeyTestErrorKind {
     Server,
     /// 回了看不懂的内容（包括别的 4xx）
     UnexpectedResponse,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn account_user_debug_redacts_email_but_keeps_json_serialization() {
+        let user = AccountUser {
+            id: 42,
+            email: "private-user@example.com".to_string(),
+            username: "alice".to_string(),
+        };
+        let debug_str = format!("{user:?}");
+        assert!(
+            !debug_str.contains("private-user@example.com"),
+            "{debug_str}"
+        );
+        assert!(debug_str.contains("<redacted>"), "{debug_str}");
+        assert!(debug_str.contains("42"), "{debug_str}");
+        assert!(debug_str.contains("alice"), "{debug_str}");
+
+        let tokens = AuthTokens {
+            access_token: "at-secret".to_string(),
+            refresh_token: Some("rt-secret".to_string()),
+            expires_in: Some(3600),
+            user: Some(user.clone()),
+        };
+        let tokens_dbg = format!("{tokens:?}");
+        assert!(
+            !tokens_dbg.contains("private-user@example.com"),
+            "{tokens_dbg}"
+        );
+        assert!(!tokens_dbg.contains("at-secret"), "{tokens_dbg}");
+        assert!(!tokens_dbg.contains("rt-secret"), "{tokens_dbg}");
+
+        let serialized = serde_json::to_value(&user).expect("serialize AccountUser");
+        assert_eq!(serialized["email"], "private-user@example.com");
+    }
 }

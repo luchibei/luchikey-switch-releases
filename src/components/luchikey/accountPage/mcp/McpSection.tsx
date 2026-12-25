@@ -24,6 +24,7 @@ import {
 import { Checkbox } from "@/components/ui/checkbox";
 import { Label } from "@/components/ui/label";
 import { mcpApi } from "@/lib/api/mcp";
+import { isRelayError } from "@/lib/api/relayAccount";
 import { mcpGatewayApi, type RelayMcpGrant } from "@/lib/api/relayMcp";
 import { settingsApi } from "@/lib/api/settings";
 import { formatDateTime } from "@/lib/luchikey/format";
@@ -175,7 +176,9 @@ export function McpSection({ isAdmin }: { isAdmin?: boolean } = {}) {
     } catch (err) {
       if (!isSameSessionTarget(queryClient, target)) return;
       reportError(err);
-      const detail = extractErrorMessage(err) || relayErrorMessage(t, err);
+      const detail = isRelayError(err)
+        ? relayErrorMessage(t, err)
+        : extractErrorMessage(err) || relayErrorMessage(t, err);
       toast.error(t("luchikey.mcp.configureFailed", { error: detail }));
     } finally {
       if (isSameSessionTarget(queryClient, target)) {

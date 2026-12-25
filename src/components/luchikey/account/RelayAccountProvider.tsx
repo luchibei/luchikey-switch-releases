@@ -62,6 +62,7 @@ import { clearPelicanIntent } from "../pelican/pelicanIntent";
 import { lotteryQueryKeys } from "../lottery/lotteryQueries";
 import {
   isPublicRelayQueryKey,
+  recoverQueriesOnMirrorSwitch,
   relayQueryKeys,
   useRelayStatus,
 } from "./queries";
@@ -355,12 +356,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       lastMirrorSignatureRef.current !== signature
     ) {
       setGatewayError(null);
-      void queryClient.refetchQueries({
-        queryKey: relayQueryKeys.all,
-        predicate: (query) =>
-          query.state.status === "error" &&
-          query.state.fetchStatus !== "fetching",
-      });
+      recoverQueriesOnMirrorSwitch(queryClient);
     }
     lastMirrorSignatureRef.current = signature;
   }, [status, currentEffectiveOrigin, currentPreferredOrigin, queryClient]);

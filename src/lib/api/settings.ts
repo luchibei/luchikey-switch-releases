@@ -261,10 +261,12 @@ export const settingsApi = {
   async webdavSyncSaveSettings(
     settings: WebDavSyncSettings,
     passwordTouched = false,
+    encryptionKeyTouched = false,
   ): Promise<{ success: boolean }> {
     return await invoke("webdav_sync_save_settings", {
       settings,
       passwordTouched,
+      encryptionKeyTouched,
     });
   },
 
@@ -303,10 +305,12 @@ export const settingsApi = {
   async s3SyncSaveSettings(
     settings: S3SyncSettings,
     passwordTouched: boolean,
+    encryptionKeyTouched = false,
   ): Promise<{ success: boolean }> {
     return await invoke("s3_sync_save_settings", {
       settings,
       passwordTouched,
+      encryptionKeyTouched,
     });
   },
 

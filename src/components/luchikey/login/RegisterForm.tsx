@@ -7,7 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
-import { focusManager, useQuery } from "@tanstack/react-query";
+import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LogIn } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -29,6 +29,7 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys } from "../account/queries";
 import { useCooldown } from "../account/useCooldown";
+import { AgreementLoadFailed } from "./AgreementField";
 import { AgreementGateField, useAgreementGate } from "./AgreementGate";
 import { BrowserAuthSection } from "./BrowserAuthSection";
 import { CaptchaImage } from "./CaptchaImage";
@@ -199,6 +200,7 @@ export function RegisterForm({
   emailRef.current = draft.email;
   const captchaInputRef = useRef<HTMLInputElement>(null);
   const pendingFocusRef = useRef<HTMLInputElement | null>(null);
+  const queryClient = useQueryClient();
   const gate = useAgreementGate();
   const invitation = useCodeCheck(checkInvitationCode);
   const promo = useCodeCheck(checkPromoCode);
@@ -226,6 +228,33 @@ export function RegisterForm({
     captchaExpiredWhileHiddenRef.current = false;
     setCaptchaAnswer("");
     void refetchCaptcha();
+  };
+
+  const refetchErroredPublicSettings = () => {
+    if (
+      queryClient.getQueryState(relayQueryKeys.publicSettings)?.status ===
+      "error"
+    ) {
+      void queryClient.refetchQueries({
+        queryKey: relayQueryKeys.publicSettings,
+      });
+    }
+  };
+
+  const handleCaptchaRefreshClick = () => {
+    refreshCaptcha();
+    if (gate.query.isError) {
+      void gate.query.refetch();
+    }
+    refetchErroredPublicSettings();
+  };
+
+  const handleAgreementRetry = () => {
+    void gate.query.refetch();
+    if (captchaQuery.isError) {
+      refreshCaptcha();
+    }
+    refetchErroredPublicSettings();
   };
 
   useEffect(() => {
@@ -531,7 +560,7 @@ export function RegisterForm({
           loading={captchaQuery.isFetching}
           failed={captchaQuery.isError}
           disabled={formBusy}
-          onRefresh={refreshCaptcha}
+          onRefresh={handleCaptchaRefreshClick}
         />
       </div>
       {!captchaQuery.isError && (
@@ -729,14 +758,18 @@ export function RegisterForm({
 
       {!settings.emailVerifyEnabled && showCaptcha && captchaField}
 
-      <AgreementGateField
-        gate={gate}
-        disabled={formBusy}
-        attention={agreementAttention}
-        onAgreed={() =>
-          setFormError((current) => (current?.agreement ? null : current))
-        }
-      />
+      {gate.query.isError ? (
+        <AgreementLoadFailed onRetry={handleAgreementRetry} />
+      ) : (
+        <AgreementGateField
+          gate={gate}
+          disabled={formBusy}
+          attention={agreementAttention}
+          onAgreed={() =>
+            setFormError((current) => (current?.agreement ? null : current))
+          }
+        />
+      )}
 
       {formError && (
         <FormAlert

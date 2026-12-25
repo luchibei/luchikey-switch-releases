@@ -37,11 +37,11 @@ pub struct LoginInput {
     pub captcha_answer: String,
 }
 
-/// 不把密码打进日志
+/// 不把邮箱和密码打进日志
 impl std::fmt::Debug for LoginInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoginInput")
-            .field("email", &self.email)
+            .field("email", &"<redacted>")
             .field("password", &"<redacted>")
             .field("captcha_id", &self.captcha_id)
             .finish_non_exhaustive()
@@ -107,7 +107,7 @@ pub struct LogoutOutcome {
     pub server_signed_out: bool,
 }
 
-/// 邮箱验证码登录参数（`POST /api/v1/auth/login-with-code`）。`Debug` 不打印验证码。
+/// 邮箱验证码登录参数（`POST /api/v1/auth/login-with-code`）。`Debug` 不打印邮箱和验证码。
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LoginWithCodeInput {
@@ -128,7 +128,7 @@ pub struct LoginWithCodeInput {
 impl std::fmt::Debug for LoginWithCodeInput {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LoginWithCodeInput")
-            .field("email", &self.email)
+            .field("email", &"<redacted>")
             .field("code", &"<redacted>")
             .field("confirm_create", &self.confirm_create)
             .field("agreement_accepted", &self.agreement_accepted)
@@ -616,8 +616,19 @@ mod tests {
         assert!(parsed.validate().is_ok());
         assert_eq!(parsed.ref_code.as_deref(), Some("abc123"));
         let debug_str = format!("{parsed:?}");
-        assert!(!debug_str.contains("123456"));
-        assert!(debug_str.contains("<redacted>"));
+        assert!(!debug_str.contains("user@gmail.con"), "{debug_str}");
+        assert!(!debug_str.contains("123456"), "{debug_str}");
+        assert!(debug_str.contains("<redacted>"), "{debug_str}");
+
+        let login_dbg = format!(
+            "{:?}",
+            input("alice@example.com", "super-secret-pw", "cap-1", "AB12")
+        );
+        assert!(!login_dbg.contains("alice@example.com"), "{login_dbg}");
+        assert!(!login_dbg.contains("super-secret-pw"), "{login_dbg}");
+        assert!(!login_dbg.contains("AB12"), "{login_dbg}");
+        assert!(login_dbg.contains("cap-1"), "{login_dbg}");
+        assert!(login_dbg.contains("<redacted>"), "{login_dbg}");
 
         let bad_code = LoginWithCodeInput {
             code: "12 34".into(),

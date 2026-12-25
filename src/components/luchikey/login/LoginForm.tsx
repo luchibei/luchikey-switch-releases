@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { useTranslation } from "react-i18next";
-import { focusManager, useQuery } from "@tanstack/react-query";
+import { focusManager, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Info } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -24,7 +24,9 @@ import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys, useGatewaySettings } from "../account/queries";
 import { useCooldown } from "../account/useCooldown";
+import { useMirrorOriginSwitch } from "../shell/MirrorOriginMenu";
 import { affCodeFrom, emailProblem, suggestEmailTypo } from "./authRules";
+import { AgreementLoadFailed } from "./AgreementField";
 import { AgreementGateField, useAgreementGate } from "./AgreementGate";
 import { BrowserAuthSection } from "./BrowserAuthSection";
 import { CaptchaImage } from "./CaptchaImage";
@@ -102,6 +104,12 @@ export function LoginForm({
     emailCode: useId(),
     inviteCode: useId(),
   };
+  const queryClient = useQueryClient();
+  const {
+    preferredOrigin,
+    switching: mirrorSwitching,
+    selectMirror,
+  } = useMirrorOriginSwitch();
   const gatewaySettings = useGatewaySettings(true).data;
   const externalCaptcha = gatewaySettings?.externalCaptcha === true;
   const emailCodeAllowed = !externalCaptcha;
@@ -196,6 +204,33 @@ export function LoginForm({
     captchaExpiredWhileHiddenRef.current = false;
     setCaptchaAnswer("");
     void refetchCaptcha();
+  };
+
+  const refetchErroredPublicSettings = () => {
+    if (
+      queryClient.getQueryState(relayQueryKeys.publicSettings)?.status ===
+      "error"
+    ) {
+      void queryClient.refetchQueries({
+        queryKey: relayQueryKeys.publicSettings,
+      });
+    }
+  };
+
+  const handleCaptchaRefreshClick = () => {
+    refreshCaptcha();
+    if (agreement.query.isError) {
+      void agreement.query.refetch();
+    }
+    refetchErroredPublicSettings();
+  };
+
+  const handleAgreementRetry = () => {
+    void agreement.query.refetch();
+    if (captchaQuery.isError) {
+      refreshCaptcha();
+    }
+    refetchErroredPublicSettings();
   };
 
   // 验证码 5 分钟过期：快到期时自动换一张，免得用户填完才发现过期。
@@ -541,7 +576,7 @@ export function LoginForm({
           loading={captchaQuery.isFetching}
           failed={captchaQuery.isError}
           disabled={formBusy}
-          onRefresh={refreshCaptcha}
+          onRefresh={handleCaptchaRefreshClick}
         />
       </div>
       {!captchaQuery.isError && (
@@ -554,16 +589,37 @@ export function LoginForm({
           <span className="min-w-0 flex-1">
             {relayErrorMessage(t, captchaQuery.error)}
           </span>
-          {onOpenProxy && (
-            <PillButton
-              type="button"
-              variant="link"
-              size="sm"
-              className="-me-2 h-auto px-2 py-0.5 text-[12px]"
-              onClick={onOpenProxy}
-            >
-              {t("luchikey.nav.checkProxy")}
-            </PillButton>
+          {(preferredOrigin !== null || onOpenProxy) && (
+            <div className="flex shrink-0 flex-wrap items-center gap-1">
+              {preferredOrigin !== null && (
+                <PillButton
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  data-testid="lk-login-captcha-auto-mirror"
+                  className={cn(
+                    "h-auto px-2 py-0.5 text-[12px]",
+                    !onOpenProxy && "-me-2",
+                  )}
+                  loading={mirrorSwitching}
+                  disabled={mirrorSwitching}
+                  onClick={() => void selectMirror(null)}
+                >
+                  {t("luchikey.login.switchMirrorAuto")}
+                </PillButton>
+              )}
+              {onOpenProxy && (
+                <PillButton
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className="-me-2 h-auto px-2 py-0.5 text-[12px]"
+                  onClick={onOpenProxy}
+                >
+                  {t("luchikey.nav.checkProxy")}
+                </PillButton>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -928,14 +984,18 @@ export function LoginForm({
         </>
       )}
 
-      <AgreementGateField
-        gate={agreement}
-        disabled={formBusy}
-        attention={agreementAttention}
-        onAgreed={() =>
-          setErrorState((prev) => (prev?.kind === "agreement" ? null : prev))
-        }
-      />
+      {agreement.query.isError ? (
+        <AgreementLoadFailed onRetry={handleAgreementRetry} />
+      ) : (
+        <AgreementGateField
+          gate={agreement}
+          disabled={formBusy}
+          attention={agreementAttention}
+          onAgreed={() =>
+            setErrorState((prev) => (prev?.kind === "agreement" ? null : prev))
+          }
+        />
+      )}
 
       {error && (
         <div className="flex flex-col gap-1">
@@ -948,16 +1008,37 @@ export function LoginForm({
           >
             {error}
           </FormAlert>
-          {submitNetworkError && onOpenProxy && (
-            <PillButton
-              type="button"
-              variant="link"
-              size="sm"
-              className="-ms-2 h-auto self-start px-2 py-0.5 text-[12.5px]"
-              onClick={onOpenProxy}
-            >
-              {t("luchikey.nav.checkProxy")}
-            </PillButton>
+          {submitNetworkError && (preferredOrigin !== null || onOpenProxy) && (
+            <div className="flex flex-wrap items-center gap-1">
+              {preferredOrigin !== null && (
+                <PillButton
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  data-testid="lk-login-submit-auto-mirror"
+                  className="-ms-2 h-auto self-start px-2 py-0.5 text-[12.5px]"
+                  loading={mirrorSwitching}
+                  disabled={mirrorSwitching}
+                  onClick={() => void selectMirror(null)}
+                >
+                  {t("luchikey.login.switchMirrorAuto")}
+                </PillButton>
+              )}
+              {onOpenProxy && (
+                <PillButton
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className={cn(
+                    "h-auto self-start px-2 py-0.5 text-[12.5px]",
+                    preferredOrigin === null && "-ms-2",
+                  )}
+                  onClick={onOpenProxy}
+                >
+                  {t("luchikey.nav.checkProxy")}
+                </PillButton>
+              )}
+            </div>
           )}
         </div>
       )}

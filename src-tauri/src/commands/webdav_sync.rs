@@ -47,6 +47,9 @@ impl SyncBackend for WebDavBackend {
     fn secret_mut(settings: &mut WebDavSyncSettings) -> &mut String {
         &mut settings.password
     }
+    fn encryption_key_mut(settings: &mut WebDavSyncSettings) -> &mut String {
+        &mut settings.encryption_key
+    }
     fn normalize_and_validate(settings: &mut WebDavSyncSettings) -> Result<(), AppError> {
         settings.normalize();
         settings.validate()
@@ -101,8 +104,14 @@ pub async fn webdav_sync_download(
 pub async fn webdav_sync_save_settings(
     settings: WebDavSyncSettings,
     #[allow(non_snake_case)] passwordTouched: Option<bool>,
+    #[allow(non_snake_case)] encryptionKeyTouched: Option<bool>,
 ) -> Result<Value, String> {
-    sync_support::sync_save_settings::<WebDavBackend>(settings, passwordTouched).await
+    sync_support::sync_save_settings::<WebDavBackend>(
+        settings,
+        passwordTouched,
+        encryptionKeyTouched,
+    )
+    .await
 }
 
 #[tauri::command]

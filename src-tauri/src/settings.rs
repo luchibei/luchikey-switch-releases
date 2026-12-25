@@ -225,6 +225,9 @@ pub struct WebDavSyncSettings {
     /// 云数据加密密钥（留空则不加密）
     #[serde(default)]
     pub encryption_key: String,
+    /// 前端只读标记：是否已配置云数据加密密钥（仅由 `get_settings_for_frontend()` 填充，不落盘）
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub has_encryption_key: Option<bool>,
     #[serde(default)]
     pub status: WebDavSyncStatus,
 }
@@ -240,6 +243,7 @@ impl Default for WebDavSyncSettings {
             remote_root: default_remote_root(),
             profile: default_profile(),
             encryption_key: String::new(),
+            has_encryption_key: None,
             status: WebDavSyncStatus::default(),
         }
     }
@@ -275,6 +279,7 @@ impl WebDavSyncSettings {
         if self.profile.is_empty() {
             self.profile = default_profile();
         }
+        self.has_encryption_key = None;
     }
 
     /// Returns true if all credential fields are blank (no config to persist).
@@ -313,6 +318,9 @@ pub struct S3SyncSettings {
     /// 云数据加密密钥（留空则不加密）
     #[serde(default)]
     pub encryption_key: String,
+    /// 前端只读标记：是否已配置云数据加密密钥（仅由 `get_settings_for_frontend()` 填充，不落盘）
+    #[serde(skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub has_encryption_key: Option<bool>,
     #[serde(default)]
     pub status: WebDavSyncStatus,
 }
@@ -331,6 +339,7 @@ impl Default for S3SyncSettings {
             profile: default_profile(),
             preset: String::new(),
             encryption_key: String::new(),
+            has_encryption_key: None,
             status: WebDavSyncStatus::default(),
         }
     }
@@ -479,6 +488,7 @@ impl S3SyncSettings {
         self.remote_root = normalize_sync_path_field(&self.remote_root, default_remote_root);
         self.profile = normalize_sync_path_field(&self.profile, default_profile);
         self.preset = self.preset.trim().to_string();
+        self.has_encryption_key = None;
     }
 
     /// Returns true if all credential fields are blank (no config to persist).
@@ -1586,9 +1596,13 @@ pub fn get_settings_for_frontend() -> AppSettings {
     let mut settings = get_settings();
     if let Some(sync) = &mut settings.webdav_sync {
         sync.password.clear();
+        sync.has_encryption_key = Some(!sync.encryption_key.trim().is_empty());
+        sync.encryption_key.clear();
     }
     if let Some(s3) = &mut settings.s3_sync {
         s3.secret_access_key.clear();
+        s3.has_encryption_key = Some(!s3.encryption_key.trim().is_empty());
+        s3.encryption_key.clear();
     }
     settings.webdav_backup = None;
     settings
@@ -3174,5 +3188,113 @@ mod tests {
         );
         assert_eq!(s3.status.last_error.as_deref(), Some("s3 failure"));
         assert_eq!(s3.status.last_error_source.as_deref(), Some("manual"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn get_settings_for_frontend_redacts_encryption_key_and_exposes_has_encryption_key() {
+        let dir = tempfile::tempdir().expect("create test home");
+        let _env = crate::test_support::EnvVars::new().set("CC_SWITCH_TEST_HOME", dir.path());
+        *write_settings() = AppSettings::default();
+
+        set_webdav_sync_settings(Some(WebDavSyncSettings {
+            enabled: true,
+            base_url: "https://dav.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "dav-secret-password".to_string(),
+            encryption_key: "dav-e2ee-master-key".to_string(),
+            ..WebDavSyncSettings::default()
+        }))
+        .expect("seed webdav with encryption key");
+        set_s3_sync_settings(Some(S3SyncSettings {
+            enabled: true,
+            region: "us-east-1".to_string(),
+            bucket: "my-bucket".to_string(),
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "s3-secret-key".to_string(),
+            encryption_key: "s3-e2ee-master-key".to_string(),
+            ..S3SyncSettings::default()
+        }))
+        .expect("seed s3 with encryption key");
+
+        // Backend store still retains plaintext secrets and omits read-only flag on disk.
+        let path = AppSettings::settings_path().expect("settings path");
+        let persisted = fs::read_to_string(&path).expect("read settings.json");
+        assert!(
+            !persisted.contains("hasEncryptionKey"),
+            "hasEncryptionKey must not be persisted to settings.json: {persisted}"
+        );
+
+        let frontend = get_settings_for_frontend();
+        let dav = frontend.webdav_sync.as_ref().expect("webdav_sync");
+        assert!(dav.password.is_empty());
+        assert!(dav.encryption_key.is_empty());
+        assert_eq!(dav.has_encryption_key, Some(true));
+
+        let s3 = frontend.s3_sync.as_ref().expect("s3_sync");
+        assert!(s3.secret_access_key.is_empty());
+        assert!(s3.encryption_key.is_empty());
+        assert_eq!(s3.has_encryption_key, Some(true));
+
+        let serialized = serde_json::to_value(&frontend).expect("serialize frontend settings");
+        assert_eq!(serialized["webdavSync"]["encryptionKey"], "");
+        assert_eq!(serialized["webdavSync"]["hasEncryptionKey"], true);
+        assert_eq!(serialized["s3Sync"]["encryptionKey"], "");
+        assert_eq!(serialized["s3Sync"]["hasEncryptionKey"], true);
+
+        // Deserializing a frontend payload ignores read-only `hasEncryptionKey`.
+        let roundtripped: AppSettings =
+            serde_json::from_value(serialized).expect("deserialize frontend payload");
+        assert_eq!(
+            roundtripped
+                .webdav_sync
+                .as_ref()
+                .and_then(|s| s.has_encryption_key),
+            None
+        );
+        assert_eq!(
+            roundtripped
+                .s3_sync
+                .as_ref()
+                .and_then(|s| s.has_encryption_key),
+            None
+        );
+
+        // Empty or whitespace encryption keys report `hasEncryptionKey: false`.
+        set_webdav_sync_settings(Some(WebDavSyncSettings {
+            enabled: true,
+            base_url: "https://dav.example.com".to_string(),
+            username: "alice".to_string(),
+            password: "pw".to_string(),
+            encryption_key: "   ".to_string(),
+            ..WebDavSyncSettings::default()
+        }))
+        .expect("seed webdav without encryption key");
+        set_s3_sync_settings(Some(S3SyncSettings {
+            enabled: true,
+            region: "us-east-1".to_string(),
+            bucket: "my-bucket".to_string(),
+            access_key_id: "AKID".to_string(),
+            secret_access_key: "sk".to_string(),
+            encryption_key: String::new(),
+            ..S3SyncSettings::default()
+        }))
+        .expect("seed s3 without encryption key");
+
+        let frontend_empty = get_settings_for_frontend();
+        assert_eq!(
+            frontend_empty
+                .webdav_sync
+                .as_ref()
+                .and_then(|s| s.has_encryption_key),
+            Some(false)
+        );
+        assert_eq!(
+            frontend_empty
+                .s3_sync
+                .as_ref()
+                .and_then(|s| s.has_encryption_key),
+            Some(false)
+        );
     }
 }

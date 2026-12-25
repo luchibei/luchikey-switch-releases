@@ -19,7 +19,10 @@ import { setPreferredRelayOrigin } from "@/lib/luchikey/preferredRelayOrigin";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { relayQueryKeys } from "../account/queries";
+import {
+  recoverQueriesOnMirrorSwitch,
+  relayQueryKeys,
+} from "../account/queries";
 import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
 
 /** 格式化当前命中的镜像域：短展示去掉 `sub2api.` 前缀，悬停保留完整 host。 */
@@ -74,10 +77,15 @@ export function useMirrorOriginSwitch(
       : RELAY_ORIGINS;
   const preferredOrigin = status?.preferredOrigin ?? null;
   const effectiveOrigin = status?.effectiveOrigin ?? null;
+  const nonEmpty = (value: string | null | undefined) => {
+    const trimmed = value?.trim();
+    return trimmed ? trimmed : undefined;
+  };
   const mirrorDomain = formatMirrorDomain(
-    effectiveOrigin ??
-      status?.host ??
-      (fallbackWhenEmpty ? availableOrigins[0] : undefined),
+    nonEmpty(effectiveOrigin) ??
+      nonEmpty(preferredOrigin) ??
+      (fallbackWhenEmpty ? nonEmpty(availableOrigins[0]) : undefined) ??
+      nonEmpty(status?.host),
   );
 
   const [switching, setSwitching] = useState(false);
@@ -100,14 +108,10 @@ export function useMirrorOriginSwitch(
       void queryClient?.invalidateQueries({
         queryKey: ["luchikey-relay", "quick-models"],
       });
-      // RelayAccountProvider 的镜像域监听会在签名变更时统一补刷出错查询；仅在无 Provider 或签名未变时兜底触发一次，避免重复请求
-      if (!relayAccount || !signatureChanged) {
-        void queryClient?.refetchQueries({
-          queryKey: relayQueryKeys.all,
-          predicate: (query) =>
-            query.state.status === "error" &&
-            query.state.fetchStatus !== "fetching",
-        });
+      // RelayAccountProvider 的镜像域监听会在签名变更时统一补刷查询（含取消并重拉卡住的登录前置查询）；
+      // 仅在无 Provider 或签名未变时兜底触发一次，避免重复请求
+      if (queryClient && (!relayAccount || !signatureChanged)) {
+        recoverQueriesOnMirrorSwitch(queryClient);
       }
       const nextLabel =
         formatMirrorDomain(nextStatus.effectiveOrigin ?? target ?? "")

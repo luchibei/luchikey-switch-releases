@@ -18,7 +18,7 @@ import re
 import sys
 
 _BUNDLE_SUFFIX_RE = re.compile(
-    r"^v?(?P<ver>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:_|\.(?:app\.tar\.gz|tar\.gz|appimage|exe|msi|dmg|zip|sig)|$)",
+    r"^v?(?P<ver>\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)(?:_|\.(?:app\.tar\.gz|tar\.gz|appimage|rpm|exe|msi|dmg|zip|sig)|$)",
     re.IGNORECASE,
 )
 
@@ -39,7 +39,7 @@ def _extract_version_from_filename(file_name: str) -> str | None:
             ver = m.group("ver")
             # Strip trailing file suffix if prerelease accidentally swallowed extension dots
             ver = re.sub(
-                r"\.(?:app\.tar\.gz|tar\.gz|appimage|exe|msi|dmg|zip|sig)$",
+                r"\.(?:app\.tar\.gz|tar\.gz|appimage|rpm|exe|msi|dmg|zip|sig)$",
                 "",
                 ver,
                 flags=re.IGNORECASE,
