@@ -109,8 +109,8 @@ export function useMirrorOriginSwitch(
         queryKey: ["luchikey-relay", "quick-models"],
       });
       // RelayAccountProvider 的镜像域监听会在签名变更时统一补刷查询（含取消并重拉卡住的登录前置查询）；
-      // 仅在无 Provider 或签名未变时兜底触发一次，避免重复请求
-      if (queryClient && (!relayAccount || !signatureChanged)) {
+      // 无 Provider、初始 status 尚未就绪（Provider 无法判定变更）或签名未变时兜底触发一次
+      if (queryClient && (!relayAccount || !status || !signatureChanged)) {
         recoverQueriesOnMirrorSwitch(queryClient);
       }
       const nextLabel =

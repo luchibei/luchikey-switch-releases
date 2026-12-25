@@ -413,6 +413,116 @@ describe("useOrderWatch.checkNow concurrency guard & checking state (#822 P1-2)"
     expect(result.current.checking).toBe(false);
     expect(result.current.credited).toBe(true);
   });
+
+  it("awaits in-flight background verify on checkNow, sets checking=true, falls back to refetch on failure/pending, and never lets a stale order block a new one", async () => {
+    vi.useFakeTimers({
+      toFake: ["setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+      shouldAdvanceTime: true,
+    });
+    try {
+      let resolveBgVerify!: (value: PaymentOrder) => void;
+      paymentApiMock.order.mockImplementation((id: number) =>
+        Promise.resolve(
+          makeOrder({
+            id,
+            outTradeNo: `OUT-${id}`,
+            paymentType: "alipay",
+            status: "PENDING",
+          }),
+        ),
+      );
+      paymentApiMock.verify.mockImplementationOnce(
+        () =>
+          new Promise<PaymentOrder>((resolve) => {
+            resolveBgVerify = resolve;
+          }),
+      );
+
+      const qc = createTestQueryClient();
+      const { result, rerender } = renderHook(
+        ({ id, outNo }: { id: number; outNo: string }) =>
+          useOrderWatch(id, outNo, "alipay"),
+        {
+          initialProps: { id: 101, outNo: "OUT-101" },
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={qc}>{children}</QueryClientProvider>
+          ),
+        },
+      );
+
+      await waitFor(() => expect(result.current.order?.id).toBe(101));
+      const orderCallsBefore = paymentApiMock.order.mock.calls.length;
+
+      // Trigger silent background verify at 15s
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(paymentApiMock.verify).toHaveBeenCalledTimes(1);
+      expect(result.current.checking).toBe(false);
+
+      // Manual checkNow while bg verify is in-flight must await it and turn checking=true
+      let manualPromise!: Promise<void>;
+      act(() => {
+        manualPromise = result.current.checkNow();
+      });
+      expect(result.current.checking).toBe(true);
+      expect(paymentApiMock.verify).toHaveBeenCalledTimes(1);
+
+      // Resolving still PENDING falls back to query.refetch()
+      await act(async () => {
+        resolveBgVerify(
+          makeOrder({ id: 101, outTradeNo: "OUT-101", status: "PENDING" }),
+        );
+        await manualPromise;
+      });
+      expect(result.current.checking).toBe(false);
+      expect(paymentApiMock.order.mock.calls.length).toBeGreaterThan(
+        orderCallsBefore,
+      );
+
+      // Stale order 101 in-flight must NOT block checkNow for order 202
+      let resolveStale!: (value: PaymentOrder) => void;
+      paymentApiMock.verify
+        .mockImplementationOnce(
+          () =>
+            new Promise<PaymentOrder>((resolve) => {
+              resolveStale = resolve;
+            }),
+        )
+        .mockResolvedValueOnce(
+          makeOrder({ id: 202, outTradeNo: "OUT-202", status: "COMPLETED" }),
+        );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(paymentApiMock.verify).toHaveBeenCalledTimes(2);
+
+      rerender({ id: 202, outNo: "OUT-202" });
+      await waitFor(() => expect(result.current.order?.id).toBe(202));
+
+      await act(async () => {
+        await result.current.checkNow();
+      });
+      expect(paymentApiMock.verify).toHaveBeenCalledTimes(3);
+      expect(paymentApiMock.verify).toHaveBeenLastCalledWith(
+        "OUT-202",
+        "sub2api.luchikey.com",
+      );
+      expect(result.current.credited).toBe(true);
+
+      // Resolving stale order 101 must not affect order 202
+      await act(async () => {
+        resolveStale(
+          makeOrder({ id: 101, outTradeNo: "OUT-101", status: "FAILED" }),
+        );
+      });
+      expect(result.current.order?.id).toBe(202);
+      expect(result.current.credited).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe("useVerifyOrder expired crypto & coupon invalidation (#822 P2-10)", () => {

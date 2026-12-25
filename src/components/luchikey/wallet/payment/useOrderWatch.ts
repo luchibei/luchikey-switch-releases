@@ -101,7 +101,13 @@ export function useOrderWatch(
   const [watchTimedOut, setWatchTimedOut] = useState(false);
   const [watchGeneration, setWatchGeneration] = useState(0);
   const [manualChecking, setManualChecking] = useState(false);
-  const verifyInFlightRef = useRef(false);
+  const verifyInFlightRef = useRef<{
+    orderId: number;
+    token: number;
+    promise: Promise<PaymentOrder | null>;
+  } | null>(null);
+  const verifyTokenRef = useRef(0);
+  const manualCheckTokenRef = useRef(0);
   const mountedRef = useRef(true);
   const currentOrderIdRef = useRef<number | null>(orderId);
   currentOrderIdRef.current = orderId;
@@ -170,30 +176,35 @@ export function useOrderWatch(
     const target = captureProfileTarget(queryClient);
     const activeOrderId = orderId;
     const timer = window.setInterval(() => {
-      if (verifyInFlightRef.current) return;
+      if (verifyInFlightRef.current?.orderId === activeOrderId) return;
       if (verifies.current >= MAX_VERIFIES) {
         window.clearInterval(timer);
         return;
       }
       verifies.current += 1;
-      verifyInFlightRef.current = true;
-      (consoleOrigin
-        ? paymentApi.verify(outTradeNo, consoleOrigin)
-        : paymentApi.verify(outTradeNo)
+      const token = ++verifyTokenRef.current;
+      const promise: Promise<PaymentOrder | null> = (
+        consoleOrigin
+          ? paymentApi.verify(outTradeNo, consoleOrigin)
+          : paymentApi.verify(outTradeNo)
       )
         .then((order: PaymentOrder) => {
-          if (!isSameSessionTarget(queryClient, target)) return;
-          if (currentOrderIdRef.current !== activeOrderId) return;
+          if (!isSameSessionTarget(queryClient, target)) return null;
+          if (currentOrderIdRef.current !== activeOrderId) return null;
           queryClient.setQueryData(
             relayQueryKeys.paymentOrder(activeOrderId),
             order,
           );
+          return order;
         })
         // 查不到不要紧：轮询照常
-        .catch(() => undefined)
+        .catch(() => null)
         .finally(() => {
-          verifyInFlightRef.current = false;
+          if (verifyInFlightRef.current?.token === token) {
+            verifyInFlightRef.current = null;
+          }
         });
+      verifyInFlightRef.current = { orderId: activeOrderId, token, promise };
     }, VERIFY_MS);
     return () => window.clearInterval(timer);
   }, [
@@ -208,36 +219,55 @@ export function useOrderWatch(
 
   /** 「我付好了」：马上查一次（全渠道主动核验），并重置自动轮询计时 */
   const checkNow = async () => {
-    if (orderId === null || verifyInFlightRef.current) return;
+    if (orderId === null) return;
     const activeOrderId = orderId;
     startedAtRef.current = { orderId: activeOrderId, at: Date.now() };
     setWatchTimedOut(false);
     setWatchGeneration((g) => g + 1);
-    verifyInFlightRef.current = true;
+    const manualToken = ++manualCheckTokenRef.current;
     setManualChecking(true);
+    const target = captureProfileTarget(queryClient);
     try {
-      if (outTradeNo && canVerifyWithProvider(paymentType)) {
-        const target = captureProfileTarget(queryClient);
-        try {
-          const order = await (consoleOrigin
+      const existing = verifyInFlightRef.current;
+      if (existing?.orderId === activeOrderId) {
+        const order = await existing.promise;
+        if (!isSameSessionTarget(queryClient, target)) return;
+        if (currentOrderIdRef.current !== activeOrderId) return;
+        if (order && orderPhase(order.status) !== "pending") return;
+      } else if (outTradeNo && canVerifyWithProvider(paymentType)) {
+        const token = ++verifyTokenRef.current;
+        const promise: Promise<PaymentOrder | null> = (
+          consoleOrigin
             ? paymentApi.verify(outTradeNo, consoleOrigin)
-            : paymentApi.verify(outTradeNo));
-          if (!isSameSessionTarget(queryClient, target)) return;
-          if (currentOrderIdRef.current !== activeOrderId) return;
-          queryClient.setQueryData(
-            relayQueryKeys.paymentOrder(activeOrderId),
-            order,
-          );
-          return;
-        } catch {
+            : paymentApi.verify(outTradeNo)
+        )
+          .then((order: PaymentOrder) => {
+            if (!isSameSessionTarget(queryClient, target)) return null;
+            if (currentOrderIdRef.current !== activeOrderId) return null;
+            queryClient.setQueryData(
+              relayQueryKeys.paymentOrder(activeOrderId),
+              order,
+            );
+            return order;
+          })
           // 去渠道查失败就退回普通查询
-        }
+          .catch(() => null)
+          .finally(() => {
+            if (verifyInFlightRef.current?.token === token) {
+              verifyInFlightRef.current = null;
+            }
+          });
+        verifyInFlightRef.current = { orderId: activeOrderId, token, promise };
+        const order = await promise;
+        if (!isSameSessionTarget(queryClient, target)) return;
+        if (currentOrderIdRef.current !== activeOrderId) return;
+        if (order) return;
       }
+      if (currentOrderIdRef.current !== activeOrderId) return;
       const result = await query.refetch();
       if (result.error) throw result.error;
     } finally {
-      verifyInFlightRef.current = false;
-      if (mountedRef.current) {
+      if (mountedRef.current && manualCheckTokenRef.current === manualToken) {
         setManualChecking(false);
       }
     }

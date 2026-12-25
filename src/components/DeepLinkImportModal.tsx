@@ -152,6 +152,7 @@ export function DeepLinkImportModal({
     defaultClaudeImportTarget(request),
   );
   const importedTargetsRef = useRef<Set<string>>(new Set());
+  const desktopNeedsRoutingSkippedRef = useRef(false);
 
   const claudeTargetApps: ("claude-desktop" | "claude")[] =
     claudeTarget === "both" ? ["claude-desktop", "claude"] : [claudeTarget];
@@ -168,6 +169,7 @@ export function DeepLinkImportModal({
     setLinkIcon(undefined);
     setClaudeTarget(defaultClaudeImportTarget(request));
     importedTargetsRef.current = new Set();
+    desktopNeedsRoutingSkippedRef.current = false;
     const url = request.resource === "provider" ? request.iconUrl : undefined;
     if (!url) {
       linkIconTaskRef.current = undefined;
@@ -230,7 +232,6 @@ export function DeepLinkImportModal({
       }
       if (isClaudeProviderLink) {
         const targetErrors: Array<{ app: AppId; error: unknown }> = [];
-        let desktopNeedsRoutingSkipped = false;
         for (const targetApp of claudeTargetApps) {
           if (importedTargetsRef.current.has(targetApp)) continue;
           try {
@@ -246,7 +247,7 @@ export function DeepLinkImportModal({
                 targetApp === "claude-desktop" &&
                 result.skippedReason === "desktop_needs_routing"
               ) {
-                desktopNeedsRoutingSkipped = true;
+                desktopNeedsRoutingSkippedRef.current = true;
               }
               if (targetApp === "claude" && activateAfterImport) {
                 await skipClaudeOnboarding();
@@ -296,7 +297,7 @@ export function DeepLinkImportModal({
             : t("deeplink.importSuccessDescription", {
                 name: importingRequest.name,
               });
-        if (desktopNeedsRoutingSkipped) {
+        if (desktopNeedsRoutingSkippedRef.current) {
           toast.warning(t("deeplink.importSavedNeedsRouting"), {
             description: t("deeplink.importSavedNeedsRoutingDescription", {
               description,

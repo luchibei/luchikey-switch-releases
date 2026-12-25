@@ -111,8 +111,17 @@ export function InvoiceFeePayDialog({
   const autoPayFeeIdRef = useRef<number | null>(null);
   const payLinkFetchedAtRef = useRef<number>(Date.now());
   const forcePayFeeRefreshRef = useRef(false);
-  const inFlightReqRef = useRef<{ id: number; token: number } | null>(null);
+  const inFlightReqRef = useRef<{
+    id: number;
+    token: number;
+    promise: Promise<{
+      nextDelayMs: number | null;
+      error?: unknown;
+      reported?: boolean;
+    }>;
+  } | null>(null);
   const inFlightTokenRef = useRef(0);
+  const manualCheckTokenRef = useRef(0);
   const pollFailureCountRef = useRef(0);
 
   useEffect(() => {
@@ -247,51 +256,92 @@ export function InvoiceFeePayDialog({
       const target = activeRef.current;
       if (!target) return { nextDelayMs: null };
       const reqId = target.id;
-      if (inFlightReqRef.current?.id === reqId) {
-        return { nextDelayMs: POLL_INTERVAL_MS };
+      const existing = inFlightReqRef.current;
+      if (existing?.id === reqId) {
+        if (!manual) {
+          return { nextDelayMs: POLL_INTERVAL_MS };
+        }
+        const manualToken = ++manualCheckTokenRef.current;
+        setChecking(true);
+        setError(null);
+        try {
+          const outcome = await existing.promise;
+          if (
+            outcome.error !== undefined &&
+            !outcome.reported &&
+            mountedRef.current &&
+            activeIdRef.current === reqId
+          ) {
+            setError(relayErrorMessage(t, outcome.error));
+            reportError(outcome.error);
+          }
+          return { nextDelayMs: outcome.nextDelayMs };
+        } finally {
+          if (
+            mountedRef.current &&
+            activeIdRef.current === reqId &&
+            manualCheckTokenRef.current === manualToken
+          ) {
+            setChecking(false);
+          }
+        }
       }
       const token = ++inFlightTokenRef.current;
-      inFlightReqRef.current = { id: reqId, token };
+      const manualToken = manual ? ++manualCheckTokenRef.current : 0;
       if (manual) {
         setChecking(true);
         setError(null);
       }
-      try {
-        const latest = await invoicesApi.get(reqId);
-        if (activeIdRef.current === reqId) {
-          pollFailureCountRef.current = 0;
+      const promise = (async (): Promise<{
+        nextDelayMs: number | null;
+        error?: unknown;
+        reported?: boolean;
+      }> => {
+        try {
+          const latest = await invoicesApi.get(reqId);
+          if (activeIdRef.current === reqId) {
+            pollFailureCountRef.current = 0;
+          }
+          handleStatusUpdate(latest);
+          if (latest.status !== "awaiting_fee_payment") {
+            return { nextDelayMs: null };
+          }
+          return { nextDelayMs: POLL_INTERVAL_MS };
+        } catch (err) {
+          if (activeIdRef.current !== reqId) {
+            return { nextDelayMs: null };
+          }
+          pollFailureCountRef.current += 1;
+          const nextDelayMs = computeInvoicePollDelay(
+            err,
+            pollFailureCountRef.current,
+          );
+          const shouldReport =
+            (manual || nextDelayMs === null) &&
+            mountedRef.current &&
+            activeIdRef.current === reqId;
+          if (shouldReport) {
+            setError(relayErrorMessage(t, err));
+            reportError(err);
+          }
+          return { nextDelayMs, error: err, reported: shouldReport };
+        } finally {
+          if (inFlightReqRef.current?.token === token) {
+            inFlightReqRef.current = null;
+          }
+          if (
+            manual &&
+            mountedRef.current &&
+            activeIdRef.current === reqId &&
+            manualCheckTokenRef.current === manualToken
+          ) {
+            setChecking(false);
+          }
         }
-        handleStatusUpdate(latest);
-        if (latest.status !== "awaiting_fee_payment") {
-          return { nextDelayMs: null };
-        }
-        return { nextDelayMs: POLL_INTERVAL_MS };
-      } catch (err) {
-        if (activeIdRef.current !== reqId) {
-          return { nextDelayMs: null };
-        }
-        pollFailureCountRef.current += 1;
-        const nextDelayMs = computeInvoicePollDelay(
-          err,
-          pollFailureCountRef.current,
-        );
-        if (
-          (manual || nextDelayMs === null) &&
-          mountedRef.current &&
-          activeIdRef.current === reqId
-        ) {
-          setError(relayErrorMessage(t, err));
-          reportError(err);
-        }
-        return { nextDelayMs };
-      } finally {
-        if (inFlightReqRef.current?.token === token) {
-          inFlightReqRef.current = null;
-        }
-        if (manual && mountedRef.current && activeIdRef.current === reqId) {
-          setChecking(false);
-        }
-      }
+      })();
+      inFlightReqRef.current = { id: reqId, token, promise };
+      const { nextDelayMs } = await promise;
+      return { nextDelayMs };
     },
     [handleStatusUpdate, reportError, t],
   );

@@ -92,6 +92,7 @@ function renderPanel(
   app: AppIdWith<"routeMode">,
   providers: Record<string, Provider>,
   onSwitch = vi.fn(),
+  onEdit = vi.fn(),
 ) {
   const queryClient = createTestQueryClient();
   const statusSlot = document.createElement("div");
@@ -111,14 +112,14 @@ function renderPanel(
         isLoading={false}
         onSwitch={onSwitch}
         onOpenRoutingSettings={vi.fn()}
-        onEdit={vi.fn()}
+        onEdit={onEdit}
         onDelete={vi.fn()}
         onDuplicate={vi.fn()}
         onOpenWebsite={vi.fn()}
       />
     </QueryClientProvider>,
   );
-  return { ...view, queryClient };
+  return { ...view, queryClient, onEdit };
 }
 
 beforeEach(() => {
@@ -247,6 +248,42 @@ describe("SwitchModePanel — Stack mode", () => {
     for (const role of ["Haiku", "Sonnet", "Opus", "Fable"]) {
       expect(screen.getByText(role)).toBeVisible();
     }
+  });
+
+  it("closes Claude stack settings and opens editor when clicking configure models for an empty member", async () => {
+    mockMode("stack", "route");
+    const emptyProvider = provider("empty-prov");
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_proxy_stack`, () =>
+        HttpResponse.json({
+          active: true,
+          members: [
+            {
+              providerId: "empty-prov",
+              modelIds: [],
+              route: true,
+              memberModels: 0,
+            },
+          ],
+          roleBindings: {},
+          roleCandidates: [],
+        }),
+      ),
+    );
+    const { onEdit } = renderPanel("claude", { "empty-prov": emptyProvider });
+    fireEvent.click(
+      await screen.findByRole("button", { name: "mode.stackSettings.title" }),
+    );
+    const configureBtn = await screen.findByRole("button", {
+      name: "前往配置模型",
+    });
+    fireEvent.click(configureBtn);
+    await waitFor(() =>
+      expect(
+        screen.queryByText("mode.roleBindingsTitle"),
+      ).not.toBeInTheDocument(),
+    );
+    expect(onEdit).toHaveBeenCalledWith(emptyProvider);
   });
 
   it("saves a selected tier model and leaves other tiers on default", async () => {

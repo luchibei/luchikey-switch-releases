@@ -1072,4 +1072,76 @@ describe("InvoicesPage", () => {
       vi.useRealTimers();
     }
   });
+
+  it("awaits overlapping background poll when user clicks check status manually and surfaces transient errors", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+      shouldAdvanceTime: true,
+    });
+    const user = userEvent.setup();
+    try {
+      let rejectPoll!: (err: unknown) => void;
+      invoicesApi.get.mockImplementationOnce(
+        () =>
+          new Promise<Invoice>((_resolve, reject) => {
+            rejectPoll = reject;
+          }),
+      );
+      const awaitingInvoice: Invoice = {
+        ...ISSUED_INVOICE,
+        id: 93,
+        invoiceNo: "INV-OVERLAP",
+        status: "awaiting_fee_payment",
+        sourceType: "shop",
+        fee: 7,
+        feeRate: 7,
+        feePaymentMode: "direct",
+        feeExpiresAt: null,
+        payUrl: "https://sub2api.luchi.cc/pay/fee/93",
+        qrCode: "https://qr.alipay.com/93",
+      };
+      render(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <InvoiceFeePayDialog
+            invoice={awaitingInvoice}
+            onClose={vi.fn()}
+            onPaid={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+
+      // Kick off silent background poll at 5s
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(invoicesApi.get).toHaveBeenCalledTimes(1);
+
+      const dialog = screen.getByTestId("lk-invoice-fee-pay-dialog");
+      // Click manual check while background poll is still in flight
+      await user.click(
+        within(dialog).getByRole("button", { name: "我已支付，检查状态" }),
+      );
+      expect(invoicesApi.get).toHaveBeenCalledTimes(1);
+      expect(
+        within(dialog).getByRole("button", { name: /正在查询/ }),
+      ).toBeDisabled();
+
+      // Background poll fails with transient 500 -> manual click must surface error and clear spinner
+      await act(async () => {
+        rejectPoll({
+          kind: "serverError",
+          status: 500,
+          message: "temporary failure",
+        });
+      });
+      await waitFor(() =>
+        expect(within(dialog).getByRole("alert")).toBeInTheDocument(),
+      );
+      expect(
+        within(dialog).getByRole("button", { name: "我已支付，检查状态" }),
+      ).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

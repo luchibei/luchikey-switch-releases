@@ -331,12 +331,15 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             )
 
         repo_root = SCRIPTS_DIR.parent.parent
-        # P1-7 / P2-4: Linux portable script quotes Exec= paths with spaces and escapes $, `, %, \, ", &, |
+        # P1-7 / P2-4 / R10 P2-3: Linux portable script quotes Exec= paths with spaces and applies
+        # FreeDesktop string-value escaping before Exec= double-quote tokenization.
         linux_pkg = (SCRIPTS_DIR / "package-linux-portable.sh").read_text(encoding="utf-8")
         self.assertIn('Exec="$HOME/.local/bin/luchikey-switch" %u', linux_pkg)
         self.assertIn('Exec=\\"${escaped_bin_dir}/luchikey-switch\\" %u', linux_pkg)
-        self.assertIn("s/\\$/\\\\$/g", linux_pkg)
-        self.assertIn("s/`/\\\\`/g", linux_pkg)
+        self.assertIn(r"s/\\/\\\\\\\\/g", linux_pkg)
+        self.assertIn(r's/"/\\\\"/g', linux_pkg)
+        self.assertIn(r"s/\$/\\\\$/g", linux_pkg)
+        self.assertIn(r"s/`/\\\\`/g", linux_pkg)
         self.assertIn("s/%/%%/g", linux_pkg)
 
         # P1-7: WiX cleans HKCU Run only on genuine uninstall (NOT UPGRADINGPRODUCTCODE)
@@ -344,6 +347,117 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
         self.assertNotIn("<RemoveRegistryValue Id=\"RemoveAutoLaunch\"", wxs)
         self.assertIn('Id="RemoveAutoLaunchOnUninstall"', wxs)
         self.assertIn('(REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE', wxs)
+
+    def test_linux_portable_desktop_exec_escaping_roundtrips_freedesktop_two_pass(self) -> None:
+        import os
+        import re
+        import shutil
+        import subprocess
+
+        linux_pkg = (SCRIPTS_DIR / "package-linux-portable.sh").read_text(encoding="utf-8")
+        esc_match = re.search(r"^(escaped_bin_dir=.+)$", linux_pkg, flags=re.MULTILINE)
+        sed_match = re.search(
+            r'^(sed "s\|\^Exec=\.\*\|Exec=\\"\$\{escaped_bin_dir\}/luchikey-switch\\" %u\|")',
+            linux_pkg,
+            flags=re.MULTILINE,
+        )
+        self.assertIsNotNone(esc_match, "escaped_bin_dir assignment missing")
+        self.assertIsNotNone(sed_match, "Exec sed rewrite missing")
+        assert esc_match is not None and sed_match is not None
+
+        candidates: list[str] = []
+        if os.name == "nt":
+            git_bin = shutil.which("git")
+            if git_bin:
+                git_root = pathlib.Path(git_bin).resolve().parent.parent
+                for rel in ("bin/bash.exe", "usr/bin/bash.exe"):
+                    p = git_root / rel
+                    if p.is_file():
+                        candidates.append(str(p))
+            for fallback in (r"C:\Program Files\Git\bin\bash.exe", r"C:\Program Files\Git\usr\bin\bash.exe"):
+                if pathlib.Path(fallback).is_file() and fallback not in candidates:
+                    candidates.append(fallback)
+        bash_on_path = shutil.which("bash")
+        if bash_on_path and bash_on_path not in candidates:
+            candidates.append(bash_on_path)
+
+        bash_bin = None
+        for cand in candidates:
+            probe = subprocess.run(
+                [cand, "-c", "printf ok"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if probe.returncode == 0 and probe.stdout == "ok":
+                bash_bin = cand
+                break
+        if bash_bin is None:
+            self.skipTest("No working POSIX/Git bash available to verify sed output")
+
+        tricky_bin_dir = r'/home/user name/a"b$c`d\e&f|g%20h/%u/100%/.local/bin'
+        script = "\n".join(
+            [
+                "set -euo pipefail",
+                'BIN_DIR="$LK_TEST_BIN_DIR"',
+                esc_match.group(1),
+                """printf '%s\\n' 'Exec="$HOME/.local/bin/luchikey-switch" %u' | """
+                + sed_match.group(1),
+            ]
+        )
+        env = dict(os.environ)
+        env["LK_TEST_BIN_DIR"] = tricky_bin_dir
+        proc = subprocess.run(
+            [bash_bin, "-s"],
+            input=script,
+            env=env,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        emitted = proc.stdout.strip()
+        expected_line = (
+            r'Exec="/home/user name/a\\"b\\$c\\`d\\\\e&f|g%%20h/%%u/100%%/.local/bin/luchikey-switch" %u'
+        )
+        self.assertEqual(emitted, expected_line)
+
+        # FreeDesktop Pass 1 (g_key_file string unescape) -> Pass 2 (Exec double-quoted unescape)
+        raw_val = emitted[len("Exec=") :]
+        after_str_pass: list[str] = []
+        i = 0
+        while i < len(raw_val):
+            ch = raw_val[i]
+            if ch == "\\":
+                i += 1
+                self.assertLess(i, len(raw_val), "dangling string escape")
+                esc = raw_val[i]
+                mapping = {"\\": "\\", "s": " ", "n": "\n", "t": "\t", "r": "\r"}
+                self.assertIn(esc, mapping, f"invalid FreeDesktop string escape: \\{esc}")
+                after_str_pass.append(mapping[esc])
+            else:
+                after_str_pass.append(ch)
+            i += 1
+        unescaped_str = "".join(after_str_pass)
+        self.assertTrue(unescaped_str.startswith('"') and unescaped_str.endswith('" %u'))
+        quoted_arg = unescaped_str[1 : -len('" %u')]
+        decoded: list[str] = []
+        i = 0
+        while i < len(quoted_arg):
+            ch = quoted_arg[i]
+            if ch == "\\":
+                i += 1
+                self.assertLess(i, len(quoted_arg), "dangling Exec escape")
+                self.assertIn(quoted_arg[i], ('"', "`", "$", "\\"))
+                decoded.append(quoted_arg[i])
+            elif ch == "%":
+                i += 1
+                self.assertLess(i, len(quoted_arg), "dangling % field code")
+                self.assertEqual(quoted_arg[i], "%")
+                decoded.append("%")
+            else:
+                decoded.append(ch)
+            i += 1
+        self.assertEqual("".join(decoded), f"{tricky_bin_dir}/luchikey-switch")
 
     def test_build_bundle_and_render_with_linux_and_downloads_json(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

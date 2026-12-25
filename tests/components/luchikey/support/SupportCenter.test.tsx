@@ -381,4 +381,44 @@ describe("SupportCenterProvider hidden reply notifications", () => {
       });
     }
   });
+
+  it("stops hidden polling permanently after ticketsDisabled or permanent relay errors even across visibilitychange", async () => {
+    vi.useFakeTimers();
+    const originalHidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    let hidden = true;
+    Object.defineProperty(document, "hidden", {
+      get: () => hidden,
+      configurable: true,
+    });
+
+    try {
+      ticketsApi.summary.mockRejectedValueOnce({
+        kind: "forbidden",
+        status: 403,
+        message: "tickets disabled",
+      });
+
+      renderCenter(<Opener />);
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(ticketsApi.summary).toHaveBeenCalledTimes(1);
+
+      // Toggle visible -> hidden again: must NOT restart polling
+      hidden = false;
+      document.dispatchEvent(new Event("visibilitychange"));
+      hidden = true;
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(ticketsApi.summary).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+      if (originalHidden) {
+        Object.defineProperty(document, "hidden", originalHidden);
+      } else {
+        Object.defineProperty(document, "hidden", {
+          value: false,
+          configurable: true,
+        });
+      }
+    }
+  });
 });

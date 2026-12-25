@@ -216,6 +216,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!signedIn || !enabled || !shouldPollHidden) return;
     let active = true;
+    let permanentlyStopped = false;
     let timer: ReturnType<typeof setTimeout> | null = null;
     let consecutiveErrors = 0;
 
@@ -227,7 +228,12 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     };
 
     const schedule = (delayMs: number) => {
-      if (!active || typeof document === "undefined" || !document.hidden) {
+      if (
+        !active ||
+        permanentlyStopped ||
+        typeof document === "undefined" ||
+        !document.hidden
+      ) {
         return;
       }
       stopTimer();
@@ -286,6 +292,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
       } catch (error) {
         if (!active) return;
         if (isTicketsDisabled(error) || isPermanentRelayError(error)) {
+          permanentlyStopped = true;
           return;
         }
         consecutiveErrors += 1;
@@ -341,7 +348,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
 
     const handleVisibilityChange = () => {
       if (typeof document !== "undefined" && document.hidden) {
-        if (timer === null && !inFlightRef.current) {
+        if (!permanentlyStopped && timer === null && !inFlightRef.current) {
           schedule(TICKET_THREAD_POLL_MS);
         }
       } else {

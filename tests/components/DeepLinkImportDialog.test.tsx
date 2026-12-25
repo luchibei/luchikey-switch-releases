@@ -1750,4 +1750,58 @@ describe("Claude Desktop vs Claude Code deep link target selector", () => {
     await waitFor(() => expect(firstAckFailed).toBe(true));
     expect(await screen.findByText("Second Queued")).toBeInTheDocument();
   });
+
+  it("preserves desktop_needs_routing warning when retrying a partial claude both-target import", async () => {
+    const user = userEvent.setup();
+    const warning = vi.spyOn(toast, "warning");
+    const success = vi.spyOn(toast, "success");
+    const importSpy = vi.spyOn(deeplinkApi, "importFromDeeplink");
+    try {
+      importSpy
+        .mockResolvedValueOnce({
+          type: "provider",
+          id: "desktop-1",
+          skippedReason: "desktop_needs_routing",
+        })
+        .mockRejectedValueOnce(new Error("claude code write failed"))
+        .mockResolvedValueOnce({
+          type: "provider",
+          id: "cli-1",
+        });
+
+      render(<DeepLinkImportDialog />, { wrapper: Wrapper });
+      act(() =>
+        deliverDeepLink({
+          version: "v1",
+          resource: "provider",
+          app: "claude",
+          name: "Both Target Provider",
+          endpoint: "https://api.example.com",
+          apiKey: "sk-both-1",
+        }),
+      );
+
+      await user.click(await screen.findByTestId("deeplink-target-both"));
+      await user.click(screen.getByRole("button", { name: "deeplink.import" }));
+
+      await waitFor(() => expect(importSpy).toHaveBeenCalledTimes(2));
+      expect(warning).not.toHaveBeenCalled();
+
+      // Retry: claude-desktop is skipped (already imported), claude succeeds;
+      // must still emit importSavedNeedsRouting warning instead of restart toast.
+      await user.click(screen.getByRole("button", { name: "重试" }));
+      await waitFor(() => expect(importSpy).toHaveBeenCalledTimes(3));
+      await waitFor(() =>
+        expect(warning).toHaveBeenCalledWith(
+          "deeplink.importSavedNeedsRouting",
+          expect.anything(),
+        ),
+      );
+      expect(success).not.toHaveBeenCalled();
+    } finally {
+      warning.mockRestore();
+      success.mockRestore();
+      importSpy.mockRestore();
+    }
+  });
 });

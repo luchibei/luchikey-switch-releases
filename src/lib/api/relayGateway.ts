@@ -92,7 +92,6 @@ export type RelayEndpoint =
   | "monitor.v1List"
   | "monitor.v1Detail"
   | "monitor.v1DegradationChecks"
-  | "account.unbindIdentity"
   | "account.startIdentityBinding"
   | "pelican.list"
   | "subscriptions.list"

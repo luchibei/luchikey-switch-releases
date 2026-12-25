@@ -7,10 +7,16 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 const relayAccountApi = vi.hoisted(() => ({
   setPreferredOrigin: vi.fn(),
 }));
+const mockRelayAccountRef = vi.hoisted<{ current: unknown }>(() => ({
+  current: null,
+}));
 
 vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
   relayAccountApi,
+}));
+vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
+  useOptionalRelayAccount: () => mockRelayAccountRef.current,
 }));
 vi.mock("@/lib/toast", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
@@ -29,6 +35,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   relayAccountApi.setPreferredOrigin.mockReset();
+  mockRelayAccountRef.current = null;
 });
 
 function makeClient() {
@@ -193,6 +200,58 @@ describe("useMirrorOriginSwitch prerequisite recovery", () => {
       expect(agreementCalls).toBe(2);
       expect(settingsCalls).toBe(2);
       expect(captchaCalls).toBe(2);
+    });
+  });
+
+  it("runs fallback recovery when provider is mounted but initial status is still undefined", async () => {
+    const qc = makeClient();
+    mockRelayAccountRef.current = {
+      status: undefined,
+      dismissGatewayError: vi.fn(),
+    };
+    relayAccountApi.setPreferredOrigin.mockResolvedValueOnce({
+      ...SIGNED_OUT,
+      preferredOrigin: "https://luchikeyai.com",
+      effectiveOrigin: "https://luchikeyai.com",
+      availableOrigins: [
+        "https://luchikeyai.com",
+        "https://sub2api.luchikey.com",
+      ],
+    });
+
+    let agreementCalls = 0;
+    void qc
+      .fetchQuery({
+        queryKey: relayQueryKeys.agreement,
+        queryFn: () => {
+          agreementCalls += 1;
+          if (agreementCalls === 1) return new Promise(() => {});
+          return Promise.resolve(AGREEMENT);
+        },
+      })
+      .catch(() => {});
+
+    let switchFn!: (target: string | null) => Promise<void>;
+    function Harness() {
+      const { selectMirror } = useMirrorOriginSwitch(true);
+      switchFn = selectMirror;
+      return null;
+    }
+
+    render(
+      <QueryClientProvider client={qc}>
+        <Harness />
+      </QueryClientProvider>,
+    );
+
+    const cancelSpy = vi.spyOn(qc, "cancelQueries");
+    await act(async () => {
+      await switchFn("https://luchikeyai.com");
+    });
+
+    await waitFor(() => {
+      expect(cancelSpy).toHaveBeenCalled();
+      expect(agreementCalls).toBe(2);
     });
   });
 });

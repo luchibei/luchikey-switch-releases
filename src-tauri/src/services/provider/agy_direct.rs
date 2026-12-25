@@ -267,9 +267,6 @@ pub(crate) fn switch(
     if crate::mode::current::is_proxy(&app) {
         return switch_route(state, &target);
     }
-    if let Some(accounts) = accounts {
-        tauri::async_runtime::block_on(switch_to_bound_account(accounts, &target))?;
-    }
     let previous =
         crate::mode::current::provider_for(&state.db, &app, crate::mode::current::Purpose::Direct)?
             .filter(|current| current != id)
@@ -281,11 +278,25 @@ pub(crate) fn switch(
                 None
             })
             .flatten();
-    log::info!(
-        "[SWITCH] agy 直连：{} → {id}，写 config.json",
-        previous.as_ref().map_or("（无）", |row| row.id.as_str())
-    );
-    switch_to(&state.db, previous.as_ref().or(Some(&target)), &target)?;
+    let previous_binding = previous.as_ref().and_then(bound_account_id);
+    let do_switch = || {
+        log::info!(
+            "[SWITCH] agy 直连：{} → {id}，写 config.json",
+            previous.as_ref().map_or("（无）", |row| row.id.as_str())
+        );
+        switch_to(&state.db, previous.as_ref().or(Some(&target)), &target)
+    };
+    if let Some(accounts) = accounts {
+        with_bound_account_switch(
+            accounts,
+            &target,
+            previous_binding.as_deref(),
+            true,
+            do_switch,
+        )?;
+    } else {
+        do_switch()?;
+    }
     Ok(SwitchResult::default())
 }
 
@@ -1045,6 +1056,117 @@ mod tests {
             .get_provider_by_id(&bob_card.id, &AppType::Agy)
             .unwrap()
             .is_none());
+        let status = tauri::async_runtime::block_on(accounts.status()).unwrap();
+        assert_eq!(status.current_account_id.as_deref(), Some("alice"));
+    }
+
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    #[test]
+    #[serial_test::serial]
+    fn switch_restores_keychain_on_live_write_failure() {
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        use crate::provider::{AuthBinding, AuthBindingSource, ProviderMeta};
+        use crate::services::agy_account::keychain::AgyLoginStore;
+        use crate::test_support::TestHome;
+
+        #[derive(Default)]
+        struct MemStore(StdMutex<Option<String>>);
+
+        impl AgyLoginStore for MemStore {
+            fn read(&self) -> Result<Option<String>, AppError> {
+                Ok(self.0.lock().unwrap().clone())
+            }
+            fn write(&self, value: &str) -> Result<(), AppError> {
+                *self.0.lock().unwrap() = Some(value.to_string());
+                Ok(())
+            }
+            fn delete(&self) -> Result<(), AppError> {
+                *self.0.lock().unwrap() = None;
+                Ok(())
+            }
+        }
+
+        let make_cred = |sub: &str| {
+            let token = format!(
+                "e30.{}.sig",
+                URL_SAFE_NO_PAD.encode(
+                    serde_json::to_vec(&json!({"sub": sub, "email": format!("{sub}@example.com")}))
+                        .unwrap()
+                )
+            );
+            json!({
+                "token": {
+                    "access_token": format!("access-{sub}"),
+                    "token_type": "Bearer",
+                    "refresh_token": format!("refresh-{sub}"),
+                    "expiry": "2026-10-21T13:41:43.657824+08:00",
+                    "expires_in": 3599
+                },
+                "auth_method": "consumer",
+                "id_token": token,
+            })
+        };
+
+        let make_official_card = |id: &str, name: &str, account_id: &str| {
+            let mut card = Provider::with_id(id.into(), name.into(), json!({ "env": {} }), None);
+            card.category = Some("official".into());
+            card.meta = Some(ProviderMeta {
+                auth_binding: Some(AuthBinding {
+                    source: AuthBindingSource::ManagedAccount,
+                    auth_provider: Some("agy_oauth".into()),
+                    account_id: Some(account_id.into()),
+                }),
+                ..Default::default()
+            });
+            card
+        };
+
+        let _home = TestHome::new();
+        let account_dir = tempfile::tempdir().unwrap();
+        let login = Arc::new(MemStore::default());
+        let accounts =
+            AgyAccountManager::with_login_store(account_dir.path().to_path_buf(), login.clone());
+
+        // Seed alice and bob into Auth Center via import_current, leaving alice active in Keychain.
+        *login.0.lock().unwrap() = Some(keychain::encode(&make_cred("bob")).unwrap());
+        tauri::async_runtime::block_on(accounts.import_current()).unwrap();
+        *login.0.lock().unwrap() = Some(keychain::encode(&make_cred("alice")).unwrap());
+        tauri::async_runtime::block_on(accounts.import_current()).unwrap();
+
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let alice_card = make_official_card("official-alice", "Alice Official", "alice");
+        let bob_card = make_official_card("official-bob", "Bob Official", "bob");
+        state.db.save_provider(&AppType::Agy, &alice_card).unwrap();
+        state.db.save_provider(&AppType::Agy, &bob_card).unwrap();
+        state
+            .db
+            .set_current_provider(&AppType::Agy, &alice_card.id)
+            .unwrap();
+        crate::settings::set_current_provider(&AppType::Agy, Some(&alice_card.id)).unwrap();
+
+        // Corrupt ~/.gemini/config/config.json so switch_to fails after switch_to_bound_account.
+        let cfg_path = agy_config::gateway_config_path();
+        std::fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+        std::fs::write(&cfg_path, "{ broken json").unwrap();
+
+        let err = switch_with_login(&state, &accounts, &bob_card.id)
+            .expect_err("corrupt config.json must fail switch");
+        assert!(!err.to_string().is_empty());
+
+        // Direct pointer must stay on official-alice AND Keychain must be restored back to alice.
+        assert_eq!(
+            crate::mode::current::provider_for(
+                &state.db,
+                &AppType::Agy,
+                crate::mode::current::Purpose::Direct
+            )
+            .unwrap()
+            .as_deref(),
+            Some("official-alice")
+        );
         let status = tauri::async_runtime::block_on(accounts.status()).unwrap();
         assert_eq!(status.current_account_id.as_deref(), Some("alice"));
     }

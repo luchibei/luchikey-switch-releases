@@ -198,18 +198,21 @@ pub(crate) fn render_linux_deeplink_desktop_entry(
         mime_types.push(';');
     }
 
-    // FreeDesktop Desktop Entry Exec 双引号内需转义反斜杠、双引号、反引号与美元符，
-    // 且字面量 `%` 须转义为 `%%` 以免被桌面启动器展开为字段码（如 `%u`、`%20`）。
+    // FreeDesktop Desktop Entry 解析器（g_key_file / KDesktopFile）会先做 string 值反转义
+    // （`\\` -> `\`），再做 Exec 双引号分词；因此双引号内字面量 `\` 需写成 `\\\\`，
+    // `"` / `` ` `` / `$` 需写成 `\\"` / `` \\` `` / `\\$`，字面量 `%` 仍转义为 `%%`
+    // 以免被桌面启动器展开为字段码（如 `%u`、`%20`）。
     let mut escaped_exec = String::with_capacity(exec_path.len());
     for ch in exec_path.chars() {
-        if ch == '%' {
-            escaped_exec.push_str("%%");
-            continue;
+        match ch {
+            '%' => escaped_exec.push_str("%%"),
+            '\\' => escaped_exec.push_str(r"\\\\"),
+            '"' | '`' | '$' => {
+                escaped_exec.push_str(r"\\");
+                escaped_exec.push(ch);
+            }
+            _ => escaped_exec.push(ch),
         }
-        if matches!(ch, '\\' | '"' | '`' | '$') {
-            escaped_exec.push('\\');
-        }
-        escaped_exec.push(ch);
     }
 
     Ok(format!(
@@ -973,15 +976,57 @@ mod url_tests {
         assert!(entry.contains("MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch;\n"));
         assert!(entry.contains("NoDisplay=true\n"));
 
-        // Escapes quotes / dollar signs / percent signs in Exec path.
-        let escaped = render_linux_deeplink_desktop_entry(
-            "App",
-            "/tmp/a\"b$c`d\\e/my%20app/%u/100%/app.AppImage",
-            &["luchikey"],
-        )
-        .expect("escaped exec");
-        assert!(escaped
-            .contains("Exec=\"/tmp/a\\\"b\\$c\\`d\\\\e/my%%20app/%%u/100%%/app.AppImage\" %u\n"));
+        // Escapes backslashes, quotes, dollar signs, backticks (two-pass FreeDesktop string + Exec)
+        // and percent signs in Exec path.
+        let tricky_path = "/tmp/a\"b$c`d\\e/my%20app/%u/100%/app.AppImage";
+        let escaped = render_linux_deeplink_desktop_entry("App", tricky_path, &["luchikey"])
+            .expect("escaped exec");
+        let expected_line = r#"Exec="/tmp/a\\"b\\$c\\`d\\\\e/my%%20app/%%u/100%%/app.AppImage" %u"#;
+        assert!(
+            escaped.contains(&format!("{expected_line}\n")),
+            "unexpected Exec line in:\n{escaped}"
+        );
+
+        // Verify FreeDesktop 2-pass unescaping (g_key_file string unescape -> Exec quoted unescape)
+        // accepts every escape sequence and round-trips back to the exact executable path.
+        let raw_exec_value = expected_line.strip_prefix("Exec=").unwrap();
+        let mut after_string_pass = String::new();
+        let mut chars = raw_exec_value.chars();
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                match chars.next() {
+                    Some('\\') => after_string_pass.push('\\'),
+                    Some('s') => after_string_pass.push(' '),
+                    Some('n') => after_string_pass.push('\n'),
+                    Some('t') => after_string_pass.push('\t'),
+                    Some('r') => after_string_pass.push('\r'),
+                    other => panic!("invalid FreeDesktop string escape: \\{other:?}"),
+                }
+            } else {
+                after_string_pass.push(ch);
+            }
+        }
+        let quoted_arg = after_string_pass
+            .strip_prefix('"')
+            .and_then(|s| s.strip_suffix("\" %u"))
+            .expect("Exec must stay double-quoted with %u suffix");
+        let mut roundtripped = String::new();
+        let mut qchars = quoted_arg.chars();
+        while let Some(ch) = qchars.next() {
+            match ch {
+                '\\' => {
+                    let next = qchars.next().expect("dangling Exec escape");
+                    assert!(matches!(next, '"' | '`' | '$' | '\\'));
+                    roundtripped.push(next);
+                }
+                '%' => {
+                    assert_eq!(qchars.next(), Some('%'), "unescaped % field code");
+                    roundtripped.push('%');
+                }
+                other => roundtripped.push(other),
+            }
+        }
+        assert_eq!(roundtripped, tricky_path);
 
         // Rejects control characters and invalid schemes.
         assert!(

@@ -9722,10 +9722,27 @@ impl ProviderService {
             ),
         ];
 
+        // 按固定顺序（Claude -> Codex -> Gemini）预先持锁并校验所有待停用子行，
+        // 避免某一应用子行正在使用导致中途报错时，已先修改前面应用的数据库与 live 配置。
+        let mut locked_targets = Vec::with_capacity(targets.len());
         for (app_type, child_id, next_child) in targets {
-            let _switch_guard = crate::mode::controller::lock_settled_blocking(state, &app_type)?;
-            if let Some(mut child) = next_child {
-                let existing = state.db.get_provider_by_id(&child.id, &app_type)?;
+            let guard = crate::mode::controller::lock_settled_blocking(state, &app_type)?;
+            locked_targets.push((app_type, child_id, next_child, guard));
+        }
+
+        for (app_type, child_id, next_child, _) in &locked_targets {
+            if next_child.is_none()
+                && crate::mode::current::is_referenced(&state.db, app_type, child_id)?
+            {
+                return Err(AppError::Message(
+                    "无法删除当前正在使用的供应商".to_string(),
+                ));
+            }
+        }
+
+        for (app_type, child_id, next_child, _) in &mut locked_targets {
+            if let Some(mut child) = next_child.take() {
+                let existing = state.db.get_provider_by_id(&child.id, app_type)?;
                 if let Some(existing) = &existing {
                     let mut merged = existing.settings_config.clone();
                     Self::merge_json(&mut merged, &child.settings_config);
@@ -9735,16 +9752,16 @@ impl ProviderService {
                     child.created_at = existing.created_at;
                     child.sort_index = existing.sort_index;
                 }
-                state.db.save_provider(&app_type, &child)?;
+                state.db.save_provider(app_type, &child)?;
                 Self::project_universal_child_to_live_locked(
                     state,
-                    app_type,
+                    app_type.clone(),
                     &child,
                     existing.as_ref(),
                     &mut live_failures,
                 );
             } else {
-                Self::delete_universal_child_locked(state, &app_type, &child_id)?;
+                Self::delete_universal_child_locked(state, app_type, child_id)?;
             }
         }
 
@@ -10073,6 +10090,95 @@ mod client_config_changed_tests {
             .get_provider_by_id(claude_child_id, &AppType::Claude)
             .unwrap()
             .is_some());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn sync_universal_to_apps_preflights_in_use_child_before_mutating_other_apps() {
+        let (_home, state) = test_state();
+        let mut universal = crate::provider::UniversalProvider::new(
+            "u2".into(),
+            "Unified Multi".into(),
+            "custom".into(),
+            "https://api.old.example".into(),
+            "sk-old".into(),
+        );
+        universal.apps.claude = true;
+        universal.apps.codex = true;
+        universal.apps.gemini = true;
+        state.db.save_universal_provider(&universal).unwrap();
+        ProviderService::sync_universal_to_apps(&state, "u2").unwrap();
+
+        let claude_child_id = "universal-claude-u2";
+        let codex_child_id = "universal-codex-u2";
+        let gemini_child_id = "universal-gemini-u2";
+
+        // Mark Claude and Codex children active; seed Claude live settings with old key.
+        state
+            .db
+            .set_current_provider(&AppType::Claude, claude_child_id)
+            .unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, Some(claude_child_id)).unwrap();
+        let claude_before = state
+            .db
+            .get_provider_by_id(claude_child_id, &AppType::Claude)
+            .unwrap()
+            .expect("claude child seeded");
+        crate::config::write_json_file(
+            &crate::config::get_claude_settings_path(),
+            &claude_before.settings_config,
+        )
+        .unwrap();
+
+        state
+            .db
+            .set_current_provider(&AppType::Codex, codex_child_id)
+            .unwrap();
+        crate::settings::set_current_provider(&AppType::Codex, Some(codex_child_id)).unwrap();
+
+        // Rotate API key and disable Codex while Codex child is still active.
+        universal.api_key = "sk-new".into();
+        universal.apps.codex = false;
+        state.db.save_universal_provider(&universal).unwrap();
+
+        assert!(ProviderService::sync_universal_to_apps(&state, "u2").is_err());
+
+        // Preflight must reject before mutating Claude, Codex, or Gemini (DB and Claude live).
+        let claude_after = state
+            .db
+            .get_provider_by_id(claude_child_id, &AppType::Claude)
+            .unwrap()
+            .expect("claude child still present");
+        assert_eq!(
+            claude_after.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"].as_str(),
+            Some("sk-old")
+        );
+        let claude_live: serde_json::Value =
+            crate::config::read_json_file(&crate::config::get_claude_settings_path()).unwrap();
+        assert_eq!(
+            claude_live["env"]["ANTHROPIC_AUTH_TOKEN"].as_str(),
+            Some("sk-old")
+        );
+
+        let codex_after = state
+            .db
+            .get_provider_by_id(codex_child_id, &AppType::Codex)
+            .unwrap()
+            .expect("codex child must not be deleted while active");
+        assert_eq!(
+            codex_after.settings_config["auth"]["OPENAI_API_KEY"].as_str(),
+            Some("sk-old")
+        );
+
+        let gemini_after = state
+            .db
+            .get_provider_by_id(gemini_child_id, &AppType::Gemini)
+            .unwrap()
+            .expect("gemini child still present");
+        assert_eq!(
+            gemini_after.settings_config["env"]["GEMINI_API_KEY"].as_str(),
+            Some("sk-old")
+        );
     }
 
     #[test]

@@ -1013,14 +1013,6 @@ static ENDPOINTS: &[Endpoint] = &[
         LARGE_RESPONSE_BYTES,
     ),
     endpoint(
-        "account.unbindIdentity",
-        Method::DELETE,
-        "/user/account-bindings/{provider}",
-        NO_QUERY,
-        Body::None,
-        Access::User,
-    ),
-    endpoint(
         "account.startIdentityBinding",
         Method::POST,
         "/user/auth-identities/bind/start",
@@ -1629,6 +1621,7 @@ mod tests {
             "passkeys.delete",
             "emailBinding.bind",
             "auth.revokeAllSessions",
+            "account.unbindIdentity",
         ] {
             refused(build(name, CallArgs::default()));
         }

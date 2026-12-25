@@ -770,6 +770,11 @@ export function SwitchModePanel({
         <ClaudeStackSettingsSheet
           open={stackSettingsOpen}
           onOpenChange={setStackSettingsOpen}
+          onConfigureModels={(providerId) => {
+            setStackSettingsOpen(false);
+            const target = providers[providerId];
+            if (target) listCallbacks.onEdit(target);
+          }}
         />
       )}
 

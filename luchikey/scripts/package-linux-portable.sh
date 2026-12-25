@@ -91,7 +91,7 @@ fi
 mkdir -p "$BIN_DIR" "$APP_DIR" "$ICON_DIR"
 install -m 0755 "$HERE/luchikey-switch" "$BIN_DIR/luchikey-switch"
 install -m 0644 "$HERE/luchikey-switch.png" "$ICON_DIR/luchikey-switch.png"
-escaped_bin_dir=$(printf '%s\n' "$BIN_DIR" | sed 's/\\/\\\\/g; s/"/\\"/g; s/\$/\\$/g; s/`/\\`/g; s/%/%%/g' | sed 's/[&|\\]/\\&/g')
+escaped_bin_dir=$(printf '%s\n' "$BIN_DIR" | sed 's/\\/\\\\\\\\/g; s/"/\\\\"/g; s/\$/\\\\$/g; s/`/\\\\`/g; s/%/%%/g' | sed 's/[&|\\]/\\&/g')
 sed "s|^Exec=.*|Exec=\"${escaped_bin_dir}/luchikey-switch\" %u|" "$HERE/luchikey-switch.desktop" > "$APP_DIR/luchikey-switch.desktop"
 chmod 0644 "$APP_DIR/luchikey-switch.desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$APP_DIR" || true
