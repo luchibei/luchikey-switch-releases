@@ -34,6 +34,50 @@ export function resolveWhatsNewLang(
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.64": {
+    version: "1.0.64",
+    items: [
+      {
+        title: {
+          zh: "Claude Desktop 与聚合路由全面加固",
+          "zh-TW": "Claude Desktop 與聚合路由全面加固",
+          en: "Claude Desktop & Aggregation Routing Hardening",
+        },
+        detail: {
+          zh: "修复 Claude Desktop 切回直连与代理深链接复用规范卡、支持聚合四档（含 ANTHROPIC_DEFAULT_FABLE_MODEL）与独立分组模型配置、修复 Codex WebSocket/SSE 路由修订与 Zstd 400 自动降级，并加固多端配置写入与锁序安全。",
+          "zh-TW":
+            "修復 Claude Desktop 切回直連與代理深連結復用規範卡、支援聚合四檔（含 ANTHROPIC_DEFAULT_FABLE_MODEL）與獨立分組模型設定、修復 Codex WebSocket/SSE 路由修訂與 Zstd 400 自動降級，並加固多端設定寫入與鎖序安全。",
+          en: "Fixed Claude Desktop direct switching and canonical proxy deep-link reuse, added 4-tier aggregation (including ANTHROPIC_DEFAULT_FABLE_MODEL) and per-group model setup, repaired Codex WebSocket/SSE route revision and Zstd 400 fallback, and hardened multi-client config writes and lock ordering.",
+        },
+      },
+      {
+        title: {
+          zh: "登录容错、游客订单认领与账单工单升级",
+          "zh-TW": "登入容錯、遊客訂單認領與帳單工單升級",
+          en: "Login Recovery, Guest Order Claim & Billing/Tickets",
+        },
+        detail: {
+          zh: "登录、注册与找回密码统一接入本地 PNG 图形验证码、非超时失败自动重试与线路切换自动恢复，主域名连接异常时可一键切换国内镜像；新增游客商城订单认领、活动截止提示、支付手续费展示、工单原图附件与 >=$20 两步验证安全提醒。",
+          "zh-TW":
+            "登入、註冊與找回密碼統一接入本地 PNG 圖形驗證碼、非逾時失敗自動重試與線路切換自動恢復，主網域連線異常時可一鍵切換國內鏡像；新增遊客商城訂單認領、活動截止提示、支付手續費展示、工單原圖附件與 >=$20 兩步驟驗證安全提醒。",
+          en: "Unified local PNG captcha across login, registration, and password reset with automatic non-timeout retries and mirror-switch recovery plus one-click CN mirror fallback; added guest shop order claiming, cutoff banners, payment fee display, original-image ticket attachments, and >=$20 2FA nudges.",
+        },
+      },
+      {
+        title: {
+          zh: "托盘对比度、Linux RPM 更新与全链路安全打磨",
+          "zh-TW": "系統匣對比度、Linux RPM 更新與全鏈路安全打磨",
+          en: "Tray Contrast, Linux RPM Updates & Security Polish",
+        },
+        detail: {
+          zh: "修复浅色托盘与按钮对比度、补齐 900×600 弹窗滚动与中文输入法回车防误触、优化后台轮询与 429 退避、隐藏前端加密密钥明文并脱敏诊断日志；新增 Linux RPM 签名与自动更新支持。",
+          "zh-TW":
+            "修復淺色系統匣與按鈕對比度、補齊 900×600 彈窗捲動與中文輸入法 Enter 防誤觸、最佳化背景輪詢與 429 退避、隱藏前端加密金鑰明文並脫敏診斷日誌；新增 Linux RPM 簽章與自動更新支援。",
+          en: "Fixed light-mode tray and button contrast, added 900×600 dialog scrolling and IME Enter guards, tuned background polling with 429 backoff, redacted plaintext encryption keys and diagnostic logs, and added signed Linux RPM auto-updates.",
+        },
+      },
+    ],
+  },
   "1.0.63": {
     version: "1.0.63",
     items: [
@@ -45,7 +89,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "Claude Code 聚合模式可为 Haiku、Sonnet、Opus、Fable 四个档位分别指定模型并实时展示生效映射，后台小任务与子代理无需再统一占用最贵模型；同步补全 Claude Opus 5.6 / Sonnet 5.6 与 Mistral 5 价格表。",
-          "zh-TW": "Claude Code 聚合模式可為 Haiku、Sonnet、Opus、Fable 四個檔位分別指定模型並即時顯示生效對應，背景小任務與子代理無需再統一佔用最貴模型；同步補全 Claude Opus 5.6 / Sonnet 5.6 與 Mistral 5 價格表。",
+          "zh-TW":
+            "Claude Code 聚合模式可為 Haiku、Sonnet、Opus、Fable 四個檔位分別指定模型並即時顯示生效對應，背景小任務與子代理無需再統一佔用最貴模型；同步補全 Claude Opus 5.6 / Sonnet 5.6 與 Mistral 5 價格表。",
           en: "Bind each Claude Code aggregation tier (Haiku, Sonnet, Opus, Fable) to any model with live mapping visibility, plus updated pricing for Claude Opus/Sonnet 5.6 and Mistral 5.",
         },
       },
@@ -57,7 +102,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "修复 Codex 经路由缺失终端与改文件工具、聚合切回直连 404，以及 Claude Code 接 DeepSeek 丢失思考和接 Gemini 历史错乱；Antigravity 切号更稳且 Windows 升级支持断点续传。",
-          "zh-TW": "修復 Codex 經路由缺少終端與改檔工具、聚合切回直連 404，以及 Claude Code 接 DeepSeek 遺失思考與接 Gemini 歷史錯亂；Antigravity 切號更穩且 Windows 升級支援斷點續傳。",
+          "zh-TW":
+            "修復 Codex 經路由缺少終端與改檔工具、聚合切回直連 404，以及 Claude Code 接 DeepSeek 遺失思考與接 Gemini 歷史錯亂；Antigravity 切號更穩且 Windows 升級支援斷點續傳。",
           en: "Restored Codex exec/apply_patch tools and post-aggregation sessions, preserved DeepSeek reasoning and Gemini history in Claude Code, and hardened Antigravity account switching & resumable Windows upgrades.",
         },
       },
@@ -69,7 +115,8 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
         },
         detail: {
           zh: "支持识别 OpenCode 桌面版与 Scoop 全局升级；请求日志新增「思考强度」列、模型列表支持全量分页拉取、Skills 支持标出并清理缺失记录、SOCKS5 代理改由远端解析域名，同时包含 OAuth 回调安全加固与托盘交互优化。",
-          "zh-TW": "支援識別 OpenCode 桌面版與 Scoop 全域升級；請求日誌新增「思考強度」欄、模型列表支援全量分頁拉取、Skills 支援標出並清理缺失紀錄、SOCKS5 代理改由遠端解析網域，同時包含 OAuth 回呼安全加固與托盤互動最佳化。",
+          "zh-TW":
+            "支援識別 OpenCode 桌面版與 Scoop 全域升級；請求日誌新增「思考強度」欄、模型列表支援全量分頁拉取、Skills 支援標出並清理缺失紀錄、SOCKS5 代理改由遠端解析網域，同時包含 OAuth 回呼安全加固與托盤互動最佳化。",
           en: "Added OpenCode Desktop detection, reasoning-effort request log column, paginated model fetching, missing Skill cleanup, SOCKS5 remote DNS resolution, OAuth callback hardening, and macOS tray polish.",
         },
       },
