@@ -1,4 +1,10 @@
-import { useEffect, useId, useRef, useState } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { ArrowDownToLine, RotateCw, Users } from "lucide-react";
@@ -286,6 +292,30 @@ function AffiliateContent({ affiliate }: { affiliate: AffiliateQuery }) {
   );
 }
 
+/** 按用户维度的模块级在途转入锁：弹窗快速关闭再打开时仍拦住重复提交，避免误弹 AFFILIATE_QUOTA_EMPTY */
+const inFlightTransferUsers = new Set<string>();
+const transferListeners = new Set<() => void>();
+
+function notifyTransferListeners() {
+  transferListeners.forEach((listener) => listener());
+}
+
+function subscribeTransferState(listener: () => void) {
+  transferListeners.add(listener);
+  return () => {
+    transferListeners.delete(listener);
+  };
+}
+
+function transferGuardKey(target: {
+  userId: number | null;
+  epoch: number;
+}): string {
+  return target.userId !== null
+    ? `user:${target.userId}`
+    : `session:${target.epoch}`;
+}
+
 /**
  * 把可转入的额度全部转入余额（网关一次转完，不能只转一部分）。成功、没有可转的、出错都给
  * 提示；返利的数字、余额跟着刷新，兑换记录里会多一条「返利转入」。
@@ -294,15 +324,12 @@ function useAffiliateTransfer() {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
-  const [transferring, setTransferring] = useState(false);
-  const inFlightRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
+  const guardKey = transferGuardKey(captureProfileTarget(queryClient));
+  const transferring = useSyncExternalStore(
+    subscribeTransferState,
+    () => inFlightTransferUsers.has(guardKey),
+    () => false,
+  );
 
   const refresh = () => {
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.affiliate });
@@ -313,10 +340,11 @@ function useAffiliateTransfer() {
   };
 
   const transfer = async (): Promise<boolean> => {
-    if (inFlightRef.current) return false;
-    inFlightRef.current = true;
-    setTransferring(true);
     const target = captureProfileTarget(queryClient);
+    const key = transferGuardKey(target);
+    if (inFlightTransferUsers.has(key)) return false;
+    inFlightTransferUsers.add(key);
+    notifyTransferListeners();
     try {
       const result = await affiliateApi.transfer();
       if (!isSameSessionTarget(queryClient, target)) return false;
@@ -355,8 +383,8 @@ function useAffiliateTransfer() {
       }
       return true;
     } finally {
-      inFlightRef.current = false;
-      if (mountedRef.current) setTransferring(false);
+      inFlightTransferUsers.delete(key);
+      notifyTransferListeners();
     }
   };
 

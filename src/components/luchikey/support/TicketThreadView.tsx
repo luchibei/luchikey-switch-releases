@@ -2,9 +2,15 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { RotateCcw, Send } from "lucide-react";
-import { DialogActions, PillButton } from "@/components/luchikey/kit";
+import {
+  DialogActions,
+  FormErrorAlert,
+  PillButton,
+} from "@/components/luchikey/kit";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import {
+  effectiveTicketBodyMax,
+  getActiveTicketBan,
   isTicketsDisabled,
   type Ticket,
   type TicketSummary,
@@ -20,8 +26,8 @@ import {
   ThreadHeader,
   ThreadPlaceholder,
 } from "./TicketThreadParts";
-import { useOverviewSync } from "./ticketQueries";
-import { isClosedStatus } from "./ticketText";
+import { useDialogTicketSummary, useOverviewSync } from "./ticketQueries";
+import { isClosedStatus, ticketBanMessage } from "./ticketText";
 import { useThreadActions } from "./useThreadActions";
 
 interface TicketThreadViewProps {
@@ -54,17 +60,23 @@ export function TicketThreadView({
   onClose,
   onBusyChange,
 }: TicketThreadViewProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const ticket = useTicket(id);
+  const summary = useDialogTicketSummary();
   const detail = ticket.data;
   useOverviewSync(detail);
+  const cachedSummary =
+    summary.data ??
+    queryClient.getQueryData<TicketSummary>(relayQueryKeys.ticketSummary);
+  const ban = getActiveTicketBan(cachedSummary);
+  const writeBlocked = ban !== null;
+  const maxBodyChars = effectiveTicketBodyMax(cachedSummary);
   const actions = useThreadActions({
     id,
     onReplyChange,
-    maxOpen: queryClient.getQueryData<TicketSummary>(
-      relayQueryKeys.ticketSummary,
-    )?.maxOpen,
+    maxOpen: cachedSummary?.maxOpen,
+    maxBodyChars,
   });
   const [confirming, setConfirming] = useState(false);
 
@@ -84,7 +96,10 @@ export function TicketThreadView({
     if (!actions.pendingMessage) return detail.messages;
     return [...detail.messages, actions.pendingMessage];
   }, [detail, actions.pendingMessage]);
-  const send = () => void actions.send(reply);
+  const send = () => {
+    if (writeBlocked) return;
+    void actions.send(reply);
+  };
 
   return (
     <>
@@ -105,8 +120,16 @@ export function TicketThreadView({
         <>
           <TicketMessages
             messages={messages}
+            ticketId={id}
             footer={<RefreshNote ticket={ticket} />}
           />
+          {ban && (
+            <div className="shrink-0 px-7 pt-2">
+              <FormErrorAlert>
+                {ticketBanMessage(t, ban, i18n.language)}
+              </FormErrorAlert>
+            </div>
+          )}
           {closed ? (
             <ClosedNotice
               closedBy={detail.ticket.closedBy}
@@ -119,6 +142,8 @@ export function TicketThreadView({
               onChange={actions.editReply}
               onSend={send}
               sending={actions.sending}
+              disabled={writeBlocked}
+              maxBodyChars={maxBodyChars}
               error={actions.error}
             />
           )}
@@ -139,7 +164,7 @@ export function TicketThreadView({
             <PillButton
               icon={RotateCcw}
               loading={actions.busy === "reopen"}
-              disabled={actions.running}
+              disabled={actions.running || writeBlocked}
               onClick={() => void actions.reopen()}
             >
               {t("luchikey.tickets.thread.reopen")}
@@ -148,7 +173,7 @@ export function TicketThreadView({
             <PillButton
               icon={Send}
               loading={actions.sending}
-              disabled={reply.trim() === "" || actions.running}
+              disabled={reply.trim() === "" || actions.running || writeBlocked}
               onClick={send}
             >
               {t("luchikey.tickets.thread.send")}

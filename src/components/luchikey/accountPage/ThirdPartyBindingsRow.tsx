@@ -152,20 +152,26 @@ export function ThirdPartyBindingsRow({ profile }: { profile: Profile }) {
     const target = captureProfileTarget(queryClient);
     const label = providerLabel(provider);
     try {
-      await identityBindingApi.unbind(provider);
+      const result = await identityBindingApi.unbind(provider);
       if (!isSameSessionTarget(queryClient, target)) return;
       toast.success(
         t("luchikey.profile.bindings.unbindSuccess", { provider: label }),
       );
-      // 网关解绑成功后会调用 RevokeAllUserTokens 吊销当前全部会话，避免继续用失效令牌触发 401
-      const noticeEmail = profile.emailBound ? profile.email : "";
-      if (typeof endSession === "function") {
-        await endSession({
-          kind: "signedOutEverywhere",
-          email: noticeEmail,
+      if (result.signedOut === true) {
+        // 网关解绑成功后会调用 RevokeAllUserTokens 吊销当前全部会话，避免继续用失效令牌触发 401
+        const noticeEmail = profile.emailBound ? profile.email : "";
+        if (typeof endSession === "function") {
+          await endSession({
+            kind: "signedOutEverywhere",
+            email: noticeEmail,
+          });
+        } else if (typeof signOut === "function") {
+          await signOut();
+        }
+      } else {
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.profile,
         });
-      } else if (typeof signOut === "function") {
-        await signOut();
       }
     } catch (error) {
       if (!isSameSessionTarget(queryClient, target)) return;

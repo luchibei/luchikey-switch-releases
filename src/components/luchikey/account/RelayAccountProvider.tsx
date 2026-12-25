@@ -48,10 +48,13 @@ export function formatSessionExpiredMessage(
     ? relayErrorMessage(t, error)
     : t("luchikey.home.expiredBanner");
 }
+import { clearAccountSectionIntent } from "../accountPage/accountSections";
 import { clearCreateKeyIntent } from "../keys/createKeyIntent";
 import { clearNoticePreviewCache } from "../notices/noticeMarkdownPreview";
 import { clearPriceViewIntent } from "../prices/priceIntent";
+import { clearStatusIntent } from "../status/statusIntent";
 import { resetStudioLaunchState } from "../studio/useOpenStudio";
+import { clearUsageViewIntent } from "../usage/usageViewIntent";
 import { clearRedeemFocusIntent } from "../wallet/redeemIntent";
 import { clearShopVisit } from "../wallet/shopReturn";
 import { clearLotteryIntent } from "../lottery/lotteryIntent";
@@ -86,6 +89,7 @@ const ACCOUNT_LOCAL_STORAGE_KEYS = [
   "luchikey.hub.recent",
   "luchikey.keys.listPrefs.v1",
   "luchikey.prices.filters.v1",
+  "luchikey.prices.favorites.v1",
 ] as const;
 /** 打开充值后盯余额多久、多久看一次（到账了提示一下） */
 const RECHARGE_WATCH_MS = 10 * 60_000;
@@ -196,8 +200,11 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     (
       relayTicketsModule as { clearTicketIdempotencyState?: () => void }
     ).clearTicketIdempotencyState?.();
+    clearAccountSectionIntent();
     clearCreateKeyIntent();
     clearPriceViewIntent();
+    clearStatusIntent();
+    clearUsageViewIntent();
     clearRedeemFocusIntent();
     clearLotteryIntent();
     clearPelicanIntent();
@@ -574,12 +581,19 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
         });
     };
     const pollWhenVisible = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "hidden"
+      )
+        return;
       probeBalance();
     };
     const timer = setInterval(pollWhenVisible, RECHARGE_POLL_MS);
     const handleVisibilityChange = () => {
-      if (typeof document !== "undefined" && document.visibilityState === "visible") {
+      if (
+        typeof document !== "undefined" &&
+        document.visibilityState === "visible"
+      ) {
         probeBalance();
       }
     };
@@ -593,7 +607,10 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       active = false;
       clearInterval(timer);
       if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", handleVisibilityChange);
+        document.removeEventListener(
+          "visibilitychange",
+          handleVisibilityChange,
+        );
       }
       unsubscribeFocus();
     };

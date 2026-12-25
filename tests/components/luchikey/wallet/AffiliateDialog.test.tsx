@@ -547,4 +547,83 @@ describe("AffiliateDialog", () => {
     ).toBeNull();
     expect(dialog).not.toHaveTextContent("才能获得返利");
   });
+
+  it("blocks duplicate transfer across fast close/reopen for the same user without blocking another user", async () => {
+    const user = userEvent.setup();
+    let finishTransfer: (value: {
+      transferred: number;
+      balance: number;
+    }) => void = () => undefined;
+    affiliateApi.transfer.mockReturnValue(
+      new Promise((resolve) => {
+        finishTransfer = resolve;
+      }),
+    );
+
+    const client1 = createTestQueryClient();
+    const first = render(
+      <QueryClientProvider client={client1}>
+        <AffiliateDialog open onOpenChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const dialog1 = await findLoadedDialog();
+    const confirm1 = await openTransferConfirm(user, dialog1);
+    await user.click(
+      within(confirm1).getByRole("button", { name: "确认转入" }),
+    );
+    await waitFor(() => expect(affiliateApi.transfer).toHaveBeenCalledTimes(1));
+
+    // Close/unmount and immediately reopen as the same user while transfer is still in flight
+    first.unmount();
+    const client2 = createTestQueryClient();
+    client2.setQueryData(relayQueryKeys.status, {
+      signedIn: true,
+      remembered: true,
+      twoFactorPending: false,
+      host: "sub2api.luchikey.com",
+      user: { id: 1, email: "user@example.com", username: "" },
+    });
+    const second = render(
+      <QueryClientProvider client={client2}>
+        <AffiliateDialog open onOpenChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const dialog2 = await findLoadedDialog();
+    expect(
+      within(dialog2).getByRole("button", { name: "转入余额" }),
+    ).toBeDisabled();
+    expect(affiliateApi.transfer).toHaveBeenCalledTimes(1);
+    expect(toast.info).not.toHaveBeenCalled();
+
+    // Switching to another user is NOT blocked by user 1's in-flight transfer
+    second.unmount();
+    const clientOther = createTestQueryClient();
+    clientOther.setQueryData(relayQueryKeys.status, {
+      signedIn: true,
+      remembered: true,
+      twoFactorPending: false,
+      host: "sub2api.luchikey.com",
+      user: { id: 2, email: "other@example.com", username: "" },
+    });
+    relayAccountApi.status.mockResolvedValue({
+      signedIn: true,
+      remembered: true,
+      twoFactorPending: false,
+      host: "sub2api.luchikey.com",
+      user: { id: 2, email: "other@example.com", username: "" },
+    });
+    render(
+      <QueryClientProvider client={clientOther}>
+        <AffiliateDialog open onOpenChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    const dialogOther = await findLoadedDialog();
+    expect(
+      within(dialogOther).getByRole("button", { name: "转入余额" }),
+    ).toBeEnabled();
+
+    // Cleanly settle the in-flight transfer
+    finishTransfer({ transferred: 3.2, balance: 53.2 });
+    await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+  });
 });

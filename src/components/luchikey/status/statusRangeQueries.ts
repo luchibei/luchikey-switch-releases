@@ -84,6 +84,7 @@ export function isTerminalV2Error(error: unknown): boolean {
       error.kind === "notFound" ||
       error.kind === "notSignedIn" ||
       error.kind === "sessionExpired" ||
+      error.kind === "accountDisabled" ||
       error.reason === "CHANNEL_MONITOR_DISABLED" ||
       error.reason === "CHANNEL_MONITOR_MODE_MISMATCH")
   );

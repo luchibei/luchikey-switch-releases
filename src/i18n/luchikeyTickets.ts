@@ -104,6 +104,17 @@ const zh: Messages = {
       reopened: "工单已重新打开",
       newTicket: "提交新工单",
       loadFailed: "工单没加载出来：{{error}}",
+      attachments: "附件",
+      openInConsole: "在控制台查看",
+      viewAttachmentInConsole: "在网页控制台查看附件 {{name}}",
+    },
+    ban: {
+      permanent:
+        "你的工单提交权限已被停用，暂时无法新建、回复或重新打开工单。如有紧急问题请通过其他渠道联系客服。",
+      temporary:
+        "你已被临时禁止提交工单，将于 {{until}} 自动恢复。期间仍可查看已有工单。",
+      temporaryPlain:
+        "你已被临时禁止提交工单，恢复后可继续提交、回复或重新打开。",
     },
     link: {
       open: "在浏览器中打开 {{url}}",
@@ -134,6 +145,15 @@ const zh: Messages = {
       notFound: "找不到这张工单，可能不属于当前登录的账号",
       disabled: "工单暂未开放",
       statusInvalid: "当前工单状态不支持此操作，请刷新后重试",
+      banned: "你的工单提交权限已被停用，如有问题请通过其他渠道联系客服",
+      tempBanned: "你已被临时禁止提交工单，将于 {{until}} 自动恢复",
+      tempBannedPlain: "你已被临时禁止提交工单，请稍后再试",
+      accountTooNew: "账号注册满 {{days}} 天后才能提交工单",
+      accountTooNewPlain: "账号注册时间未达到提交工单的要求",
+      rechargeTooLow: "累计充值满 {{min}} 后才能提交工单（当前 {{current}}）",
+      rechargeTooLowPlain: "累计充值未达到提交工单的要求",
+      tooManyPending: "你已连续发送 {{max}} 条消息，请等待客服回复后再补充",
+      tooManyPendingPlain: "你已连续发送多条消息，请等待客服回复后再补充",
     },
     categoryLabels: {
       api: "API 使用问题",
@@ -260,6 +280,17 @@ const zhTW: Messages = {
       reopened: "工單已重新開啟",
       newTicket: "提交新工單",
       loadFailed: "工單沒有載入：{{error}}",
+      attachments: "附件",
+      openInConsole: "在控制台檢視",
+      viewAttachmentInConsole: "在網頁控制台檢視附件 {{name}}",
+    },
+    ban: {
+      permanent:
+        "你的工單提交權限已被停用，暫時無法新建、回覆或重新開啟工單。如有緊急問題請透過其他管道聯繫客服。",
+      temporary:
+        "你已被暫時禁止提交工單，將於 {{until}} 自動恢復。期間仍可查看已有工單。",
+      temporaryPlain:
+        "你已被暫時禁止提交工單，恢復後可繼續提交、回覆或重新開啟。",
     },
     link: {
       open: "在瀏覽器中開啟 {{url}}",
@@ -290,6 +321,15 @@ const zhTW: Messages = {
       notFound: "找不到這張工單，可能不屬於目前登入的帳號",
       disabled: "工單暫未開放",
       statusInvalid: "目前工單狀態不支援此操作，請重新整理後重試",
+      banned: "你的工單提交權限已被停用，如有問題請透過其他管道聯繫客服",
+      tempBanned: "你已被暫時禁止提交工單，將於 {{until}} 自動恢復",
+      tempBannedPlain: "你已被暫時禁止提交工單，請稍後再試",
+      accountTooNew: "帳號註冊滿 {{days}} 天後才能提交工單",
+      accountTooNewPlain: "帳號註冊時間未達到提交工單的要求",
+      rechargeTooLow: "累計儲值滿 {{min}} 後才能提交工單（目前 {{current}}）",
+      rechargeTooLowPlain: "累計儲值未達到提交工單的要求",
+      tooManyPending: "你已連續傳送 {{max}} 則訊息，請等待客服回覆後再補充",
+      tooManyPendingPlain: "你已連續傳送多則訊息，請等待客服回覆後再補充",
     },
     categoryLabels: {
       api: "API 使用問題",
@@ -419,6 +459,17 @@ const en: Messages = {
       reopened: "Ticket reopened",
       newTicket: "New ticket",
       loadFailed: "The ticket did not load: {{error}}",
+      attachments: "Attachments",
+      openInConsole: "View in console",
+      viewAttachmentInConsole: "View attachment {{name}} in web console",
+    },
+    ban: {
+      permanent:
+        "Your ticket access has been disabled. You cannot create, reply to, or reopen tickets right now. Please contact support through another channel if urgent.",
+      temporary:
+        "You are temporarily blocked from submitting tickets until {{until}}. You can still view existing tickets.",
+      temporaryPlain:
+        "You are temporarily blocked from submitting tickets. You can submit, reply, or reopen once the restriction ends.",
     },
     link: {
       open: "Open {{url}} in browser",
@@ -450,6 +501,23 @@ const en: Messages = {
       disabled: "Tickets are not available",
       statusInvalid:
         "This action is not allowed in the ticket's current status. Refresh and try again.",
+      banned:
+        "Your ticket access has been disabled. Please contact support through another channel",
+      tempBanned:
+        "You are temporarily blocked from submitting tickets until {{until}}",
+      tempBannedPlain:
+        "You are temporarily blocked from submitting tickets. Please try again later",
+      accountTooNew:
+        "Your account must be at least {{days}} days old to submit a ticket",
+      accountTooNewPlain: "Your account is too new to submit a ticket",
+      rechargeTooLow:
+        "Total recharge of at least {{min}} is required to submit a ticket (current: {{current}})",
+      rechargeTooLowPlain:
+        "Your total recharge has not met the requirement to submit a ticket",
+      tooManyPending:
+        "You have sent {{max}} messages in a row. Please wait for support to reply before adding more",
+      tooManyPendingPlain:
+        "You have sent too many consecutive messages. Please wait for support to reply",
     },
     categoryLabels: {
       api: "API usage",

@@ -7,6 +7,7 @@ import {
   PillButton,
   useCopyFeedback,
 } from "@/components/luchikey/kit";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import { totpApi } from "@/lib/api/relayTotp";
 import { toast } from "@/lib/toast";
 import { recoveryCodesFileText } from "./otpauth";
@@ -47,6 +48,7 @@ export function RecoveryCodesStep({
   const [generatedAt] = useState(() => new Date());
   const listRef = useRef<HTMLUListElement>(null);
   const saveInFlightRef = useRef(false);
+  const mountedRef = useMountedRef();
   const { copied, protection, copy } = useCopyFeedback();
   const empty = codes.length === 0;
 
@@ -80,14 +82,16 @@ export function RecoveryCodesStep({
         codes,
       );
       const path = await totpApi.saveRecoveryCodes(content);
+      if (!mountedRef.current) return;
       // 用户在保存对话框里点了取消：什么都不说
       if (path) toast.success(t("luchikey.twoFactor.codes.saved", { path }));
     } catch (error) {
+      if (!mountedRef.current) return;
       console.error("[luchikey] Failed to save recovery codes", error);
       toast.error(t("luchikey.twoFactor.codes.saveFailed"));
     } finally {
       saveInFlightRef.current = false;
-      setSaving(false);
+      if (mountedRef.current) setSaving(false);
     }
   };
 

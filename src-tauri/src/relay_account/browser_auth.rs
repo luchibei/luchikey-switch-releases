@@ -226,7 +226,7 @@ pub(crate) fn deliver_browser_auth_deeplink(url_str: &str) -> bool {
         log::warn!("browser_auth: received deeplink callback with no active auth flow");
         return true;
     };
-    if active.expected_state != cb.state {
+    if !ct_eq_str(&active.expected_state, &cb.state) {
         log::warn!("browser_auth: ignored deeplink callback with mismatched state");
         return true;
     }
@@ -612,6 +612,8 @@ mod tests {
                     async move {
                         tokio::spawn(async move {
                             tokio::time::sleep(Duration::from_millis(20)).await;
+                            let bad = "luchikey://auth/callback?code=handoff_code_1234567890&state=wrong-state";
+                            assert!(deliver_browser_auth_deeplink(bad));
                             let dl = format!(
                                 "luchikey://auth/callback?code=handoff_code_1234567890&state={state}"
                             );

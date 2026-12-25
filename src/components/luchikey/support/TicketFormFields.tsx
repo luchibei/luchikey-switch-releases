@@ -200,22 +200,31 @@ export const TitleField = forwardRef<HTMLInputElement, TextFieldProps>(
 );
 
 interface BodyFieldProps extends TextFieldProps {
+  /** 正文最大字符数（按码位数），默认 `TICKET_BODY_MAX` */
+  max?: number;
   /** Ctrl / ⌘ + Enter：提交 */
   onSubmit: () => void;
 }
 
 export const BodyField = forwardRef<HTMLTextAreaElement, BodyFieldProps>(
-  function BodyField({ value, onChange, onSubmit, error }, ref) {
+  function BodyField(
+    { value, max = TICKET_BODY_MAX, onChange, onSubmit, error },
+    ref,
+  ) {
     const { t } = useTranslation();
     const id = useId();
     const errorId = useId();
+    const maxChars =
+      typeof max === "number" && Number.isFinite(max) && max > 0
+        ? Math.floor(max)
+        : TICKET_BODY_MAX;
     return (
       <div className="flex flex-col gap-1.5">
         <div className="flex items-baseline justify-between gap-3">
           <label htmlFor={id} className={FIELD_LABEL_CLASS}>
             {t("luchikey.tickets.create.bodyLabel")}
           </label>
-          <CharCounter count={codePoints(value.trim())} max={TICKET_BODY_MAX} />
+          <CharCounter count={codePoints(value.trim())} max={maxChars} />
         </div>
         <Textarea
           ref={ref}

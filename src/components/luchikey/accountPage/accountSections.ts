@@ -36,6 +36,8 @@ export const requestAccountSection = (id: AccountSectionId): void =>
 export const takeAccountSectionIntent = (): AccountSectionId | null =>
   sectionIntent.take() ?? null;
 
+export const clearAccountSectionIntent = (): void => sectionIntent.clear();
+
 export const subscribeAccountSectionIntent = (
   listener: () => void,
 ): (() => void) => sectionIntent.subscribe(listener);

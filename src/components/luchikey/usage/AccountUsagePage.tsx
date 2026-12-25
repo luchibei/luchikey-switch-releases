@@ -204,6 +204,8 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
     const signedInAfterMount = !prevSignedIn && signedIn;
     if (!signedIn || switchedAccount) {
       setModelChoices(null);
+      setActiveErrorQuery(null);
+      setTopTab("logs");
       setFilters(readUsageFilters());
       setLogSort(DEFAULT_USAGE_SORT);
       setRangeAnchor(new Date());

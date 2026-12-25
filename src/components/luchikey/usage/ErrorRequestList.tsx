@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RotateCw } from "lucide-react";
 import {
@@ -133,10 +133,11 @@ export function ErrorRequestList({
         sort,
       }
     : null;
+  const onErrorQueryChangeRef = useRef(onErrorQueryChange);
+  onErrorQueryChangeRef.current = onErrorQueryChange;
   useEffect(() => {
-    onErrorQueryChange?.(query);
+    onErrorQueryChangeRef.current?.(query);
   }, [
-    onErrorQueryChange,
     base?.startDate,
     base?.endDate,
     base?.timezone,
@@ -147,6 +148,11 @@ export function ErrorRequestList({
     sort.by,
     sort.order,
   ]);
+  useEffect(() => {
+    return () => {
+      onErrorQueryChangeRef.current?.(null);
+    };
+  }, []);
   const errors = useUsageErrors(query, true);
   const pages = errors.data?.pages ?? [];
   // 分页按偏移量：翻页之间有新记录时同一条会出现两次，按 id 去掉

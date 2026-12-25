@@ -1,13 +1,26 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
-import { ArrowDown } from "lucide-react";
-import type { TicketMessage } from "@/lib/api/relayTickets";
+import { ArrowDown, ExternalLink, Paperclip } from "lucide-react";
+import type { TicketAttachment, TicketMessage } from "@/lib/api/relayTickets";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { cn } from "@/lib/utils";
+import { useOpenRelayConsolePath } from "../useOpenRelayConsole";
 import { LinkifiedText } from "./TicketParts";
 import { isSendingMessage } from "./ticketForm";
 
 const NEAR_BOTTOM_PX = 40;
+
+/** 附件体积展示：整数不带 `.0` */
+function formatAttachmentSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "";
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kb = bytes / 1024;
+  if (kb < 1024) {
+    return `${kb >= 100 ? Math.round(kb) : Number(kb.toFixed(1))} KB`;
+  }
+  const mb = kb / 1024;
+  return `${mb >= 100 ? Math.round(mb) : Number(mb.toFixed(1))} MB`;
+}
 
 function isNearBottom(node: HTMLElement): boolean {
   return (
@@ -21,9 +34,12 @@ function isNearBottom(node: HTMLElement): boolean {
  */
 export function TicketMessages({
   messages,
+  ticketId,
   footer,
 }: {
   messages: readonly TicketMessage[];
+  /** 当前工单编号：附件芯片通过网页控制台安全打开原图 */
+  ticketId?: number;
   /** 最下面的一行小字（自动刷新） */
   footer?: ReactNode;
 }) {
@@ -87,7 +103,11 @@ export function TicketMessages({
         ) : (
           <ol className="m-0 flex list-none flex-col gap-3 p-0">
             {messages.map((message) => (
-              <MessageBubble key={message.id} message={message} />
+              <MessageBubble
+                key={message.id}
+                message={message}
+                ticketId={ticketId}
+              />
             ))}
           </ol>
         )}
@@ -109,10 +129,17 @@ export function TicketMessages({
   );
 }
 
-function MessageBubble({ message }: { message: TicketMessage }) {
+function MessageBubble({
+  message,
+  ticketId,
+}: {
+  message: TicketMessage;
+  ticketId?: number;
+}) {
   const { t, i18n } = useTranslation();
   const mine = !message.fromStaff;
   const sending = isSendingMessage(message);
+  const attachments = message.attachments ?? [];
   return (
     <li
       aria-busy={sending || undefined}
@@ -148,6 +175,70 @@ function MessageBubble({ message }: { message: TicketMessage }) {
       >
         <LinkifiedText text={message.body} />
       </p>
+      {attachments.length > 0 && (
+        <ul
+          aria-label={t("luchikey.tickets.thread.attachments")}
+          className={cn(
+            "m-0 flex max-w-[85%] list-none flex-wrap gap-1.5 p-0",
+            mine ? "justify-end" : "justify-start",
+          )}
+        >
+          {attachments.map((attachment) => (
+            <AttachmentChip
+              key={attachment.id}
+              attachment={attachment}
+              ticketId={ticketId ?? attachment.ticketId}
+            />
+          ))}
+        </ul>
+      )}
+    </li>
+  );
+}
+
+/** 附件只展示文件名与大小，并引导在网页控制台安全鉴权查看原图（不向外部浏览器泄露鉴权 API 地址） */
+function AttachmentChip({
+  attachment,
+  ticketId,
+}: {
+  attachment: TicketAttachment;
+  ticketId?: number;
+}) {
+  const { t } = useTranslation();
+  const openConsolePath = useOpenRelayConsolePath();
+  const sizeLabel = formatAttachmentSize(attachment.sizeBytes);
+  const consolePath =
+    ticketId !== undefined && Number.isInteger(ticketId) && ticketId > 0
+      ? `/support-tickets/${ticketId}`
+      : "/support-tickets";
+  return (
+    <li className="inline-flex max-w-full items-center gap-1.5 rounded-[12px] bg-[var(--lk-panel-2)] px-2.5 py-1.5 text-[12px] leading-4 text-[var(--lk-ink-1)] shadow-[inset_0_0_0_1px_var(--lk-line-soft)]">
+      <Paperclip
+        aria-hidden="true"
+        className="lk-icon h-3.5 w-3.5 shrink-0 text-[var(--lk-ink-3)]"
+      />
+      <span
+        className="max-w-[180px] truncate font-medium"
+        title={attachment.fileName}
+      >
+        {attachment.fileName}
+      </span>
+      {sizeLabel && (
+        <span className="lk-num shrink-0 text-[11px] text-[var(--lk-ink-3)]">
+          {sizeLabel}
+        </span>
+      )}
+      <button
+        type="button"
+        aria-label={t("luchikey.tickets.thread.viewAttachmentInConsole", {
+          name: attachment.fileName,
+        })}
+        onClick={() => void openConsolePath(consolePath)}
+        className="inline-flex shrink-0 items-center gap-0.5 rounded-[4px] font-semibold text-[var(--lk-link)] hover:text-[var(--lk-link-hover)] hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        <span>{t("luchikey.tickets.thread.openInConsole")}</span>
+        <ExternalLink aria-hidden="true" className="lk-icon h-3 w-3" />
+      </button>
     </li>
   );
 }

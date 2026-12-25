@@ -75,6 +75,11 @@ const REASON_KEYS: Record<string, string> = {
   TOTP_ALREADY_ENABLED: "luchikey.accountErrors.totpAlreadyEnabled",
   TOTP_NOT_ENABLED: "luchikey.accountErrors.totpNotEnabled",
   TOTP_NOT_SETUP: "luchikey.accountErrors.totpNotSetup",
+  TOTP_CACHE_UNAVAILABLE: "luchikey.accountErrors.totpCacheUnavailable",
+  TOTP_VERIFY_ERROR: "luchikey.accountErrors.totpVerifyError",
+  IDENTITY_UNBIND_LAST_METHOD:
+    "luchikey.accountErrors.identityUnbindLastMethod",
+  EMAIL_BINDING_REQUIRED: "luchikey.accountErrors.emailBindingRequired",
   EMAIL_VERIFY_NOT_ENABLED: "luchikey.accountErrors.emailVerifyNotEnabled",
   PASSKEY_DISABLED: "luchikey.accountErrors.passkeyDisabled",
   PASSKEY_NOT_FOUND: "luchikey.accountErrors.passkeyNotFound",
@@ -534,6 +539,11 @@ const INVOICE_ERROR_DEFAULTS: Record<string, string> = {
   SUPPORT_TICKET_STATUS_INVALID: "当前工单状态不支持此操作，请刷新后重试",
   CHECKIN_INACTIVITY_RESET:
     "连续签到期间未调用 API，签到临时余额和连续天数已清零，请先调用一次 API 再来签到",
+  IDENTITY_UNBIND_LAST_METHOD:
+    "无法解绑唯一的登录方式，请先绑定邮箱或其他第三方账号",
+  EMAIL_BINDING_REQUIRED: "请先绑定并验证登录邮箱后再进行此操作",
+  TOTP_CACHE_UNAVAILABLE: "两步验证服务暂时不可用，请稍后再试",
+  TOTP_VERIFY_ERROR: "两步验证校验失败，请稍后重试",
 };
 
 /** 要等多久：一分半以内按秒，再长按分钟（向上取整）。 */

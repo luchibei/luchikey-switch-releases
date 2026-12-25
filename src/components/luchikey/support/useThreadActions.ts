@@ -30,6 +30,8 @@ interface ThreadActionsOptions {
   onReplyChange: (text: string) => void;
   /** 未关闭工单的上限（重新打开被拒时提示里写出来） */
   maxOpen: number | undefined;
+  /** 网关配置的单条消息字符上限（按码位数），默认 `TICKET_BODY_MAX` */
+  maxBodyChars?: number;
 }
 
 /**
@@ -41,6 +43,7 @@ export function useThreadActions({
   id,
   onReplyChange,
   maxOpen,
+  maxBodyChars = TICKET_BODY_MAX,
 }: ThreadActionsOptions) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
@@ -96,13 +99,17 @@ export function useThreadActions({
 
   const send = async (text: string) => {
     const body = text.trim();
-    const problem = replyProblem(body);
+    const maxChars =
+      typeof maxBodyChars === "number" &&
+      Number.isFinite(maxBodyChars) &&
+      maxBodyChars > 0
+        ? Math.floor(maxBodyChars)
+        : TICKET_BODY_MAX;
+    const problem = replyProblem(body, maxChars);
     // 空的不发（发送按钮本来就是灰的）
     if (problem === "required" || working.current) return;
     if (problem === "tooLong") {
-      setError(
-        t("luchikey.tickets.thread.replyTooLong", { max: TICKET_BODY_MAX }),
-      );
+      setError(t("luchikey.tickets.thread.replyTooLong", { max: maxChars }));
       return;
     }
     working.current = true;

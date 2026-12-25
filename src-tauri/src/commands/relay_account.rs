@@ -374,6 +374,21 @@ pub async fn relay_bind_email(
     res
 }
 
+/// 解绑第三方登录方式；成功后网关作废全部会话，本机同步忘掉匹配的会话。
+#[tauri::command]
+pub async fn relay_unbind_identity(
+    app: tauri::AppHandle,
+    state: State<'_, RelayAccountState>,
+    provider: String,
+) -> Result<SignedOutOutcome, RelayError> {
+    let account = state.account()?;
+    let res = account.unbind_identity(&provider).await;
+    if res.as_ref().is_ok_and(|o| o.signed_out) {
+        clear_console_if_needed(&app, account).await;
+    }
+    res
+}
+
 #[tauri::command]
 pub async fn relay_delete_passkey(
     state: State<'_, RelayAccountState>,
@@ -1366,6 +1381,10 @@ pub async fn relay_download_invoice_file<R: tauri::Runtime>(
     };
     let filename = sanitize_download_filename(resp.filename.as_deref(), ext, &fallback_stem);
 
+    if account.current_session_id().await.ok() != Some(session_id) {
+        return Err(RelayError::session_expired());
+    }
+
     let result =
         save_bytes_with_dialog(app, filename, filter_label, filter_exts, resp.bytes).await?;
     if result.saved {
@@ -1436,8 +1455,8 @@ pub async fn relay_export_usage_csv<R: tauri::Runtime>(
     query: Option<BTreeMap<String, String>>,
 ) -> Result<SavedFileResult, RelayError> {
     let validated_query = validate_usage_export_query(&query.unwrap_or_default())?;
-    let (resp, _session_id) = state
-        .account()?
+    let account = state.account()?;
+    let (resp, session_id) = account
         .authed_binary(
             reqwest::Method::GET,
             "/usage/export",
@@ -1460,6 +1479,9 @@ pub async fn relay_export_usage_csv<R: tauri::Runtime>(
         )
     })??;
     let filename = sanitize_download_filename(resp.filename.as_deref(), "csv", "usage");
+    if account.current_session_id().await.ok() != Some(session_id) {
+        return Err(RelayError::session_expired());
+    }
     save_bytes_with_dialog(app, filename, "CSV", &["csv"], safe_bytes).await
 }
 

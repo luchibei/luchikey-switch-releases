@@ -1,11 +1,18 @@
-import { useContext, useId, useState } from "react";
+import { useContext, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, CreditCard } from "lucide-react";
 import { PillButton, StatusPill } from "@/components/luchikey/kit";
+import { useMountedRef } from "@/hooks/useMountedRef";
 import { fetchAutoCredit, type AutoCreditEntry } from "@/lib/api/relayBilling";
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
+import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { PaymentCenterContext } from "../wallet/payment/PaymentCenterContext";
 import { AccountRow } from "./parts";
@@ -23,13 +30,16 @@ export const ACCOUNT_AUTO_CREDIT_QUERY_KEY = [
 export function AutoCreditCard() {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const { signedIn } = useRelayAccount();
+  const queryClient = useQueryClient();
+  const { signedIn, reportError } = useRelayAccount();
   const paymentCenter = useContext(PaymentCenterContext);
   const [expanded, setExpanded] = useState(false);
   const [extraEntries, setExtraEntries] = useState<AutoCreditEntry[]>([]);
   const [nextBeforeId, setNextBeforeId] = useState<number | null>(null);
   const [hasMoreExtra, setHasMoreExtra] = useState<boolean | null>(null);
   const [loadingMore, setLoadingMore] = useState(false);
+  const inFlightRef = useRef(false);
+  const mountedRef = useMountedRef();
   const panelId = useId();
 
   const query = useQuery({
@@ -40,6 +50,16 @@ export function AutoCreditCard() {
     retry: false,
   });
 
+  const dataUpdatedAtRef = useRef(query.dataUpdatedAt);
+  dataUpdatedAtRef.current = query.dataUpdatedAt;
+
+  // 缓存刷新后丢弃旧翻页结果，避免与新一轮首页记录重复或错位
+  useEffect(() => {
+    setExtraEntries([]);
+    setNextBeforeId(null);
+    setHasMoreExtra(null);
+  }, [query.dataUpdatedAt]);
+
   const data = query.data;
   if (
     !data ||
@@ -48,23 +68,48 @@ export function AutoCreditCard() {
     return null;
   }
 
-  const allEntries =
-    extraEntries.length > 0 ? [...data.entries, ...extraEntries] : data.entries;
+  const seenIds = new Set<number>();
+  const allEntries: AutoCreditEntry[] = [];
+  for (const entry of [...data.entries, ...extraEntries]) {
+    if (seenIds.has(entry.id)) continue;
+    seenIds.add(entry.id);
+    allEntries.push(entry);
+  }
   const canLoadMore = hasMoreExtra ?? data.hasMore;
   const cursor = nextBeforeId ?? data.nextBeforeId;
 
   const loadMore = async () => {
-    if (!canLoadMore || !cursor || loadingMore) return;
+    if (!canLoadMore || !cursor || loadingMore || inFlightRef.current) return;
+    inFlightRef.current = true;
     setLoadingMore(true);
+    const target = captureProfileTarget(queryClient);
+    const startedUpdatedAt = dataUpdatedAtRef.current;
     try {
       const page = await fetchAutoCredit({ beforeId: cursor });
+      if (
+        !mountedRef.current ||
+        !isSameSessionTarget(queryClient, target) ||
+        dataUpdatedAtRef.current !== startedUpdatedAt
+      ) {
+        return;
+      }
       setExtraEntries((prev) => [...prev, ...page.entries]);
       setNextBeforeId(page.nextBeforeId);
       setHasMoreExtra(page.hasMore);
-    } catch {
-      // 忽略翻页失败，保留已有列表
+    } catch (error) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
+      reportError?.(error);
+      toast.error(
+        t("luchikey.accountPage.autoCredit.loadMoreFailed", {
+          reason: relayErrorMessage(t, error),
+          defaultValue: "加载更多信用额度记录失败：{{reason}}",
+        }),
+      );
     } finally {
-      setLoadingMore(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) setLoadingMore(false);
     }
   };
 
@@ -79,6 +124,7 @@ export function AutoCreditCard() {
           <div className="flex flex-wrap items-center gap-2">
             {data.outstanding > 0 && paymentCenter && (
               <PillButton
+                type="button"
                 size="sm"
                 variant="soft"
                 onClick={() => paymentCenter.openTopUp()}
@@ -87,6 +133,7 @@ export function AutoCreditCard() {
               </PillButton>
             )}
             <PillButton
+              type="button"
               size="sm"
               variant="outline"
               aria-expanded={expanded}
@@ -172,6 +219,7 @@ export function AutoCreditCard() {
               )}
               {canLoadMore && cursor && (
                 <PillButton
+                  type="button"
                   size="sm"
                   variant="ghost"
                   loading={loadingMore}

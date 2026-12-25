@@ -15,8 +15,9 @@ import {
   PillButton,
 } from "@/components/luchikey/kit";
 import {
-  TICKET_BODY_MAX,
   TICKET_TITLE_MAX,
+  effectiveTicketBodyMax,
+  getActiveTicketBan,
   isTicketsDisabled,
   ticketsApi,
 } from "@/lib/api/relayTickets";
@@ -45,7 +46,11 @@ import {
   type FieldProblem,
 } from "./ticketForm";
 import { useDialogTicketSummary } from "./ticketQueries";
-import { summaryIsStale, ticketErrorMessage } from "./ticketText";
+import {
+  summaryIsStale,
+  ticketBanMessage,
+  ticketErrorMessage,
+} from "./ticketText";
 
 interface TicketCreateViewProps {
   draft: CreateDraft;
@@ -80,7 +85,7 @@ export function TicketCreateView({
   onCreated,
   onClose,
 }: TicketCreateViewProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const summary = useDialogTicketSummary();
@@ -102,9 +107,12 @@ export function TicketCreateView({
 
   const categories = summary.data?.categories ?? [];
   const category = chosenCategory(draft, categories);
+  const maxBodyChars = effectiveTicketBodyMax(summary.data);
+  const ban = getActiveTicketBan(summary.data);
   const problems = draftProblems(
     { category, title: draft.title, body: draft.body },
     categories,
+    maxBodyChars,
   );
   const atLimit =
     summary.data !== undefined &&
@@ -113,6 +121,7 @@ export function TicketCreateView({
   // 分类就会回「分类无效」，界面只能说「分类有变动」，其实是分类没取到
   const summaryMissing = summary.data === undefined;
   const disabled = isTicketsDisabled(summary.error);
+  const writeBlocked = ban !== null;
 
   const update = (patch: Partial<CreateDraft>) => {
     onDraftChange((current) => ({ ...current, ...patch }));
@@ -140,11 +149,12 @@ export function TicketCreateView({
   };
 
   const submit = async () => {
-    // 概况还没取到（不知道要不要选分类）、到了上限、正在提交或已提交成功：不发
+    // 概况还没取到（不知道要不要选分类）、被禁用、到了上限、正在提交或已提交成功：不发
     if (
       submittingRef.current ||
       submittedRef.current ||
       sending ||
+      writeBlocked ||
       atLimit ||
       summaryMissing
     ) {
@@ -177,7 +187,10 @@ export function TicketCreateView({
         return;
       }
       setSubmitError(
-        ticketErrorMessage(t, error, { maxOpen: summary.data?.maxOpen }),
+        ticketErrorMessage(t, error, {
+          maxOpen: summary.data?.maxOpen,
+          locale: i18n.language,
+        }),
       );
       reportError(error);
       // 分类改了、未关闭的满了：取一次新的概况，界面跟着变
@@ -206,6 +219,11 @@ export function TicketCreateView({
           </div>
         ) : (
           <div className="flex flex-col gap-3.5 px-7 pb-3 pt-2">
+            {ban && (
+              <FormErrorAlert>
+                {ticketBanMessage(t, ban, i18n.language)}
+              </FormErrorAlert>
+            )}
             {summary.data && summary.data.notice.trim() !== "" && (
               <NoticeBox text={summary.data.notice} />
             )}
@@ -213,7 +231,9 @@ export function TicketCreateView({
               <div className="flex flex-wrap items-center gap-2">
                 <FormErrorAlert>
                   {t("luchikey.tickets.create.summaryFailed", {
-                    error: ticketErrorMessage(t, summary.error),
+                    error: ticketErrorMessage(t, summary.error, {
+                      locale: i18n.language,
+                    }),
                   })}
                 </FormErrorAlert>
                 <PillButton
@@ -269,13 +289,14 @@ export function TicketCreateView({
             <BodyField
               ref={bodyRef}
               value={draft.body}
+              max={maxBodyChars}
               onChange={(body) => update({ body })}
               onSubmit={() => void submit()}
               error={fieldError(
                 problems.body,
                 "luchikey.tickets.create.needBody",
                 "luchikey.tickets.create.bodyTooLong",
-                TICKET_BODY_MAX,
+                maxBodyChars,
               )}
             />
             <SecretTips text={`${draft.title}\n${draft.body}`} />
@@ -291,7 +312,7 @@ export function TicketCreateView({
           <PillButton
             icon={Send}
             loading={sending}
-            disabled={sending || atLimit || summaryMissing}
+            disabled={sending || writeBlocked || atLimit || summaryMissing}
             onClick={() => void submit()}
           >
             {t("luchikey.tickets.create.submit")}

@@ -62,9 +62,16 @@ function textProblem(text: string, max: number): FieldProblem | undefined {
 export function draftProblems(
   input: { category: string; title: string; body: string },
   categories: readonly string[],
+  maxBodyChars: number = TICKET_BODY_MAX,
 ): DraftProblems {
+  const maxChars =
+    typeof maxBodyChars === "number" &&
+    Number.isFinite(maxBodyChars) &&
+    maxBodyChars > 0
+      ? Math.floor(maxBodyChars)
+      : TICKET_BODY_MAX;
   const title = textProblem(input.title, TICKET_TITLE_MAX);
-  const body = textProblem(input.body, TICKET_BODY_MAX);
+  const body = textProblem(input.body, maxChars);
   return {
     ...(categories.length > 0 && input.category === ""
       ? { category: "required" as const }
@@ -79,8 +86,17 @@ export function hasProblems(problems: DraftProblems): boolean {
 }
 
 /** 回复：空的不发，太长的提示 */
-export function replyProblem(text: string): FieldProblem | undefined {
-  return textProblem(text, TICKET_BODY_MAX);
+export function replyProblem(
+  text: string,
+  maxBodyChars: number = TICKET_BODY_MAX,
+): FieldProblem | undefined {
+  const maxChars =
+    typeof maxBodyChars === "number" &&
+    Number.isFinite(maxBodyChars) &&
+    maxBodyChars > 0
+      ? Math.floor(maxBodyChars)
+      : TICKET_BODY_MAX;
+  return textProblem(text, maxChars);
 }
 
 /** 正在发的回复先放进对话（「发送中…」），用负数 id：网关的 id 都是正数，回应到了整份换掉 */

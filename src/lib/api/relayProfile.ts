@@ -1,4 +1,6 @@
+import { invoke } from "@tauri-apps/api/core";
 import { z } from "zod";
+import type { RelaySignedOutOutcome } from "./relayAccount";
 import {
   bool,
   list,
@@ -63,6 +65,7 @@ export const ProfileSchema = z
     total_recharged: num(),
     // 老网关没有这个字段：当作有邮箱（能改密码）
     email_bound: bool(true),
+    totp_enabled: bool(),
     google_bound: bool(),
     github_bound: bool(),
     linuxdo_bound: bool(),
@@ -110,6 +113,8 @@ export const ProfileSchema = z
        * 先绑定邮箱，绑定时设的密码就是登录密码）
        */
       emailBound: profile.email_bound,
+      /** 是否已开启两步验证（TOTP） */
+      totpEnabled: profile.totp_enabled,
       /** 绑定了的第三方登录 */
       thirdParty: {
         google: profile.google_bound || nestedBound("google"),
@@ -129,8 +134,12 @@ type ParsedProfile = z.output<typeof ProfileSchema>;
  * 解析出来的资料一定带 `frozenBalance`（缺了是 0）；类型上把它标成可选，
  * 手写的资料（测试夹具、乐观更新）可以不写它，读的地方按 `?? 0` 处理。
  */
-export type Profile = Omit<ParsedProfile, "frozenBalance" | "thirdParty"> & {
+export type Profile = Omit<
+  ParsedProfile,
+  "frozenBalance" | "totpEnabled" | "thirdParty"
+> & {
   frozenBalance?: number;
+  totpEnabled?: boolean;
   thirdParty: {
     google?: boolean;
     github?: boolean;
@@ -150,19 +159,6 @@ export type ThirdPartyProvider =
   | "wechat"
   | "qq"
   | "dingtalk";
-
-const IdentityBindStartSchema = z
-  .object({
-    auth_url: optionalStr(),
-    authorize_url: optionalStr(),
-    url: optionalStr(),
-    redirect_url: optionalStr(),
-  })
-  .transform((d) => ({
-    authUrl: d.auth_url ?? d.authorize_url ?? d.url ?? d.redirect_url ?? "",
-  }));
-
-export type IdentityBindStartResult = z.output<typeof IdentityBindStartSchema>;
 
 /** 改资料：只发给了的字段 */
 export interface ProfileUpdate {
@@ -234,19 +230,16 @@ export const emailBindingApi = {
     ),
 };
 
-/** 第三方账号绑定：发起 OAuth 绑定链接与解绑 */
-export const identityBindingApi = {
-  start: (provider: ThirdPartyProvider): Promise<IdentityBindStartResult> =>
-    relayCall(
-      "account.startIdentityBinding" as RelayEndpoint,
-      IdentityBindStartSchema,
-      { body: { provider } },
-    ),
+/** 解绑第三方登录方式：网关会吊销所有会话令牌，成功后 Rust 同步清理当前会话 */
+export function unbindIdentity(
+  provider: ThirdPartyProvider,
+): Promise<RelaySignedOutOutcome> {
+  return invoke("relay_unbind_identity", { provider });
+}
 
-  unbind: (provider: ThirdPartyProvider): Promise<void> =>
-    relayCall("account.unbindIdentity" as RelayEndpoint, z.unknown(), {
-      path: { provider },
-    }).then(() => undefined),
+/** 第三方账号绑定：解绑（绑定流程在浏览器控制台完成） */
+export const identityBindingApi = {
+  unbind: unbindIdentity,
 };
 
 /** 同一类验证码多久能再发一次（网关的冷却） */

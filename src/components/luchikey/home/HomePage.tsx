@@ -13,6 +13,7 @@ import type { GlobalPage } from "@/lib/navigation";
 import type { VisibleApps } from "@/types";
 import { RelaySetupDialog } from "../RelaySetupDialog";
 import { HomeQuickSetupDialog } from "./HomeQuickSetupDialog";
+import { SecurityTotpNudgeBanner } from "../account/SecurityTotpNudgeBanner";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useGroupRates } from "../account/pricingQueries";
 import {
@@ -271,6 +272,7 @@ export function HomePage({
             />
           )}
           {signedIn && <LowBalanceBanner onNavigate={onNavigate} />}
+          {signedIn && <SecurityTotpNudgeBanner onNavigate={onNavigate} />}
           {signedIn &&
             settings.data?.subscriptionEnabled &&
             subscriptionsQuery.data && (

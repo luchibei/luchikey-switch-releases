@@ -64,6 +64,8 @@ struct Mock {
     mcp_revoked_grants: Vec<String>,
     mcp_authorize_bodies: Vec<Value>,
     mcp_authorize_decide_responses: Vec<(StatusCode, Value)>,
+    unbind_entered: Option<tokio::sync::oneshot::Sender<()>>,
+    unbind_release: Option<tokio::sync::oneshot::Receiver<()>>,
 }
 
 type Shared = Arc<Mutex<Mock>>;
@@ -555,6 +557,34 @@ async fn security_call(
             "current password is incorrect",
         );
     }
+    if route == "DELETE /user/account-bindings/last_only" {
+        let mut mock = mock.lock().unwrap();
+        if let Some(denied) = check_auth(&mut mock, &headers) {
+            return denied;
+        }
+        return handler_error(
+            StatusCode::BAD_REQUEST,
+            "IDENTITY_UNBIND_LAST_METHOD",
+            "cannot unbind the only sign-in method",
+        );
+    }
+    if route.starts_with("DELETE /user/account-bindings/") {
+        let (entered, release) = {
+            let mut mock = mock.lock().unwrap();
+            if let Some(denied) = check_auth(&mut mock, &headers) {
+                return denied;
+            }
+            mock.console_calls.push((route, HashMap::new(), body));
+            (mock.unbind_entered.take(), mock.unbind_release.take())
+        };
+        if let Some(tx) = entered {
+            let _ = tx.send(());
+        }
+        if let Some(rx) = release {
+            let _ = rx.await;
+        }
+        return ok(json!({"message": "ok"}));
+    }
     console_call(
         &mock,
         &headers,
@@ -936,6 +966,10 @@ async fn start_gateway() -> Gateway {
             post(support_call),
         )
         .route("/api/v1/user/account-bindings/email", post(security_call))
+        .route(
+            "/api/v1/user/account-bindings/:provider",
+            delete(security_call),
+        )
         .route("/api/v1/user/password", put(security_call))
         .route("/api/v1/auth/revoke-all-sessions", post(security_call))
         .route("/api/v1/auth/register", post(security_call))
@@ -1947,6 +1981,84 @@ async fn signing_out_everywhere_and_changing_the_email_also_sign_out() {
         .unwrap_err();
     assert_eq!(error.kind, RelayErrorKind::InvalidRequest);
     assert!(h.account.status().await.signed_in);
+}
+
+#[tokio::test]
+async fn unbinding_identity_signs_out_matching_session_and_rejects_bad_providers() {
+    let h = Harness::new().await;
+    // 未登录时不发请求
+    let not_signed_in = h.account.unbind_identity("github").await.unwrap_err();
+    assert_eq!(not_signed_in.kind, RelayErrorKind::NotSignedIn);
+    assert!(h.gateway.with(|m| m.console_calls.is_empty()));
+
+    h.sign_in().await;
+    // 非法 provider 标识在本地直接拦下，不发请求且保持登录态
+    let too_long = "a".repeat(33);
+    for bad in [
+        "",
+        "   ",
+        "../admin",
+        "github/foo",
+        "github?x=1",
+        "github#x",
+        "git hub",
+        too_long.as_str(),
+    ] {
+        let err = h.account.unbind_identity(bad).await.unwrap_err();
+        assert_eq!(err.kind, RelayErrorKind::InvalidRequest, "bad={bad:?}");
+    }
+    assert!(h.gateway.with(|m| m.console_calls.is_empty()));
+    assert!(h.account.status().await.signed_in);
+
+    // 网关拒绝解绑唯一登录方式时，原样透传错误原因并保留当前会话
+    let last_method = h.account.unbind_identity("last_only").await.unwrap_err();
+    assert_eq!(last_method.kind, RelayErrorKind::InvalidRequest);
+    assert_eq!(
+        last_method.reason.as_deref(),
+        Some("IDENTITY_UNBIND_LAST_METHOD")
+    );
+    assert!(h.account.status().await.signed_in);
+    assert!(h.secrets.value().is_some());
+
+    // 正常解绑：去空白并小写化后调 DELETE /user/account-bindings/{provider}，立刻忘掉当前会话
+    let outcome = h.account.unbind_identity(" GitHub ").await.unwrap();
+    assert!(outcome.signed_out);
+    assert!(!h.account.status().await.signed_in);
+    assert_eq!(h.secrets.value(), None);
+    assert!(!h.index_path().exists());
+    assert!(h.account.pending_console_clear_target().is_some());
+    let calls = h.gateway.with(|m| m.console_calls.clone());
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "DELETE /user/account-bindings/github");
+    assert_eq!(calls[0].2, Value::Null);
+
+    // 请求飞行期间若已退出并切到新会话，旧解绑返回不得清掉新会话
+    h.sign_in().await;
+    let first_session_id = h.account.session_id_for_test().await.unwrap();
+    let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+    h.gateway.with(|m| {
+        m.unbind_entered = Some(entered_tx);
+        m.unbind_release = Some(release_rx);
+    });
+    let (unbind_res, second_session_id) =
+        tokio::join!(h.account.unbind_identity("linuxdo"), async {
+            entered_rx.await.unwrap();
+            h.account.logout().await;
+            h.sign_in().await;
+            let next_id = h.account.session_id_for_test().await.unwrap();
+            let _ = release_tx.send(());
+            next_id
+        });
+    assert_ne!(first_session_id, second_session_id);
+    assert!(!unbind_res.unwrap().signed_out);
+    assert!(h.account.status().await.signed_in);
+    assert_eq!(
+        h.account.session_id_for_test().await,
+        Some(second_session_id)
+    );
+    assert!(h.secrets.value().is_some());
+    assert!(h.index_path().exists());
 }
 
 #[tokio::test]

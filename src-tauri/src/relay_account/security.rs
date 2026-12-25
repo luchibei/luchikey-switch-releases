@@ -32,6 +32,8 @@ const MAX_EXTRA_CODE_CHARS: usize = 64;
 /// 图形验证码编号与答案（与 `auth::LoginInput` 保持一致）
 const MAX_CAPTCHA_ID_LEN: usize = 128;
 const MAX_CAPTCHA_ANSWER_LEN: usize = 16;
+/// 第三方登录方式标识最长字节数（与 `endpoints.rs` / `browser_auth.rs` 保持一致）
+const MAX_IDENTITY_PROVIDER_LEN: usize = 32;
 
 /// 改密码
 #[derive(Clone, Deserialize)]
@@ -193,6 +195,21 @@ fn clean_extra_code(code: Option<&str>) -> Result<Option<String>, RelayError> {
     Ok(Some(code.to_string()))
 }
 
+/// 第三方登录方式标识：去两头空白后 1..=32 位 ASCII 字母/数字/`-`/`_`，统一小写
+fn clean_identity_provider(provider: &str) -> Result<String, RelayError> {
+    let provider = provider.trim();
+    let valid = !provider.is_empty()
+        && provider.len() <= MAX_IDENTITY_PROVIDER_LEN
+        && provider
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if valid {
+        Ok(provider.to_ascii_lowercase())
+    } else {
+        Err(invalid("invalid identity provider"))
+    }
+}
+
 /// 选填的图形验证码（直接注册时使用）：都没填时不发；填了其一或格式不对时本地拦截。
 fn clean_optional_captcha(
     captcha_id: Option<&str>,
@@ -285,6 +302,19 @@ impl RelayAccount {
         });
         let (_, session_id): (Value, u64) = self
             .authed_with_session(ApiRequest::post("/user/account-bindings/email", body))
+            .await?;
+        let signed_out = self.sign_out_if_session(session_id).await;
+        Ok(SignedOutOutcome { signed_out })
+    }
+
+    /// 解绑第三方登录方式。成功后网关会吊销该账号的全部会话令牌（`RevokeAllUserTokens`），
+    /// 本机仅在当前会话仍为发起请求时的 `session_id` 时忘掉登录，期间已切号则不动新会话。
+    pub async fn unbind_identity(&self, provider: &str) -> Result<SignedOutOutcome, RelayError> {
+        let provider = clean_identity_provider(provider)?;
+        let (_, session_id): (Value, u64) = self
+            .authed_with_session(ApiRequest::delete(format!(
+                "/user/account-bindings/{provider}"
+            )))
             .await?;
         let signed_out = self.sign_out_if_session(session_id).await;
         Ok(SignedOutOutcome { signed_out })
@@ -483,5 +513,34 @@ mod tests {
             .is_err(),
             "deny_unknown_fields must stay enforced"
         );
+    }
+
+    #[test]
+    fn cleans_identity_provider_strictly() {
+        assert_eq!(clean_identity_provider("github").unwrap(), "github");
+        assert_eq!(clean_identity_provider("  GitHub ").unwrap(), "github");
+        assert_eq!(
+            clean_identity_provider("my_provider-1").unwrap(),
+            "my_provider-1"
+        );
+        let max_len = "a".repeat(MAX_IDENTITY_PROVIDER_LEN);
+        assert_eq!(clean_identity_provider(&max_len).unwrap(), max_len);
+
+        let too_long = "a".repeat(MAX_IDENTITY_PROVIDER_LEN + 1);
+        for bad in [
+            "",
+            "   ",
+            "../admin",
+            "github/foo",
+            "github?x=1",
+            "github#frag",
+            "git hub",
+            "google.com",
+            "github\0",
+            too_long.as_str(),
+        ] {
+            let err = clean_identity_provider(bad).unwrap_err();
+            assert_eq!(err.kind, RelayErrorKind::InvalidRequest, "bad={bad:?}");
+        }
     }
 }

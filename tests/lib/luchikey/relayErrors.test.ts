@@ -495,6 +495,25 @@ describe("relayErrorMessage", () => {
     expect(msg).toContain("DJ-100");
     expect(msg).toContain("截止");
   });
+
+  it("maps Round 5 account/unbind/totp error codes to localized messages", () => {
+    const cases = [
+      ["invalidRequest", "IDENTITY_UNBIND_LAST_METHOD", "唯一"],
+      ["invalidRequest", "EMAIL_BINDING_REQUIRED", "登录邮箱"],
+      ["server", "TOTP_CACHE_UNAVAILABLE", "两步验证"],
+      ["server", "TOTP_VERIFY_ERROR", "两步验证"],
+    ] as const;
+    for (const [kind, reason, fragment] of cases) {
+      const msg = relayErrorMessage(t, {
+        kind,
+        reason,
+        message: `raw-${reason}`,
+      });
+      expect(msg, reason).not.toContain(`raw-${reason}`);
+      expect(msg, reason).not.toMatch(/^luchikey\./);
+      expect(msg, reason).toContain(fragment);
+    }
+  });
 });
 
 describe("error classes", () => {

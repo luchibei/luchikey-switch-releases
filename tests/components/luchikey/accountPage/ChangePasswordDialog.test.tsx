@@ -10,7 +10,10 @@ import {
   gatewayError,
 } from "./accountBasicsFixtures";
 
-const relayAccountApi = vi.hoisted(() => ({ changePassword: vi.fn() }));
+const relayAccountApi = vi.hoisted(() => ({
+  changePassword: vi.fn(),
+  captcha: vi.fn(),
+}));
 const authApi = vi.hoisted(() => ({ forgotPassword: vi.fn() }));
 const account = vi.hoisted(() => ({
   reportError: vi.fn(),
@@ -276,8 +279,13 @@ describe("ChangePasswordDialog", () => {
     expect(relayAccountApi.changePassword).not.toHaveBeenCalled();
   });
 
-  it("offers a forgot/reset password escape hatch for email-code-registered users (P1-5)", async () => {
+  it("offers a forgot/reset password escape hatch with inline captcha for email-code-registered users (P1-5)", async () => {
     const user = userEvent.setup();
+    relayAccountApi.captcha.mockResolvedValue({
+      captchaId: "cap-pwd",
+      imageDataUrl: "data:image/png;base64,AAAA",
+      expiresIn: 120,
+    });
     render(<PasswordRow profile={PROFILE} />);
     const dialog = await openDialog(user);
 
@@ -286,8 +294,20 @@ describe("ChangePasswordDialog", () => {
     await user.click(
       within(hatch).getByRole("button", { name: "发送重设密码邮件" }),
     );
+    const captchaBlock = await within(hatch).findByTestId(
+      "lk-forgot-password-captcha",
+    );
+    const submitBtn = within(captchaBlock).getByRole("button", {
+      name: "发送重设密码邮件",
+    });
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
+    await user.type(within(captchaBlock).getByLabelText("验证码"), "Ab12");
+    await user.click(submitBtn);
     await waitFor(() =>
-      expect(authApi.forgotPassword).toHaveBeenCalledWith("user@example.com"),
+      expect(authApi.forgotPassword).toHaveBeenCalledWith("user@example.com", {
+        captchaId: "cap-pwd",
+        captchaAnswer: "Ab12",
+      }),
     );
     expect(hatch).toHaveTextContent("重设密码邮件已发往 user@example.com");
   });

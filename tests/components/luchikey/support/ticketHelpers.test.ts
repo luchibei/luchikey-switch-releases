@@ -19,6 +19,7 @@ import {
   statusLabel,
   statusTone,
   summaryIsStale,
+  ticketBanMessage,
   threadIsStale,
   ticketErrorMessage,
 } from "@/components/luchikey/support/ticketText";
@@ -125,12 +126,103 @@ describe("ticketErrorMessage", () => {
     );
   });
 
+  it("maps the 5 ban/threshold/pending error codes and dynamic max metadata", () => {
+    expect(
+      ticketErrorMessage(
+        t,
+        relayError("SUPPORT_TICKET_BANNED", "forbidden", 403),
+      ),
+    ).toBe("你的工单提交权限已被停用，如有问题请通过其他渠道联系客服");
+
+    const until = "2026-12-26T12:00:00Z";
+    expect(
+      ticketErrorMessage(
+        t,
+        {
+          ...relayError("SUPPORT_TICKET_TEMP_BANNED", "forbidden", 403),
+          metadata: { temp_banned_until: until },
+        },
+        { locale: "zh" },
+      ),
+    ).toBe(
+      `你已被临时禁止提交工单，将于 ${formatDateTime(until, "zh")} 自动恢复`,
+    );
+    expect(
+      ticketErrorMessage(
+        t,
+        relayError("SUPPORT_TICKET_TEMP_BANNED", "forbidden", 403),
+      ),
+    ).toBe("你已被临时禁止提交工单，请稍后再试");
+
+    expect(
+      ticketErrorMessage(t, {
+        ...relayError("SUPPORT_TICKET_ACCOUNT_TOO_NEW", "forbidden", 403),
+        metadata: { min_account_age_days: "7" },
+      }),
+    ).toBe("账号注册满 7 天后才能提交工单");
+    expect(
+      ticketErrorMessage(
+        t,
+        relayError("SUPPORT_TICKET_ACCOUNT_TOO_NEW", "forbidden", 403),
+      ),
+    ).toBe("账号注册时间未达到提交工单的要求");
+
+    expect(
+      ticketErrorMessage(
+        t,
+        {
+          ...relayError("SUPPORT_TICKET_RECHARGE_TOO_LOW", "forbidden", 403),
+          metadata: { min_total_recharge: "10", total_recharged: "2.5" },
+        },
+        { locale: "zh" },
+      ),
+    ).toBe("累计充值满 $10.00 后才能提交工单（当前 $2.50）");
+    expect(
+      ticketErrorMessage(
+        t,
+        relayError("SUPPORT_TICKET_RECHARGE_TOO_LOW", "forbidden", 403),
+      ),
+    ).toBe("累计充值未达到提交工单的要求");
+
+    expect(
+      ticketErrorMessage(t, {
+        ...relayError("SUPPORT_TICKET_TOO_MANY_PENDING", "rateLimited", 429),
+        metadata: { max: "3" },
+      }),
+    ).toBe("你已连续发送 3 条消息，请等待客服回复后再补充");
+    expect(
+      ticketErrorMessage(
+        t,
+        relayError("SUPPORT_TICKET_TOO_MANY_PENDING", "rateLimited", 429),
+      ),
+    ).toBe("你已连续发送多条消息，请等待客服回复后再补充");
+
+    expect(
+      ticketErrorMessage(t, {
+        ...relayError("SUPPORT_TICKET_BODY_TOO_LONG", "invalidRequest", 400),
+        metadata: { max: "10000" },
+      }),
+    ).toBe("内容最多 10000 字");
+
+    expect(ticketBanMessage(t, { kind: "permanent" }, "zh")).toContain(
+      "权限已被停用",
+    );
+    expect(ticketBanMessage(t, { kind: "temporary", until }, "zh")).toContain(
+      formatDateTime(until, "zh"),
+    );
+    expect(
+      ticketBanMessage(t, { kind: "temporary", until: "bad-date" }, "zh"),
+    ).toBe("你已被临时禁止提交工单，恢复后可继续提交、回复或重新打开。");
+  });
+
   it("tells which errors make the thread or the summary stale", () => {
     expect(threadIsStale(relayError("SUPPORT_TICKET_CLOSED"))).toBe(true);
     expect(threadIsStale(relayError("SUPPORT_TICKET_TOO_FAST"))).toBe(false);
     expect(summaryIsStale(relayError("SUPPORT_TICKET_CATEGORY_INVALID"))).toBe(
       true,
     );
+    expect(summaryIsStale(relayError("SUPPORT_TICKET_BANNED"))).toBe(true);
+    expect(summaryIsStale(relayError("SUPPORT_TICKET_TEMP_BANNED"))).toBe(true);
     expect(summaryIsStale(new Error("x"))).toBe(false);
   });
 });

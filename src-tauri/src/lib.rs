@@ -2362,6 +2362,7 @@ pub fn run() {
             commands::relay_change_password,
             commands::relay_revoke_all_sessions,
             commands::relay_bind_email,
+            commands::relay_unbind_identity,
             commands::relay_delete_passkey,
             commands::relay_register,
             commands::relay_reset_password,

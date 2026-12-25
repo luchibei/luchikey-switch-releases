@@ -35,6 +35,7 @@ const toast = vi.hoisted(() => ({
 }));
 const settingsApi = vi.hoisted(() => ({ openExternal: vi.fn() }));
 const clipboard = vi.hoisted(() => ({ copyText: vi.fn() }));
+const openConsolePath = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/api/relayTickets", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayTickets")>()),
@@ -46,6 +47,10 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+}));
+vi.mock("@/components/luchikey/useOpenRelayConsole", () => ({
+  useOpenRelayConsole: () => vi.fn(),
+  useOpenRelayConsolePath: () => openConsolePath,
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@/lib/api/settings", () => ({ settingsApi }));
@@ -116,6 +121,7 @@ beforeEach(() => {
   toast.error.mockReset();
   settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
   clipboard.copyText.mockReset().mockResolvedValue(undefined);
+  openConsolePath.mockReset().mockResolvedValue(undefined);
 });
 
 describe("TicketsDialog thread", () => {
@@ -472,5 +478,86 @@ describe("TicketsDialog thread", () => {
     ).toBeNull();
     second.unmount();
     window.sessionStorage.clear();
+  });
+
+  it("renders attachment chips and opens the web console ticket page without leaking raw attachment URLs", async () => {
+    const user = userEvent.setup();
+    ticketsApi.get.mockResolvedValue(
+      detail(BASE, [
+        {
+          ...message(1, "请看这张报错截图", true),
+          attachments: [
+            {
+              id: 101,
+              ticketId: 7,
+              messageId: 1,
+              fileName: "screenshot.png",
+              contentType: "image/png",
+              sizeBytes: 1536,
+              url: "/api/v1/support-tickets/attachments/101",
+              createdAt: "2026-11-24T10:01:00Z",
+            },
+          ],
+        },
+      ]),
+    );
+    const thread = await openThread(user);
+    const attachments = within(thread).getByRole("list", { name: "附件" });
+    expect(within(attachments).getByText("screenshot.png")).toBeInTheDocument();
+    expect(within(attachments).getByText("1.5 KB")).toBeInTheDocument();
+
+    await user.click(
+      within(attachments).getByRole("button", {
+        name: "在网页控制台查看附件 screenshot.png",
+      }),
+    );
+    expect(openConsolePath).toHaveBeenCalledWith("/support-tickets/7");
+    expect(settingsApi.openExternal).not.toHaveBeenCalled();
+  });
+
+  it("shows ban banner, disables reply/reopen when banned, and reflects summary.maxMessageChars", async () => {
+    const user = userEvent.setup();
+    ticketsApi.summary.mockResolvedValue(
+      summary({ banned: true, maxMessageChars: 10000 }),
+    );
+    const thread = await openThread(user);
+    expect(
+      await within(thread).findByText(/你的工单提交权限已被停用/),
+    ).toBeInTheDocument();
+    expect(within(thread).getByLabelText("回复客服")).toBeDisabled();
+    expect(within(thread).getByRole("button", { name: "发送" })).toBeDisabled();
+    expect(within(thread).getByText("0/10000")).toBeInTheDocument();
+
+    // Closed ticket while banned: reopen is disabled too
+    ticketsApi.get.mockResolvedValue(
+      detail({ ...BASE, status: "closed", closedBy: "admin" }, FIRST.messages),
+    );
+    await user.click(within(thread).getByRole("button", { name: "刷新" }));
+    expect(
+      await within(thread).findByRole("button", { name: "重新打开" }),
+    ).toBeDisabled();
+  });
+
+  it("allows replying with >5000 chars when summary.maxMessageChars permits it", async () => {
+    const user = userEvent.setup();
+    const longReply = "长".repeat(6000);
+    ticketsApi.summary.mockResolvedValue(summary({ maxMessageChars: 10000 }));
+    ticketsApi.reply.mockResolvedValue(
+      detail({ ...BASE, status: "pending", messageCount: 3 }, [
+        ...FIRST.messages,
+        message(3, longReply),
+      ]),
+    );
+    const thread = await openThread(user);
+    const box = within(thread).getByLabelText("回复客服");
+    await user.click(box);
+    await user.paste(longReply);
+    expect(await within(thread).findByText("6000/10000")).toBeInTheDocument();
+    expect(box).not.toHaveAttribute("aria-invalid");
+
+    await user.click(within(thread).getByRole("button", { name: "发送" }));
+    await waitFor(() =>
+      expect(ticketsApi.reply).toHaveBeenCalledWith(7, longReply),
+    );
   });
 });

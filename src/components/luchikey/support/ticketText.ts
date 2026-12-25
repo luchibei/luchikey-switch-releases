@@ -5,9 +5,10 @@ import {
   TICKET_BODY_MAX,
   TICKET_STATUSES,
   TICKET_TITLE_MAX,
+  type TicketBanState,
   type TicketStatus,
 } from "@/lib/api/relayTickets";
-import { formatDateTime } from "@/lib/luchikey/format";
+import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import { formatWait, relayErrorMessage } from "@/lib/luchikey/relayErrors";
 
 /**
@@ -56,6 +57,7 @@ const REASON_KEYS = new Map<string, string>([
   ["SUPPORT_TICKET_NOT_CLOSED", "notClosed"],
   ["SUPPORT_TICKET_NOT_FOUND", "notFound"],
   ["SUPPORT_TICKET_DISABLED", "disabled"],
+  ["SUPPORT_TICKET_BANNED", "banned"],
 ]);
 
 /** 出这些错说明界面上的工单已经过时（被关了、满了、不见了）：要重新取这张工单 */
@@ -66,15 +68,19 @@ const STALE_THREAD_REASONS: ReadonlySet<string> = new Set([
   "SUPPORT_TICKET_NOT_FOUND",
 ]);
 
-/** 出这些错说明分类、未关闭数已经变了：要重新取概况 */
+/** 出这些错说明分类、未关闭数或禁用状态已经变了：要重新取概况 */
 const STALE_SUMMARY_REASONS: ReadonlySet<string> = new Set([
   "SUPPORT_TICKET_CATEGORY_INVALID",
   "SUPPORT_TICKET_TOO_MANY_OPEN",
+  "SUPPORT_TICKET_BANNED",
+  "SUPPORT_TICKET_TEMP_BANNED",
 ]);
 
 export interface TicketErrorContext {
   /** 未关闭工单的上限（概况里有就带上，提示里写出来） */
   maxOpen?: number;
+  /** 界面语言（用于格式化金额、临时禁用时间） */
+  locale?: string;
 }
 
 function reasonOf(error: unknown): string | undefined {
@@ -86,6 +92,36 @@ function positiveNumber(value: unknown): number | undefined {
   return Number.isFinite(parsed) && parsed > 0 ? parsed : undefined;
 }
 
+function nonNegativeNumber(value: unknown): number | undefined {
+  if (value === undefined || value === null || value === "") return undefined;
+  const parsed = typeof value === "number" ? value : Number(value);
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed : undefined;
+}
+
+function formattedDateTimeIfValid(
+  value: unknown,
+  locale?: string,
+): string | undefined {
+  if (typeof value !== "string" || value.trim() === "") return undefined;
+  if (Number.isNaN(Date.parse(value))) return undefined;
+  return formatDateTime(value, locale);
+}
+
+/** 禁用/临时禁用横幅文案 */
+export function ticketBanMessage(
+  t: TFunction,
+  ban: NonNullable<TicketBanState>,
+  locale?: string,
+): string {
+  if (ban.kind === "permanent") {
+    return t(`${T}.ban.permanent`);
+  }
+  const until = formattedDateTimeIfValid(ban.until, locale);
+  return until
+    ? t(`${T}.ban.temporary`, { until })
+    : t(`${T}.ban.temporaryPlain`);
+}
+
 /** 工单接口的错误 → 给用户看的一句话 */
 export function ticketErrorMessage(
   t: TFunction,
@@ -93,23 +129,58 @@ export function ticketErrorMessage(
   context: TicketErrorContext = {},
 ): string {
   const reason = reasonOf(error);
+  const metadata = isRelayError(error) ? error.metadata : undefined;
   switch (reason) {
     case "SUPPORT_TICKET_TITLE_TOO_LONG":
-      return t(`${T}.errors.titleTooLong`, { max: TICKET_TITLE_MAX });
+      return t(`${T}.errors.titleTooLong`, {
+        max: positiveNumber(metadata?.max) ?? TICKET_TITLE_MAX,
+      });
     case "SUPPORT_TICKET_BODY_TOO_LONG":
-      return t(`${T}.errors.bodyTooLong`, { max: TICKET_BODY_MAX });
+      return t(`${T}.errors.bodyTooLong`, {
+        max: positiveNumber(metadata?.max) ?? TICKET_BODY_MAX,
+      });
     case "SUPPORT_TICKET_TOO_MANY_OPEN": {
       const max =
-        positiveNumber(context.maxOpen) ??
-        (isRelayError(error) ? positiveNumber(error.metadata?.max) : undefined);
+        positiveNumber(context.maxOpen) ?? positiveNumber(metadata?.max);
       return max
         ? t(`${T}.errors.tooManyOpen`, { max })
         : t(`${T}.errors.tooManyOpenPlain`);
     }
+    case "SUPPORT_TICKET_TOO_MANY_PENDING": {
+      const max = positiveNumber(metadata?.max);
+      return max
+        ? t(`${T}.errors.tooManyPending`, { max })
+        : t(`${T}.errors.tooManyPendingPlain`);
+    }
+    case "SUPPORT_TICKET_TEMP_BANNED": {
+      const until = formattedDateTimeIfValid(
+        metadata?.temp_banned_until,
+        context.locale,
+      );
+      return until
+        ? t(`${T}.errors.tempBanned`, { until })
+        : t(`${T}.errors.tempBannedPlain`);
+    }
+    case "SUPPORT_TICKET_ACCOUNT_TOO_NEW": {
+      const days = positiveNumber(metadata?.min_account_age_days);
+      return days
+        ? t(`${T}.errors.accountTooNew`, { days })
+        : t(`${T}.errors.accountTooNewPlain`);
+    }
+    case "SUPPORT_TICKET_RECHARGE_TOO_LOW": {
+      const min = positiveNumber(metadata?.min_total_recharge);
+      const current = nonNegativeNumber(metadata?.total_recharged) ?? 0;
+      return min
+        ? t(`${T}.errors.rechargeTooLow`, {
+            min: formatUsd(min, context.locale),
+            current: formatUsd(current, context.locale),
+          })
+        : t(`${T}.errors.rechargeTooLowPlain`);
+    }
     case "SUPPORT_TICKET_TOO_FAST": {
       const wait = isRelayError(error)
         ? (positiveNumber(error.retryAfter) ??
-          positiveNumber(error.metadata?.retry_after))
+          positiveNumber(metadata?.retry_after))
         : undefined;
       return wait
         ? t(`${T}.errors.tooFastWait`, { wait: formatWait(t, wait) })

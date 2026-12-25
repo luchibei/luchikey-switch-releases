@@ -14,7 +14,10 @@ const passkeysApi = vi.hoisted(() => ({
   rename: vi.fn(),
   remove: vi.fn(),
 }));
-const relayAccountApi = vi.hoisted(() => ({ status: vi.fn() }));
+const relayAccountApi = vi.hoisted(() => ({
+  status: vi.fn(),
+  captcha: vi.fn(),
+}));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const authApi = vi.hoisted(() => ({ forgotPassword: vi.fn() }));
 const account = vi.hoisted(() => ({ reportError: vi.fn() }));
@@ -267,9 +270,14 @@ describe("PasskeyDeleteDialog", () => {
     expect(within(again).getByLabelText("当前密码")).toHaveValue("");
   });
 
-  it("shows forgot/reset password hatch in PasskeyDeleteDialog and hides when passwordResetEnabled is false (P1-5)", async () => {
+  it("shows forgot/reset password hatch with inline captcha in PasskeyDeleteDialog and hides when passwordResetEnabled is false (P1-5)", async () => {
     const user = userEvent.setup();
     authApi.forgotPassword.mockReset().mockResolvedValue(undefined);
+    relayAccountApi.captcha.mockResolvedValue({
+      captchaId: "cap-pk",
+      imageDataUrl: "data:image/png;base64,AAAA",
+      expiresIn: 120,
+    });
     usageApi.publicSettings.mockResolvedValue({
       passkeyEnabled: true,
       passwordResetEnabled: true,
@@ -286,8 +294,20 @@ describe("PasskeyDeleteDialog", () => {
     await user.click(
       within(hatch).getByRole("button", { name: "发送重设密码邮件" }),
     );
+    const captchaBlock = await within(hatch).findByTestId(
+      "lk-forgot-password-captcha",
+    );
+    const submitBtn = within(captchaBlock).getByRole("button", {
+      name: "发送重设密码邮件",
+    });
+    await waitFor(() => expect(submitBtn).not.toBeDisabled());
+    await user.type(within(captchaBlock).getByLabelText("验证码"), "Ef56");
+    await user.click(submitBtn);
     await waitFor(() =>
-      expect(authApi.forgotPassword).toHaveBeenCalledWith("user@example.com"),
+      expect(authApi.forgotPassword).toHaveBeenCalledWith("user@example.com", {
+        captchaId: "cap-pk",
+        captchaAnswer: "Ef56",
+      }),
     );
     first.unmount();
 

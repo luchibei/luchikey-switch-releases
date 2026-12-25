@@ -15,6 +15,10 @@ interface TicketReplyBoxProps {
   onSend: () => void;
   /** 正在发：输入框只读（焦点留着，发完接着写） */
   sending: boolean;
+  /** 禁用/临时禁用期间禁止回复 */
+  disabled?: boolean;
+  /** 网关配置的单条消息字符上限（按码位数），默认 `TICKET_BODY_MAX` */
+  maxBodyChars?: number;
   /** 发送、关闭这些操作的出错提示 */
   error: string | null;
 }
@@ -28,12 +32,20 @@ export function TicketReplyBox({
   onChange,
   onSend,
   sending,
+  disabled = false,
+  maxBodyChars,
   error,
 }: TicketReplyBoxProps) {
   const { t } = useTranslation();
   const id = useId();
   const hintId = useId();
   const errorId = useId();
+  const maxChars =
+    typeof maxBodyChars === "number" &&
+    Number.isFinite(maxBodyChars) &&
+    maxBodyChars > 0
+      ? Math.floor(maxBodyChars)
+      : TICKET_BODY_MAX;
   const count = codePoints(value.trim());
   const describedBy = [hintId, error ? errorId : null]
     .filter((item): item is string => item !== null)
@@ -47,16 +59,17 @@ export function TicketReplyBox({
         id={id}
         rows={3}
         // 打开（或重新打开）一张工单就能直接写回复
-        autoFocus
+        autoFocus={!disabled}
         value={value}
+        disabled={disabled}
         readOnly={sending}
         aria-busy={sending || undefined}
-        aria-invalid={count > TICKET_BODY_MAX || undefined}
+        aria-invalid={count > maxChars || undefined}
         aria-describedby={describedBy}
         placeholder={t("luchikey.tickets.thread.replyPlaceholder")}
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
-          if (!isSendShortcut(event)) return;
+          if (disabled || !isSendShortcut(event)) return;
           event.preventDefault();
           onSend();
         }}
@@ -75,7 +88,7 @@ export function TicketReplyBox({
             keys: sendShortcutLabel(),
           })}
         </span>
-        <CharCounter count={count} max={TICKET_BODY_MAX} />
+        <CharCounter count={count} max={maxChars} />
       </div>
       {error && (
         <div id={errorId}>

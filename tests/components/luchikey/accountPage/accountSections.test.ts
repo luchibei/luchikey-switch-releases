@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  clearAccountSectionIntent,
   requestAccountSection,
   scrollToAccountSection,
   takeAccountSectionIntent,
@@ -36,5 +37,11 @@ describe("accountSections", () => {
     nowSpy.mockReturnValueOnce(7000);
     expect(takeAccountSectionIntent()).toBeNull();
     nowSpy.mockRestore();
+  });
+
+  it("clears pending account section intent", () => {
+    requestAccountSection("security");
+    clearAccountSectionIntent();
+    expect(takeAccountSectionIntent()).toBeNull();
   });
 });

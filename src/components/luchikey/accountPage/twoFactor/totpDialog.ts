@@ -50,6 +50,7 @@ export function useTotpDialogExit(onClose: TotpDialogProps["onClose"]) {
 
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.totpStatus });
+    void queryClient.invalidateQueries({ queryKey: relayQueryKeys.profile });
   }, [queryClient]);
 
   const close = useCallback(

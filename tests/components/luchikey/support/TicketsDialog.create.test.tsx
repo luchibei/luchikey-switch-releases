@@ -407,4 +407,85 @@ describe("TicketsDialog create", () => {
     ).toBeNull();
     window.sessionStorage.clear();
   });
+
+  it("shows ban banner and blocks submit when permanently or temporarily banned", async () => {
+    const user = userEvent.setup();
+    ticketsApi.summary.mockResolvedValue(summary({ banned: true }));
+    const first = render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <TicketsDialog open onOpenChange={vi.fn()} prefill={ORDER_PREFILL} />
+      </QueryClientProvider>,
+    );
+    const form = await screen.findByRole("dialog", { name: "提交工单" });
+    expect(
+      await within(form).findByText(/你的工单提交权限已被停用/),
+    ).toBeInTheDocument();
+    expect(within(form).getByRole("button", { name: "提交" })).toBeDisabled();
+    await user.click(within(form).getByLabelText("详细描述"));
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    expect(ticketsApi.create).not.toHaveBeenCalled();
+    first.unmount();
+
+    const future = new Date(Date.now() + 2 * 60 * 60_000).toISOString();
+    ticketsApi.summary.mockResolvedValue(
+      summary({ banned: false, tempBannedUntil: future }),
+    );
+    const second = render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <TicketsDialog open onOpenChange={vi.fn()} prefill={ORDER_PREFILL} />
+      </QueryClientProvider>,
+    );
+    const tempForm = await screen.findByRole("dialog", { name: "提交工单" });
+    expect(
+      await within(tempForm).findByText(/你已被临时禁止提交工单/),
+    ).toBeInTheDocument();
+    expect(
+      within(tempForm).getByRole("button", { name: "提交" }),
+    ).toBeDisabled();
+    second.unmount();
+
+    // Expired temp ban lets the user submit normally
+    const past = new Date(Date.now() - 60_000).toISOString();
+    ticketsApi.summary.mockResolvedValue(
+      summary({ categories: [], banned: false, tempBannedUntil: past }),
+    );
+    renderDialog(ORDER_PREFILL);
+    const okForm = await screen.findByRole("dialog", { name: "提交工单" });
+    await waitFor(() =>
+      expect(
+        within(okForm).getByRole("button", { name: "提交" }),
+      ).toBeEnabled(),
+    );
+    expect(
+      within(okForm).queryByText(/你已被临时禁止提交工单/),
+    ).not.toBeInTheDocument();
+  });
+
+  it("uses summary.maxMessageChars for counter and allows bodies over 5000 chars", async () => {
+    const user = userEvent.setup();
+    const longBody = "长".repeat(6000);
+    ticketsApi.summary.mockResolvedValue(
+      summary({ categories: [], maxMessageChars: 10000 }),
+    );
+    const created = detail(ticket(91, { title: "超长工单" }), [
+      message(1, longBody),
+    ]);
+    ticketsApi.create.mockResolvedValue(created);
+    ticketsApi.get.mockResolvedValue(created);
+
+    renderDialog({ title: "超长工单", body: longBody });
+    const form = await screen.findByRole("dialog", { name: "提交工单" });
+    expect(await within(form).findByText("6000/10000")).toBeInTheDocument();
+    const submit = within(form).getByRole("button", { name: "提交" });
+    await waitFor(() => expect(submit).toBeEnabled());
+    await user.click(submit);
+
+    await waitFor(() =>
+      expect(ticketsApi.create).toHaveBeenCalledWith({
+        category: "",
+        title: "超长工单",
+        body: longBody,
+      }),
+    );
+  });
 });

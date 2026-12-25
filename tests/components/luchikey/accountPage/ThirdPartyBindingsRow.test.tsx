@@ -9,7 +9,6 @@ import type { Profile } from "@/lib/api/relayProfile";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 const identityBindingApi = vi.hoisted(() => ({
-  start: vi.fn(),
   unbind: vi.fn(),
 }));
 const openRelayConsole = vi.hoisted(() => vi.fn());
@@ -79,7 +78,6 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
-  identityBindingApi.start.mockReset();
   identityBindingApi.unbind.mockReset();
   openRelayConsole.mockReset().mockResolvedValue("app");
   endSession.mockReset().mockResolvedValue(undefined);
@@ -92,7 +90,7 @@ beforeEach(() => {
 describe("ThirdPartyBindingsRow", () => {
   it("lists only supported bindable providers (+ legacy bound), opens console profile to bind, and ends session cleanly on unbind", async () => {
     const user = userEvent.setup();
-    identityBindingApi.unbind.mockResolvedValue(undefined);
+    identityBindingApi.unbind.mockResolvedValue({ signedOut: true });
 
     const client = createTestQueryClient();
     client.setQueryData(relayQueryKeys.publicSettings, {
@@ -128,7 +126,6 @@ describe("ThirdPartyBindingsRow", () => {
         "https://sub2api.luchikey.com",
       ),
     );
-    expect(identityBindingApi.start).not.toHaveBeenCalled();
 
     await user.click(screen.getByRole("button", { name: "解绑" }));
     // Confirmation warns about revoking active sessions across all devices
@@ -180,10 +177,10 @@ describe("ThirdPartyBindingsRow", () => {
 
   it("keeps unbind ConfirmDialog open and pending until mutation settles (UX-07)", async () => {
     const user = userEvent.setup();
-    let resolveUnbind!: () => void;
+    let resolveUnbind!: (value: { signedOut: boolean }) => void;
     identityBindingApi.unbind.mockImplementationOnce(
       () =>
-        new Promise<void>((resolve) => {
+        new Promise<{ signedOut: boolean }>((resolve) => {
           resolveUnbind = resolve;
         }),
     );
@@ -215,11 +212,41 @@ describe("ThirdPartyBindingsRow", () => {
     expect(confirmBtn).toBeDisabled();
     expect(cancelBtn).toBeDisabled();
 
-    resolveUnbind();
+    resolveUnbind({ signedOut: true });
     await waitFor(() =>
       expect(
         screen.queryByRole("button", { name: "确认解绑" }),
       ).not.toBeInTheDocument(),
     );
+  });
+
+  it("invalidates profile instead of ending session when unbind returns signedOut: false", async () => {
+    const user = userEvent.setup();
+    identityBindingApi.unbind.mockResolvedValue({ signedOut: false });
+    const client = createTestQueryClient();
+    client.setQueryData(relayQueryKeys.publicSettings, {
+      googleOAuthEnabled: true,
+      githubOAuthEnabled: true,
+      qqOAuthEnabled: false,
+      otherOAuthProviders: [],
+      oidcProviderName: "OIDC",
+    });
+    const invalidateSpy = vi.spyOn(client, "invalidateQueries");
+
+    render(
+      <QueryClientProvider client={client}>
+        <ThirdPartyBindingsRow profile={makeProfile()} />
+      </QueryClientProvider>,
+    );
+
+    await user.click(screen.getByRole("button", { name: "解绑" }));
+    await user.click(await screen.findByRole("button", { name: "确认解绑" }));
+    await waitFor(() =>
+      expect(identityBindingApi.unbind).toHaveBeenCalledWith("github"),
+    );
+    expect(endSession).not.toHaveBeenCalled();
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: relayQueryKeys.profile,
+    });
   });
 });
