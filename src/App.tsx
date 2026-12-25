@@ -30,7 +30,11 @@ import {
   invalidateClaudeOfficialLoginCaches,
   invalidateGrokCliLoginCaches,
 } from "@/lib/query/subscription";
-import { providersQueryOptions, useProvidersQuery } from "@/lib/query/queries";
+import {
+  CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+  providersQueryOptions,
+  useProvidersQuery,
+} from "@/lib/query/queries";
 import { useSettingsQuery } from "@/lib/query/settings";
 import {
   proxyKeys,
@@ -725,6 +729,11 @@ function App() {
             });
             // 托盘里添加累加式应用的供应商时，主界面的「已添加」也要跟上
             await refreshAdditiveLiveState(queryClient, event.appType);
+            if (event.appType === "claude-desktop") {
+              await queryClient.invalidateQueries({
+                queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+              });
+            }
             if (event.appType === "claude") {
               // 托盘切卡、应用项目同样可能把默认登录收成新账号
               await invalidateClaudeOfficialLoginCaches(queryClient);
@@ -806,6 +815,9 @@ function App() {
     await queryClient.invalidateQueries({ queryKey: proxyKeys.status });
     await queryClient.invalidateQueries({
       queryKey: ["providers", "claude-desktop"],
+    });
+    await queryClient.invalidateQueries({
+      queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
     });
   });
 

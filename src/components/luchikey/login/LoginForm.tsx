@@ -23,6 +23,7 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys, useGatewaySettings } from "../account/queries";
+import { useCooldown } from "../account/useCooldown";
 import { affCodeFrom, emailProblem, suggestEmailTypo } from "./authRules";
 import { AgreementGateField, useAgreementGate } from "./AgreementGate";
 import { BrowserAuthSection } from "./BrowserAuthSection";
@@ -42,6 +43,12 @@ const CAPTCHA_RENEW_MIN_MS = 5_000;
 const FORGOT_NUDGE_AFTER = 2;
 /** 验证码答案最多多少个字符 */
 const CAPTCHA_MAX_LENGTH = 16;
+
+class CaptchaNeededError extends Error {
+  constructor() {
+    super("CAPTCHA_NEEDED");
+  }
+}
 
 /** 图里的字隔得开，有人照着打空格；中文输入法还会打出全角字母。两样都不算错。 */
 function cleanCaptchaAnswer(typed: string): string {
@@ -109,6 +116,10 @@ export function LoginForm({
   const [captchaAnswer, setCaptchaAnswer] = useState("");
   const [emailCode, setEmailCode] = useState("");
   const [codeSentTo, setCodeSentTo] = useState<string | null>(null);
+  const [codeCooldownEmail, setCodeCooldownEmail] = useState<string | null>(
+    null,
+  );
+  const codeCooldown = useCooldown();
   const [createConfirm, setCreateConfirm] = useState<{
     email: string;
     suggestedEmail?: string;
@@ -160,6 +171,14 @@ export function LoginForm({
     if (twoFactorEmail === null) onBusyChange?.(formBusy);
   }, [formBusy, twoFactorEmail, onBusyChange]);
 
+  const inCodeCooldown =
+    codeCooldown.remaining > 0 &&
+    email.trim().toLowerCase() === codeCooldownEmail;
+  const showCaptcha =
+    twoFactorEmail === null &&
+    !externalCaptcha &&
+    (loginMode === "password" || !inCodeCooldown);
+
   const captchaQuery = useQuery({
     queryKey: [...relayQueryKeys.all, "captcha"],
     queryFn: () => relayAccountApi.captcha(),
@@ -167,8 +186,7 @@ export function LoginForm({
     gcTime: 0,
     retry: false,
     refetchOnWindowFocus: false,
-    enabled:
-      twoFactorEmail === null && loginMode === "password" && !externalCaptcha,
+    enabled: showCaptcha,
   });
   const captcha = captchaQuery.data;
   const refetchCaptcha = captchaQuery.refetch;
@@ -181,14 +199,10 @@ export function LoginForm({
   };
 
   // 验证码 5 分钟过期：快到期时自动换一张，免得用户填完才发现过期。
-  // 已经填的答案对应旧图，一起清掉；进入两步验证或切到邮箱验证码登录时暂停定时刷新；
+  // 已经填的答案对应旧图，一起清掉；进入两步验证或邮箱验证码处于发送冷却时暂停定时刷新；
   // 窗口未聚焦或在后台时不空转拉取新验证码，回到前台聚焦时再补刷。
   useEffect(() => {
-    if (
-      loginMode !== "password" ||
-      twoFactorEmail !== null ||
-      externalCaptcha
-    ) {
+    if (!showCaptcha) {
       captchaExpiredWhileHiddenRef.current = false;
       return;
     }
@@ -210,16 +224,14 @@ export function LoginForm({
       void refetchCaptcha();
     }, delay);
     return () => clearTimeout(timer);
-  }, [captcha, refetchCaptcha, twoFactorEmail, loginMode, externalCaptcha]);
+  }, [captcha, refetchCaptcha, showCaptcha]);
 
   useEffect(() => {
     return focusManager.subscribe((focused) => {
       if (
         focused === false ||
         !focusManager.isFocused() ||
-        loginMode !== "password" ||
-        twoFactorEmail !== null ||
-        externalCaptcha ||
+        !showCaptcha ||
         !captchaExpiredWhileHiddenRef.current ||
         (typeof document !== "undefined" && document.hidden)
       ) {
@@ -229,7 +241,7 @@ export function LoginForm({
       setCaptchaAnswer("");
       void refetchCaptcha();
     });
-  }, [refetchCaptcha, twoFactorEmail, loginMode, externalCaptcha]);
+  }, [refetchCaptcha, showCaptcha]);
 
   const canSubmit =
     loginMode === "emailCode"
@@ -246,15 +258,33 @@ export function LoginForm({
       ? suggestEmailTypo(email)
       : null;
 
+  const captchaReady =
+    captcha !== undefined && !captchaQuery.isError && !captchaQuery.isFetching;
+  const trimmedCaptchaAnswer = cleanCaptchaAnswer(captchaAnswer);
+
   const sendLoginCode = async () => {
     const target = email.trim();
+    const targetKey = target.toLowerCase();
+    const trimmedCaptcha = cleanCaptchaAnswer(captchaAnswer);
+    if (!captcha || !trimmedCaptcha) {
+      captchaInputRef.current?.focus();
+      throw new CaptchaNeededError();
+    }
     setErrorState(null);
     setCreateConfirm(null);
-    const { cooldownSeconds } = await authApi.sendVerifyCode(target, "login");
+    const { cooldownSeconds } = await authApi.sendVerifyCode(target, "login", {
+      captchaId: captcha.captchaId,
+      captchaAnswer: trimmedCaptcha,
+    });
     if (!mountedRef.current) return cooldownSeconds;
+    setCaptchaAnswer("");
     if (emailRef.current.trim() === target) {
       setCodeSentTo(target);
+      setCodeCooldownEmail(targetKey);
+      codeCooldown.start(cooldownSeconds);
       emailCodeInputRef.current?.focus();
+    } else {
+      refreshCaptcha();
     }
     return cooldownSeconds;
   };
@@ -485,6 +515,61 @@ export function LoginForm({
   };
   const nudging = wrongPasswords >= FORGOT_NUDGE_AFTER;
 
+  const captchaField = (
+    <div className="flex flex-col gap-1.5 [@media(max-height:860px)]:gap-1">
+      <Label htmlFor={ids.captcha} className={FIELD_LABEL_CLASS}>
+        {t("luchikey.login.captcha")}
+      </Label>
+      <div className="flex items-center gap-2">
+        <Input
+          ref={captchaInputRef}
+          id={ids.captcha}
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={CAPTCHA_MAX_LENGTH}
+          readOnly={formBusy}
+          className={cn(
+            FIELD_CLASS,
+            "min-w-0 flex-1 uppercase tracking-[0.2em] placeholder:normal-case placeholder:tracking-normal [@media(max-height:860px)]:h-9",
+          )}
+          placeholder={t("luchikey.login.captchaPlaceholder")}
+          value={captchaAnswer}
+          onChange={(event) => setCaptchaAnswer(event.target.value)}
+        />
+        <CaptchaImage
+          imageDataUrl={captcha?.imageDataUrl}
+          loading={captchaQuery.isFetching}
+          failed={captchaQuery.isError}
+          disabled={formBusy}
+          onRefresh={refreshCaptcha}
+        />
+      </div>
+      {!captchaQuery.isError && (
+        <p className="m-0 text-end text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+          {t("luchikey.login.captchaHint")}
+        </p>
+      )}
+      {captchaQuery.isError && (
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] leading-[17px] text-[var(--lk-danger-fg)]">
+          <span className="min-w-0 flex-1">
+            {relayErrorMessage(t, captchaQuery.error)}
+          </span>
+          {onOpenProxy && (
+            <PillButton
+              type="button"
+              variant="link"
+              size="sm"
+              className="-me-2 h-auto px-2 py-0.5 text-[12px]"
+              onClick={onOpenProxy}
+            >
+              {t("luchikey.nav.checkProxy")}
+            </PillButton>
+          )}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <form
       className="flex flex-col gap-3 [@media(max-height:860px)]:gap-1.5"
@@ -572,6 +657,13 @@ export function LoginForm({
                 setCodeSentTo((sent) =>
                   sent === nextEmail.trim() ? sent : null,
                 );
+                if (
+                  codeCooldownEmail !== null &&
+                  nextEmail.trim().toLowerCase() !== codeCooldownEmail
+                ) {
+                  setCodeCooldownEmail(null);
+                  codeCooldown.reset();
+                }
               }}
             />
             {emailTypoSuggestion && (
@@ -605,6 +697,8 @@ export function LoginForm({
 
           {loginMode === "emailCode" ? (
             <div className="flex flex-col gap-1.5">
+              {/* 图形验证码放在发送按钮上方，60 秒发送冷却期间隐藏（对齐网页版 5b70a7133） */}
+              {!inCodeCooldown && captchaField}
               <Label htmlFor={ids.emailCode} className={FIELD_LABEL_CLASS}>
                 {t("luchikey.emailCodeLogin.codeLabel", {
                   defaultValue: "邮箱验证码",
@@ -629,14 +723,43 @@ export function LoginForm({
                 <SendCodeButton
                   resetKey={email.trim().toLowerCase()}
                   className="h-10"
-                  disabled={formBusy || !emailReady}
+                  disabled={
+                    formBusy ||
+                    !emailReady ||
+                    !captchaReady ||
+                    !trimmedCaptchaAnswer
+                  }
                   onSend={sendLoginCode}
-                  onError={(err) =>
+                  onError={(err) => {
+                    if (err instanceof CaptchaNeededError) {
+                      setErrorState({
+                        message: t("luchikey.login.captchaNeeded"),
+                        kind: "submit",
+                      });
+                      captchaInputRef.current?.focus();
+                      return;
+                    }
                     setErrorState({
                       message: relayErrorMessage(t, err),
                       kind: "request",
-                    })
-                  }
+                    });
+                    if (isRelayError(err) && err.kind === "rateLimited") {
+                      setCodeCooldownEmail(email.trim().toLowerCase());
+                      codeCooldown.start(err.retryAfter ?? 60);
+                      setCaptchaAnswer("");
+                      return;
+                    }
+                    const captchaNotReached =
+                      !isRelayError(err) ||
+                      err.kind === "network" ||
+                      err.kind === "timeout";
+                    if (!captchaNotReached) {
+                      refreshCaptcha();
+                    }
+                    if (isRelayError(err) && err.kind === "captchaInvalid") {
+                      captchaInputRef.current?.focus();
+                    }
+                  }}
                 />
               </div>
               {codeSentTo && (
@@ -799,58 +922,7 @@ export function LoginForm({
                 </div>
               </div>
 
-              <div className="flex flex-col gap-1.5 [@media(max-height:860px)]:gap-1">
-                <Label htmlFor={ids.captcha} className={FIELD_LABEL_CLASS}>
-                  {t("luchikey.login.captcha")}
-                </Label>
-                <div className="flex items-center gap-2">
-                  <Input
-                    ref={captchaInputRef}
-                    id={ids.captcha}
-                    autoComplete="off"
-                    spellCheck={false}
-                    maxLength={CAPTCHA_MAX_LENGTH}
-                    readOnly={formBusy}
-                    className={cn(
-                      FIELD_CLASS,
-                      "min-w-0 flex-1 uppercase tracking-[0.2em] placeholder:normal-case placeholder:tracking-normal [@media(max-height:860px)]:h-9",
-                    )}
-                    placeholder={t("luchikey.login.captchaPlaceholder")}
-                    value={captchaAnswer}
-                    onChange={(event) => setCaptchaAnswer(event.target.value)}
-                  />
-                  <CaptchaImage
-                    imageDataUrl={captcha?.imageDataUrl}
-                    loading={captchaQuery.isFetching}
-                    failed={captchaQuery.isError}
-                    disabled={formBusy}
-                    onRefresh={refreshCaptcha}
-                  />
-                </div>
-                {!captchaQuery.isError && (
-                  <p className="m-0 text-end text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
-                    {t("luchikey.login.captchaHint")}
-                  </p>
-                )}
-                {captchaQuery.isError && (
-                  <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] leading-[17px] text-[var(--lk-danger-fg)]">
-                    <span className="min-w-0 flex-1">
-                      {relayErrorMessage(t, captchaQuery.error)}
-                    </span>
-                    {onOpenProxy && (
-                      <PillButton
-                        type="button"
-                        variant="link"
-                        size="sm"
-                        className="-me-2 h-auto px-2 py-0.5 text-[12px]"
-                        onClick={onOpenProxy}
-                      >
-                        {t("luchikey.nav.checkProxy")}
-                      </PillButton>
-                    )}
-                  </div>
-                )}
-              </div>
+              {captchaField}
             </>
           )}
         </>

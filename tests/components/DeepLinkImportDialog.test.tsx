@@ -7,6 +7,7 @@ import {
   useQuery,
 } from "@tanstack/react-query";
 import { Profiler } from "react";
+import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { DeepLinkImportDialog } from "@/components/DeepLinkImportDialog";
 import { zcodeKeys } from "@/hooks/useZcode";
 import { http, HttpResponse } from "msw";
@@ -1300,10 +1301,13 @@ describe("Claude Desktop vs Claude Code deep link target selector", () => {
       queryKey: ["providers", "claude-desktop"],
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: ["claude-desktop-status"],
+      queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+    });
+    expect(invalidateSpy).not.toHaveBeenCalledWith({
+      queryKey: ["app-mode", "claude-desktop"],
     });
     expect(invalidateSpy).toHaveBeenCalledWith({
-      queryKey: ["app-mode", "claude-desktop"],
+      queryKey: ["settings"],
     });
     expect(scopedSuccess).toHaveBeenCalledWith(
       "claude-desktop",
@@ -1443,6 +1447,76 @@ describe("Claude Desktop vs Claude Code deep link target selector", () => {
         "此链接为非 Anthropic 格式且未指定模型，Claude Desktop 需要模型名才能导入。",
       ),
     ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "deeplink.import" }),
+    ).toBeDisabled();
+    await user.click(screen.getByTestId("deeplink-target-both"));
+    expect(
+      screen.getByRole("button", { name: "deeplink.import" }),
+    ).toBeDisabled();
+    await user.click(screen.getByTestId("deeplink-target-claude"));
+    expect(
+      screen.getByRole("button", { name: "deeplink.import" }),
+    ).toBeEnabled();
+  });
+
+  it("still imports Claude Code in both mode when Claude Desktop fails and retries only Claude Desktop", async () => {
+    const calls: string[] = [];
+    let failDesktopOnce = true;
+    server.use(
+      http.post(
+        "http://tauri.local/import_from_deeplink_unified",
+        async ({ request }) => {
+          const body = (await request.json()) as {
+            request: Record<string, unknown>;
+          };
+          const target = String(body.request.app);
+          calls.push(target);
+          if (target === "claude-desktop" && failDesktopOnce) {
+            failDesktopOnce = false;
+            return HttpResponse.json(
+              { message: "switch.desktop_needs_routing" },
+              { status: 500 },
+            );
+          }
+          return HttpResponse.json({
+            type: "provider",
+            id: `luchikey-${target}`,
+          });
+        },
+      ),
+    );
+    render(<DeepLinkImportDialog />, { wrapper: Wrapper });
+
+    act(() => {
+      deliverDeepLink({
+        version: "v1",
+        resource: "provider",
+        app: "claude",
+        enabled: true,
+        name: "BothPartial",
+        endpoint: "https://luchikeyai.com",
+        apiKey: "sk-test-both-desktop-fail",
+      });
+    });
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByTestId("deeplink-target-both"));
+    await user.click(screen.getByRole("button", { name: "deeplink.import" }));
+
+    expect(
+      await screen.findByTestId("deeplink-import-error"),
+    ).toBeInTheDocument();
+    expect(calls).toEqual(["claude-desktop", "claude"]);
+
+    await user.click(screen.getByRole("button", { name: "重试" }));
+    await waitFor(() =>
+      expect(screen.getByTestId("deeplink-dialog")).toHaveAttribute(
+        "data-open",
+        "false",
+      ),
+    );
+    expect(calls).toEqual(["claude-desktop", "claude", "claude-desktop"]);
   });
 
   it("supports switching target on incoming app=claude-desktop links", async () => {

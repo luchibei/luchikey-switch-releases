@@ -17,6 +17,9 @@ import {
   syncClaudePlugin,
 } from "@/lib/luchikey/relay";
 import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
+import { proxyKeys } from "@/lib/query/proxy";
+import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
+import { usageKeys } from "@/lib/query/usage";
 import { toast } from "@/lib/toast";
 import { decodeBase64Utf8 } from "@/lib/utils/base64";
 import { localizeDeeplinkError } from "@/utils/deeplinkError";
@@ -198,6 +201,7 @@ export function DeepLinkImportModal({
 
   const handleImport = async () => {
     if (importingRef.current || isImporting) return;
+    if (claudeDesktopNeedsModel && claudeTarget !== "claude") return;
     importingRef.current = true;
     setImportError(null);
     const importingRequest = request;
@@ -225,37 +229,51 @@ export function DeepLinkImportModal({
         };
       }
       if (isClaudeProviderLink) {
+        const targetErrors: Array<{ app: AppId; error: unknown }> = [];
         for (const targetApp of claudeTargetApps) {
           if (importedTargetsRef.current.has(targetApp)) continue;
-          failingTarget = targetApp;
-          const result = await deeplinkApi.importFromDeeplink({
-            ...basePayload,
-            app: targetApp,
-            enabled: activateAfterImport,
-          });
-          if (result.type === "provider") {
-            importedTargetsRef.current.add(targetApp);
-            anyTargetSucceeded = true;
-            if (targetApp === "claude" && activateAfterImport) {
-              await skipClaudeOnboarding();
-              await syncClaudePlugin(false);
-            }
-            await queryClient.invalidateQueries({
-              queryKey: ["providers", targetApp],
+          try {
+            const result = await deeplinkApi.importFromDeeplink({
+              ...basePayload,
+              app: targetApp,
+              enabled: activateAfterImport,
             });
-            if (targetApp === "claude-desktop") {
+            if (result.type === "provider") {
+              importedTargetsRef.current.add(targetApp);
+              anyTargetSucceeded = true;
+              if (targetApp === "claude" && activateAfterImport) {
+                await skipClaudeOnboarding();
+                await syncClaudePlugin(false);
+              }
               await Promise.all([
                 queryClient.invalidateQueries({
-                  queryKey: ["claude-desktop-status"],
+                  queryKey: ["providers", targetApp],
                 }),
                 queryClient.invalidateQueries({
-                  queryKey: ["app-mode", "claude-desktop"],
+                  queryKey: usageKeys.script(result.id, targetApp),
                 }),
+                queryClient.invalidateQueries({ queryKey: ["settings"] }),
+                ...(targetApp === "claude-desktop"
+                  ? [
+                      queryClient.invalidateQueries({
+                        queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+                      }),
+                    ]
+                  : [
+                      queryClient.invalidateQueries({
+                        queryKey: ["managed-auth-status", "claude_official"],
+                      }),
+                    ]),
               ]);
             }
+          } catch (targetError) {
+            targetErrors.push({ app: targetApp, error: targetError });
           }
         }
-        failingTarget = undefined;
+        if (targetErrors.length > 0) {
+          failingTarget = targetErrors[0].app;
+          throw targetErrors[0].error;
+        }
         await refreshTrayMenu();
         const targetsText = formatAppList(
           targetsToImport.map((app) => getAppLabel(app)),
@@ -293,9 +311,40 @@ export function DeepLinkImportModal({
             await skipClaudeOnboarding();
             await syncClaudePlugin(false);
           }
-          await queryClient.invalidateQueries({
-            queryKey: ["providers", importingRequest.app],
-          });
+          await Promise.all([
+            queryClient.invalidateQueries({
+              queryKey: ["providers", importingRequest.app],
+            }),
+            ...(importingRequest.app
+              ? [
+                  queryClient.invalidateQueries({
+                    queryKey: usageKeys.script(result.id, importingRequest.app),
+                  }),
+                ]
+              : []),
+            queryClient.invalidateQueries({ queryKey: ["settings"] }),
+            ...(importingRequest.app === "claude-desktop"
+              ? [
+                  queryClient.invalidateQueries({
+                    queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+                  }),
+                ]
+              : []),
+            ...(importingRequest.app === "claude"
+              ? [
+                  queryClient.invalidateQueries({
+                    queryKey: ["managed-auth-status", "claude_official"],
+                  }),
+                ]
+              : []),
+            ...(importingRequest.app === "codex"
+              ? [
+                  queryClient.invalidateQueries({
+                    queryKey: proxyKeys.codexWebSocket,
+                  }),
+                ]
+              : []),
+          ]);
           // 累加式应用导入时可能直接写进了客户端文件：「已添加」分组要跟着重读
           if (
             importingRequest.app &&
@@ -309,12 +358,27 @@ export function DeepLinkImportModal({
             });
           }
           await refreshTrayMenu();
-          toast.success(t("deeplink.importSuccess"), {
-            description: t("deeplink.importSuccessDescription", {
-              name: importingRequest.name,
-            }),
-            closeButton: true,
+          const successDescription = t("deeplink.importSuccessDescription", {
+            name: importingRequest.name,
           });
+          if (
+            activateAfterImport &&
+            importingRequest.app &&
+            appHas(importingRequest.app, "desktopApp")
+          ) {
+            showDesktopRestartableToast({
+              app: importingRequest.app,
+              message: t("deeplink.importSuccess"),
+              t,
+              options: { description: successDescription, closeButton: true },
+              queryClient,
+            });
+          } else {
+            toast.success(t("deeplink.importSuccess"), {
+              description: successDescription,
+              closeButton: true,
+            });
+          }
         } else if (result.type === "prompt") {
           // Prompts don't use React Query, trigger a custom event for refresh
           window.dispatchEvent(
@@ -1014,6 +1078,9 @@ export function DeepLinkImportModal({
                             name: codingPlan.label,
                             defaultValue: "套餐额度：{{name}}",
                           })}
+                          {detectedCodingPlan === "zenmux" &&
+                            targetApps.length > 1 &&
+                            ` (${getAppLabel("claude")})`}
                         </span>
                       )}
                     </div>
@@ -1206,7 +1273,13 @@ export function DeepLinkImportModal({
         <Button variant="outline" onClick={onCancel} disabled={isImporting}>
           {t("common.cancel")}
         </Button>
-        <Button onClick={handleImport} disabled={isImporting}>
+        <Button
+          onClick={handleImport}
+          disabled={
+            isImporting ||
+            (claudeDesktopNeedsModel && claudeTarget !== "claude")
+          }
+        >
           {isImporting
             ? t("deeplink.importing")
             : importError

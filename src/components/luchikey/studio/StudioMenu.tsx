@@ -45,7 +45,7 @@ export function StudioMenu() {
             aria-label={t("luchikey.studio.buttonLabel")}
             aria-busy={anyOpening || undefined}
             title=""
-            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--lk-badge-purple-fg)]/25 bg-[var(--lk-badge-purple-bg)] px-3 text-[13px] font-semibold text-[var(--lk-badge-purple-fg)] lk-shadow-chip motion-safe:transition-colors hover:brightness-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-badge-purple-fg)]/50 dark:hover:brightness-110"
+            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[color-mix(in_srgb,var(--lk-badge-purple-fg)_25%,transparent)] bg-[var(--lk-badge-purple-bg)] px-3 text-[13px] font-semibold text-[var(--lk-badge-purple-fg)] lk-shadow-chip motion-safe:transition-colors hover:brightness-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color-mix(in_srgb,var(--lk-badge-purple-fg)_50%,transparent)] dark:hover:brightness-110"
           >
             {anyOpening ? (
               <Loader2

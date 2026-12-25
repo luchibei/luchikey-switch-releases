@@ -115,6 +115,8 @@ async function register(user: User, email: string) {
   await user.type(screen.getByLabelText("邮箱"), email);
   await user.type(screen.getByLabelText("密码"), "secret1");
   await user.type(screen.getByLabelText("确认密码"), "secret1");
+  await waitFor(() => expect(relayAccountApi.captcha).toHaveBeenCalled());
+  await user.type(await screen.findByLabelText("验证码"), "ab12");
   await waitFor(() => expect(screen.getByRole("checkbox")).toBeChecked());
   await user.click(screen.getByRole("button", { name: "注册并登录" }));
 }
@@ -262,6 +264,8 @@ describe("LoginScreen views", () => {
         invitationCode: null,
         promoCode: null,
         affCode: null,
+        captchaId: "cap_1",
+        captchaAnswer: "ab12",
       }),
     );
     await waitFor(() =>

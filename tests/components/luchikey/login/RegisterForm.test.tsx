@@ -14,6 +14,7 @@ import {
 
 const relayAccountApi = vi.hoisted(() => ({
   loginAgreement: vi.fn(),
+  captcha: vi.fn(),
   register: vi.fn(),
 }));
 const authApi = vi.hoisted(() => ({
@@ -70,6 +71,13 @@ async function renderReady(settings: Partial<RegisterSettings> = {}) {
   return handlers;
 }
 
+async function fillCaptcha(user: User, answer = "ab12") {
+  const input = await screen.findByLabelText("验证码");
+  await waitFor(() => expect(relayAccountApi.captcha).toHaveBeenCalled());
+  await user.type(input, answer);
+  return input;
+}
+
 const submit = (user: User) =>
   user.click(screen.getByRole("button", { name: "注册并登录" }));
 
@@ -81,6 +89,11 @@ beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("luchikey-login-agreement", "r1");
   relayAccountApi.loginAgreement.mockReset().mockResolvedValue(AGREEMENT);
+  relayAccountApi.captcha.mockReset().mockResolvedValue({
+    captchaId: "cap-1",
+    imageDataUrl: "data:image/png;base64,AAAA",
+    expiresIn: 300,
+  });
   relayAccountApi.register.mockReset().mockResolvedValue({
     status: "signedIn",
     account: signedInAs("new@example.com"),
@@ -100,6 +113,7 @@ describe("RegisterForm", () => {
     expect(screen.getByLabelText("邮箱")).toHaveFocus();
 
     await fillBasics(user);
+    await fillCaptcha(user);
     await user.click(await screen.findByRole("checkbox"));
     await submit(user);
 
@@ -111,6 +125,8 @@ describe("RegisterForm", () => {
         invitationCode: null,
         promoCode: null,
         affCode: null,
+        captchaId: "cap-1",
+        captchaAnswer: "ab12",
       }),
     );
     expect(handlers.onRegistered).toHaveBeenCalledWith(
@@ -129,6 +145,7 @@ describe("RegisterForm", () => {
     localStorage.clear();
     renderForm();
     await fillBasics(user);
+    await fillCaptcha(user);
     await screen.findByRole("checkbox");
     await submit(user);
 
@@ -188,12 +205,19 @@ describe("RegisterForm", () => {
     const send = screen.getByRole("button", { name: "发送验证码" });
     expect(send).toBeDisabled();
     await fillBasics(user);
+    await fillCaptcha(user);
     await user.click(send);
 
     expect(
       await screen.findByRole("button", { name: "60 秒后重发" }),
     ).toBeDisabled();
-    expect(authApi.sendVerifyCode).toHaveBeenCalledWith("new@example.com");
+    expect(authApi.sendVerifyCode).toHaveBeenCalledWith(
+      "new@example.com",
+      undefined,
+      { captchaId: "cap-1", captchaAnswer: "ab12" },
+    );
+    // 发送冷却期间隐藏图形验证码
+    expect(screen.queryByLabelText("验证码")).toBeNull();
     const code = screen.getByLabelText("邮箱验证码");
     expect(code).toHaveAccessibleDescription(
       "验证码已发到 new@example.com，15 分钟内有效",
@@ -279,6 +303,7 @@ describe("RegisterForm", () => {
 
     // 清空了就照常注册（优惠码是选填的）
     await user.clear(promo);
+    await fillCaptcha(user);
     await submit(user);
     await waitFor(() =>
       expect(relayAccountApi.register).toHaveBeenCalledWith(
@@ -300,6 +325,7 @@ describe("RegisterForm", () => {
       else relayAccountApi.register.mockRejectedValue(taken);
       const handlers = await renderReady({ emailVerifyEnabled: viaCode });
       await fillBasics(user, " taken@example.com ");
+      await fillCaptcha(user);
       await user.click(
         screen.getByRole("button", {
           name: viaCode ? "发送验证码" : "注册并登录",
@@ -345,6 +371,7 @@ describe("RegisterForm", () => {
     const user = userEvent.setup();
     await renderReady({ affiliateEnabled: true });
     await fillBasics(user);
+    await fillCaptcha(user);
 
     const aff = screen.getByLabelText("推荐人的邀请码（可选）");
     expect(aff).not.toHaveFocus();
@@ -408,6 +435,7 @@ describe("RegisterForm", () => {
     // 子域名也算
     await user.clear(email);
     await user.type(email, "me@cs.pku.edu.cn");
+    await fillCaptcha(user);
     await submit(user);
     await waitFor(() =>
       expect(relayAccountApi.register).toHaveBeenCalledWith(
@@ -425,7 +453,81 @@ describe("RegisterForm", () => {
     expect(screen.queryByText(/只能用这些邮箱注册/)).toBeNull();
 
     await fillBasics(user, "someone@gmail.com");
+    await fillCaptcha(user);
     await submit(user);
     await waitFor(() => expect(relayAccountApi.register).toHaveBeenCalled());
+  });
+
+  it("requires captcha for direct register and refreshes captcha on error", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.captcha
+      .mockResolvedValueOnce({
+        captchaId: "cap-1",
+        imageDataUrl: "data:image/png;base64,AAAA",
+        expiresIn: 300,
+      })
+      .mockResolvedValueOnce({
+        captchaId: "cap-2",
+        imageDataUrl: "data:image/png;base64,BBBB",
+        expiresIn: 300,
+      });
+    relayAccountApi.register.mockRejectedValueOnce(
+      relayError("captchaInvalid", "CAPTCHA_MISMATCH", { status: 400 }),
+    );
+    await renderReady({ emailVerifyEnabled: false });
+    await fillBasics(user);
+
+    // 没填图形验证码时阻止直接注册并聚焦验证码框
+    await waitFor(() => expect(relayAccountApi.captcha).toHaveBeenCalled());
+    await submit(user);
+    expect(relayAccountApi.register).not.toHaveBeenCalled();
+    expect(await screen.findByRole("alert")).toHaveTextContent("请输入验证码");
+    const captchaInput = screen.getByLabelText("验证码");
+    expect(captchaInput).toHaveFocus();
+
+    await user.type(captchaInput, "bad1");
+    await submit(user);
+    await waitFor(() =>
+      expect(relayAccountApi.register).toHaveBeenCalledWith(
+        expect.objectContaining({
+          captchaId: "cap-1",
+          captchaAnswer: "bad1",
+        }),
+      ),
+    );
+    await waitFor(() =>
+      expect(relayAccountApi.captcha).toHaveBeenCalledTimes(2),
+    );
+    expect(captchaInput).toHaveValue("");
+    await waitFor(() => expect(captchaInput).toHaveFocus());
+  });
+
+  it("refreshes captcha when sendVerifyCode fails with CAPTCHA_MISMATCH", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.captcha
+      .mockResolvedValueOnce({
+        captchaId: "cap-1",
+        imageDataUrl: "data:image/png;base64,AAAA",
+        expiresIn: 300,
+      })
+      .mockResolvedValueOnce({
+        captchaId: "cap-2",
+        imageDataUrl: "data:image/png;base64,BBBB",
+        expiresIn: 300,
+      });
+    authApi.sendVerifyCode.mockRejectedValueOnce(
+      relayError("captchaInvalid", "CAPTCHA_MISMATCH", { status: 400 }),
+    );
+    await renderReady({ emailVerifyEnabled: true });
+    await fillBasics(user);
+    const captchaInput = await fillCaptcha(user, "bad2");
+    await user.click(screen.getByRole("button", { name: "发送验证码" }));
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(relayAccountApi.captcha).toHaveBeenCalledTimes(2),
+    );
+    expect(captchaInput).toHaveValue("");
+    await waitFor(() => expect(captchaInput).toHaveFocus());
   });
 });

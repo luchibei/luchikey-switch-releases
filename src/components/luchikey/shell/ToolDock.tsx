@@ -1,6 +1,6 @@
 import { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { LayoutGrid, ShieldCheck } from "lucide-react";
+import { LayoutGrid, Monitor, ShieldCheck } from "lucide-react";
 import { ToolGlyph } from "@/components/luchikey/kit";
 import { APP_DISPLAY_NAME, AppGlyph } from "@/components/shell/AppGlyph";
 import { orderAppIds } from "@/config/appConfig";
@@ -123,7 +123,7 @@ export function ToolDock({
           // 图标轨：两列小圆钮（和上面的快捷操作对齐），矮窗口里也放得下
           rail
             ? "grid-cols-2 justify-items-center gap-1.5"
-            : "mt-[var(--lk-pane-gap-dock)] grid-cols-5 gap-y-2 px-0.5",
+            : "mt-[var(--lk-pane-gap-dock)] grid-cols-3 gap-y-2 px-0.5",
         )}
       >
         {apps.map((app) => {
@@ -141,7 +141,26 @@ export function ToolDock({
               onClick={() => onSelectApp(app)}
             >
               {isRelayApp(app) ? (
-                <ToolGlyph app={app} size={glyphSize} />
+                app === "claude-desktop" ? (
+                  <>
+                    <ToolGlyph app={app} size={glyphSize} />
+                    <span
+                      aria-hidden="true"
+                      className={cn(
+                        "absolute -bottom-0.5 -right-0.5 inline-flex items-center justify-center rounded-full bg-[var(--lk-mark-surface)] text-[var(--lk-mark-claude)] ring-1 ring-[var(--lk-mark-ring,var(--lk-line))]",
+                        rail ? "h-3 w-3" : "h-3.5 w-3.5",
+                      )}
+                    >
+                      <Monitor
+                        aria-hidden="true"
+                        className={rail ? "h-2 w-2" : "h-2.5 w-2.5"}
+                        strokeWidth={2.25}
+                      />
+                    </span>
+                  </>
+                ) : (
+                  <ToolGlyph app={app} size={glyphSize} />
+                )
               ) : (
                 <AppGlyph
                   app={app}

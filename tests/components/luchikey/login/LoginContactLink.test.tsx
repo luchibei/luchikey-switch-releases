@@ -15,7 +15,10 @@ const authApi = vi.hoisted(() => ({
   validateInvitation: vi.fn(),
   validatePromo: vi.fn(),
 }));
-const relayAccountApi = vi.hoisted(() => ({ loginTwoFactor: vi.fn() }));
+const relayAccountApi = vi.hoisted(() => ({
+  captcha: vi.fn(),
+  loginTwoFactor: vi.fn(),
+}));
 const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 const account = vi.hoisted(() => ({ signedIn: false }));
 const support = vi.hoisted(() => ({ openTickets: vi.fn(), enabled: true }));
@@ -70,6 +73,11 @@ beforeAll(() => {
 
 beforeEach(() => {
   authApi.forgotPassword.mockReset();
+  relayAccountApi.captcha.mockReset().mockResolvedValue({
+    captchaId: "cap-1",
+    imageDataUrl: "data:image/png;base64,AA==",
+    expiresIn: 300,
+  });
   relayAccountApi.loginTwoFactor.mockReset();
   usageApi.publicSettings.mockReset();
   account.signedIn = false;
@@ -91,6 +99,7 @@ describe("contact support from the sign-in screens", () => {
       />,
     );
 
+    await user.type(await screen.findByLabelText("验证码"), "ab12");
     await user.click(screen.getByRole("button", { name: "发送重设邮件" }));
     const alert = await screen.findByRole("alert");
     const message = alert.textContent ?? "";

@@ -7,6 +7,7 @@ import {
   type RefObject,
 } from "react";
 import { useTranslation } from "react-i18next";
+import { focusManager, useQuery } from "@tanstack/react-query";
 import { LogIn } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,8 +26,12 @@ import {
 import { authApi } from "@/lib/api/relayAuthPublic";
 import type { GatewaySettings } from "@/lib/api/relayUsage";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { cn } from "@/lib/utils";
+import { relayQueryKeys } from "../account/queries";
+import { useCooldown } from "../account/useCooldown";
 import { AgreementGateField, useAgreementGate } from "./AgreementGate";
 import { BrowserAuthSection } from "./BrowserAuthSection";
+import { CaptchaImage } from "./CaptchaImage";
 import { CheckedCodeField } from "./CheckedCodeField";
 import { FieldNote, describedBy, type FieldNoteContent } from "./FieldNotes";
 import { FormAlert } from "./FormAlert";
@@ -74,6 +79,20 @@ const CLEAR_CODE_REASONS: ReadonlySet<string> = new Set([
   "INVALID_VERIFY_CODE",
   "VERIFY_CODE_MAX_ATTEMPTS",
 ]);
+
+const CAPTCHA_RENEW_BEFORE_MS = 15_000;
+const CAPTCHA_RENEW_MIN_MS = 5_000;
+const CAPTCHA_MAX_LENGTH = 16;
+
+class CaptchaNeededError extends Error {
+  constructor() {
+    super("CAPTCHA_NEEDED");
+  }
+}
+
+function cleanCaptchaAnswer(typed: string): string {
+  return typed.normalize("NFKC").replace(/\s+/g, "");
+}
 
 export type RegisterSettings = Pick<
   GatewaySettings,
@@ -138,6 +157,7 @@ export function RegisterForm({
     suffixes: useId(),
     code: useId(),
     codeNote: useId(),
+    captcha: useId(),
   };
   const refs: Record<RegisterField, RefObject<HTMLInputElement>> = {
     email: useRef<HTMLInputElement>(null),
@@ -161,6 +181,11 @@ export function RegisterForm({
   const [formError, setFormError] = useState<FormError | null>(null);
   const [emailExists, setEmailExists] = useState(false);
   const [codeSentTo, setCodeSentTo] = useState<string | null>(null);
+  const [codeCooldownEmail, setCodeCooldownEmail] = useState<string | null>(
+    null,
+  );
+  const codeCooldown = useCooldown();
+  const [captchaAnswer, setCaptchaAnswer] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [browserAuthBusy, setBrowserAuthBusy] = useState(false);
   const formBusy = submitting || browserAuthBusy;
@@ -172,10 +197,82 @@ export function RegisterForm({
   const mountedRef = useRef(true);
   const emailRef = useRef(draft.email);
   emailRef.current = draft.email;
+  const captchaInputRef = useRef<HTMLInputElement>(null);
   const pendingFocusRef = useRef<HTMLInputElement | null>(null);
   const gate = useAgreementGate();
   const invitation = useCodeCheck(checkInvitationCode);
   const promo = useCodeCheck(checkPromoCode);
+  const externalCaptcha = settings.externalCaptcha === true;
+  const inCodeCooldown =
+    codeCooldown.remaining > 0 &&
+    draft.email.trim().toLowerCase() === codeCooldownEmail;
+  const showCaptcha =
+    !externalCaptcha && (!settings.emailVerifyEnabled || !inCodeCooldown);
+
+  const captchaQuery = useQuery({
+    queryKey: [...relayQueryKeys.all, "captcha"],
+    queryFn: () => relayAccountApi.captcha(),
+    staleTime: 0,
+    gcTime: 0,
+    retry: false,
+    refetchOnWindowFocus: false,
+    enabled: showCaptcha,
+  });
+  const captcha = captchaQuery.data;
+  const refetchCaptcha = captchaQuery.refetch;
+  const captchaExpiredWhileHiddenRef = useRef(false);
+
+  const refreshCaptcha = () => {
+    captchaExpiredWhileHiddenRef.current = false;
+    setCaptchaAnswer("");
+    void refetchCaptcha();
+  };
+
+  useEffect(() => {
+    if (!showCaptcha) {
+      captchaExpiredWhileHiddenRef.current = false;
+      return;
+    }
+    if (!captcha?.expiresIn) return;
+    const delay = Math.max(
+      CAPTCHA_RENEW_MIN_MS,
+      captcha.expiresIn * 1000 - CAPTCHA_RENEW_BEFORE_MS,
+    );
+    const timer = setTimeout(() => {
+      if (
+        !focusManager.isFocused() ||
+        (typeof document !== "undefined" && document.hidden)
+      ) {
+        captchaExpiredWhileHiddenRef.current = true;
+        return;
+      }
+      captchaExpiredWhileHiddenRef.current = false;
+      setCaptchaAnswer("");
+      void refetchCaptcha();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [captcha, refetchCaptcha, showCaptcha]);
+
+  useEffect(() => {
+    return focusManager.subscribe((focused) => {
+      if (
+        focused === false ||
+        !focusManager.isFocused() ||
+        !showCaptcha ||
+        !captchaExpiredWhileHiddenRef.current ||
+        (typeof document !== "undefined" && document.hidden)
+      ) {
+        return;
+      }
+      captchaExpiredWhileHiddenRef.current = false;
+      setCaptchaAnswer("");
+      void refetchCaptcha();
+    });
+  }, [refetchCaptcha, showCaptcha]);
+
+  const captchaReady =
+    captcha !== undefined && !captchaQuery.isError && !captchaQuery.isFetching;
+  const trimmedCaptchaAnswer = cleanCaptchaAnswer(captchaAnswer);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -232,6 +329,13 @@ export function RegisterForm({
     onEmailChange(value);
     // 验证码是发给原来那个邮箱的
     setCodeSentTo((sent) => (sent === value.trim() ? sent : null));
+    if (
+      codeCooldownEmail !== null &&
+      value.trim().toLowerCase() !== codeCooldownEmail
+    ) {
+      setCodeCooldownEmail(null);
+      codeCooldown.reset();
+    }
   };
 
   // 离开邮箱框时就指出格式、后缀不对（发验证码的按钮要邮箱对了才能点）；本地没挑出毛病时不覆盖服务端报错
@@ -248,7 +352,32 @@ export function RegisterForm({
   };
 
   const showError = (error: unknown, fromSendCode = false) => {
+    if (error instanceof CaptchaNeededError) {
+      setFormError({ message: t("luchikey.login.captchaNeeded") });
+      focusField(captchaInputRef.current);
+      return;
+    }
     const reason = isRelayError(error) ? error.reason : undefined;
+    const isCaptchaInvalid =
+      isRelayError(error) && error.kind === "captchaInvalid";
+    const captchaNotReached =
+      !isRelayError(error) ||
+      error.kind === "network" ||
+      error.kind === "timeout";
+    const needsCaptcha =
+      !externalCaptcha && (fromSendCode || !settings.emailVerifyEnabled);
+    if (
+      needsCaptcha &&
+      isRelayError(error) &&
+      error.kind === "rateLimited" &&
+      fromSendCode
+    ) {
+      setCodeCooldownEmail(draft.email.trim().toLowerCase());
+      codeCooldown.start(error.retryAfter ?? 60);
+      setCaptchaAnswer("");
+    } else if (needsCaptcha && !captchaNotReached) {
+      refreshCaptcha();
+    }
     setEmailExists(false);
     if (reason && EMAIL_REASONS.has(reason)) {
       const exists = reason === "EMAIL_EXISTS";
@@ -272,11 +401,23 @@ export function RegisterForm({
       return;
     }
     setFormError({ message: relayErrorMessage(t, error) });
-    if (fromSendCode) focusField(refs.email.current);
+    if (fromSendCode) {
+      focusField(
+        isCaptchaInvalid ? captchaInputRef.current : refs.email.current,
+      );
+    } else if (isCaptchaInvalid && !settings.emailVerifyEnabled) {
+      focusField(captchaInputRef.current);
+    }
   };
 
   const sendCode = async () => {
     const target = draft.email.trim();
+    const targetKey = target.toLowerCase();
+    const trimmedCaptcha = cleanCaptchaAnswer(captchaAnswer);
+    if (!externalCaptcha && (!captcha || !trimmedCaptcha)) {
+      focusField(captchaInputRef.current);
+      throw new CaptchaNeededError();
+    }
     setFormError(null);
     setEmailExists(false);
     setErrors((current) =>
@@ -284,12 +425,23 @@ export function RegisterForm({
         ? { ...current, email: undefined, code: undefined }
         : current,
     );
-    const { cooldownSeconds } = await authApi.sendVerifyCode(target);
+    const { cooldownSeconds } = await authApi.sendVerifyCode(
+      target,
+      undefined,
+      !externalCaptcha && captcha
+        ? { captchaId: captcha.captchaId, captchaAnswer: trimmedCaptcha }
+        : undefined,
+    );
     if (!mountedRef.current) return cooldownSeconds;
+    setCaptchaAnswer("");
     if (emailRef.current.trim() === target) {
       setCodeSentTo(target);
+      setCodeCooldownEmail(targetKey);
+      codeCooldown.start(cooldownSeconds);
       // 发送按钮倒计时中是禁用的，焦点不能留在那儿：放到验证码框，接着输
       focusField(refs.code.current);
+    } else {
+      refreshCaptcha();
     }
     return cooldownSeconds;
   };
@@ -310,6 +462,16 @@ export function RegisterForm({
       focusField(refs[first].current);
       return;
     }
+    const needDirectCaptcha = !externalCaptcha && !settings.emailVerifyEnabled;
+    const trimmedCaptcha = cleanCaptchaAnswer(captchaAnswer);
+    if (needDirectCaptcha) {
+      if (!captcha || captchaQuery.isError || captchaQuery.isFetching) return;
+      if (!trimmedCaptcha) {
+        setFormError({ message: t("luchikey.login.captchaNeeded") });
+        focusField(captchaInputRef.current);
+        return;
+      }
+    }
     if (gate.missing) {
       setFormError({
         message: t("luchikey.login.agreementNeeded"),
@@ -323,9 +485,12 @@ export function RegisterForm({
     setSubmitting(true);
     setFormError(null);
     try {
-      const outcome = await relayAccountApi.register(
-        registerInput(draft, settings),
-      );
+      const outcome = await relayAccountApi.register({
+        ...registerInput(draft, settings),
+        ...(needDirectCaptcha && captcha
+          ? { captchaId: captcha.captchaId, captchaAnswer: trimmedCaptcha }
+          : {}),
+      });
       if (!mountedRef.current) return;
       gate.remember();
       if (outcome.status === "signedIn") onRegistered(outcome.account);
@@ -339,6 +504,48 @@ export function RegisterForm({
       if (mountedRef.current) setSubmitting(false);
     }
   };
+
+  const captchaField = (
+    <div className="flex flex-col gap-1.5">
+      <Label htmlFor={ids.captcha} className={FIELD_LABEL_CLASS}>
+        {t("luchikey.login.captcha")}
+      </Label>
+      <div className="flex items-center gap-2">
+        <Input
+          ref={captchaInputRef}
+          id={ids.captcha}
+          autoComplete="off"
+          spellCheck={false}
+          maxLength={CAPTCHA_MAX_LENGTH}
+          readOnly={formBusy}
+          className={cn(
+            FIELD_CLASS,
+            "min-w-0 flex-1 uppercase tracking-[0.2em] placeholder:normal-case placeholder:tracking-normal",
+          )}
+          placeholder={t("luchikey.login.captchaPlaceholder")}
+          value={captchaAnswer}
+          onChange={(event) => setCaptchaAnswer(event.target.value)}
+        />
+        <CaptchaImage
+          imageDataUrl={captcha?.imageDataUrl}
+          loading={captchaQuery.isFetching}
+          failed={captchaQuery.isError}
+          disabled={formBusy}
+          onRefresh={refreshCaptcha}
+        />
+      </div>
+      {!captchaQuery.isError && (
+        <p className="m-0 text-end text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+          {t("luchikey.login.captchaHint")}
+        </p>
+      )}
+      {captchaQuery.isError && (
+        <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-danger-fg)]">
+          {relayErrorMessage(t, captchaQuery.error)}
+        </p>
+      )}
+    </div>
+  );
 
   const codeNote: FieldNoteContent | null = errors.code
     ? { tone: "error", text: errors.code }
@@ -402,6 +609,8 @@ export function RegisterForm({
 
       {settings.emailVerifyEnabled && (
         <div className="flex flex-col gap-1.5">
+          {/* 图形验证码放在发送按钮上方，60 秒发送冷却期间隐藏（对齐网页版 5b70a7133） */}
+          {showCaptcha && captchaField}
           <Label htmlFor={ids.code} className={FIELD_LABEL_CLASS}>
             {t("luchikey.auth.register.emailCode")}
           </Label>
@@ -421,7 +630,11 @@ export function RegisterForm({
             <SendCodeButton
               resetKey={draft.email.trim().toLowerCase()}
               className="h-10"
-              disabled={formBusy || !emailReady}
+              disabled={
+                formBusy ||
+                !emailReady ||
+                (!externalCaptcha && (!captchaReady || !trimmedCaptchaAnswer))
+              }
               onSend={sendCode}
               onError={(error) => showError(error, true)}
             />
@@ -514,6 +727,8 @@ export function RegisterForm({
         />
       )}
 
+      {!settings.emailVerifyEnabled && showCaptcha && captchaField}
+
       <AgreementGateField
         gate={gate}
         disabled={formBusy}
@@ -544,7 +759,11 @@ export function RegisterForm({
         fullWidth
         className="mt-1"
         loading={submitting}
-        disabled={formBusy || !gate.ready}
+        disabled={
+          formBusy ||
+          !gate.ready ||
+          (!externalCaptcha && !settings.emailVerifyEnabled && !captchaReady)
+        }
       >
         {submitting
           ? t("luchikey.auth.register.submitting")

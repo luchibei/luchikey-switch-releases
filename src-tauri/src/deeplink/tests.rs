@@ -2694,3 +2694,167 @@ fn claude_desktop_luchikey_deeplink_uses_canonical_id_and_seeds_official() {
         "https://other.example"
     );
 }
+
+#[test]
+#[serial_test::serial]
+fn claude_desktop_luchikey_direct_reimport_clears_stale_proxy_and_direct_routes() {
+    use crate::claude_desktop_config::validate_provider;
+    use crate::provider::ClaudeDesktopMode;
+
+    let _home = TempUserHome::new();
+    let state = AppState::new(Arc::new(Database::memory().unwrap()));
+
+    // 1. Seed canonical `luchikey-claude-desktop` in Proxy mode with non-Claude routes.
+    let proxy_id = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=claude-desktop&name=LuchiKey&endpoint=https%3A%2F%2Fsub2api.luchi.cc&apiKey=sk-proxy-1&model=deepseek-chat&enabled=false").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(proxy_id, "luchikey-claude-desktop");
+    let proxy_card = state
+        .db
+        .get_provider_by_id("luchikey-claude-desktop", &AppType::ClaudeDesktop)
+        .unwrap()
+        .unwrap();
+    let proxy_meta = proxy_card.meta.as_ref().unwrap();
+    assert_eq!(
+        proxy_meta.claude_desktop_mode,
+        Some(ClaudeDesktopMode::Proxy)
+    );
+    assert!(!proxy_meta.claude_desktop_model_routes.is_empty());
+
+    // 2. Re-importing a standard LuchiKey Direct link (no model) must clear stale proxy routes
+    //    instead of failing validation with `claude_desktop.provider.direct_mapping_unsupported`.
+    let direct_id = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=claude-desktop&name=LuchiKey&endpoint=https%3A%2F%2Fluchikeyai.com&apiKey=sk-direct-1&enabled=false").unwrap(),
+    )
+    .unwrap();
+    assert_eq!(direct_id, "luchikey-claude-desktop");
+    let direct_card = state
+        .db
+        .get_provider_by_id("luchikey-claude-desktop", &AppType::ClaudeDesktop)
+        .unwrap()
+        .unwrap();
+    let direct_meta = direct_card.meta.as_ref().unwrap();
+    assert_eq!(
+        direct_meta.claude_desktop_mode,
+        Some(ClaudeDesktopMode::Direct)
+    );
+    assert!(
+        direct_meta.claude_desktop_model_routes.is_empty(),
+        "stale proxy routes must be cleared when transitioning to Direct mode"
+    );
+    validate_provider(&direct_card).unwrap();
+
+    // 3. Re-importing a bare Direct link after a Direct link with explicit Claude-safe models
+    //    must also clear stale Claude-safe routes.
+    super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=claude-desktop&name=LuchiKey&endpoint=https%3A%2F%2Fluchikeyai.com&apiKey=sk-direct-2&model=claude-sonnet-4-6&enabled=false").unwrap(),
+    )
+    .unwrap();
+    assert!(state
+        .db
+        .get_provider_by_id("luchikey-claude-desktop", &AppType::ClaudeDesktop)
+        .unwrap()
+        .unwrap()
+        .meta
+        .as_ref()
+        .unwrap()
+        .claude_desktop_model_routes
+        .contains_key("claude-sonnet-4-6"));
+
+    super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=claude-desktop&name=LuchiKey&endpoint=https%3A%2F%2Fluchikeyai.com&apiKey=sk-direct-3&enabled=false").unwrap(),
+    )
+    .unwrap();
+    assert!(state
+        .db
+        .get_provider_by_id("luchikey-claude-desktop", &AppType::ClaudeDesktop)
+        .unwrap()
+        .unwrap()
+        .meta
+        .as_ref()
+        .unwrap()
+        .claude_desktop_model_routes
+        .is_empty());
+}
+
+#[test]
+#[serial_test::serial]
+fn claude_desktop_proxy_deeplink_in_direct_mode_saves_without_switching_or_failing() {
+    use crate::claude_desktop_config::needs_routing;
+    use crate::database::CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID;
+    use crate::mode::current::{is_proxy, provider_for, Purpose};
+    use crate::provider::ClaudeDesktopMode;
+
+    let _home = TempUserHome::new();
+    let state = AppState::new(Arc::new(Database::memory().unwrap()));
+    assert!(!is_proxy(&AppType::ClaudeDesktop));
+
+    // Non-Claude model link with enabled=true in Direct mode must save cleanly without
+    // throwing `switch.desktop_needs_routing` or leaving the caller to retry and duplicate rows.
+    let id_1 = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("ccswitch://v1/import?resource=provider&app=claude-desktop&name=DeepSeek&endpoint=https%3A%2F%2Fapi.deepseek.com&apiKey=sk-ds-1&model=deepseek-chat&enabled=true").unwrap(),
+    )
+    .expect("proxy-mode claude-desktop link in direct mode should save without switching");
+
+    let saved_1 = state
+        .db
+        .get_provider_by_id(&id_1, &AppType::ClaudeDesktop)
+        .unwrap()
+        .expect("saved proxy card exists");
+    assert_eq!(
+        saved_1
+            .meta
+            .as_ref()
+            .and_then(|m| m.claude_desktop_mode.clone()),
+        Some(ClaudeDesktopMode::Proxy)
+    );
+    assert!(needs_routing(&saved_1));
+    assert_eq!(
+        provider_for(&state.db, &AppType::ClaudeDesktop, Purpose::Direct).unwrap(),
+        None,
+        "direct current pointer must not switch to a routing-required card"
+    );
+    assert!(state
+        .db
+        .get_provider_by_id(CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, &AppType::ClaudeDesktop)
+        .unwrap()
+        .is_some());
+
+    // Non-Anthropic apiFormat with enabled=true in Direct mode also saves cleanly.
+    let id_2 = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("ccswitch://v1/import?resource=provider&app=claude-desktop&name=OpenAICompat&endpoint=https%3A%2F%2Fapi.example.com%2Fv1&apiKey=sk-oa-1&apiFormat=openai_chat&model=claude-sonnet-4-6&enabled=true").unwrap(),
+    )
+    .expect("non-anthropic claude-desktop link in direct mode should save without switching");
+    let saved_2 = state
+        .db
+        .get_provider_by_id(&id_2, &AppType::ClaudeDesktop)
+        .unwrap()
+        .expect("second saved proxy card exists");
+    assert_eq!(
+        saved_2
+            .meta
+            .as_ref()
+            .and_then(|m| m.claude_desktop_mode.clone()),
+        Some(ClaudeDesktopMode::Proxy)
+    );
+    assert_eq!(
+        provider_for(&state.db, &AppType::ClaudeDesktop, Purpose::Direct).unwrap(),
+        None
+    );
+    assert_eq!(
+        state
+            .db
+            .get_all_providers(&AppType::ClaudeDesktop)
+            .unwrap()
+            .len(),
+        3,
+        "two imported cards + official seed, zero orphan duplicates"
+    );
+}

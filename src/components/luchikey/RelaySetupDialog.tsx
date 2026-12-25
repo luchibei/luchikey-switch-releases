@@ -72,6 +72,7 @@ import { CreateKeyDialog } from "./keys/CreateKeyDialog";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
 import {
   notifySwitchResultExtras,
+  showMultiDesktopRestartableToast,
   useAccountKeyContext,
   useRefreshTools,
   type AccountKeyContext,
@@ -305,7 +306,7 @@ export function RelaySetupDialog({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, trimmedKey, accountKeyContext, queryClient]);
+  }, [open, trimmedKey, initialApp, accountKeyContext, queryClient]);
 
   const toggleApp = (app: RelayAppId, checked: boolean) => {
     manualSelectionRef.current = true;
@@ -430,6 +431,18 @@ export function RelaySetupDialog({
         if (activate && restartableApps.length === 1) {
           showDesktopRestartableToast({
             app: restartableApps[0],
+            message: t("luchikey.setup.switched", { apps }),
+            t,
+            options: {
+              description: t("luchikey.switch.restartHint"),
+              duration: 6000,
+              closeButton: true,
+            },
+            queryClient,
+          });
+        } else if (activate && restartableApps.length > 1) {
+          showMultiDesktopRestartableToast({
+            apps: restartableApps,
             message: t("luchikey.setup.switched", { apps }),
             t,
             options: {

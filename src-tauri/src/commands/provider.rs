@@ -485,6 +485,7 @@ fn claude_provider_models_are_claude_safe(provider: &Provider) -> bool {
         "ANTHROPIC_DEFAULT_HAIKU_MODEL",
         "ANTHROPIC_DEFAULT_SONNET_MODEL",
         "ANTHROPIC_DEFAULT_OPUS_MODEL",
+        "ANTHROPIC_DEFAULT_FABLE_MODEL",
     ]
     .into_iter()
     .filter_map(|key| env.get(key).and_then(|value| value.as_str()))
@@ -1194,9 +1195,16 @@ pub async fn set_opencode_default_model(model: String) -> Result<(), AppError> {
 
 #[cfg(test)]
 mod import_claude_desktop_tests {
-    use super::suggested_claude_desktop_routes;
-    use crate::provider::{Provider, ProviderMeta};
+    use super::{
+        claude_provider_models_are_claude_safe,
+        import_claude_desktop_providers_from_claude_blocking, suggested_claude_desktop_routes,
+    };
+    use crate::app_config::AppType;
+    use crate::database::Database;
+    use crate::provider::{ClaudeDesktopMode, Provider, ProviderMeta};
+    use crate::store::AppState;
     use serde_json::json;
+    use std::sync::Arc;
 
     fn make_provider(env: serde_json::Value, provider_type: Option<&str>) -> Provider {
         let mut p = Provider::with_id(
@@ -1299,6 +1307,54 @@ mod import_claude_desktop_tests {
         assert_eq!(
             routes["claude-sonnet-5"].label_override.as_deref(),
             Some("kimi-k2")
+        );
+    }
+
+    #[test]
+    fn fable_model_is_checked_for_claude_safety_during_claude_desktop_import() {
+        let safe = make_provider(
+            json!({
+                "ANTHROPIC_BASE_URL": "https://gateway.example.com",
+                "ANTHROPIC_AUTH_TOKEN": "sk-test",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6",
+                "ANTHROPIC_DEFAULT_FABLE_MODEL": "claude-fable-5",
+            }),
+            None,
+        );
+        assert!(claude_provider_models_are_claude_safe(&safe));
+
+        let non_claude_fable = make_provider(
+            json!({
+                "ANTHROPIC_BASE_URL": "https://gateway.example.com",
+                "ANTHROPIC_AUTH_TOKEN": "sk-test",
+                "ANTHROPIC_DEFAULT_SONNET_MODEL": "claude-sonnet-4-6",
+                "ANTHROPIC_DEFAULT_FABLE_MODEL": "deepseek-v4-pro",
+            }),
+            None,
+        );
+        assert!(!claude_provider_models_are_claude_safe(&non_claude_fable));
+
+        let db = Arc::new(Database::memory().unwrap());
+        let state = AppState::new(db.clone());
+        db.save_provider(&AppType::Claude, &non_claude_fable)
+            .unwrap();
+
+        let imported = import_claude_desktop_providers_from_claude_blocking(&state).unwrap();
+        assert_eq!(imported, 1);
+
+        let desktop_card = db
+            .get_provider_by_id("test-claude", &AppType::ClaudeDesktop)
+            .unwrap()
+            .expect("imported claude-desktop provider");
+        let meta = desktop_card.meta.as_ref().expect("meta present");
+        assert_eq!(meta.claude_desktop_mode, Some(ClaudeDesktopMode::Proxy));
+        assert_eq!(
+            meta.claude_desktop_model_routes["claude-fable-5"].model,
+            "deepseek-v4-pro"
+        );
+        assert_eq!(
+            meta.claude_desktop_model_routes["claude-sonnet-5"].model,
+            "claude-sonnet-4-6"
         );
     }
 }

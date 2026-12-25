@@ -1947,6 +1947,8 @@ async fn registering_signs_in_and_a_reset_signs_out_only_the_same_account() {
             invitation_code: Some("  ".into()),
             promo_code: None,
             aff_code: Some(" AFF1 ".into()),
+            captcha_id: None,
+            captcha_answer: None,
         })
         .await
         .unwrap();
@@ -1974,6 +1976,8 @@ async fn registering_signs_in_and_a_reset_signs_out_only_the_same_account() {
             invitation_code: None,
             promo_code: None,
             aff_code: None,
+            captcha_id: None,
+            captcha_answer: None,
         })
         .await
         .unwrap_err();
@@ -2016,6 +2020,57 @@ async fn registering_signs_in_and_a_reset_signs_out_only_the_same_account() {
     assert!(same.signed_out);
     assert!(!h.account.status().await.signed_in);
     assert_eq!(h.secrets.value(), None);
+}
+
+#[tokio::test]
+async fn register_forwards_optional_captcha_fields_and_rejects_partial_captcha() {
+    let h = Harness::new().await;
+    // Partial captcha must be rejected locally without hitting the gateway.
+    let partial = h
+        .account
+        .register(RegisterInput {
+            email: "cap@example.com".into(),
+            password: "secret1".into(),
+            verify_code: None,
+            invitation_code: None,
+            promo_code: None,
+            aff_code: None,
+            captcha_id: Some("cap_1".into()),
+            captcha_answer: None,
+        })
+        .await
+        .unwrap_err();
+    assert_eq!(partial.kind, RelayErrorKind::CaptchaInvalid);
+    assert!(h.gateway.with(|m| m.console_calls.is_empty()));
+
+    // Both captcha fields present -> trimmed and forwarded to POST /auth/register.
+    let outcome = h
+        .account
+        .register(RegisterInput {
+            email: "cap@example.com".into(),
+            password: "secret1".into(),
+            verify_code: None,
+            invitation_code: None,
+            promo_code: None,
+            aff_code: None,
+            captcha_id: Some(" cap_1 ".into()),
+            captcha_answer: Some(" GOOD ".into()),
+        })
+        .await
+        .unwrap();
+    assert!(matches!(outcome, LoginOutcome::SignedIn { .. }));
+    let calls = h.gateway.with(|m| m.console_calls.clone());
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].0, "POST /auth/register");
+    assert_eq!(
+        calls[0].2,
+        json!({
+            "email": "cap@example.com",
+            "password": "secret1",
+            "captcha_id": "cap_1",
+            "captcha_answer": "GOOD"
+        })
+    );
 }
 
 #[tokio::test]

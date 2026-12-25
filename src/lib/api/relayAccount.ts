@@ -466,6 +466,9 @@ export interface RelayRegisterInput {
   promoCode?: string | null;
   /** 邀请返利码（朋友的邀请链接里的 `aff`） */
   affCode?: string | null;
+  /** 未开启邮箱验证（直接注册）时需带本地图形验证码 */
+  captchaId?: string | null;
+  captchaAnswer?: string | null;
 }
 
 /** 用邮件里的重设链接改密码：邮箱和令牌从链接里取（{@link parseResetLink}） */
@@ -593,6 +596,8 @@ export const relayAccountApi = {
         invitationCode: input.invitationCode ?? null,
         promoCode: input.promoCode ?? null,
         affCode: input.affCode ?? null,
+        ...(input.captchaId ? { captchaId: input.captchaId } : {}),
+        ...(input.captchaAnswer ? { captchaAnswer: input.captchaAnswer } : {}),
       },
     }),
 

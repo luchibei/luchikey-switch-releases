@@ -62,6 +62,25 @@ describe("account and security commands (batch 4)", () => {
         affCode: null,
       },
     });
+    invoke.mockResolvedValueOnce({ status: "signedIn", account: {} });
+    await relayAccountApi.register({
+      email: "a@b.co",
+      password: "secret1",
+      captchaId: "cap-1",
+      captchaAnswer: "ab12",
+    });
+    expect(invoke).toHaveBeenLastCalledWith("relay_register", {
+      input: {
+        email: "a@b.co",
+        password: "secret1",
+        verifyCode: null,
+        invitationCode: null,
+        promoCode: null,
+        affCode: null,
+        captchaId: "cap-1",
+        captchaAnswer: "ab12",
+      },
+    });
     invoke.mockResolvedValueOnce({ signedOut: false });
     await relayAccountApi.resetPassword({
       email: "a@b.co",
@@ -212,6 +231,37 @@ describe("passkeys and sign-up helpers", () => {
     invoke.mockResolvedValueOnce({ message: "sent", countdown: 45 });
     await expect(authApi.sendVerifyCode("a@b.co")).resolves.toEqual({
       cooldownSeconds: 45,
+    });
+    invoke.mockResolvedValueOnce({ message: "sent", countdown: 60 });
+    await authApi.sendVerifyCode("a@b.co", "login", {
+      captchaId: "cap-1",
+      captchaAnswer: "ab12",
+    });
+    expect(invoke).toHaveBeenLastCalledWith("relay_call", {
+      endpoint: "auth.sendVerifyCode",
+      args: {
+        body: {
+          email: "a@b.co",
+          purpose: "login",
+          captcha_id: "cap-1",
+          captcha_answer: "ab12",
+        },
+      },
+    });
+    invoke.mockResolvedValueOnce({});
+    await authApi.forgotPassword("a@b.co", {
+      captchaId: "cap-2",
+      captchaAnswer: "cd34",
+    });
+    expect(invoke).toHaveBeenLastCalledWith("relay_call", {
+      endpoint: "auth.forgotPassword",
+      args: {
+        body: {
+          email: "a@b.co",
+          captcha_id: "cap-2",
+          captcha_answer: "cd34",
+        },
+      },
     });
     invoke.mockResolvedValueOnce({ valid: true, bonus_amount: 2 });
     await expect(authApi.validatePromo("WELCOME")).resolves.toEqual({

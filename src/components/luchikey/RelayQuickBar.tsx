@@ -1,5 +1,6 @@
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertTriangle,
   AppWindow,
@@ -56,6 +57,7 @@ import { useOpenRelayConsole } from "./useOpenRelayConsole";
 import {
   notifySwitchResultExtras,
   showCodexOfficialHintOnce,
+  showMultiDesktopRestartableToast,
   useRefreshTools,
   useToggleCodexImageGeneration,
 } from "./useRelayActions";
@@ -120,6 +122,7 @@ export function RelayQuickBar({
   showBalance = LUCHIKEY_SHELL_ENABLED,
 }: RelayQuickBarProps) {
   const { t, i18n } = useTranslation();
+  const queryClient = useQueryClient();
   const [setupOpen, setSetupOpen] = useState(false);
   const [pending, setPending] = useState<BarAction | null>(null);
   const inFlightRef = useRef(false);
@@ -290,6 +293,19 @@ export function RelayQuickBar({
             duration: SUCCESS_TOAST_MS,
             closeButton: true,
           },
+          queryClient,
+        });
+      } else if (restartableApps.length > 1) {
+        showMultiDesktopRestartableToast({
+          apps: restartableApps,
+          message,
+          t,
+          options: {
+            description: t("luchikey.switch.restartHint"),
+            duration: SUCCESS_TOAST_MS,
+            closeButton: true,
+          },
+          queryClient,
         });
       } else {
         toast.success(message, {

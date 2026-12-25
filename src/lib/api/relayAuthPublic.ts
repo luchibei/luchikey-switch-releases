@@ -50,21 +50,38 @@ export const browserAuthApi = {
   cancel: (): Promise<void> => invoke("relay_browser_auth_cancel"),
 };
 
+export interface CaptchaPayload {
+  captchaId?: string;
+  captchaAnswer?: string;
+}
+
+function withCaptcha(
+  base: Record<string, string>,
+  captcha?: CaptchaPayload,
+): Record<string, string> {
+  const body = { ...base };
+  const id = captcha?.captchaId?.trim();
+  const answer = captcha?.captchaAnswer?.trim();
+  if (id) body.captcha_id = id;
+  if (answer) body.captcha_answer = answer;
+  return body;
+}
+
 export const authApi = {
   /** 给邮箱发 6 位验证码（15 分钟有效；同一个邮箱 60 秒内只能发一次；登录时传 `purpose = "login"`） */
-  sendVerifyCode: (email: string, purpose?: string) =>
+  sendVerifyCode: (email: string, purpose?: string, captcha?: CaptchaPayload) =>
     relayCall("auth.sendVerifyCode", SendCodeSchema, {
-      body: purpose ? { email, purpose } : { email },
+      body: withCaptcha(purpose ? { email, purpose } : { email }, captcha),
     }),
 
   /**
    * 发重设密码的邮件。网关不管邮箱有没有注册都回成功（不泄露注册过没有）；
    * 链接 30 分钟有效，只有最新的一封能用；同一个邮箱 30 秒内重发不会真的发。
    */
-  forgotPassword: (email: string): Promise<void> =>
-    relayCall("auth.forgotPassword", z.unknown(), { body: { email } }).then(
-      () => undefined,
-    ),
+  forgotPassword: (email: string, captcha?: CaptchaPayload): Promise<void> =>
+    relayCall("auth.forgotPassword", z.unknown(), {
+      body: withCaptcha({ email }, captcha),
+    }).then(() => undefined),
 
   validateInvitation: (code: string) =>
     relayCall("auth.validateInvitation", InvitationSchema, { body: { code } }),

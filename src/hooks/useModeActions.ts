@@ -8,6 +8,7 @@ import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
 import { providersApi } from "@/lib/api/providers";
 import { proxyApi } from "@/lib/api/proxy";
 import { proxyKeys } from "@/lib/query/proxy";
+import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { invalidateClaudeOfficialLoginCaches } from "@/lib/query/subscription";
 import type { AppMode } from "@/types/proxy";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
@@ -28,6 +29,13 @@ export function useModeActions(app: AppId) {
       queryClient.invalidateQueries({ queryKey: proxyKeys.status }),
       queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus }),
       queryClient.invalidateQueries({ queryKey: ["providers", app] }),
+      ...(app === "claude-desktop"
+        ? [
+            queryClient.invalidateQueries({
+              queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+            }),
+          ]
+        : []),
     ]);
     providersApi.updateTrayMenu().catch(() => undefined);
   }, [app, queryClient]);

@@ -217,9 +217,15 @@ pub fn import_provider_from_deeplink(
         merged_request.enabled.unwrap_or(false)
     };
 
+    let skip_desktop_direct_switch = !additive
+        && activate
+        && matches!(app_type, AppType::ClaudeDesktop)
+        && crate::claude_desktop_config::needs_routing(&provider)
+        && !crate::mode::current::is_proxy(&AppType::ClaudeDesktop);
+
     if updating_canonical_relay {
         ProviderService::update(state, app_type.clone(), Some(&provider_id), provider)?;
-    } else if activate || additive {
+    } else if (activate && !skip_desktop_direct_switch) || additive {
         ProviderService::add(state, app_type.clone(), provider, activate)?;
     } else {
         ProviderService::add_without_switching(state, app_type.clone(), provider)?;
@@ -245,8 +251,14 @@ pub fn import_provider_from_deeplink(
 
     // If enabled=true, set as current provider.
     if !additive && activate {
-        ProviderService::switch(state, app_type.clone(), &provider_id)?;
-        log::info!("Provider '{provider_id}' set as current for {app_type:?}");
+        if skip_desktop_direct_switch {
+            log::warn!(
+                "Provider '{provider_id}' requires local routing mode for Claude Desktop; saved without switching"
+            );
+        } else {
+            ProviderService::switch(state, app_type.clone(), &provider_id)?;
+            log::info!("Provider '{provider_id}' set as current for {app_type:?}");
+        }
     }
 
     if matches!(app_type, AppType::ClaudeDesktop) {
@@ -1056,8 +1068,8 @@ fn merge_updated_relay_meta(
         }
         if inc.claude_desktop_mode.is_some() {
             merged.claude_desktop_mode = inc.claude_desktop_mode;
-        }
-        if !inc.claude_desktop_model_routes.is_empty() {
+            merged.claude_desktop_model_routes = inc.claude_desktop_model_routes;
+        } else if !inc.claude_desktop_model_routes.is_empty() {
             merged.claude_desktop_model_routes = inc.claude_desktop_model_routes;
         }
         for (url, ep) in inc.custom_endpoints {

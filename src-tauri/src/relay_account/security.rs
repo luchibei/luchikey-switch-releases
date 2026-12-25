@@ -12,7 +12,7 @@ use serde_json::{json, Value};
 
 use super::auth::LoginOutcome;
 use super::client::ApiRequest;
-use super::error::RelayError;
+use super::error::{RelayError, RelayErrorKind};
 use super::session::check_tokens;
 use super::types::AuthTokens;
 use super::RelayAccount;
@@ -29,6 +29,9 @@ const EMAIL_CODE_DIGITS: usize = 6;
 const RESET_TOKEN_LEN: usize = 64;
 /// 邀请码、优惠码、邀请返利码：网关自己校验，这里只挡掉明显不对的
 const MAX_EXTRA_CODE_CHARS: usize = 64;
+/// 图形验证码编号与答案（与 `auth::LoginInput` 保持一致）
+const MAX_CAPTCHA_ID_LEN: usize = 128;
+const MAX_CAPTCHA_ANSWER_LEN: usize = 16;
 
 /// 改密码
 #[derive(Clone, Deserialize)]
@@ -63,7 +66,7 @@ impl std::fmt::Debug for BindEmailInput {
     }
 }
 
-/// 注册（网关开了邮件验证时要带验证码）
+/// 注册（网关开了邮件验证时要带验证码；直接注册时按站点规则可带图形验证码）
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RegisterInput {
@@ -77,6 +80,10 @@ pub struct RegisterInput {
     pub promo_code: Option<String>,
     #[serde(default)]
     pub aff_code: Option<String>,
+    #[serde(default)]
+    pub captcha_id: Option<String>,
+    #[serde(default)]
+    pub captcha_answer: Option<String>,
 }
 
 impl std::fmt::Debug for RegisterInput {
@@ -84,6 +91,7 @@ impl std::fmt::Debug for RegisterInput {
         f.debug_struct("RegisterInput")
             .field("has_verify_code", &self.verify_code.is_some())
             .field("has_invitation_code", &self.invitation_code.is_some())
+            .field("has_captcha", &self.captcha_id.is_some())
             .finish_non_exhaustive()
     }
 }
@@ -185,6 +193,43 @@ fn clean_extra_code(code: Option<&str>) -> Result<Option<String>, RelayError> {
     Ok(Some(code.to_string()))
 }
 
+/// 选填的图形验证码（直接注册时使用）：都没填时不发；填了其一或格式不对时本地拦截。
+fn clean_optional_captcha(
+    captcha_id: Option<&str>,
+    captcha_answer: Option<&str>,
+) -> Result<Option<(String, String)>, RelayError> {
+    let id = captcha_id.map(str::trim).filter(|s| !s.is_empty());
+    let answer = captcha_answer.map(str::trim).filter(|s| !s.is_empty());
+    let (Some(id), Some(answer)) = (id, answer) else {
+        if id.is_none() && answer.is_none() {
+            return Ok(None);
+        }
+        return Err(RelayError::new(
+            RelayErrorKind::CaptchaInvalid,
+            "captcha id and answer must both be provided",
+        ));
+    };
+    let id_ok = id.len() <= MAX_CAPTCHA_ID_LEN
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+    if !id_ok {
+        return Err(RelayError::new(
+            RelayErrorKind::CaptchaInvalid,
+            "invalid captcha id",
+        ));
+    }
+    let answer_ok =
+        answer.len() <= MAX_CAPTCHA_ANSWER_LEN && answer.bytes().all(|b| b.is_ascii_alphanumeric());
+    if !answer_ok {
+        return Err(RelayError::new(
+            RelayErrorKind::CaptchaInvalid,
+            "invalid captcha answer",
+        ));
+    }
+    Ok(Some((id.to_string(), answer.to_string())))
+}
+
 impl RelayAccount {
     /// 只在当前会话仍为发出请求的 `session_id` 时才忘掉本机登录；期间已退出或换账号则不动新会话。
     /// 网关那边已经作废了旧令牌，不再去调 `/auth/logout`。
@@ -280,6 +325,12 @@ impl RelayAccount {
             if let Some(code) = clean_extra_code(value)? {
                 body[field] = json!(code);
             }
+        }
+        if let Some((captcha_id, captcha_answer)) =
+            clean_optional_captcha(input.captcha_id.as_deref(), input.captcha_answer.as_deref())?
+        {
+            body["captcha_id"] = json!(captcha_id);
+            body["captcha_answer"] = json!(captcha_answer);
         }
         let tokens: AuthTokens = self
             .client
@@ -378,7 +429,59 @@ mod tests {
             invitation_code: None,
             promo_code: None,
             aff_code: None,
+            captcha_id: Some("cap_1".into()),
+            captcha_answer: Some("CAPANS".into()),
         };
-        assert!(!format!("{register:?}").contains("pw-secret"));
+        let printed = format!("{register:?}");
+        assert!(!printed.contains("pw-secret") && !printed.contains("CAPANS"));
+    }
+
+    #[test]
+    fn cleans_optional_captcha_and_deserializes_register_input_strictly() {
+        assert_eq!(clean_optional_captcha(None, None).unwrap(), None);
+        assert_eq!(clean_optional_captcha(Some("  "), Some("")).unwrap(), None);
+        assert_eq!(
+            clean_optional_captcha(Some(" cap_1-a "), Some(" AB12 ")).unwrap(),
+            Some(("cap_1-a".into(), "AB12".into()))
+        );
+        let long_answer = "a".repeat(17);
+        for (id, answer) in [
+            (Some("cap_1"), None),
+            (None, Some("AB12")),
+            (Some("cap/bad"), Some("AB12")),
+            (Some("cap_1"), Some("AB 12")),
+            (Some("cap_1"), Some(long_answer.as_str())),
+        ] {
+            let err = clean_optional_captcha(id, answer).unwrap_err();
+            assert_eq!(err.kind, RelayErrorKind::CaptchaInvalid);
+        }
+
+        let with_captcha: RegisterInput = serde_json::from_value(json!({
+            "email": "a@b.co",
+            "password": "secret1",
+            "captchaId": "cap_1",
+            "captchaAnswer": "GOOD"
+        }))
+        .expect("camelCase captcha fields deserialize");
+        assert_eq!(with_captcha.captcha_id.as_deref(), Some("cap_1"));
+        assert_eq!(with_captcha.captcha_answer.as_deref(), Some("GOOD"));
+
+        let without_captcha: RegisterInput = serde_json::from_value(json!({
+            "email": "a@b.co",
+            "password": "secret1"
+        }))
+        .expect("omitted captcha fields default to None");
+        assert_eq!(without_captcha.captcha_id, None);
+        assert_eq!(without_captcha.captcha_answer, None);
+
+        assert!(
+            serde_json::from_value::<RegisterInput>(json!({
+                "email": "a@b.co",
+                "password": "secret1",
+                "unknownField": "nope"
+            }))
+            .is_err(),
+            "deny_unknown_fields must stay enforced"
+        );
     }
 }

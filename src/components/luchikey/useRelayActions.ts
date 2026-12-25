@@ -1,9 +1,15 @@
 import { useCallback, useContext, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { QueryClientContext, useQueryClient } from "@tanstack/react-query";
+import {
+  QueryClientContext,
+  useQueryClient,
+  type QueryClient,
+} from "@tanstack/react-query";
+import type { ExternalToast } from "sonner";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
-import { providersApi } from "@/lib/api";
+import { providersApi, type AppId } from "@/lib/api";
+import { desktopAppApi } from "@/lib/api/desktopApp";
 import { proxyApi } from "@/lib/api/proxy";
 import {
   relayAccountApi,
@@ -12,6 +18,7 @@ import {
 import { usageApi, type GatewaySettings } from "@/lib/api/relayUsage";
 import { notifySwitchWarnings } from "@/hooks/useProviderActions";
 import { proxyKeys } from "@/lib/query/proxy";
+import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { usageKeys } from "@/lib/query/usage";
 import { toast } from "@/lib/toast";
 import { appHas } from "@/config/appSpecs";
@@ -32,7 +39,10 @@ import {
   relayBaseUrlFor,
 } from "@/lib/luchikey/keyTools";
 import { codexHistorySplitToastExtras } from "@/utils/codexHistorySplitHint";
-import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
+import {
+  requestDesktopAppRestart,
+  showDesktopRestartableToast,
+} from "@/utils/desktopRestartToast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { routeSwitchNotification } from "@/utils/routeSwitchNotification";
 import { relayQueryKeys } from "./account/queries";
@@ -88,6 +98,103 @@ export type RefreshToolsTarget =
   | RelayAppId
   | { appId: RelayAppId; providerId?: string };
 
+/** 切换或保存多个带桌面端的应用时：先发主提示，再探测哪些桌面端已安装并给出独立可重启按钮。 */
+export function showMultiDesktopRestartableToast({
+  apps,
+  message,
+  t,
+  options,
+  queryClient,
+}: {
+  apps: readonly AppId[];
+  message: string;
+  t: TFunction;
+  options?: ExternalToast;
+  queryClient?: QueryClient;
+}): string | number {
+  const uniqueApps = [...new Set(apps.filter((a) => appHas(a, "desktopApp")))];
+  const id = toast.success(message, options);
+  if (uniqueApps.length === 0 || options?.action) {
+    return id;
+  }
+  if (uniqueApps.length === 1) {
+    return showDesktopRestartableToast({
+      app: uniqueApps[0],
+      message,
+      t,
+      options: { ...options, id },
+      queryClient,
+    });
+  }
+  void Promise.all(
+    uniqueApps.map(async (app) => {
+      try {
+        const status = await desktopAppApi.getStatus(app, false);
+        return status.supported && status.installed ? { app, status } : null;
+      } catch {
+        return null;
+      }
+    }),
+  ).then((entries) => {
+    const installed = entries.filter(
+      (entry): entry is NonNullable<(typeof entries)[number]> => entry !== null,
+    );
+    if (installed.length === 0) return;
+    const duration = Math.max(options?.duration ?? 0, 8000);
+    const [first, ...rest] = installed;
+    const firstDisplayName =
+      first.status.displayName || APP_DISPLAY_NAME[first.app];
+    toast.success(message, {
+      ...options,
+      ...(id !== undefined ? { id } : {}),
+      duration,
+      closeButton: options?.closeButton ?? true,
+      action: {
+        label:
+          rest.length > 0
+            ? `${t("appPage.desktopApp.restartApp")} ${firstDisplayName}`
+            : t("appPage.desktopApp.restartApp"),
+        onClick: () => {
+          void (async () => {
+            let latestRunning = first.status.running;
+            let latestDisplayName = firstDisplayName;
+            try {
+              const latest = await desktopAppApi.getStatus(first.app, false);
+              if (!latest.supported || !latest.installed) return;
+              latestRunning = latest.running;
+              latestDisplayName = latest.displayName || latestDisplayName;
+            } catch {
+              // Fall back to initial status if live probe fails.
+            }
+            requestDesktopAppRestart({
+              app: first.app,
+              displayName: latestDisplayName,
+              running: latestRunning,
+              t,
+              queryClient,
+            });
+          })();
+        },
+      },
+    });
+    for (const extra of rest) {
+      const displayName =
+        extra.status.displayName || APP_DISPLAY_NAME[extra.app];
+      showDesktopRestartableToast({
+        app: extra.app,
+        message: t("luchikey.switch.restartAppPrompt", {
+          name: displayName,
+          defaultValue: `${displayName} 重启后生效`,
+        }),
+        t,
+        options: { duration, closeButton: true },
+        queryClient,
+      });
+    }
+  });
+  return id;
+}
+
 /** 改了工具配置之后：刷新这些工具的供应商列表、用量脚本缓存、Claude 托管认证状态和托盘菜单。 */
 export function useRefreshTools() {
   const queryClient = useContext(QueryClientContext);
@@ -114,10 +221,7 @@ export function useRefreshTools() {
           ...(uniqueApps.includes("claude-desktop")
             ? [
                 queryClient.invalidateQueries({
-                  queryKey: ["claude-desktop-status"],
-                }),
-                queryClient.invalidateQueries({
-                  queryKey: ["app-mode", "claude-desktop"],
+                  queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
                 }),
               ]
             : []),
@@ -511,6 +615,18 @@ export function useApplyRelayKey() {
         if (restartableApps.length === 1) {
           showDesktopRestartableToast({
             app: restartableApps[0],
+            message,
+            t,
+            options: {
+              description: t("luchikey.switch.restartHint"),
+              duration: 6000,
+              closeButton: true,
+            },
+            queryClient,
+          });
+        } else if (restartableApps.length > 1) {
+          showMultiDesktopRestartableToast({
+            apps: restartableApps,
             message,
             t,
             options: {

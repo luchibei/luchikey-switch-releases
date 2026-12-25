@@ -139,7 +139,7 @@ export const ToolCard = memo(function ToolCard({
     appId === "codex" && state.accountKey && accountGroups
       ? codexImageGenerationInfo(state.accountKey, accountGroups, codexFallback)
       : undefined;
-  const codexImageSelection =
+  const rawCodexImageSelection =
     appId === "codex" &&
     mode === "relay" &&
     state.accountKey &&
@@ -147,6 +147,10 @@ export const ToolCard = memo(function ToolCard({
     !state.keyNotYours
       ? codexImageGroupSelection(state.accountKey, accountGroups, codexFallback)
       : undefined;
+  const codexImageSelection =
+    rawCodexImageSelection && publicSettings?.apiKeyMultiGroupEnabled === false
+      ? { ...rawCodexImageSelection, canSwitch: false }
+      : rawCodexImageSelection;
   const codexGroupImageSupport = codexImageInfo?.allowed;
   const hasImageAlternative =
     appId === "codex" &&

@@ -107,7 +107,7 @@ pub struct DirectGatewayCredentials {
 #[serde(rename_all = "camelCase")]
 pub struct ClaudeDesktopStatus {
     pub supported: bool,
-    /// 本机装了 Claude Desktop（推断，见 `detect_installed`）；接入了也算
+    /// 本机装了 Claude Desktop（推断，见 `detect_installed`）
     pub installed: bool,
     pub configured: bool,
     pub applied_id: Option<String>,
@@ -288,7 +288,7 @@ pub fn get_status(db: &Database, proxy_running: bool) -> Result<ClaudeDesktopSta
 
     Ok(ClaudeDesktopStatus {
         supported: true,
-        installed: configured || installed_on_this_device(&paths),
+        installed: installed_on_this_device(&paths),
         configured,
         applied_id,
         profile_path: Some(paths.profile_path.display().to_string()),
@@ -3506,6 +3506,35 @@ mod tests {
             resolved,
             custom_root.join("Claude-3p").join(CONFIG_LIBRARY_DIR)
         );
+
+        crate::settings::update_settings(prev).expect("restore settings");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn get_status_installed_does_not_treat_configured_as_installed() {
+        let dir = TempDir::new().expect("tempdir");
+        let _home = crate::test_support::EnvVars::new().set("CC_SWITCH_TEST_HOME", dir.path());
+        let custom_root = dir.path().join("custom-desktop");
+        let prev = crate::settings::get_settings();
+        let mut next = prev.clone();
+        next.claude_desktop_config_dir = Some(custom_root.to_string_lossy().into_owned());
+        crate::settings::update_settings(next).expect("save override");
+
+        let paths = current_platform_paths().expect("override paths");
+        write_json_file(
+            &paths.meta_path,
+            &json!({
+                "entries": [{ "id": PROFILE_ID, "name": PROFILE_NAME }],
+                "appliedId": PROFILE_ID
+            }),
+        )
+        .expect("write configured meta");
+
+        let db = test_db();
+        let status = get_status(&db, false).expect("status");
+        assert!(status.configured);
+        assert_eq!(status.installed, installed_on_this_device(&paths));
 
         crate::settings::update_settings(prev).expect("restore settings");
     }

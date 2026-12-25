@@ -5,6 +5,7 @@ import { House, RefreshCw } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { RELAY_APPS, type RelayAppId } from "@/config/edition";
 import { providersApi } from "@/lib/api";
+import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { settingsApi } from "@/lib/api/settings";
 import { focusRangeInUsage } from "@/lib/luchikey/usageFilters";
 import type { PresetRange } from "@/lib/luchikey/usageRange";
@@ -116,7 +117,7 @@ export function HomePage({
     staleTime: 5 * 60_000,
   });
   const claudeDesktopStatusQuery = useQuery({
-    queryKey: ["claude-desktop-status"],
+    queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
     queryFn: async () => {
       try {
         return await providersApi.getClaudeDesktopStatus();

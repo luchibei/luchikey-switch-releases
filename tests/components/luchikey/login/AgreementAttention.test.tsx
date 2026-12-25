@@ -110,6 +110,7 @@ describe("AgreementAttention", () => {
     await user.type(screen.getByLabelText("邮箱"), "new@example.com");
     await user.type(screen.getByLabelText("密码"), "secret1");
     await user.type(screen.getByLabelText("确认密码"), "secret1");
+    await user.type(await screen.findByLabelText("验证码"), "1234");
     const checkbox = await screen.findByRole("checkbox");
     await user.click(screen.getByRole("button", { name: "注册并登录" }));
 

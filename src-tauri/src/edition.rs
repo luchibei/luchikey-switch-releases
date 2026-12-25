@@ -631,11 +631,19 @@ mod tests {
             assert!(visible.claude && visible.codex && visible.gemini);
             assert!(!visible.codebuddy, "upgraded users keep codebuddy hidden");
             assert!(!visible.zcode, "upgraded users keep zcode hidden");
+            assert!(!visible.qoder, "upgraded users keep qoder hidden");
             assert_eq!(
                 upgraded
                     .local_migrations
                     .as_ref()
                     .and_then(|m| m.luchikey_hide_v4047_apps_v1),
+                Some(true)
+            );
+            assert_eq!(
+                upgraded
+                    .local_migrations
+                    .as_ref()
+                    .and_then(|m| m.luchikey_hide_qoder_v1),
                 Some(true)
             );
 
@@ -702,6 +710,57 @@ mod tests {
                     .expect("visibleApps present")
                     .claude_desktop,
                 "user hiding claude-desktop must persist"
+            );
+        }
+
+        #[test]
+        #[serial]
+        fn hides_qoder_once_for_upgraded_luchikey_users() {
+            let _env = EnvVars::new().set("LUCHIKEY_EDITION_DEFAULTS", "1");
+            let home = TestHome::new();
+            let dir = home.path().join(".luchikey-switch");
+            std::fs::create_dir_all(&dir).expect("create data dir");
+            // 模拟已有 luchikeyEditionDefaultsV1 + luchikeyHideV4047AppsV1 的老用户设置，
+            // visibleApps 中不含 qoder，反序列化默认落成 true，升级后应隐藏一次。
+            std::fs::write(
+                dir.join("settings.json"),
+                r#"{
+                    "visibleApps": { "claude": true, "claude-desktop": true, "codex": true, "gemini": true },
+                    "localMigrations": {
+                        "luchikeyEditionDefaultsV1": true,
+                        "luchikeyHideV4047AppsV1": true,
+                        "luchikeyShowClaudeDesktopV1": true
+                    }
+                }"#,
+            )
+            .expect("write pre-qoder settings");
+            crate::settings::reload_settings().expect("reload pre-qoder settings");
+
+            let upgraded = crate::settings::get_settings();
+            let visible = upgraded.visible_apps.clone().expect("visibleApps present");
+            assert!(!visible.qoder, "upgraded users keep qoder hidden once");
+            assert_eq!(
+                upgraded
+                    .local_migrations
+                    .as_ref()
+                    .and_then(|m| m.luchikey_hide_qoder_v1),
+                Some(true)
+            );
+
+            // 用户之后手动开启 Qoder，应保留其选择不再重置
+            let mut customized = upgraded;
+            let mut custom_visible = customized.visible_apps.clone().unwrap();
+            custom_visible.qoder = true;
+            customized.visible_apps = Some(custom_visible);
+            crate::settings::update_settings(customized).expect("save customized settings");
+
+            crate::settings::reload_settings().expect("reload customized settings");
+            assert!(
+                crate::settings::get_settings()
+                    .visible_apps
+                    .expect("visibleApps present")
+                    .qoder,
+                "user opt-in to qoder must persist"
             );
         }
     }

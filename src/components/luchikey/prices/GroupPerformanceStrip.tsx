@@ -38,7 +38,7 @@ function heatBarClass(rate: number | null): string {
   if (pct >= 95)
     return "bg-[color-mix(in_srgb,var(--lk-status-ok-fg)_65%,transparent)]";
   if (pct >= 80) return "bg-[var(--lk-status-warn-fg)]";
-  return "bg-[var(--lk-status-danger-fg)]";
+  return "bg-[var(--lk-danger-fg)]";
 }
 
 function formatMetricValue(

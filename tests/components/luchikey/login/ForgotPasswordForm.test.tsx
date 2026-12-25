@@ -16,19 +16,35 @@ import {
 } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
-import { relayError } from "./authFixtures";
+import { createTestQueryClient } from "../../../utils/testQueryClient";
+import { gatewaySettings, relayError } from "./authFixtures";
 
+const relayAccountApi = vi.hoisted(() => ({
+  captcha: vi.fn(),
+}));
 const authApi = vi.hoisted(() => ({
   sendVerifyCode: vi.fn(),
   forgotPassword: vi.fn(),
   validateInvitation: vi.fn(),
   validatePromo: vi.fn(),
 }));
+const usageApi = vi.hoisted(() => ({
+  publicSettings: vi.fn(),
+}));
 
+vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayAccount")>()),
+  relayAccountApi,
+}));
 vi.mock("@/lib/api/relayAuthPublic", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayAuthPublic")>()),
   authApi,
+}));
+vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/relayUsage")>()),
+  usageApi,
 }));
 
 import { ForgotPasswordForm } from "@/components/luchikey/login/ForgotPasswordForm";
@@ -40,8 +56,22 @@ function renderForm(initialEmail = "user@example.com") {
     onReset: vi.fn(),
     onOpenWeb: vi.fn(),
   };
-  render(<ForgotPasswordForm initialEmail={initialEmail} {...handlers} />);
+  render(
+    <QueryClientProvider client={createTestQueryClient()}>
+      <ForgotPasswordForm initialEmail={initialEmail} {...handlers} />
+    </QueryClientProvider>,
+  );
   return handlers;
+}
+
+async function fillCaptcha(
+  user: ReturnType<typeof userEvent.setup>,
+  answer = "ab12",
+) {
+  const input = await screen.findByLabelText("验证码");
+  await waitFor(() => expect(relayAccountApi.captcha).toHaveBeenCalled());
+  await user.type(input, answer);
+  return input;
 }
 
 /** 假时钟下让挂起的 Promise 走完 */
@@ -68,7 +98,13 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  relayAccountApi.captcha.mockReset().mockResolvedValue({
+    captchaId: "cap-1",
+    imageDataUrl: "data:image/png;base64,AAAA",
+    expiresIn: 300,
+  });
   authApi.forgotPassword.mockReset().mockResolvedValue(undefined);
+  usageApi.publicSettings.mockReset().mockResolvedValue(gatewaySettings());
 });
 
 afterEach(() => {
@@ -83,9 +119,13 @@ describe("ForgotPasswordForm", () => {
     expect(email).toHaveValue("user@example.com");
     expect(email).toHaveFocus();
 
+    await fillCaptcha(user);
     await user.click(screen.getByRole("button", { name: "发送重设邮件" }));
     await waitFor(() =>
-      expect(authApi.forgotPassword).toHaveBeenCalledWith("user@example.com"),
+      expect(authApi.forgotPassword).toHaveBeenCalledWith("user@example.com", {
+        captchaId: "cap-1",
+        captchaAnswer: "ab12",
+      }),
     );
     // 网关不说这个邮箱注册过没有：一律说「如果注册过」
     const note = await screen.findByRole("status");
@@ -96,6 +136,9 @@ describe("ForgotPasswordForm", () => {
     expect(note).toHaveTextContent(
       "直接点邮件里的链接，在打开的网页上设好新密码",
     );
+
+    // 冷却期间隐藏图形验证码
+    expect(screen.queryByLabelText("验证码")).toBeNull();
 
     // 主按钮变成「改好了，去登录」，焦点也到了那里；重发要等 30 秒
     const next = screen.getByRole("button", { name: "改好了，去登录" });
@@ -114,7 +157,11 @@ describe("ForgotPasswordForm", () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-11-25T08:00:00.000Z"));
     renderForm();
+    await flush();
 
+    fireEvent.change(screen.getByLabelText("验证码"), {
+      target: { value: "ab12" },
+    });
     fireEvent.click(screen.getByRole("button", { name: "发送重设邮件" }));
     await flush();
     expect(authApi.forgotPassword).toHaveBeenCalledTimes(1);
@@ -127,9 +174,20 @@ describe("ForgotPasswordForm", () => {
     await passSeconds(10);
     expect(screen.getByRole("button", { name: "20 秒后重发" })).toBeDisabled();
     await passSeconds(20);
+    await act(async () => {
+      vi.advanceTimersByTime(0);
+    });
+    await flush();
+    await act(async () => {
+      vi.advanceTimersByTime(0);
+    });
+    await flush();
     const again = screen.getByRole("button", { name: "重新发送" });
     expect(again).toBeEnabled();
 
+    fireEvent.change(screen.getByLabelText("验证码"), {
+      target: { value: "cd34" },
+    });
     fireEvent.click(again);
     await flush();
     expect(authApi.forgotPassword).toHaveBeenCalledTimes(2);
@@ -139,6 +197,7 @@ describe("ForgotPasswordForm", () => {
     const user = userEvent.setup();
     renderForm("");
     const email = screen.getByLabelText("邮箱");
+    await waitFor(() => expect(relayAccountApi.captcha).toHaveBeenCalled());
 
     await user.click(screen.getByRole("button", { name: "发送重设邮件" }));
     expect(email).toHaveAttribute("aria-invalid", "true");
@@ -159,6 +218,7 @@ describe("ForgotPasswordForm", () => {
     );
     renderForm();
 
+    await fillCaptcha(user);
     await user.click(screen.getByRole("button", { name: "发送重设邮件" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("操作太频繁");
     expect(screen.getByRole("button", { name: "42 秒后重发" })).toBeDisabled();
@@ -173,11 +233,44 @@ describe("ForgotPasswordForm", () => {
     );
     renderForm();
 
+    await fillCaptcha(user);
     await user.click(screen.getByRole("button", { name: "发送重设邮件" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "站点没开放找回密码，请联系客服",
     );
-    expect(screen.getByRole("button", { name: "发送重设邮件" })).toBeEnabled();
+    await waitFor(() =>
+      expect(
+        screen.getByRole("button", { name: "发送重设邮件" }),
+      ).toBeEnabled(),
+    );
+  });
+
+  it("refreshes captcha when forgotPassword fails with CAPTCHA_MISMATCH", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.captcha
+      .mockResolvedValueOnce({
+        captchaId: "cap-1",
+        imageDataUrl: "data:image/png;base64,AAAA",
+        expiresIn: 300,
+      })
+      .mockResolvedValueOnce({
+        captchaId: "cap-2",
+        imageDataUrl: "data:image/png;base64,BBBB",
+        expiresIn: 300,
+      });
+    authApi.forgotPassword.mockRejectedValueOnce(
+      relayError("captchaInvalid", "CAPTCHA_MISMATCH", { status: 400 }),
+    );
+    renderForm();
+
+    const captchaInput = await fillCaptcha(user, "bad3");
+    await user.click(screen.getByRole("button", { name: "发送重设邮件" }));
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(relayAccountApi.captcha).toHaveBeenCalledTimes(2),
+    );
+    expect(captchaInput).toHaveValue("");
+    await waitFor(() => expect(captchaInput).toHaveFocus());
   });
 
   it("goes on to the reset view or to the web page, and reports the email", async () => {
@@ -201,6 +294,7 @@ describe("ForgotPasswordForm", () => {
     const user = userEvent.setup();
     renderForm("a@example.com");
 
+    await fillCaptcha(user, "ab12");
     await user.click(screen.getByRole("button", { name: "发送重设邮件" }));
     expect(
       await screen.findByRole("button", { name: /秒后重发/ }),
@@ -209,11 +303,15 @@ describe("ForgotPasswordForm", () => {
     const email = screen.getByLabelText("邮箱");
     await user.clear(email);
     await user.type(email, "b@example.com");
+    await fillCaptcha(user, "cd34");
     const send = screen.getByRole("button", { name: "重新发送" });
     expect(send).toBeEnabled();
     await user.click(send);
     await waitFor(() =>
-      expect(authApi.forgotPassword).toHaveBeenLastCalledWith("b@example.com"),
+      expect(authApi.forgotPassword).toHaveBeenLastCalledWith("b@example.com", {
+        captchaId: "cap-1",
+        captchaAnswer: "cd34",
+      }),
     );
   });
 });

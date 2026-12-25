@@ -174,7 +174,7 @@ const zh: Messages = {
     title: "欢迎使用 LuchiKey",
     dismissForSession: "本次先关闭",
     bodyDefault:
-      "本应用帮你在 LuchiKey 中转站和官方账号之间一键切换 Claude Code / Codex / Gemini CLI。登录后在「API Key」页选一把 Key，点「用于…」就能用（不登录也可以在工具页面顶部点「配置中转站」，粘贴 API Key）；想回官方账号时，在首页把开关拨到「官方」。如果你之前已经配置过这些工具，现有设置会自动保存为名为 “default” 的供应商，不会丢失。",
+      "本应用帮你在 LuchiKey 中转站和官方账号之间一键切换 Claude Desktop / Claude Code / Codex / Gemini CLI。登录后在「API Key」页选一把 Key，点「用于…」就能用（不登录也可以在工具页面顶部点「配置中转站」，粘贴 API Key）；想回官方账号时，在首页把开关拨到「官方」。如果你之前已经配置过这些工具，现有设置会自动保存为名为 “default” 的供应商，不会丢失。",
     bodyOfficial:
       "切换只改连接地址和密钥，本地的会话记录不动，切过去可以接着聊。Codex 的新旧会话默认合并成同一组（新版 Codex 只允许继续当前供应商那一组的会话），合并前会自动备份；不需要的话可以在「设置」里关闭「统一 Codex 会话历史」并按备份还原。例外：在中转站上聊过的 Codex 会话，切到官方继续时可能因为官方解不开其中的加密推理内容而报错，这类会话请在中转站继续，或在官方新开会话。",
   },
@@ -222,7 +222,7 @@ const zh: Messages = {
       ...(PRICING_MESSAGES.zh.nav as Messages),
     },
     whatsNew: {
-      title: "LuchiKey Switch v{{version}} 更新亮点",
+      title: "LuchiKey v{{version}} 更新亮点",
       subtitle: "已为你完成升级，以下是本次主要改进：",
       confirm: "知道了",
     },
@@ -285,7 +285,8 @@ const zh: Messages = {
       partialNoRelay: "{{apps}} 还没配置中转站，已跳过",
       failed: "{{app}} 切换失败：{{error}}",
       restartHint:
-        "Codex、Gemini CLI 重启后生效；Claude Code 已打开的会话会自动跟随。",
+        "Claude Desktop、Codex、Gemini CLI 重启后生效；Claude Code 已打开的会话会自动跟随。",
+      restartAppPrompt: "{{name}} 重启后生效",
       codexOfficialHint:
         "提示：在中转站上聊过的 Codex 会话，切到官方后继续时如果报 “encrypted content could not be verified”，是官方解不开中转站那边的加密推理内容。这类会话请切回中转站继续，或在官方新开会话。官方会话切到中转站继续不受影响。",
     },
@@ -322,7 +323,7 @@ const zh: Messages = {
         profile: "个人资料",
         tutorial: "使用教程",
       },
-      importTitle: "一键用于 Claude Code、Codex、Gemini CLI",
+      importTitle: "一键用于 Claude Desktop、Claude Code、Codex、Gemini CLI",
       importStepConsole:
         "在控制台「API 密钥」页点「导入到 LuchiKey」，本应用会直接收到这把 Key，在主窗口确认后就能用。",
       importStepPaste:
@@ -332,7 +333,7 @@ const zh: Messages = {
         "清除这台电脑上控制台的登录状态和缓存，换账号或在公用电脑上用完后使用。已经配置到工具里的 API Key 不受影响。",
       signOut: "退出登录",
       signOutMessage:
-        "将清除这台电脑上控制台的登录状态和缓存，下次打开控制台需要重新登录。已经配置到 Claude Code、Codex、Gemini CLI 的 API Key 不受影响。",
+        "将清除这台电脑上控制台的登录状态和缓存，下次打开控制台需要重新登录。已经配置到 Claude Desktop、Claude Code、Codex、Gemini CLI 的 API Key 不受影响。",
       signOutConfirm: "退出登录",
       signOutCancel: "取消",
       signedOut: "已退出控制台登录",
@@ -481,7 +482,7 @@ const zhTW: Messages = {
     title: "歡迎使用 LuchiKey",
     dismissForSession: "本次先關閉",
     bodyDefault:
-      "本應用程式幫你在 LuchiKey 中轉站和官方帳號之間一鍵切換 Claude Code / Codex / Gemini CLI。登入後在「API Key」頁選一把 Key，點「用於…」就能用（不登入也可以在工具頁面頂部點「設定中轉站」，貼上 API Key）；想回官方帳號時，在首頁把開關撥到「官方」。如果你之前已經設定過這些工具，現有設定會自動儲存為名為 “default” 的供應商，不會遺失。",
+      "本應用程式幫你在 LuchiKey 中轉站和官方帳號之間一鍵切換 Claude Desktop / Claude Code / Codex / Gemini CLI。登入後在「API Key」頁選一把 Key，點「用於…」就能用（不登入也可以在工具頁面頂部點「設定中轉站」，貼上 API Key）；想回官方帳號時，在首頁把開關撥到「官方」。如果你之前已經設定過這些工具，現有設定會自動儲存為名為 “default” 的供應商，不會遺失。",
     bodyOfficial:
       "切換只改連線位址和金鑰，本機的對話記錄不動，切過去可以接著聊。Codex 的新舊對話預設合併成同一組（新版 Codex 只允許繼續目前供應商那一組的對話），合併前會自動備份；不需要的話可以在「設定」裡關閉「統一 Codex 會話歷史」並按備份還原。例外：在中轉站上聊過的 Codex 對話，切到官方繼續時可能因為官方解不開其中的加密推理內容而報錯，這類對話請在中轉站繼續，或在官方新開對話。",
   },
@@ -529,7 +530,7 @@ const zhTW: Messages = {
       ...(PRICING_MESSAGES["zh-TW"].nav as Messages),
     },
     whatsNew: {
-      title: "LuchiKey Switch v{{version}} 更新亮點",
+      title: "LuchiKey v{{version}} 更新亮點",
       subtitle: "已為你完成升級，以下是本次主要改進：",
       confirm: "知道了",
     },
@@ -592,7 +593,8 @@ const zhTW: Messages = {
       partialNoRelay: "{{apps}} 尚未設定中轉站，已略過",
       failed: "{{app}} 切換失敗：{{error}}",
       restartHint:
-        "Codex、Gemini CLI 重新啟動後生效；Claude Code 已開啟的對話會自動跟隨。",
+        "Claude Desktop、Codex、Gemini CLI 重新啟動後生效；Claude Code 已開啟的對話會自動跟隨。",
+      restartAppPrompt: "{{name}} 重新啟動後生效",
       codexOfficialHint:
         "提示：在中轉站上聊過的 Codex 對話，切到官方後繼續時如果出現 “encrypted content could not be verified”，是官方解不開中轉站那邊的加密推理內容。這類對話請切回中轉站繼續，或在官方新開對話。官方對話切到中轉站繼續不受影響。",
     },
@@ -629,7 +631,7 @@ const zhTW: Messages = {
         profile: "個人資料",
         tutorial: "使用教學",
       },
-      importTitle: "一鍵用於 Claude Code、Codex、Gemini CLI",
+      importTitle: "一鍵用於 Claude Desktop、Claude Code、Codex、Gemini CLI",
       importStepConsole:
         "在控制台「API 金鑰」頁點「導入到 LuchiKey」，本應用程式會直接收到這把 Key，在主視窗確認後就能用。",
       importStepPaste:
@@ -639,7 +641,7 @@ const zhTW: Messages = {
         "清除這台電腦上控制台的登入狀態和快取，換帳號或在公用電腦上用完後使用。已經設定到工具裡的 API Key 不受影響。",
       signOut: "登出",
       signOutMessage:
-        "將清除這台電腦上控制台的登入狀態和快取，下次開啟控制台需要重新登入。已經設定到 Claude Code、Codex、Gemini CLI 的 API Key 不受影響。",
+        "將清除這台電腦上控制台的登入狀態和快取，下次開啟控制台需要重新登入。已經設定到 Claude Desktop、Claude Code、Codex、Gemini CLI 的 API Key 不受影響。",
       signOutConfirm: "登出",
       signOutCancel: "取消",
       signedOut: "已登出控制台",
@@ -809,7 +811,7 @@ const en: Messages = {
     title: "Welcome to LuchiKey",
     ...enNewFirstRunNotice,
     bodyDefault:
-      "This app switches Claude Code, Codex and Gemini CLI between the LuchiKey relay and your official accounts with one click. After signing in, pick a key on the API Keys page and choose “Use for…” (without signing in you can still click “Set up relay” at the top of a tool's page and paste an API key); to go back, flip the switch on Home to “Official”. If these tools were already configured, the existing setup is saved as a provider named “default”, so nothing is lost.",
+      "This app switches Claude Desktop, Claude Code, Codex and Gemini CLI between the LuchiKey relay and your official accounts with one click. After signing in, pick a key on the API Keys page and choose “Use for…” (without signing in you can still click “Set up relay” at the top of a tool's page and paste an API key); to go back, flip the switch on Home to “Official”. If these tools were already configured, the existing setup is saved as a provider named “default”, so nothing is lost.",
     bodyOfficial:
       "Switching only changes the endpoint and the key. Your local sessions stay where they are, and you can keep chatting after a switch. Codex sessions are merged into one group by default (recent Codex versions only continue sessions of the provider group in use); a backup is made first, and you can turn off “Unify Codex session history” in Settings and restore it. One exception: a Codex session that was used on the relay may fail when continued on the official account, because the official backend cannot read its encrypted reasoning. Continue such a session on the relay, or start a new one on the official account.",
   },
@@ -857,7 +859,7 @@ const en: Messages = {
       ...(PRICING_MESSAGES.en.nav as Messages),
     },
     whatsNew: {
-      title: "What's New in LuchiKey Switch v{{version}}",
+      title: "What's New in LuchiKey v{{version}}",
       subtitle: "Updated successfully. Here are the key improvements:",
       confirm: "Got it",
     },
@@ -924,7 +926,8 @@ const en: Messages = {
       partialNoRelay: "Skipped {{apps}} because the relay is not set up yet.",
       failed: "{{app}} switch failed: {{error}}",
       restartHint:
-        "Restart Codex and Gemini CLI to apply. Open Claude Code sessions follow automatically.",
+        "Restart Claude Desktop, Codex and Gemini CLI to apply. Open Claude Code sessions follow automatically.",
+      restartAppPrompt: "Restart {{name}} to apply.",
       codexOfficialHint:
         "Tip: if a Codex session that was used on the relay reports “encrypted content could not be verified” on the official account, the official backend cannot read the relay's encrypted reasoning. Continue that session on the relay, or start a new one on the official account. Official sessions continue on the relay without this problem.",
     },
@@ -962,7 +965,8 @@ const en: Messages = {
         profile: "Profile",
         tutorial: "Tutorial",
       },
-      importTitle: "Use a key with Claude Code, Codex and Gemini CLI",
+      importTitle:
+        "Use a key with Claude Desktop, Claude Code, Codex and Gemini CLI",
       importStepConsole:
         "On the console's API keys page, click its import button. This app receives the key directly; confirm in the main window and it is ready.",
       importStepPaste:
@@ -972,7 +976,7 @@ const en: Messages = {
         "Clears the console's sign-in and cache on this computer. Use it to switch accounts or after using a shared computer. API keys already set up in your tools keep working.",
       signOut: "Sign out",
       signOutMessage:
-        "This clears the console's sign-in and cache on this computer; you will sign in again the next time you open the console. API keys already set up in Claude Code, Codex and Gemini CLI keep working.",
+        "This clears the console's sign-in and cache on this computer; you will sign in again the next time you open the console. API keys already set up in Claude Desktop, Claude Code, Codex and Gemini CLI keep working.",
       signOutConfirm: "Sign out",
       signOutCancel: "Cancel",
       signedOut: "Signed out of the console",

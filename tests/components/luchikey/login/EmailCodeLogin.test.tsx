@@ -6,7 +6,12 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import { PARITY_MESSAGES } from "@/i18n/luchikeyParity";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
-import { AGREEMENT, gatewaySettings, signedInAs } from "./authFixtures";
+import {
+  AGREEMENT,
+  gatewaySettings,
+  relayError,
+  signedInAs,
+} from "./authFixtures";
 
 const relayAccountApi = vi.hoisted(() => ({
   status: vi.fn(),
@@ -108,13 +113,23 @@ describe("LoginForm email verification code login (#497 P1-2)", () => {
     await user.click(emailCodeTab);
 
     await user.type(screen.getByLabelText("邮箱"), "user@gamil.com");
+    const captchaInput = await screen.findByLabelText("验证码");
+    const codeInput = screen.getByLabelText("邮箱验证码");
+    expect(
+      captchaInput.compareDocumentPosition(codeInput) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await user.type(captchaInput, "ab12");
     await user.click(screen.getByRole("button", { name: "发送验证码" }));
     await waitFor(() =>
       expect(authApi.sendVerifyCode).toHaveBeenCalledWith(
         "user@gamil.com",
         "login",
+        { captchaId: "cap-1", captchaAnswer: "ab12" },
       ),
     );
+    // 发送冷却期间隐藏图形验证码（对齐网页版 5b70a7133）
+    expect(screen.queryByLabelText("验证码")).toBeNull();
 
     await user.type(screen.getByLabelText("邮箱验证码"), "123456");
     await user.click(screen.getByRole("button", { name: "验证码登录" }));
@@ -253,5 +268,44 @@ describe("LoginForm email verification code login (#497 P1-2)", () => {
     expect(
       screen.getByRole("button", { name: "忘记密码" }),
     ).toBeInTheDocument();
+  });
+
+  it("refreshes local PNG captcha when sendVerifyCode fails in emailCode mode", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.captcha
+      .mockResolvedValueOnce({
+        captchaId: "cap-1",
+        imageDataUrl: "data:image/png;base64,AAAA",
+        expiresIn: 300,
+      })
+      .mockResolvedValueOnce({
+        captchaId: "cap-2",
+        imageDataUrl: "data:image/png;base64,BBBB",
+        expiresIn: 300,
+      });
+    authApi.sendVerifyCode.mockRejectedValueOnce(
+      relayError("captchaInvalid", "CAPTCHA_MISMATCH", { status: 400 }),
+    );
+
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <LoginForm onSignedIn={vi.fn()} onForgot={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    await user.click(
+      await screen.findByRole("button", { name: "邮箱验证码登录" }),
+    );
+    await user.type(screen.getByLabelText("邮箱"), "user@gmail.com");
+    const captchaInput = await screen.findByLabelText("验证码");
+    await user.type(captchaInput, "wrong");
+    await user.click(screen.getByRole("button", { name: "发送验证码" }));
+
+    expect(await screen.findByRole("alert")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(relayAccountApi.captcha).toHaveBeenCalledTimes(2),
+    );
+    expect(captchaInput).toHaveValue("");
+    await waitFor(() => expect(captchaInput).toHaveFocus());
   });
 });
