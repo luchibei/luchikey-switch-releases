@@ -164,7 +164,9 @@ describe("ApplyKeyStep quick actions", () => {
       </QueryClientProvider>,
     );
     expect(
-      screen.getByText(/不能用于 Claude Code、Codex、Gemini CLI/),
+      screen.getByText(
+        /不能用于 Claude Desktop、Claude Code、Codex、Gemini CLI/,
+      ),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "完成" })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "在其他软件中使用" }));

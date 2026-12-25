@@ -102,7 +102,10 @@ vi.mock(
     useOptionalRelayAccount: () => relayAccountState.value as any,
   }),
 );
-vi.mock("@/components/luchikey/account/queries", () => ({
+vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
+  ...(await importOriginal<
+    typeof import("@/components/luchikey/account/queries")
+  >()),
   useGatewaySettings: () => ({
     data: publicSettingsState.docUrl
       ? { docUrl: publicSettingsState.docUrl }
