@@ -18,6 +18,7 @@ import { getAppLabel } from "@/config/appConfig";
 import { appHas } from "@/config/appSpecs";
 import type { AppId } from "@/lib/api";
 import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
+import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 
 export const proxyKeys = {
   status: ["proxyStatus"] as const,
@@ -205,6 +206,11 @@ export function useSetProxyStackMember() {
       queryClient.invalidateQueries({
         queryKey: ["providers", variables.appType],
       });
+      if (variables.appType === "claude-desktop") {
+        queryClient.invalidateQueries({
+          queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+        });
+      }
     },
   });
 }

@@ -36,7 +36,11 @@ import { maybePromptAutostartForLocalRouting } from "./localRoutingAutostart";
  *   每轮只发新增内容，没有「大请求没压缩」这回事。
  * - 不影响官方账号或其他第三方供应商，也不重复开启或打扰用户。
  */
-export function LocalRoutingNotice() {
+export function LocalRoutingNotice({
+  onOpenChange,
+}: {
+  onOpenChange?: (open: boolean) => void;
+} = {}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const mountedRef = useMountedRef();
@@ -176,10 +180,17 @@ export function LocalRoutingNotice() {
 
   // 邀请弹窗打开时顺延同会话的公告弹窗，避免两个模态框叠在一起
   useEffect(() => {
+    onOpenChange?.(isOpen);
     if (isOpen) {
       deferPopupsThisSession();
     }
-  }, [isOpen]);
+  }, [isOpen, onOpenChange]);
+
+  useEffect(() => {
+    return () => {
+      onOpenChange?.(false);
+    };
+  }, [onOpenChange]);
 
   const handleLater = async () => {
     if (busy || markedRef.current) return;

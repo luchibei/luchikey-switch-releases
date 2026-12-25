@@ -1,6 +1,8 @@
-import { useMemo } from "react";
+import { useCallback, useContext, useMemo, useSyncExternalStore } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import type { GatewaySettings } from "@/lib/api/relayUsage";
+import type { Settings, VisibleApps } from "@/types";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useGatewaySettings } from "../account/queries";
 import { useTicketSummary } from "../account/supportQueries";
@@ -79,16 +81,42 @@ function badgeText(count: number): string {
   return count > BADGE_MAX ? `${BADGE_MAX}+` : String(count);
 }
 
+function useOptionalSettingsVisibleApps(): VisibleApps | undefined {
+  const queryClient = useContext(QueryClientContext);
+  const subscribe = useCallback(
+    (onStoreChange: () => void) => {
+      if (!queryClient) return () => {};
+      return queryClient.getQueryCache().subscribe((event) => {
+        if (event.query.queryKey[0] === "settings") {
+          onStoreChange();
+        }
+      });
+    },
+    [queryClient],
+  );
+  const getSnapshot = useCallback(
+    () => queryClient?.getQueryData<Settings>(["settings"])?.visibleApps,
+    [queryClient],
+  );
+  return useSyncExternalStore(subscribe, getSnapshot, () => undefined);
+}
+
 /**
  * 当前账号能看到的入口（全部功能页和快捷搜索共用）。公开设置不用登录也能读，所以没登录时
  * 也知道哪些功能开着。抽奖的剩余次数、工单的新回复写成角标。
  */
 export function useHubItems({
   includePaletteOnly = false,
-}: { includePaletteOnly?: boolean } = {}): HubItem[] {
+  visibleApps: visibleAppsProp,
+}: {
+  includePaletteOnly?: boolean;
+  visibleApps?: VisibleApps;
+} = {}): HubItem[] {
   const { t } = useTranslation();
   const { signedIn } = useRelayAccount();
   const settings = useGatewaySettings().data;
+  const cachedVisibleApps = useOptionalSettingsVisibleApps();
+  const visibleApps = visibleAppsProp ?? cachedVisibleApps;
   const draws = useLotteryDrawsAvailable();
   const ticketUnread = useTicketSummary().data?.unreadCount ?? 0;
 
@@ -97,7 +125,10 @@ export function useHubItems({
       HUB_FEATURES,
       { signedIn, flags: hubFlagsOf(settings) },
       { includePaletteOnly },
-    );
+    ).filter((feature) => {
+      if (feature.target.type !== "app" || !visibleApps) return true;
+      return Boolean(visibleApps[feature.target.app]);
+    });
     const badges: Record<string, HubBadge | undefined> = {
       lottery:
         draws > 0
@@ -130,5 +161,13 @@ export function useHubItems({
         badge: badges[feature.id],
       };
     });
-  }, [t, signedIn, settings, includePaletteOnly, draws, ticketUnread]);
+  }, [
+    t,
+    signedIn,
+    settings,
+    includePaletteOnly,
+    visibleApps,
+    draws,
+    ticketUnread,
+  ]);
 }

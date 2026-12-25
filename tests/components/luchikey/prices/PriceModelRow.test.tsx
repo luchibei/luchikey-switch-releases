@@ -264,6 +264,7 @@ describe("PriceModelRow", () => {
         ],
       },
     });
+    const outsidePeriod = new Date("2026-12-25T10:00:00+08:00");
     const { rerender } = render(
       <PriceModelRow
         group={group}
@@ -271,6 +272,7 @@ describe("PriceModelRow", () => {
         displayCurrency="CNY"
         usdToCnyRate={7.2}
         currencyMeta={CNY_META}
+        now={outsidePeriod}
         copiedModel={null}
         onCopyModel={vi.fn()}
       />,

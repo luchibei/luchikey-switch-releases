@@ -1,4 +1,11 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import {
@@ -40,6 +47,7 @@ import type { AppId } from "@/lib/api";
 import type { RelayApiKey } from "@/lib/api/relayAccount";
 import type { SettingsSection } from "@/lib/navigation";
 import type { VisibleApps } from "@/types";
+import { isKeyExpiredByTime } from "@/lib/luchikey/keyTools";
 import { relayQueryKeys } from "../account/queries";
 import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
 import {
@@ -89,6 +97,7 @@ interface CommandPaletteProps {
   onNavigate: HubNavigate;
   onSelectApp?: (app: AppId) => void;
   onSelectSettingsSection?: (section: SettingsSection) => void;
+  onOpenSettingsSection?: (section: SettingsSection) => void;
   visibleApps?: VisibleApps;
 }
 
@@ -105,6 +114,7 @@ export function CommandPalette({
   onNavigate,
   onSelectApp,
   onSelectSettingsSection,
+  onOpenSettingsSection,
   visibleApps,
 }: CommandPaletteProps) {
   const [activated, setActivated] = useState(open);
@@ -119,6 +129,7 @@ export function CommandPalette({
       onNavigate={onNavigate}
       onSelectApp={onSelectApp}
       onSelectSettingsSection={onSelectSettingsSection}
+      onOpenSettingsSection={onOpenSettingsSection}
       visibleApps={visibleApps}
     />
   );
@@ -130,12 +141,19 @@ function PaletteRoot({
   onNavigate,
   onSelectApp,
   onSelectSettingsSection,
+  onOpenSettingsSection,
   visibleApps,
 }: CommandPaletteProps) {
   const { t } = useTranslation();
-  const runner = useHubRunner(onNavigate, onSelectApp, onSelectSettingsSection);
+  const runner = useHubRunner(
+    onNavigate,
+    onSelectApp,
+    onSelectSettingsSection,
+    onOpenSettingsSection,
+  );
   const quickModelSwitch = useQuickModelSwitch();
   const [subPicker, setSubPicker] = useState<SubPickerState>(null);
+  const subPickerEscapeRef = useRef<(() => boolean) | null>(null);
   // 选了一个会开对话框的动作：关掉搜索时焦点别跳回原处（新的对话框自己管焦点）
   const skipFocusRestore = useRef(false);
 
@@ -219,8 +237,13 @@ function PaletteRoot({
           // 点外面就关（上游对话框默认拦下了）
           onInteractOutside={() => onOpenChange(false)}
           onEscapeKeyDown={(event) => {
+            if (event.isComposing || event.keyCode === 229) {
+              event.preventDefault();
+              return;
+            }
             if (subPicker !== null) {
               event.preventDefault();
+              if (subPickerEscapeRef.current?.()) return;
               setSubPicker(null);
             }
           }}
@@ -239,6 +262,7 @@ function PaletteRoot({
             (subPicker?.kind === "model" ? (
               <ModelPickerBody
                 appId={subPicker.appId}
+                escapeClearRef={subPickerEscapeRef}
                 onBack={() => setSubPicker(null)}
                 onSelect={(model) => chooseModel(subPicker.appId, model)}
                 onGoHome={() => {
@@ -248,16 +272,19 @@ function PaletteRoot({
               />
             ) : subPicker?.kind === "mirror" ? (
               <MirrorPickerBody
+                escapeClearRef={subPickerEscapeRef}
                 onBack={() => setSubPicker(null)}
                 onDone={() => onOpenChange(false)}
               />
             ) : subPicker?.kind === "theme" ? (
               <ThemePickerBody
+                escapeClearRef={subPickerEscapeRef}
                 onBack={() => setSubPicker(null)}
                 onDone={() => onOpenChange(false)}
               />
             ) : subPicker?.kind === "language" ? (
               <LanguagePickerBody
+                escapeClearRef={subPickerEscapeRef}
                 onBack={() => setSubPicker(null)}
                 onDone={() => onOpenChange(false)}
               />
@@ -276,13 +303,36 @@ function PaletteRoot({
   );
 }
 
+function useSubPickerEscape(
+  search: string,
+  setSearch: (value: string) => void,
+  escapeClearRef: MutableRefObject<(() => boolean) | null>,
+) {
+  const searchRef = useRef(search);
+  searchRef.current = search;
+  useEffect(() => {
+    escapeClearRef.current = () => {
+      if (searchRef.current !== "") {
+        setSearch("");
+        return true;
+      }
+      return false;
+    };
+    return () => {
+      escapeClearRef.current = null;
+    };
+  }, [escapeClearRef, setSearch]);
+}
+
 function ModelPickerBody({
   appId,
+  escapeClearRef,
   onBack,
   onSelect,
   onGoHome,
 }: {
   appId: QuickModelAppId;
+  escapeClearRef: MutableRefObject<(() => boolean) | null>;
   onBack: () => void;
   onSelect: (model: string) => void;
   onGoHome: () => void;
@@ -297,6 +347,7 @@ function ModelPickerBody({
     state.configured,
   );
   const [search, setSearch] = useState("");
+  useSubPickerEscape(search, setSearch, escapeClearRef);
   const appName = APP_DISPLAY_NAME[appId];
 
   return (
@@ -420,9 +471,11 @@ function ModelPickerBody({
 }
 
 function MirrorPickerBody({
+  escapeClearRef,
   onBack,
   onDone,
 }: {
+  escapeClearRef: MutableRefObject<(() => boolean) | null>;
   onBack: () => void;
   onDone: () => void;
 }) {
@@ -435,6 +488,7 @@ function MirrorPickerBody({
     selectMirror,
   } = useMirrorOriginSwitch(true);
   const [search, setSearch] = useState("");
+  useSubPickerEscape(search, setSearch, escapeClearRef);
   const title = t("luchikey.hub.palette.mirrorPickerTitle", {
     defaultValue: "切换镜像线路",
   });
@@ -573,15 +627,18 @@ const THEME_OPTIONS = [
 ] as const;
 
 function ThemePickerBody({
+  escapeClearRef,
   onBack,
   onDone,
 }: {
+  escapeClearRef: MutableRefObject<(() => boolean) | null>;
   onBack: () => void;
   onDone: () => void;
 }) {
   const { t } = useTranslation();
   const themeCtx = useOptionalTheme();
   const [search, setSearch] = useState("");
+  useSubPickerEscape(search, setSearch, escapeClearRef);
   const title = t("luchikey.hub.palette.themePickerTitle", {
     defaultValue: "选择外观主题",
   });
@@ -664,15 +721,18 @@ function ThemePickerBody({
 }
 
 function LanguagePickerBody({
+  escapeClearRef,
   onBack,
   onDone,
 }: {
+  escapeClearRef: MutableRefObject<(() => boolean) | null>;
   onBack: () => void;
   onDone: () => void;
 }) {
   const { t } = useTranslation();
   const { language, changing, change } = useQuickLanguage();
   const [search, setSearch] = useState("");
+  useSubPickerEscape(search, setSearch, escapeClearRef);
   const title = t("luchikey.hub.palette.languagePickerTitle", {
     defaultValue: "选择界面语言",
   });
@@ -794,7 +854,7 @@ function PaletteBody({
   const { t } = useTranslation();
   const queryClient = useContext(QueryClientContext);
   const relayAccount = useOptionalRelayAccount();
-  const items = useHubItems({ includePaletteOnly: true });
+  const items = useHubItems({ includePaletteOnly: true, visibleApps });
   const [search, setSearch] = useState("");
   const recentIds = useMemo(() => readRecentFeatures(), []);
   const searching = search.trim() !== "";
@@ -918,14 +978,22 @@ function PaletteBody({
               const groupName = apiKey.group?.name ?? "";
               const masked = maskKeyTail(apiKey.key);
               const detail = [groupName, masked].filter(Boolean).join(" · ");
-              const statusNote =
-                apiKey.status === "disabled"
-                  ? t("luchikey.hub.palette.keyStatusDisabled", {
-                      defaultValue: "已停用",
+              const isInactive =
+                apiKey.status === "inactive" || apiKey.status === "disabled";
+              const isExpired =
+                apiKey.status === "expired" || isKeyExpiredByTime(apiKey);
+              const isQuotaExhausted = apiKey.status === "quota_exhausted";
+              const statusNote = isInactive
+                ? t("luchikey.hub.palette.keyStatusDisabled", {
+                    defaultValue: "已停用",
+                  })
+                : isExpired
+                  ? t("luchikey.hub.palette.keyStatusExpired", {
+                      defaultValue: "已过期",
                     })
-                  : apiKey.status === "expired"
-                    ? t("luchikey.hub.palette.keyStatusExpired", {
-                        defaultValue: "已过期",
+                  : isQuotaExhausted
+                    ? t("luchikey.keys.status.quota_exhausted", {
+                        defaultValue: "额度已用完",
                       })
                     : null;
               return (

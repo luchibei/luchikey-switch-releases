@@ -1591,7 +1591,7 @@ fn provider_uses_official_subscription(provider: &Provider) -> bool {
         .unwrap_or(false)
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum TrayUsageSource {
     ManagedCodex(String),
     /// 绑了账号的 Claude 官方卡：按绑定的账号取，不读客户端默认登录的应用级缓存。
@@ -2630,7 +2630,25 @@ fn apply_luchikey_summary_update(
     }
 }
 
-/// 由 `relay_account` 在登录状态或余额刷新后更新托盘展示快照，并在摘要变化时通知已打开的托盘面板刷新。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LuchikeySummaryAction {
+    None,
+    RefreshNativeStatus,
+    NotifyPanel,
+}
+
+fn plan_luchikey_summary_refresh(changed: bool, uses_native_menu: bool) -> LuchikeySummaryAction {
+    if !changed {
+        LuchikeySummaryAction::None
+    } else if uses_native_menu {
+        LuchikeySummaryAction::RefreshNativeStatus
+    } else {
+        LuchikeySummaryAction::NotifyPanel
+    }
+}
+
+/// 由 `relay_account` 在登录状态或余额刷新后更新托盘展示快照；摘要变化时，原生菜单模式
+/// 触发后台状态比对并按需重建菜单，托盘面板模式直接通知已打开的面板刷新。
 pub(crate) fn update_luchikey_summary(
     signed_in: bool,
     account_label: Option<String>,
@@ -2642,9 +2660,14 @@ pub(crate) fn update_luchikey_summary(
         apply_luchikey_summary_update(&mut guard, signed_in, account_label, balance);
         *guard != before
     };
-    if changed {
-        if let Some(app) = TRAY_APP_HANDLE.get() {
-            crate::tray_panel::notify_changed(app);
+    if !changed {
+        return;
+    }
+    if let Some(app) = TRAY_APP_HANDLE.get() {
+        match plan_luchikey_summary_refresh(true, crate::tray_panel::uses_native_menu()) {
+            LuchikeySummaryAction::None => {}
+            LuchikeySummaryAction::RefreshNativeStatus => schedule_tray_status_check(app),
+            LuchikeySummaryAction::NotifyPanel => crate::tray_panel::notify_changed(app),
         }
     }
 }
@@ -4815,8 +4838,12 @@ fn handle_provider_click(
     })
 }
 
-/// 累加式应用点一家：和主界面的「添加 / 启用」同一条路（Kimi 的添加不改默认模型，其他走
-/// `switch`）。托盘只加不减：移除要确认，默认那家还不能移除，这些都留在主界面。
+fn uses_add_to_live_config(app_type: &AppType) -> bool {
+    matches!(app_type, AppType::Kimi | AppType::Copilot | AppType::Qoder)
+}
+
+/// 累加式应用点一家：和主界面的「添加 / 启用」同一条路（Kimi / Copilot / Qoder 的添加
+/// 不改默认模型，其他走 `switch`）。托盘只加不减：移除要确认，默认那家还不能移除，这些都留在主界面。
 fn add_provider_from_tray(
     state: &AppState,
     app_type: &AppType,
@@ -4835,7 +4862,7 @@ fn add_provider_from_tray(
     if !addable {
         return Ok(ClickOutcome::Unchanged);
     }
-    if matches!(app_type, AppType::Kimi | AppType::Copilot) {
+    if uses_add_to_live_config(app_type) {
         crate::services::ProviderService::add_to_live_config(state, app_type.clone(), provider_id)?;
     } else {
         crate::services::ProviderService::switch(state, app_type.clone(), provider_id)?;
@@ -5200,6 +5227,331 @@ pub fn schedule_tray_refresh(app: &tauri::AppHandle) {
     });
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrayUsageTarget {
+    app_type: AppType,
+    provider_id: String,
+    source: TrayUsageSource,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum RetryUsageKey {
+    ManagedCodex(String),
+    ClaudeAccount(String),
+    XaiAccount(String),
+    AgyAccount(String),
+    Subscription(AppType),
+    Script(AppType, String),
+}
+
+impl TrayUsageTarget {
+    fn dedup_key(&self) -> RetryUsageKey {
+        match &self.source {
+            TrayUsageSource::ManagedCodex(id) => RetryUsageKey::ManagedCodex(id.clone()),
+            TrayUsageSource::ClaudeAccount(id) => RetryUsageKey::ClaudeAccount(id.clone()),
+            TrayUsageSource::XaiAccount(id) => RetryUsageKey::XaiAccount(id.clone()),
+            TrayUsageSource::AgyAccount(id) => RetryUsageKey::AgyAccount(id.clone()),
+            TrayUsageSource::Subscription => RetryUsageKey::Subscription(self.app_type.clone()),
+            TrayUsageSource::Script => {
+                RetryUsageKey::Script(self.app_type.clone(), self.provider_id.clone())
+            }
+        }
+    }
+}
+
+fn parse_retry_app_filter(app: Option<&str>) -> Result<Option<AppType>, String> {
+    let Some(raw) = app.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    raw.parse::<AppType>()
+        .map(Some)
+        .map_err(|e| format!("无效的应用类型: {e}"))
+}
+
+fn normalize_retry_provider_filter(provider_id: Option<&str>) -> Option<&str> {
+    provider_id.map(str::trim).filter(|s| !s.is_empty())
+}
+
+fn find_retry_provider<'a>(
+    rows: &'a indexmap::IndexMap<String, Provider>,
+    app_type: &AppType,
+    requested_id: &str,
+) -> Option<(&'a String, &'a Provider)> {
+    rows.get_key_value(requested_id).or_else(|| {
+        row_provider_id(requested_id, app_type.as_str())
+            .and_then(|stripped| rows.get_key_value(stripped))
+    })
+}
+
+fn collect_failed_usage_targets_for_app(
+    app_state: &AppState,
+    texts: &TrayTexts,
+    app_type: &AppType,
+    push_unique: &mut impl FnMut(TrayUsageTarget),
+) {
+    let rows = match app_state.db.get_provider_rows(app_type) {
+        Ok(rows) => rows.readable,
+        Err(e) => {
+            log::warn!("[Tray] 读取{}供应商失败: {e}", app_type.display_name());
+            return;
+        }
+    };
+    for (id, provider) in &rows {
+        let Some(source) = tray_usage_source(app_type, provider) else {
+            continue;
+        };
+        if matches!(
+            cached_usage_view(&app_state.usage_cache, texts, app_type, id, Some(&source)),
+            Some(QuotaView::Failed(_))
+        ) {
+            push_unique(TrayUsageTarget {
+                app_type: app_type.clone(),
+                provider_id: id.clone(),
+                source,
+            });
+        }
+    }
+}
+
+/// 解析托盘面板「重试额度」的目标列表：
+/// - 指定 `app + provider_id`：强制重查该应用下该供应商（同时兼容原始供应商 ID 与托盘行 ID）；
+/// - 仅指定 `app`：优先重查该应用当前在用供应商；若为累加式或无当前供应商，则重查该应用全部失败缓存项；
+/// - 仅指定 `provider_id`：在可见应用中查找匹配供应商；
+/// - 均为空：重查所有可见应用中当前处于 `QuotaView::Failed` 缓存态的条目。
+///
+/// 手动重试不受 `official_quota_manual_only` 与 `auto_query_interval` 限制，并按上游查询源去重。
+fn collect_retry_usage_targets(
+    app_state: &AppState,
+    settings: &crate::settings::AppSettings,
+    texts: &TrayTexts,
+    requested_app: Option<AppType>,
+    requested_provider_id: Option<&str>,
+) -> Vec<TrayUsageTarget> {
+    let mut targets = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push_unique = |target: TrayUsageTarget| {
+        if seen.insert(target.dedup_key()) {
+            targets.push(target);
+        }
+    };
+
+    match (requested_app, requested_provider_id) {
+        (Some(app_type), Some(pid)) => {
+            let rows = match app_state.db.get_provider_rows(&app_type) {
+                Ok(rows) => rows.readable,
+                Err(e) => {
+                    log::warn!("[Tray] 读取{}供应商失败: {e}", app_type.display_name());
+                    return targets;
+                }
+            };
+            if let Some((resolved_id, provider)) = find_retry_provider(&rows, &app_type, pid) {
+                if let Some(source) = tray_usage_source(&app_type, provider) {
+                    push_unique(TrayUsageTarget {
+                        app_type,
+                        provider_id: resolved_id.clone(),
+                        source,
+                    });
+                }
+            }
+        }
+        (Some(app_type), None) => {
+            let mut found_current = false;
+            if has_current_provider(&app_type) {
+                if let Ok(Some(current_id)) = crate::mode::current::provider_for(
+                    &app_state.db,
+                    &app_type,
+                    crate::mode::current::Purpose::InUse,
+                ) {
+                    if let Ok(Some(current)) =
+                        app_state.db.get_provider_by_id(&current_id, &app_type)
+                    {
+                        if let Some(source) = tray_usage_source(&app_type, &current) {
+                            found_current = true;
+                            push_unique(TrayUsageTarget {
+                                app_type: app_type.clone(),
+                                provider_id: current_id,
+                                source,
+                            });
+                        }
+                    }
+                }
+            }
+            if !found_current {
+                collect_failed_usage_targets_for_app(app_state, texts, &app_type, &mut push_unique);
+            }
+        }
+        (None, Some(pid)) => {
+            for app_type in shown_tray_apps(settings) {
+                let rows = match app_state.db.get_provider_rows(&app_type) {
+                    Ok(rows) => rows.readable,
+                    Err(e) => {
+                        log::warn!("[Tray] 读取{}供应商失败: {e}", app_type.display_name());
+                        continue;
+                    }
+                };
+                if let Some((resolved_id, provider)) = find_retry_provider(&rows, &app_type, pid) {
+                    if let Some(source) = tray_usage_source(&app_type, provider) {
+                        push_unique(TrayUsageTarget {
+                            app_type,
+                            provider_id: resolved_id.clone(),
+                            source,
+                        });
+                    }
+                }
+            }
+        }
+        (None, None) => {
+            for app_type in shown_tray_apps(settings) {
+                collect_failed_usage_targets_for_app(app_state, texts, &app_type, &mut push_unique);
+            }
+        }
+    }
+
+    targets
+}
+
+async fn execute_tray_usage_target(app: &tauri::AppHandle, target: TrayUsageTarget, force: bool) {
+    use crate::commands::CopilotAuthState;
+
+    let TrayUsageTarget {
+        app_type,
+        provider_id,
+        source,
+    } = target;
+    let log_name = app_type.display_name();
+    let app_str = app_type.as_str().to_string();
+    let app_clone = app.clone();
+    let state = app.state::<AppState>();
+    let result = match source {
+        TrayUsageSource::ManagedCodex(account_id) => {
+            let codex_state = app.state::<crate::commands::CodexOAuthState>();
+            crate::commands::get_codex_oauth_quota(app_clone, state, Some(account_id), codex_state)
+                .await
+                .map(|_| ())
+        }
+        TrayUsageSource::ClaudeAccount(account_id) => {
+            crate::commands::get_claude_account_quota(app_clone, state, account_id)
+                .await
+                .map(|_| ())
+        }
+        TrayUsageSource::XaiAccount(account_id) => {
+            let xai_state = app.state::<crate::commands::XaiOAuthState>();
+            // 托盘不显示套餐，不多问那一次
+            crate::commands::query_and_cache_xai_account(
+                &app_clone,
+                &state,
+                &xai_state,
+                Some(account_id),
+                false,
+            )
+            .await
+            .map(|_| ())
+        }
+        TrayUsageSource::AgyAccount(account_id) => {
+            // 只有 agy 现在登着的号会真的起 agy 查；别的号读切走前最后一次的
+            let accounts = app.state::<crate::commands::AgyAccountState>();
+            let reuse = if force {
+                std::time::Duration::ZERO
+            } else {
+                AGY_TRAY_QUOTA_REUSE
+            };
+            match crate::commands::agy_quota(&accounts.0, Some(&account_id), reuse, force).await {
+                Ok(quota) => {
+                    crate::commands::remember_account_quota(
+                        &app_clone,
+                        state.inner(),
+                        account_id,
+                        &quota,
+                    );
+                    Ok(())
+                }
+                Err(e) => Err(e),
+            }
+        }
+        TrayUsageSource::Subscription => crate::commands::get_subscription_quota(
+            app_clone,
+            state,
+            app_str,
+            force.then_some(true),
+            None,
+        )
+        .await
+        .map(|_| ()),
+        TrayUsageSource::Script => {
+            let copilot_state = app.state::<CopilotAuthState>();
+            let xai_state = app.state::<crate::commands::XaiOAuthState>();
+            crate::commands::queryProviderUsage(
+                app_clone,
+                state,
+                copilot_state,
+                xai_state,
+                provider_id.clone(),
+                app_str,
+            )
+            .await
+            .map(|_| ())
+        }
+    };
+    if let Err(e) = result {
+        log::debug!("[Tray] 刷新{log_name}供应商 {provider_id} 用量失败: {e}");
+    }
+}
+
+/// 托盘面板手动点击失败额度的「重试」：绕过 10 秒悬停节流与面板脚本查询间隔，立即重查
+/// 指定应用 / 供应商（或全部失败缓存项），并在结束后通知托盘刷新。
+pub(crate) async fn retry_usage_in_tray(
+    app: &tauri::AppHandle,
+    requested_app: Option<&str>,
+    requested_provider_id: Option<&str>,
+) -> Result<(), String> {
+    use futures::future::join_all;
+
+    let app_filter = parse_retry_app_filter(requested_app)?;
+    let provider_filter =
+        normalize_retry_provider_filter(requested_provider_id).map(str::to_string);
+
+    let Some(app_state) = app.try_state::<AppState>() else {
+        return Ok(());
+    };
+    let state_for_collect = app_state.inner().clone();
+    let targets = tauri::async_runtime::spawn_blocking(move || {
+        let settings = crate::settings::get_settings();
+        let texts = TrayTexts::current();
+        collect_retry_usage_targets(
+            &state_for_collect,
+            &settings,
+            &texts,
+            app_filter,
+            provider_filter.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| format!("收集托盘额度重试目标失败: {e}"))?;
+
+    if targets.is_empty() {
+        return Ok(());
+    }
+
+    {
+        let now = std::time::Instant::now();
+        let mut queried = PANEL_SCRIPT_QUERIES.lock_recover();
+        for target in &targets {
+            if target.source == TrayUsageSource::Script {
+                queried.insert((target.app_type.clone(), target.provider_id.clone()), now);
+            }
+        }
+    }
+
+    let usage_futures = targets
+        .into_iter()
+        .map(|target| execute_tray_usage_target(app, target, true));
+    join_all(usage_futures).await;
+
+    schedule_tray_refresh(app);
+    crate::tray_panel::notify_changed(app);
+    Ok(())
+}
+
 /// 并行刷新每个可见应用"在用的那家"的用量；成功 / 失败结果都通过各
 /// command 的 write-through 逻辑写入 `UsageCache`，单次标题更新由
 /// `schedule_tray_refresh` 做合并。内部 10 秒节流防止鼠标悬停反复进出时
@@ -5210,7 +5562,6 @@ pub fn schedule_tray_refresh(app: &tauri::AppHandle) {
 /// 未保存开关时与卡片一致默认启用。Antigravity 绑号的官方卡按 `AGY_TRAY_QUOTA_REUSE`
 /// 问 agy（只有 agy 现在登着的号会真的查，别的号读最后一次查到的）。
 pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
-    use crate::commands::CopilotAuthState;
     use futures::future::join_all;
 
     {
@@ -5266,7 +5617,11 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
             if let Some(source) = tray_usage_source(&app_type, &current)
                 .filter(|source| auto_refresh_allowed(source, &current, official_manual_only))
             {
-                targets.push((app_type, current_id, source));
+                targets.push(TrayUsageTarget {
+                    app_type,
+                    provider_id: current_id,
+                    source,
+                });
             }
         }
         targets
@@ -5280,92 +5635,9 @@ pub(crate) async fn refresh_all_usage_in_tray(app: &tauri::AppHandle) {
         }
     };
 
-    let mut usage_futures = Vec::new();
-
-    for (app_type, current_id, source) in targets {
-        let app_type_str = app_type.as_str();
-        let log_name = app_type.display_name();
-        let app_clone = app.clone();
-        let state = app.state::<AppState>();
-        let copilot_state = app.state::<CopilotAuthState>();
-        let xai_state = app.state::<crate::commands::XaiOAuthState>();
-        let provider_id = current_id;
-        let app_str = app_type_str.to_string();
-        usage_futures.push(async move {
-            let result = match source {
-                TrayUsageSource::ManagedCodex(account_id) => {
-                    let codex_state = app.state::<crate::commands::CodexOAuthState>();
-                    crate::commands::get_codex_oauth_quota(
-                        app_clone,
-                        state,
-                        Some(account_id),
-                        codex_state,
-                    )
-                    .await
-                    .map(|_| ())
-                }
-                TrayUsageSource::ClaudeAccount(account_id) => {
-                    crate::commands::get_claude_account_quota(app_clone, state, account_id)
-                        .await
-                        .map(|_| ())
-                }
-                TrayUsageSource::XaiAccount(account_id) => {
-                    // 托盘不显示套餐，不多问那一次
-                    crate::commands::query_and_cache_xai_account(
-                        &app_clone,
-                        &state,
-                        &xai_state,
-                        Some(account_id),
-                        false,
-                    )
-                    .await
-                    .map(|_| ())
-                }
-                TrayUsageSource::AgyAccount(account_id) => {
-                    // 只有 agy 现在登着的号会真的起 agy 查；别的号读切走前最后一次的
-                    let accounts = app.state::<crate::commands::AgyAccountState>();
-                    match crate::commands::agy_quota(
-                        &accounts.0,
-                        Some(&account_id),
-                        AGY_TRAY_QUOTA_REUSE,
-                        false,
-                    )
-                    .await
-                    {
-                        Ok(quota) => {
-                            crate::commands::remember_account_quota(
-                                &app_clone,
-                                state.inner(),
-                                account_id,
-                                &quota,
-                            );
-                            Ok(())
-                        }
-                        Err(e) => Err(e),
-                    }
-                }
-                TrayUsageSource::Subscription => {
-                    crate::commands::get_subscription_quota(app_clone, state, app_str, None, None)
-                        .await
-                        .map(|_| ())
-                }
-                TrayUsageSource::Script => crate::commands::queryProviderUsage(
-                    app_clone,
-                    state,
-                    copilot_state,
-                    xai_state,
-                    provider_id.clone(),
-                    app_str,
-                )
-                .await
-                .map(|_| ()),
-            };
-            if let Err(e) = result {
-                log::debug!("[Tray] 刷新{log_name}供应商 {provider_id} 用量失败: {e}");
-            }
-        });
-    }
-
+    let usage_futures = targets
+        .into_iter()
+        .map(|target| execute_tray_usage_target(app, target, false));
     join_all(usage_futures).await;
 }
 
@@ -5675,5 +5947,269 @@ mod luchikey_summary_tests {
             snapshots[3].needs_attention,
             "service_down must light up needs_attention on OpenCode"
         );
+    }
+
+    #[test]
+    fn luchikey_summary_refresh_dispatches_native_status_check_or_panel_notify() {
+        assert_eq!(
+            plan_luchikey_summary_refresh(false, false),
+            LuchikeySummaryAction::None
+        );
+        assert_eq!(
+            plan_luchikey_summary_refresh(false, true),
+            LuchikeySummaryAction::None
+        );
+        assert_eq!(
+            plan_luchikey_summary_refresh(true, true),
+            LuchikeySummaryAction::RefreshNativeStatus
+        );
+        assert_eq!(
+            plan_luchikey_summary_refresh(true, false),
+            LuchikeySummaryAction::NotifyPanel
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn qoder_tray_additive_click_preserves_default_model_and_is_idempotent() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        assert!(uses_add_to_live_config(&AppType::Kimi));
+        assert!(uses_add_to_live_config(&AppType::Copilot));
+        assert!(uses_add_to_live_config(&AppType::Qoder));
+        assert!(!uses_add_to_live_config(&AppType::OpenCode));
+        assert!(!uses_add_to_live_config(&AppType::OpenClaw));
+
+        let edition = crate::qoder_config::current_edition();
+        let qoder_dir = crate::qoder_config::data_dir(edition);
+        std::fs::create_dir_all(&qoder_dir).expect("create qoder dir");
+        let existing_settings = serde_json::json!({
+            "providers": {
+                "existing": {
+                    "type": "openai-compatible",
+                    "protocol": "openai",
+                    "baseUrl": "https://existing.example.com/v1",
+                    "apiKey": "sk-existing",
+                    "model": "gpt-existing",
+                    "models": [{ "model": "gpt-existing" }]
+                }
+            },
+            "model": {
+                "name": "existing/gpt-existing"
+            }
+        });
+        std::fs::write(
+            qoder_dir.join("settings.json"),
+            serde_json::to_string_pretty(&existing_settings).unwrap(),
+        )
+        .expect("write qoder settings");
+
+        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+        let second = Provider::with_id(
+            "second".into(),
+            "Second Qoder".into(),
+            serde_json::json!({
+                "type": "openai-compatible",
+                "protocol": "openai",
+                "baseUrl": "https://second.example.com/v1",
+                "apiKey": "sk-second",
+                "model": "gpt-second",
+                "models": [{ "model": "gpt-second" }]
+            }),
+            None,
+        );
+        db.save_provider(&AppType::Qoder, &second).unwrap();
+        let state = AppState::new(db);
+
+        assert!(matches!(
+            add_provider_from_tray(&state, &AppType::Qoder, "second").unwrap(),
+            ClickOutcome::Switched {
+                mode: TrayMode::Additive,
+                ..
+            }
+        ));
+        let live_providers = crate::qoder_models::providers(edition).unwrap();
+        assert!(live_providers.contains_key("existing"));
+        assert!(live_providers.contains_key("second"));
+        assert_eq!(
+            crate::qoder_models::current_model(edition).unwrap(),
+            "existing/gpt-existing",
+            "Qoder additive tray click must not overwrite existing default model"
+        );
+        assert!(matches!(
+            add_provider_from_tray(&state, &AppType::Qoder, "second").unwrap(),
+            ClickOutcome::Unchanged
+        ));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn retry_usage_target_filters_and_deduplicates_failed_entries() {
+        use crate::provider::{UsageData, UsageResult};
+        use crate::services::subscription::{CredentialStatus, SubscriptionQuota};
+
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        assert_eq!(parse_retry_app_filter(None), Ok(None));
+        assert_eq!(parse_retry_app_filter(Some("   ")), Ok(None));
+        assert_eq!(
+            parse_retry_app_filter(Some("claude")),
+            Ok(Some(AppType::Claude))
+        );
+        assert!(parse_retry_app_filter(Some("not-an-app")).is_err());
+
+        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+        let make_script_provider = |id: &str, name: &str| -> Provider {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "name": name,
+                "settingsConfig": {},
+                "meta": {
+                    "usage_script": {
+                        "enabled": true,
+                        "language": "javascript",
+                        "code": "return { remaining: 1 };",
+                        "autoQueryInterval": 0
+                    }
+                }
+            }))
+            .unwrap()
+        };
+        let make_codex_managed = |id: &str, acct: &str| -> Provider {
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "name": id,
+                "category": "official",
+                "settingsConfig": { "auth": {}, "config": "" },
+                "meta": {
+                    "authBinding": {
+                        "source": "managed_account",
+                        "authProvider": "codex_oauth",
+                        "accountId": acct
+                    }
+                }
+            }))
+            .unwrap()
+        };
+
+        db.save_provider(&AppType::Claude, &make_script_provider("p1", "P1"))
+            .unwrap();
+        db.save_provider(&AppType::Claude, &make_script_provider("p2", "P2"))
+            .unwrap();
+        db.save_provider(&AppType::Codex, &make_codex_managed("c1", "acct-1"))
+            .unwrap();
+        db.save_provider(&AppType::Codex, &make_codex_managed("c2", "acct-1"))
+            .unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, Some("p1")).unwrap();
+        crate::settings::set_current_provider(&AppType::Codex, Some("c1")).unwrap();
+
+        let state = AppState::new(db);
+        // p1 failed, p2 succeeded, Codex acct-1 failed (referenced by both c1 and c2)
+        state.usage_cache.put_script(
+            AppType::Claude,
+            "p1".to_string(),
+            UsageResult {
+                success: false,
+                data: None,
+                error: Some("timeout".to_string()),
+            },
+        );
+        state.usage_cache.put_script(
+            AppType::Claude,
+            "p2".to_string(),
+            UsageResult {
+                success: true,
+                data: Some(vec![UsageData {
+                    pace_window: PaceWindow::ByTier,
+                    plan_name: None,
+                    extra: None,
+                    is_valid: Some(true),
+                    invalid_message: None,
+                    total: None,
+                    used: None,
+                    remaining: Some(10.0),
+                    remaining_kind: None,
+                    unit: Some("USD".to_string()),
+                }]),
+                error: None,
+            },
+        );
+        state.usage_cache.put_codex_oauth(
+            "acct-1".to_string(),
+            SubscriptionQuota::error(
+                "codex_oauth",
+                CredentialStatus::Valid,
+                "rate limited".to_string(),
+            ),
+        );
+
+        let settings = crate::settings::AppSettings {
+            official_quota_manual_only: true,
+            ..Default::default()
+        };
+        let texts = TrayTexts::from_language("en");
+
+        // 1. Specific app + raw provider_id (even non-current & autoQueryInterval=0)
+        assert_eq!(
+            collect_retry_usage_targets(
+                &state,
+                &settings,
+                &texts,
+                Some(AppType::Claude),
+                Some("p2")
+            ),
+            vec![TrayUsageTarget {
+                app_type: AppType::Claude,
+                provider_id: "p2".to_string(),
+                source: TrayUsageSource::Script,
+            }]
+        );
+
+        // 2. Specific app + tray row id ("prov:claude:p2") resolves to provider_id "p2"
+        assert_eq!(
+            collect_retry_usage_targets(
+                &state,
+                &settings,
+                &texts,
+                Some(AppType::Claude),
+                Some("prov:claude:p2"),
+            ),
+            vec![TrayUsageTarget {
+                app_type: AppType::Claude,
+                provider_id: "p2".to_string(),
+                source: TrayUsageSource::Script,
+            }]
+        );
+
+        // 3. App-level retry resolves to current provider (p1), bypassing manual-only gate
+        assert_eq!(
+            collect_retry_usage_targets(&state, &settings, &texts, Some(AppType::Codex), None),
+            vec![TrayUsageTarget {
+                app_type: AppType::Codex,
+                provider_id: "c1".to_string(),
+                source: TrayUsageSource::ManagedCodex("acct-1".to_string()),
+            }]
+        );
+
+        // 4. Global (None, None) returns only failed entries, excludes healthy p2, and deduplicates acct-1
+        let all_failed = collect_retry_usage_targets(&state, &settings, &texts, None, None);
+        assert_eq!(
+            all_failed.len(),
+            2,
+            "expected p1 + deduped acct-1: {all_failed:?}"
+        );
+        assert!(all_failed.contains(&TrayUsageTarget {
+            app_type: AppType::Claude,
+            provider_id: "p1".to_string(),
+            source: TrayUsageSource::Script,
+        }));
+        assert!(all_failed
+            .iter()
+            .any(|t| t.source == TrayUsageSource::ManagedCodex("acct-1".to_string())));
+
+        crate::settings::set_current_provider(&AppType::Claude, None).unwrap();
+        crate::settings::set_current_provider(&AppType::Codex, None).unwrap();
     }
 }

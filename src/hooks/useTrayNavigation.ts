@@ -2,13 +2,20 @@ import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import type { AppId } from "@/lib/api/types";
-import { SETTINGS_SECTIONS, type SettingsSection } from "@/lib/navigation";
+import {
+  SETTINGS_SECTIONS,
+  isAppPage,
+  parseView,
+  type GlobalPage,
+  type SettingsSection,
+} from "@/lib/navigation";
 import { APP_IDS } from "@/config/appSpecs";
 
 /** 托盘让主界面去的地方（后端 `tray::TrayNavigation`）。 */
 export interface TrayNavigation {
   app?: AppId;
   section?: SettingsSection;
+  page?: GlobalPage;
   /** `needsRoute`：弹「需要路由」对话框；`add`：开始添加供应商 */
   intent?: "needsRoute" | "add";
   providerId?: string;
@@ -17,6 +24,7 @@ export interface TrayNavigation {
 interface RawTrayNavigation {
   app?: string;
   section?: string;
+  page?: string;
   intent?: string;
   providerId?: string;
 }
@@ -27,6 +35,12 @@ export function parseTrayNavigation(
   if (!raw) return null;
   const section = SETTINGS_SECTIONS.find((s) => s === raw.section);
   if (section) return { section };
+  if (raw.page) {
+    const parsedPage = parseView(raw.page);
+    if (parsedPage && parsedPage !== "settings" && !isAppPage(parsedPage)) {
+      return { page: parsedPage };
+    }
+  }
   const app = APP_IDS.find((id) => id === raw.app);
   if (!app) return null;
   const intent =

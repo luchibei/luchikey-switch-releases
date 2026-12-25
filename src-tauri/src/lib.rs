@@ -2428,6 +2428,7 @@ pub fn run() {
             tray_panel::tray_panel_layout,
             tray_panel::tray_panel_hide,
             tray_panel::tray_panel_action,
+            tray_panel::tray_panel_retry_quota,
             tray::tray_app_page_seen,
             commands::exit_proxy_apps_in_mode,
             commands::get_proxy_status,

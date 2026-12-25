@@ -73,6 +73,7 @@ pub async fn get_proxy_takeover_status(
 /// 两者都不看。
 #[tauri::command]
 pub async fn set_proxy_takeover_for_app(
+    app_handle: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     app_type: String,
     enabled: bool,
@@ -80,7 +81,7 @@ pub async fn set_proxy_takeover_for_app(
     route: Option<String>,
 ) -> Result<(), String> {
     let app = require_mode_app(&app_type)?;
-    if enabled {
+    let result = if enabled {
         crate::mode::controller::enter_with_route(
             state.inner(),
             &app,
@@ -90,7 +91,11 @@ pub async fn set_proxy_takeover_for_app(
         .await
     } else {
         crate::mode::controller::exit(state.inner(), &app).await
+    };
+    if result.is_ok() {
+        crate::tray::refresh_tray_menu(&app_handle);
     }
+    result
 }
 
 /// 应用页模式行用：生效的模式、路由目标（直连时是上次路由的那家）、直连那家。
@@ -155,10 +160,15 @@ pub fn take_startup_attach_failures() -> Vec<crate::mode::controller::StartupAtt
 /// Stack 支持应用（`Claude`、`Codex`、`Agy`、`ClaudeDesktop`）先退回直连。返回退回直连的应用。
 #[tauri::command]
 pub async fn exit_proxy_apps_in_mode(
+    app_handle: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     stack: bool,
 ) -> Result<Vec<String>, String> {
-    crate::mode::controller::exit_apps_in_mode(state.inner(), stack).await
+    let result = crate::mode::controller::exit_apps_in_mode(state.inner(), stack).await;
+    if result.is_ok() {
+        crate::tray::refresh_tray_menu(&app_handle);
+    }
+    result
 }
 
 /// Stack 模型：名单里的每一家和它发布的模型 id，以及还在用旧模型列表的 Codex 客户端

@@ -32,7 +32,11 @@ import {
 } from "@/lib/api/relayKeyEdit";
 import type { RelayAppId } from "@/config/edition";
 import { formatUsd } from "@/lib/luchikey/format";
-import { relayBaseUrlFor, supportedTools } from "@/lib/luchikey/keyTools";
+import {
+  isInactiveKeyStatus,
+  relayBaseUrlFor,
+  supportedTools,
+} from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
@@ -340,7 +344,7 @@ function EditKeyForm({
   }, []);
   const effectiveStatus = effectiveKeyStatus(apiKey, Date.now());
   const isInactiveExpired =
-    apiKey.status === "inactive" && effectiveStatus === "expired";
+    isInactiveKeyStatus(apiKey.status) && effectiveStatus === "expired";
   const recoverStatus =
     !isInactiveExpired &&
     (effectiveStatus === "quota_exhausted" || effectiveStatus === "expired")

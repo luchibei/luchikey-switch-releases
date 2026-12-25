@@ -33,6 +33,7 @@ pub const TRAY_PANEL_ALLOWED_COMMANDS: &[&str] = &[
     "tray_panel_layout",
     "tray_panel_hide",
     "tray_panel_action",
+    "tray_panel_retry_quota",
     "get_usage_first_date",
     "get_usage_summary",
     "get_usage_trends",
@@ -224,6 +225,11 @@ mod tests {
     }
 
     #[tauri::command]
+    fn tray_panel_retry_quota() -> &'static str {
+        "retry-ok"
+    }
+
+    #[tauri::command]
     fn relay_account_status() -> &'static str {
         "status-ok"
     }
@@ -264,6 +270,7 @@ mod tests {
             .invoke_handler(guard(tauri::generate_handler![
                 ping,
                 tray_panel_state,
+                tray_panel_retry_quota,
                 relay_account_status,
                 relay_dashboard,
                 relay_tray_subscriptions_summary,
@@ -415,6 +422,7 @@ mod tests {
         .unwrap();
         for (cmd, expected) in [
             ("tray_panel_state", "ok"),
+            ("tray_panel_retry_quota", "retry-ok"),
             ("relay_account_status", "status-ok"),
             ("relay_dashboard", "dashboard-ok"),
             ("relay_tray_subscriptions_summary", "subs-ok"),

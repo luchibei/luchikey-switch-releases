@@ -1674,6 +1674,17 @@ pub async fn tray_panel_action(app: AppHandle, id: String) -> Result<(), String>
     .map_err(|e| format!("tray action task failed: {e}"))?
 }
 
+/// 面板里点失败额度的「重试」：绕过 10 秒悬停防抖与面板脚本查询间隔，立即重查目标应用 /
+/// 供应商（为空时重查全部失败项）的额度并刷新托盘状态。
+#[tauri::command]
+pub async fn tray_panel_retry_quota(
+    app_handle: AppHandle,
+    app: Option<String>,
+    provider_id: Option<String>,
+) -> Result<(), String> {
+    crate::tray::retry_usage_in_tray(&app_handle, app.as_deref(), provider_id.as_deref()).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

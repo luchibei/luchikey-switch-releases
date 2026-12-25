@@ -17,6 +17,7 @@ import {
   resolveWhatsNewLang,
   type LuchiKeyWhatsNewEntry,
 } from "@/config/luchikeyWhatsNew";
+import { deferPopupsThisSession } from "./notices/noticeSession";
 
 function safeReadLastSeenVersion(): string | null {
   try {
@@ -34,10 +35,21 @@ function safeWriteLastSeenVersion(version: string): void {
   }
 }
 
-export function LuchiKeyWhatsNewDialog() {
+export function LuchiKeyWhatsNewDialog({
+  deferred = false,
+}: {
+  deferred?: boolean;
+} = {}) {
   const { t, i18n } = useTranslation();
   const [entry, setEntry] = useState<LuchiKeyWhatsNewEntry | null>(null);
   const [open, setOpen] = useState(false);
+  const visible = open && !deferred;
+
+  useEffect(() => {
+    if (visible) {
+      deferPopupsThisSession();
+    }
+  }, [visible]);
 
   useEffect(() => {
     let active = true;
@@ -78,7 +90,7 @@ export function LuchiKeyWhatsNewDialog() {
 
   return (
     <Dialog
-      open={open}
+      open={visible}
       onOpenChange={(nextOpen) => {
         if (!nextOpen) handleClose();
       }}

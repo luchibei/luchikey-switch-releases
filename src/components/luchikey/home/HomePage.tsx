@@ -52,7 +52,7 @@ import { USAGE_HEADING_ID, UsageOverview } from "./UsageOverview";
 
 /** 4 张工具卡：默认 2×2，宽屏 4×1，避免出现 3+1 孤行。 */
 const TOOL_GRID_CLASS =
-  "grid grid-cols-1 gap-3.5 sm:grid-cols-2 min-[1180px]:grid-cols-4";
+  "grid grid-cols-1 gap-3.5 sm:grid-cols-2 min-[1360px]:grid-cols-4";
 
 /** 滚到下面的「用量概览」（减少动态效果时直接跳过去） */
 function scrollToUsageOverview(): void {

@@ -9,10 +9,14 @@ import {
   computeNextCodexImageGroupIds,
   groupAllowsImageGeneration,
   groupTools,
+  isInactiveKeyStatus,
+  isKnownKeyStatus,
   isModelAllowedByList,
   keyGroups,
+  keyStatusTone,
   keyToolSupport,
   maskKey,
+  normalizeKeyStatus,
   relayBaseUrlFor,
   relayProviderKey,
   supportedTools,
@@ -406,5 +410,20 @@ describe("display helpers", () => {
     expect(
       allowedModelsPermitCodexImage(["gpt-6.2-sol", "grok-imagine-image-2.0"]),
     ).toBe(false);
+  });
+
+  it("treats 'disabled' as an inactive alias for status display and tone", () => {
+    expect(normalizeKeyStatus("disabled")).toBe("inactive");
+    expect(normalizeKeyStatus("active")).toBe("active");
+    expect(normalizeKeyStatus("expired")).toBe("expired");
+    expect(isInactiveKeyStatus("disabled")).toBe(true);
+    expect(isInactiveKeyStatus("inactive")).toBe(true);
+    expect(isInactiveKeyStatus("active")).toBe(false);
+    expect(isKnownKeyStatus("disabled")).toBe(true);
+    expect(isKnownKeyStatus("something_new")).toBe(false);
+    expect(keyStatusTone("disabled")).toBe("off");
+    expect(keyStatusTone("inactive")).toBe("off");
+    expect(keyStatusTone("active")).toBe("ok");
+    expect(keyStatusTone("expired")).toBe("warn");
   });
 });

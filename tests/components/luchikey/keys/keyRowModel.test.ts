@@ -174,6 +174,7 @@ describe("status, card colour and text", () => {
   it("maps the key status to a pill tone", () => {
     expect(keyStatusPillTone("active")).toBe("ok");
     expect(keyStatusPillTone("inactive")).toBe("off");
+    expect(keyStatusPillTone("disabled")).toBe("off");
     expect(keyStatusPillTone("quota_exhausted")).toBe("exhausted");
     expect(keyStatusPillTone("expired")).toBe("warn");
     expect(keyStatusPillTone("something_new")).toBe("warn");
@@ -181,6 +182,7 @@ describe("status, card colour and text", () => {
 
   it("names known statuses and shows unknown ones as they are", () => {
     expect(keyStatusText(t, "expired")).toBe("已过期");
+    expect(keyStatusText(t, "disabled")).toBe("已停用");
     expect(keyStatusText(t, "something_new")).toBe("something_new");
   });
 

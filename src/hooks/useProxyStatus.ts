@@ -11,6 +11,7 @@ import {
   useProxyStatusQuery,
   useProxyTakeoverStatus,
 } from "@/lib/query/proxy";
+import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { getAppLabel } from "@/config/appConfig";
 
@@ -94,6 +95,9 @@ export function useProxyStatus({ poll = false }: { poll?: boolean } = {}) {
       );
       queryClient.invalidateQueries({ queryKey: proxyKeys.status });
       queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus });
+      queryClient.invalidateQueries({
+        queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+      });
       // 退回直连后「当前」显示回直连供应商。
       queryClient.invalidateQueries({ queryKey: ["providers"] });
       // 彻底删除所有供应商健康状态缓存（后端已清空数据库记录）
@@ -149,6 +153,11 @@ export function useProxyStatus({ poll = false }: { poll?: boolean } = {}) {
       queryClient.invalidateQueries({
         queryKey: ["providers", variables.appType],
       });
+      if (variables.appType === "claude-desktop") {
+        queryClient.invalidateQueries({
+          queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+        });
+      }
     },
     onError: (error: Error) => {
       const detail =
@@ -179,6 +188,11 @@ export function useProxyStatus({ poll = false }: { poll?: boolean } = {}) {
       queryClient.invalidateQueries({ queryKey: proxyKeys.takeoverStatus });
       for (const app of apps) {
         queryClient.invalidateQueries({ queryKey: ["providers", app] });
+      }
+      if (apps.includes("claude-desktop")) {
+        queryClient.invalidateQueries({
+          queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+        });
       }
     },
     onError: (error: Error) => {

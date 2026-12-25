@@ -33,6 +33,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { RelayAppId } from "@/config/edition";
+import { isInactiveKeyStatus } from "@/lib/luchikey/keyTools";
 import { cn } from "@/lib/utils";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import type { KeyRowProps } from "./KeyRow";
@@ -93,7 +94,8 @@ export function keyMenuActions(
     onShowPrices: props.onShowPrices,
     onToggleStatus: props.onToggleStatus,
     active: effectiveStatus === "active",
-    toggleable: effectiveStatus === "active" || effectiveStatus === "inactive",
+    toggleable:
+      effectiveStatus === "active" || isInactiveKeyStatus(effectiveStatus),
     toggling: props.toggling ?? false,
     onTest: props.onTest,
     testing: props.testState?.phase === "running",

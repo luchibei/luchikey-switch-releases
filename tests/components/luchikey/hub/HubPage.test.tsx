@@ -463,4 +463,166 @@ describe("CommandPalette", () => {
       expect(onNavigate).toHaveBeenCalledWith("settings");
     });
   });
+
+  it("uses atomic onOpenSettingsSection, hides invisible relay apps, and shows key status badges", async () => {
+    const user = userEvent.setup();
+    const onNavigate = vi.fn<(page: GlobalPage | "settings") => void>();
+    const onSelectSettingsSection = vi.fn<(section: SettingsSection) => void>();
+    const onOpenSettingsSection = vi.fn<(section: SettingsSection) => void>();
+    const client = createTestQueryClient();
+    client.setQueryData(relayQueryKeys.keys, [
+      {
+        id: 1,
+        name: "Inactive Key Alpha",
+        key: "sk-inact-1234567890",
+        status: "inactive",
+        group: { id: 1, name: "Default", platform: "anthropic" },
+      },
+      {
+        id: 2,
+        name: "Quota Exhausted Beta",
+        key: "sk-quota-1234567890",
+        status: "quota_exhausted",
+        group: { id: 1, name: "Default", platform: "anthropic" },
+      },
+      {
+        id: 3,
+        name: "Time Expired Gamma",
+        key: "sk-expire-1234567890",
+        status: "active",
+        expiresAt: "2020-01-01T00:00:00Z",
+        group: { id: 1, name: "Default", platform: "anthropic" },
+      },
+      {
+        id: 4,
+        name: "Disabled Legacy Delta",
+        key: "sk-disab-1234567890",
+        status: "disabled",
+        group: { id: 1, name: "Default", platform: "anthropic" },
+      },
+    ]);
+
+    render(
+      <QueryClientProvider client={client}>
+        <CommandPalette
+          open
+          onOpenChange={vi.fn()}
+          onNavigate={onNavigate}
+          onSelectSettingsSection={onSelectSettingsSection}
+          onOpenSettingsSection={onOpenSettingsSection}
+          visibleApps={{ claude: true, codex: false } as VisibleApps}
+        />
+      </QueryClientProvider>,
+    );
+
+    const palette = await screen.findByTestId("lk-command-palette");
+    const input = within(palette).getByRole("combobox");
+
+    // Hidden relay app (codex) must not appear
+    expect(
+      within(palette).queryByRole("option", { name: /^Codex 配置/ }),
+    ).toBeNull();
+    expect(
+      within(palette).getByRole("option", { name: /^Claude Code 配置/ }),
+    ).toBeInTheDocument();
+
+    // Key status badges cover inactive, disabled, quota_exhausted, and time-expired keys
+    await user.type(input, "sk-");
+    expect(
+      within(palette).getByRole("option", { name: /Inactive Key Alpha/ }),
+    ).toHaveTextContent("已停用");
+    expect(
+      within(palette).getByRole("option", { name: /Disabled Legacy Delta/ }),
+    ).toHaveTextContent("已停用");
+    expect(
+      within(palette).getByRole("option", { name: /Quota Exhausted Beta/ }),
+    ).toHaveTextContent("额度已用完");
+    expect(
+      within(palette).getByRole("option", { name: /Time Expired Gamma/ }),
+    ).toHaveTextContent("已过期");
+
+    // Atomic onOpenSettingsSection skips separate onNavigate("settings")
+    await user.clear(input);
+    await user.type(input, "WebDAV");
+    await user.click(
+      await within(palette).findByRole("option", { name: /设置：数据与同步/ }),
+    );
+    await vi.waitFor(() => {
+      expect(onOpenSettingsSection).toHaveBeenCalledWith("data");
+    });
+    expect(onSelectSettingsSection).not.toHaveBeenCalled();
+    expect(onNavigate).not.toHaveBeenCalledWith("settings");
+  });
+
+  it("clears sub-picker search on Escape before exiting and ignores IME Escape", async () => {
+    const user = userEvent.setup();
+    const onOpenChange = vi.fn();
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    server.use(
+      http.post("http://tauri.local/set_window_theme", () =>
+        HttpResponse.json(null),
+      ),
+    );
+    try {
+      render(
+        <ThemeProvider defaultTheme="light" storageKey="test-palette-esc">
+          <CommandPalette
+            open
+            onOpenChange={onOpenChange}
+            onNavigate={vi.fn()}
+          />
+        </ThemeProvider>,
+      );
+
+      const palette = await screen.findByTestId("lk-command-palette");
+      await user.type(within(palette).getByRole("combobox"), "切换外观主题");
+      await user.click(
+        within(palette).getByRole("option", { name: /切换外观主题/ }),
+      );
+
+      const subInput = await within(palette).findByRole("combobox", {
+        name: /选择外观主题/,
+      });
+      await user.type(subInput, "深");
+      expect(subInput).toHaveValue("深");
+
+      // IME composition Escape (keyCode 229) must not clear search or exit sub-picker
+      subInput.dispatchEvent(
+        new KeyboardEvent("keydown", {
+          key: "Escape",
+          keyCode: 229,
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+      expect(subInput).toHaveValue("深");
+      expect(onOpenChange).not.toHaveBeenCalled();
+
+      // First real Escape clears search while staying in sub-picker
+      await user.keyboard("{Escape}");
+      expect(subInput).toHaveValue("");
+      expect(onOpenChange).not.toHaveBeenCalled();
+
+      // Second Escape exits sub-picker back to main palette
+      await user.keyboard("{Escape}");
+      expect(
+        await within(palette).findByRole("combobox", {
+          name: /快捷搜索/,
+        }),
+      ).toBeInTheDocument();
+      expect(onOpenChange).not.toHaveBeenCalled();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
+  });
 });

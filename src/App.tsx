@@ -388,6 +388,8 @@ function App() {
   );
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [hasOpenedAdd, setHasOpenedAdd] = useState(false);
+  const [localRoutingOpen, setLocalRoutingOpen] = useState(false);
+  const skipNextSettingsOpenRef = useRef(false);
   const [authScrollTarget, setAuthScrollTarget] =
     useState<AuthCenterTarget | null>(null);
   useEffect(() => {
@@ -730,6 +732,9 @@ function App() {
             // 托盘里添加累加式应用的供应商时，主界面的「已添加」也要跟上
             await refreshAdditiveLiveState(queryClient, event.appType);
             if (event.appType === "claude-desktop") {
+              await queryClient.invalidateQueries({
+                queryKey: proxyKeys.status,
+              });
               await queryClient.invalidateQueries({
                 queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
               });
@@ -1256,6 +1261,13 @@ function App() {
         openSettings(navigation.section);
         return;
       }
+      if (navigation.page) {
+        openPageFromNav(navigation.page);
+        if (navigation.page === "lkHome" && relayAccount?.sessionExpired) {
+          relayAccount.openLogin();
+        }
+        return;
+      }
       if (!navigation.app) return;
       selectApp(navigation.app);
       // 托盘先换应用：新应用那格还没报上来，按它实际生效的模式
@@ -1268,7 +1280,8 @@ function App() {
         });
       }
     };
-    if (managementBusyRef.current || !confirmLeave(navigate)) navigate();
+    if (managementBusyRef.current) return;
+    if (!confirmLeave(navigate)) navigate();
   };
   const applyTrayNavigationRef = useRef(applyTrayNavigation);
   applyTrayNavigationRef.current = applyTrayNavigation;
@@ -1291,6 +1304,10 @@ function App() {
 
   // 侧栏、⌘K 进用量统计、会话看全部应用；只有应用页 ⋯ 进来时带应用筛选
   const openPageFromNav = (page: GlobalPage | "settings") => {
+    if (page === "settings" && skipNextSettingsOpenRef.current) {
+      skipNextSettingsOpenRef.current = false;
+      return;
+    }
     // 「设置」上的绿点说的是有新版本，未忽略前点进去直接到「关于」里的更新按钮
     if (page === "settings" && hasUpdate && !isDismissed) {
       openSettings("about");
@@ -2347,10 +2364,13 @@ function App() {
   );
   const selectSettingsSection = (section: SettingsSection) => {
     if (managementBusyRef.current) return;
-    if (section === settingsSection && !appConfigScrollTarget) return;
-    if (confirmLeave(() => selectSettingsSection(section))) return;
-    setAppConfigScrollTarget(undefined);
-    setSettingsSection(section);
+    // CommandPalette / AllFeaturesPage 会紧接着调用 onNavigate("settings")：
+    // 本次已通过 openSettings(section) 原子完成，跳过同微任务里的后续跳转以避免覆盖到 about 或冲掉 pendingLeave。
+    skipNextSettingsOpenRef.current = true;
+    queueMicrotask(() => {
+      skipNextSettingsOpenRef.current = false;
+    });
+    openSettings(section);
   };
   const appsUpdateAvailable = checkToolUpdatesOnStartup && toolUpdatesAvailable;
   const windowControls = useMemo(
@@ -2564,7 +2584,10 @@ function App() {
               }}
             />
             {/* LuchiKey 版：升级上来的老用户一次性邀请开启本地路由（大请求压缩上传） */}
-            <LocalRoutingNotice />
+            <LocalRoutingNotice onOpenChange={setLocalRoutingOpen} />
+            {!EDITION.showUpstreamNotices && (
+              <LuchiKeyWhatsNewDialog deferred={localRoutingOpen} />
+            )}
             {/* LuchiKey 版：登录后弹出要提醒的公告（一次一条，别的对话框开着时等它关了再弹） */}
             <NoticePopup />
           </AfterLogin>
@@ -2589,7 +2612,9 @@ function App() {
             {WhatsNewNotice && <WhatsNewNotice />}
           </Suspense>
         )}
-        {!EDITION.showUpstreamNotices && <LuchiKeyWhatsNewDialog />}
+        {!LUCHIKEY_SHELL_ENABLED && !EDITION.showUpstreamNotices && (
+          <LuchiKeyWhatsNewDialog />
+        )}
         <DesktopAppRestartHost />
       </WindowChromeProvider>
     </AppTooltipProvider>

@@ -143,6 +143,7 @@ export function useHubRunner(
   onNavigate: HubNavigate,
   onSelectApp?: (app: AppId) => void,
   onSelectSettingsSection?: (section: SettingsSection) => void,
+  onOpenSettingsSection?: (section: SettingsSection) => void,
 ): HubRunner {
   const { t, i18n } = useTranslation();
   const { signedIn, status, openLogin, signOut } = useRelayAccount();
@@ -286,6 +287,18 @@ export function useHubRunner(
     }
   }, [signOut, signingOut, t]);
 
+  const openSettingsTarget = useCallback(
+    (section: SettingsSection) => {
+      if (onOpenSettingsSection) {
+        onOpenSettingsSection(section);
+        return;
+      }
+      onSelectSettingsSection?.(section);
+      onNavigate("settings");
+    },
+    [onNavigate, onOpenSettingsSection, onSelectSettingsSection],
+  );
+
   const runAction = useCallback(
     (action: HubAction) => {
       const openStudio = (target: "image" | "chat") => {
@@ -336,8 +349,7 @@ export function useHubRunner(
           themeCtx.setTheme(next);
         },
         switchLanguage: () => {
-          onSelectSettingsSection?.("general");
-          onNavigate("settings");
+          openSettingsTarget("general");
         },
         networkSelfCheck: () => setDialog("networkSelfCheck"),
         switchClaudeDesktopMode: () => void toggleToolMode("claude-desktop"),
@@ -355,7 +367,7 @@ export function useHubRunner(
       openLogin,
       payment,
       onNavigate,
-      onSelectSettingsSection,
+      openSettingsTarget,
       support,
       contact,
       studio,
@@ -381,7 +393,8 @@ export function useHubRunner(
           } as PriceIntentPayload);
         }
         if (target.settingsSection) {
-          onSelectSettingsSection?.(target.settingsSection);
+          openSettingsTarget(target.settingsSection);
+          return;
         }
         onNavigate(target.page);
       } else if (target.type === "app") {
@@ -397,7 +410,7 @@ export function useHubRunner(
       openLogin,
       onNavigate,
       onSelectApp,
-      onSelectSettingsSection,
+      openSettingsTarget,
       runAction,
       openConsole,
       openVideoTutorial,

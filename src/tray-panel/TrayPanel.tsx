@@ -9,6 +9,7 @@ import {
   useState,
   type CSSProperties,
 } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import i18n from "i18next";
@@ -566,6 +567,20 @@ const MODE_TEXT: Record<AppMode, string> = {
   stack: "text-stack-text",
 };
 
+function extractRowProviderId(rowId: string, app: string): string | undefined {
+  for (const prefix of [
+    `prov:${app}:`,
+    `nav:needs:${app}:`,
+    `info:${app}:blocked:`,
+    `nav:app:${app}:card:`,
+  ]) {
+    if (rowId.startsWith(prefix) && rowId.length > prefix.length) {
+      return rowId.slice(prefix.length);
+    }
+  }
+  return undefined;
+}
+
 function AppRow({
   app,
   texts,
@@ -590,7 +605,7 @@ function AppRow({
   labelWidth: string;
   retryingQuota?: boolean;
   retryQuotaLabel?: string;
-  onRetryQuota?: () => void;
+  onRetryQuota?: (appId?: string, providerId?: string) => void;
   onHover: () => void;
   onLeave: () => void;
   onOpen: () => void;
@@ -698,7 +713,7 @@ function AppRow({
           data-nav="quota-retry"
           data-testid={`tray-quota-retry-${app.app}`}
           disabled={retryingQuota}
-          onClick={onRetryQuota}
+          onClick={() => onRetryQuota?.(app.app)}
           className={cn(
             "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-400",
             FOCUS_RING,
@@ -729,6 +744,7 @@ function matches(row: PanelRow, query: string) {
 
 function SubRow({
   row,
+  appId,
   texts,
   now,
   reserveResetCol,
@@ -740,6 +756,7 @@ function SubRow({
   onAction,
 }: {
   row: PanelRow;
+  appId: string;
   texts: PanelTexts;
   now: Date;
   reserveResetCol: boolean;
@@ -747,7 +764,7 @@ function SubRow({
   checkedText: string | null;
   retryingQuota?: boolean;
   retryQuotaLabel?: string;
-  onRetryQuota?: () => void;
+  onRetryQuota?: (appId?: string, providerId?: string) => void;
   onAction: (id: string) => void;
 }) {
   if (row.kind === "separator") {
@@ -865,7 +882,9 @@ function SubRow({
           data-nav="sub"
           data-testid={`tray-sub-quota-retry-${row.id}`}
           disabled={retryingQuota}
-          onClick={onRetryQuota}
+          onClick={() =>
+            onRetryQuota?.(appId, extractRowProviderId(row.id, appId))
+          }
           className={cn(
             "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-400",
             FOCUS_RING,
@@ -903,7 +922,7 @@ function SubPanel({
   onQuery: (value: string) => void;
   retryingQuota?: boolean;
   retryQuotaLabel?: string;
-  onRetryQuota?: () => void;
+  onRetryQuota?: (appId?: string, providerId?: string) => void;
   onAction: (id: string) => void;
   searchRef: React.RefObject<HTMLInputElement>;
 }) {
@@ -955,6 +974,7 @@ function SubPanel({
             <SubRow
               key={`${row.id}-${index}`}
               row={row}
+              appId={app.app}
               now={now}
               texts={texts}
               reserveResetCol={subHasReset}
@@ -1312,14 +1332,23 @@ export function TrayPanel() {
     void relayStatusQuery.refetch();
   }, [relayStatusQuery]);
 
-  const handleRetryQuota = useCallback(() => {
-    if (retryingQuota) return;
-    setRetryingQuota(true);
-    lastState.current = "";
-    void load({ invalidateRelay: false }).finally(() => {
-      setRetryingQuota(false);
-    });
-  }, [load, retryingQuota]);
+  const handleRetryQuota = useCallback(
+    (appId?: string, providerId?: string) => {
+      if (retryingQuota) return;
+      setRetryingQuota(true);
+      lastState.current = "";
+      void invoke("tray_panel_retry_quota", {
+        app: appId ?? null,
+        providerId: providerId ?? null,
+      })
+        .catch(reportTrayInvokeError("tray_panel_retry_quota"))
+        .then(() => load({ invalidateRelay: false }))
+        .finally(() => {
+          setRetryingQuota(false);
+        });
+    },
+    [load, retryingQuota],
+  );
 
   useEffect(() => {
     let disposed = false;

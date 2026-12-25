@@ -27,7 +27,7 @@ function pendingNavigation(initial: unknown) {
 }
 
 describe("parseTrayNavigation", () => {
-  it("keeps known apps, sections and intents", () => {
+  it("keeps known apps, sections, global pages and intents", () => {
     expect(
       parseTrayNavigation({
         app: "claude",
@@ -43,12 +43,24 @@ describe("parseTrayNavigation", () => {
     expect(parseTrayNavigation({ section: "routing" })).toEqual({
       section: "routing",
     });
+    expect(parseTrayNavigation({ page: "lkWallet" })).toEqual({
+      page: "lkWallet",
+    });
+    expect(parseTrayNavigation({ page: "lkHome" })).toEqual({
+      page: "lkHome",
+    });
+    expect(parseTrayNavigation({ page: "luchikeyAccount" })).toEqual({
+      page: "lkHome",
+    });
   });
 
-  it("drops unknown targets and incomplete needs-route requests", () => {
+  it("drops unknown targets, non-global pages and incomplete needs-route requests", () => {
     expect(parseTrayNavigation(null)).toBeNull();
     expect(parseTrayNavigation({ app: "nope" })).toBeNull();
     expect(parseTrayNavigation({ section: "nope" })).toBeNull();
+    expect(parseTrayNavigation({ page: "nope" })).toBeNull();
+    expect(parseTrayNavigation({ page: "providers" })).toBeNull();
+    expect(parseTrayNavigation({ page: "settings" })).toBeNull();
     expect(parseTrayNavigation({ app: "codex", intent: "needsRoute" })).toEqual(
       { app: "codex" },
     );
@@ -86,6 +98,19 @@ describe("useTrayNavigation", () => {
         intent: "needsRoute",
         providerId: "copilot",
       }),
+    );
+  });
+
+  it("delivers global page navigation from tray events", async () => {
+    const leave = pendingNavigation(null);
+    const onNavigate = vi.fn();
+    renderHook(() => useTrayNavigation(onNavigate));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    leave({ page: "lkKeys" });
+    emitTauriEvent("tray-navigate", null);
+    await waitFor(() =>
+      expect(onNavigate).toHaveBeenCalledWith({ page: "lkKeys" }),
     );
   });
 });

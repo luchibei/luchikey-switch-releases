@@ -182,4 +182,55 @@ describe("ToolCardDetails Wave 2 fixes (UX-03, P1-17, M1-07, UX-08)", () => {
     await user.click(screen.getByTestId("lk-tool-connection-swap-key"));
     await waitFor(() => expect(onUseMine).toHaveBeenCalledTimes(1));
   });
+
+  it("localizes 'disabled' key status as 已停用 and exposes 1-click re-enable", async () => {
+    const user = userEvent.setup();
+    const disabledKey = makeKey({ status: "disabled" });
+    const onReenableKey = vi.fn();
+
+    render(
+      <ToolCardDetails
+        appId="claude"
+        mode="relay"
+        configuredKey={disabledKey.key}
+        accountKey={disabledKey}
+        keyNotYours={false}
+        model={undefined}
+        onUseMine={vi.fn()}
+        onReenableKey={onReenableKey}
+        onFixKey={vi.fn()}
+      />,
+    );
+
+    const problemRow = screen.getByTestId("lk-tool-key-problem");
+    expect(problemRow).toHaveTextContent("已停用");
+    expect(problemRow).not.toHaveTextContent("disabled");
+    await user.click(screen.getByTestId("lk-tool-reenable-key"));
+    expect(onReenableKey).toHaveBeenCalledWith(disabledKey);
+  });
+
+  it("exposes full Codex cross-group image fallback text in title and wraps with line-clamp-2", () => {
+    render(
+      <ToolCardDetails
+        appId="codex"
+        mode="relay"
+        configuredKey="sk-test-key-0123456789"
+        accountKey={makeKey()}
+        keyNotYours={false}
+        model="gpt-6.2-sol"
+        codexImageEnabled
+        codexGroupImageSupport
+        codexImageFallbackGroupName="GPT原生生图"
+        codexImageFallbackPrice={0.15}
+        onToggleCodexImage={vi.fn()}
+        onFixKey={vi.fn()}
+      />,
+    );
+
+    const fullText = "跨分组生图：GPT原生生图（$0.15/次）";
+    const hint = screen.getByText(fullText);
+    expect(hint).toHaveAttribute("title", fullText);
+    expect(hint.className).toContain("line-clamp-2");
+    expect(hint.className).not.toContain("truncate");
+  });
 });

@@ -136,6 +136,25 @@ describe("useSidebarStatus authNeedsAttention", () => {
     expect(mocks.authGetStatus).toHaveBeenCalledWith("github_copilot");
   });
 
+  it("checks claude_official and lights authNeedsAttention when re-auth is required", async () => {
+    mocks.authGetStatus.mockImplementation(async (provider: string) =>
+      provider === "claude_official"
+        ? { accounts: [{ id: "claude-acc-1", requires_reauth: true }] }
+        : { accounts: [] },
+    );
+
+    const { wrapper } = createWrapper({
+      visibleApps: onlyVisibleApps("claude"),
+    } as Settings);
+
+    const { result } = renderHook(() => useSidebarStatus(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.authNeedsAttention).toBe(true);
+    });
+    expect(mocks.authGetStatus).toHaveBeenCalledWith("claude_official");
+  });
+
   it("does not light the reminder when all linked apps for a section are disabled", async () => {
     const expiredStatus = {
       accounts: [{ id: "acc-1", requires_reauth: true }],

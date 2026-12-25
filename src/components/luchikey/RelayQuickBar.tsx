@@ -42,6 +42,7 @@ import {
 } from "@/lib/luchikey/relay";
 import {
   codexImageGenerationInfo,
+  isInactiveKeyStatus,
   isKeyExpiredByTime,
   relayProviderKey,
 } from "@/lib/luchikey/keyTools";
@@ -172,7 +173,7 @@ export function RelayQuickBar({
     ) {
       return "expired";
     }
-    if (matchedAccountKey.status === "inactive") return "inactive";
+    if (isInactiveKeyStatus(matchedAccountKey.status)) return "inactive";
     if (matchedAccountKey.status === "quota_exhausted") {
       return "quota_exhausted";
     }

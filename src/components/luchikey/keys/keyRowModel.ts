@@ -17,6 +17,7 @@ import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import {
   isKnownKeyStatus,
   keyGroups,
+  normalizeKeyStatus,
   type ToolSupport,
 } from "@/lib/luchikey/keyTools";
 import { formatExpiryDisplay } from "./expiryModel";
@@ -48,7 +49,7 @@ type KeyLimitFields = Pick<
 
 /** 状态药丸的语气：额度用完单独一档（橙）、停用是灰，过期和认不出的状态按提醒（琥珀） */
 export function keyStatusPillTone(status: string): StatusTone {
-  switch (status) {
+  switch (normalizeKeyStatus(status)) {
     case "active":
       return "ok";
     case "inactive":
@@ -62,8 +63,9 @@ export function keyStatusPillTone(status: string): StatusTone {
 
 /** 状态文字：认得的状态有专门的说法，其余照网关原样显示 */
 export function keyStatusText(t: TFunction, status: string): string {
-  return isKnownKeyStatus(status)
-    ? t(`luchikey.keys.status.${status}`)
+  const normalized = normalizeKeyStatus(status);
+  return isKnownKeyStatus(normalized)
+    ? t(`luchikey.keys.status.${normalized}`)
     : t("luchikey.keys.status.unknown", { status });
 }
 

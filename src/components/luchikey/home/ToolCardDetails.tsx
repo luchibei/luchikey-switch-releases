@@ -27,6 +27,7 @@ import {
   isKeyExpiredByTime,
   isKnownKeyStatus,
   keyStatusTone,
+  normalizeKeyStatus,
 } from "@/lib/luchikey/keyTools";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
@@ -276,11 +277,14 @@ export function ToolCardDetails({
   // Key 和模型只在正在用中转站时显示：切在官方账号时写着中转站的模型，会被当成官方在用的模型
   const keyInUse = mode === "relay" ? accountKey : undefined;
   const modelInUse = mode === "relay" ? model : undefined;
-  // 按时间兜底检测已过期 Key（后端状态字段未及时回写时仍为 "active"）
-  const effectiveKeyStatus = keyInUse
+  // 按时间兜底检测已过期 Key（后端状态字段未及时回写时仍为 "active"），并归一化 "disabled" 为 "inactive"
+  const rawEffectiveKeyStatus = keyInUse
     ? keyInUse.status === "active" && isKeyExpiredByTime(keyInUse)
       ? "expired"
       : keyInUse.status
+    : null;
+  const effectiveKeyStatus = rawEffectiveKeyStatus
+    ? normalizeKeyStatus(rawEffectiveKeyStatus)
     : null;
   const problem =
     effectiveKeyStatus && effectiveKeyStatus !== "active"
@@ -697,9 +701,10 @@ export function ToolCardDetails({
                 </DropdownMenu>
               );
             })()
-          : codexImageFallbackGroupName && (
-              <p className="m-0 truncate text-[11.5px] leading-[16px] text-[var(--lk-ink-3)]">
-                {codexImageFallbackPrice && codexImageFallbackPrice > 0
+          : codexImageFallbackGroupName &&
+            (() => {
+              const fallbackHint =
+                codexImageFallbackPrice && codexImageFallbackPrice > 0
                   ? t("luchikey.tools.codexImageFallbackHintWithPrice", {
                       group: codexImageFallbackGroupName,
                       price: codexImageFallbackPrice,
@@ -708,9 +713,16 @@ export function ToolCardDetails({
                   : t("luchikey.tools.codexImageFallbackHint", {
                       group: codexImageFallbackGroupName,
                       defaultValue: `跨分组生图：${codexImageFallbackGroupName}`,
-                    })}
-              </p>
-            ))}
+                    });
+              return (
+                <p
+                  title={fallbackHint}
+                  className="m-0 line-clamp-2 break-words text-[11.5px] leading-[16px] text-[var(--lk-ink-3)]"
+                >
+                  {fallbackHint}
+                </p>
+              );
+            })())}
       {canTestConnection && (
         <div className="mt-1 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
           <PillButton

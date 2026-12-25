@@ -4,6 +4,7 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
 import { proxyKeys } from "@/lib/query/proxy";
+import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
 const toastSuccessMock = vi.fn();
@@ -128,5 +129,75 @@ describe("useProxyStatus", () => {
 
     expect(invokeMock).toHaveBeenCalledWith("start_proxy_server");
     expect(invokeMock).toHaveBeenCalledWith("stop_proxy_server");
+  });
+
+  it("invalidates claudeDesktopStatus on stopWithRestore, claude-desktop takeover, and exitAppsInMode", async () => {
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "get_proxy_status") {
+        return Promise.resolve({
+          running: true,
+          address: "127.0.0.1",
+          port: 15721,
+          active_connections: 0,
+          total_requests: 0,
+          success_requests: 0,
+          failed_requests: 0,
+          success_rate: 0,
+          uptime_seconds: 0,
+          current_provider: null,
+          current_provider_id: null,
+          last_request_at: null,
+          last_error: null,
+          failover_count: 0,
+        });
+      }
+      if (command === "get_proxy_takeover_status") {
+        return Promise.resolve({
+          claude: false,
+          "claude-desktop": true,
+          codex: false,
+          gemini: false,
+          grokbuild: false,
+        });
+      }
+      if (command === "exit_proxy_apps_in_mode") {
+        return Promise.resolve(["claude-desktop"]);
+      }
+      return Promise.resolve(null);
+    });
+
+    const { wrapper, queryClient } = createWrapper();
+    const invalidateSpy = vi.spyOn(queryClient, "invalidateQueries");
+    const { result } = renderHook(() => useProxyStatus(), { wrapper });
+
+    await waitFor(() => {
+      expect(result.current.status).toBeDefined();
+    });
+
+    await act(async () => {
+      await result.current.stopWithRestore();
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+    });
+
+    invalidateSpy.mockClear();
+    await act(async () => {
+      await result.current.setTakeoverForApp({
+        appType: "claude-desktop",
+        enabled: true,
+      });
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+    });
+
+    invalidateSpy.mockClear();
+    await act(async () => {
+      await result.current.exitAppsInMode(true);
+    });
+    expect(invalidateSpy).toHaveBeenCalledWith({
+      queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
+    });
   });
 });

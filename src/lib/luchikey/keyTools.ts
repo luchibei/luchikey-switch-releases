@@ -454,13 +454,25 @@ export const KNOWN_KEY_STATUSES = [
 ] as const;
 export type KnownKeyStatus = (typeof KNOWN_KEY_STATUSES)[number];
 
+/** 兼容网关可能返回的 `"disabled"` 别名：界面展示与一键启用按 `"inactive"` 处理，出站 PATCH 仍只发 `"active" | "inactive"`。 */
+export function normalizeKeyStatus(status: string): string {
+  return status === "disabled" ? "inactive" : status;
+}
+
+export function isInactiveKeyStatus(status: string): boolean {
+  return normalizeKeyStatus(status) === "inactive";
+}
+
 export function isKnownKeyStatus(status: string): status is KnownKeyStatus {
-  return (KNOWN_KEY_STATUSES as readonly string[]).includes(status);
+  return (KNOWN_KEY_STATUSES as readonly string[]).includes(
+    normalizeKeyStatus(status),
+  );
 }
 
 export function keyStatusTone(status: string): KeyStatusTone {
-  if (status === "active") return "ok";
-  if (status === "inactive") return "off";
+  const normalized = normalizeKeyStatus(status);
+  if (normalized === "active") return "ok";
+  if (normalized === "inactive") return "off";
   return "warn";
 }
 

@@ -6,6 +6,10 @@ import {
   LUCHIKEY_WHATS_NEW,
   LUCHIKEY_WHATS_NEW_STORAGE_KEY,
 } from "@/config/luchikeyWhatsNew";
+import {
+  isPopupsDeferredThisSession,
+  resetPopupDeferForTest,
+} from "@/components/luchikey/notices/noticeSession";
 
 const getVersionMock = vi.fn<() => Promise<string>>();
 
@@ -17,6 +21,7 @@ describe("LuchiKeyWhatsNewDialog", () => {
   beforeEach(() => {
     window.localStorage.clear();
     getVersionMock.mockReset();
+    resetPopupDeferForTest();
   });
 
   it("does not pop up on a fresh install and records the current version silently", async () => {
@@ -94,13 +99,34 @@ describe("LuchiKeyWhatsNewDialog", () => {
       render(<LuchiKeyWhatsNewDialog />);
 
       expect(await screen.findByRole("dialog")).toBeInTheDocument();
-      expect(screen.getByText("頂欄升級為「工作台」文字入口")).toBeInTheDocument();
+      expect(
+        screen.getByText("頂欄升級為「工作台」文字入口"),
+      ).toBeInTheDocument();
       expect(
         screen.getByText(/頂部選單欄原本的純圖示生圖按鈕升級為/),
       ).toBeInTheDocument();
     } finally {
       await i18next.changeLanguage(prevLang || "zh");
     }
+  });
+
+  it("defers while another blocking notice is open and defers session popups when shown", async () => {
+    window.localStorage.setItem(LUCHIKEY_WHATS_NEW_STORAGE_KEY, "1.0.56");
+    getVersionMock.mockResolvedValue("1.0.57");
+
+    const { rerender } = render(<LuchiKeyWhatsNewDialog deferred />);
+    await waitFor(() => {
+      expect(getVersionMock).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(isPopupsDeferredThisSession()).toBe(false);
+    expect(window.localStorage.getItem(LUCHIKEY_WHATS_NEW_STORAGE_KEY)).toBe(
+      "1.0.56",
+    );
+
+    rerender(<LuchiKeyWhatsNewDialog deferred={false} />);
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(isPopupsDeferredThisSession()).toBe(true);
   });
 
   it("defines non-empty zh, zh-TW, and en copy for every whats-new entry", () => {
