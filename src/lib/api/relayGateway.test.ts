@@ -433,6 +433,7 @@ describe("usage calls", () => {
       docUrl: "",
       customEndpoints: [],
       channelMonitorEnabled: false,
+      catfkEnabled: false,
       channelMonitorMode: "v1",
       // 吞吐缺省隐藏（与网关一致），用户排行缺省显示
       channelMonitorHideThroughput: true,

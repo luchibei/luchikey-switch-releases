@@ -6,7 +6,7 @@ import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
 import type { ReactNode } from "react";
-import { EDITION_MESSAGES } from "@/i18n/brand";
+import { EDITION_MESSAGES, editionTranslation } from "@/i18n/brand";
 import { createTestQueryClient } from "../../utils/testQueryClient";
 
 const toast = vi.hoisted(() => ({
@@ -191,31 +191,40 @@ describe("Round-20 Desktop Switch UX fixes", () => {
   it("R20-P1-8: globalProxy locale strings reflect system proxy inheritance and use LuchiKey branding", () => {
     const locales = ["zh", "en", "zh-TW", "ja", "ko", "de", "ru", "tr"];
     for (const loc of locales) {
-      const json = JSON.parse(
+      const raw = JSON.parse(
         readFileSync(
           resolve(process.cwd(), `src/i18n/locales/${loc}.json`),
           "utf-8",
         ),
-      ) as {
+      ) as Record<string, unknown>;
+      const json = editionTranslation(loc, raw) as {
         settings?: {
           advanced?: { globalProxy?: { description?: string } };
           globalProxy?: { hint?: string };
         };
       };
       const desc = json.settings?.advanced?.globalProxy?.description ?? "";
-      expect(desc).toContain("LuchiKey");
+      const expectedAppWord =
+        loc === "zh" ? "本应用" : loc === "zh-TW" ? "本應用程式" : "LuchiKey";
+      expect(desc).toContain(expectedAppWord);
       expect(desc).not.toContain(["CC", "Switch"].join(" "));
     }
 
-    const zh = JSON.parse(
+    const zhRaw = JSON.parse(
       readFileSync(resolve(process.cwd(), "src/i18n/locales/zh.json"), "utf-8"),
-    ) as { settings: { globalProxy: { hint: string } } };
+    ) as Record<string, unknown>;
+    const zh = editionTranslation("zh", zhRaw) as {
+      settings: { globalProxy: { hint: string } };
+    };
     expect(zh.settings.globalProxy.hint).toContain("系统代理");
     expect(zh.settings.globalProxy.hint).not.toContain("留空表示直连");
 
-    const en = JSON.parse(
+    const enRaw = JSON.parse(
       readFileSync(resolve(process.cwd(), "src/i18n/locales/en.json"), "utf-8"),
-    ) as { settings: { globalProxy: { hint: string } } };
+    ) as Record<string, unknown>;
+    const en = editionTranslation("en", enRaw) as {
+      settings: { globalProxy: { hint: string } };
+    };
     expect(en.settings.globalProxy.hint).toContain("system proxy");
     expect(en.settings.globalProxy.hint).not.toContain(
       "Leave empty for direct connection",

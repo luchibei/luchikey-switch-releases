@@ -177,10 +177,13 @@ describe("classifyCommand", () => {
   it("never throws on a non-string command", () => {
     // TS 签名挡不住 `JSON.parse` 出来的任意值。抛错会让确认框整个渲染失败——
     // 用户连"有东西要导入"都看不到，比显示误导性的 `Command: sh` 更糟。
-    for (const hostile of [42, { a: 1 }, ["sh"], true, null, undefined]) {
+    for (const hostile of [42, { a: 1 }, [42], [], true, null, undefined]) {
       expect(() => classifyCommand(hostile, ["-c", "x"])).not.toThrow();
       expect(classifyCommand(hostile, ["-c", "x"])).toBeNull();
     }
+    // OpenCode 数组形式 command（如 `["sh"]` + args 或 `["sh", "-c", "x"]`）按可执行命令识别
+    expect(classifyCommand(["sh"], ["-c", "x"])).toBe("shellCommand");
+    expect(classifyCommand(["sh", "-c", "x"])).toBe("shellCommand");
   });
 
   it("catches combined and case-insensitive inline-command flags", () => {

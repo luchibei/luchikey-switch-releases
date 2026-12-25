@@ -63,6 +63,13 @@ const zh: Messages = {
     expand: "展开",
     show: "显示",
     hide: "隐藏",
+    copied: "已复制",
+  },
+  provider: {
+    loadFailed: "读取供应商列表失败",
+  },
+  quota: {
+    viewErrorDetail: "查看错误详情",
   },
   deeplink: {
     mcp: {
@@ -98,8 +105,14 @@ const zh: Messages = {
   },
   sessionManager: {
     loadFailed: "加载会话列表失败",
+    launchAndCopyFailed:
+      "无法打开 {{terminal}}：{{error}}。自动复制恢复命令也失败了，请手动复制：{{command}}",
   },
   backgroundTask: {
+    updateCheckFailed: {
+      description:
+        "本应用启动时会访问 luchikeyai.com/luchikey-switch 查询有没有新版本，这次没有成功：{{detail}}。不影响其他功能；如果是网络或防火墙拦截了，可以忽略。",
+    },
     modelsDevSyncDisabled:
       "已关闭模型定价自动同步，可以在「用量 → 本机统计」里重新开启。",
   },
@@ -121,6 +134,8 @@ const zh: Messages = {
     selectDirFailed: "选择目录失败",
     directoryPath: "目录路径",
     globalProxy: {
+      label: "全局代理",
+      hint: "代理所有请求（API、Skills 下载等）。开启本地路由时，应用的请求也会经过此代理服务器。留空将继承系统代理（无系统代理时直连），手动填写则优先覆盖系统代理。",
       showPassword: "显示密码",
       hidePassword: "隐藏密码",
     },
@@ -134,6 +149,8 @@ const zh: Messages = {
     },
     importExportHint:
       "导入/导出数据库 SQL 备份（仅支持导入由 LuchiKey 导出的备份）。备份包含明文 API Key 与代理配置（不含 LuchiKey 账号登录态），导入会覆盖本机配置与工具已绑定的 Key。",
+    importRefreshWarning:
+      "配置已导入，但界面没有刷新。请重新打开应用查看最新配置，无需再次导入。",
     portableUpdateHint:
       "便携版：点击上方按钮将打开下载页，下载新版便携压缩包后解压并覆盖目录内的 luchikey-switch.exe 及同目录运行库（MinGW 构建如附带 WebView2Loader.dll 也请一并覆盖，注意保留 portable.ini）即可。配置与数据保存在用户目录下的 .luchikey-switch，不会因覆盖而丢失。",
     portableUpdateHintLinux:
@@ -184,6 +201,7 @@ const zh: Messages = {
     },
   },
   autoUpdate: {
+    unsupported: "便携版和 Linux 的 deb / .tar.gz / rpm 安装包不支持自动更新",
     downloadFailed: "下载更新失败",
   },
   firstRunNotice: {
@@ -390,6 +408,13 @@ const zhTW: Messages = {
     expand: "展開",
     show: "顯示",
     hide: "隱藏",
+    copied: "已複製",
+  },
+  provider: {
+    loadFailed: "讀取供應商列表失敗",
+  },
+  quota: {
+    viewErrorDetail: "查看錯誤詳情",
   },
   deeplink: {
     mcp: {
@@ -425,8 +450,14 @@ const zhTW: Messages = {
   },
   sessionManager: {
     loadFailed: "載入對話列表失敗",
+    launchAndCopyFailed:
+      "無法開啟 {{terminal}}：{{error}}。自動複製繼續指令也失敗了，請手動複製：{{command}}",
   },
   backgroundTask: {
+    updateCheckFailed: {
+      description:
+        "本應用程式啟動時會存取 luchikeyai.com/luchikey-switch 查詢有沒有新版本，這次沒有成功：{{detail}}。不影響其他功能；如果是網路或防火牆攔截了，可以忽略。",
+    },
     modelsDevSyncDisabled:
       "已關閉模型定價自動同步，可以在「用量 → 本機統計」裡重新開啟。",
   },
@@ -447,6 +478,8 @@ const zhTW: Messages = {
     selectDirFailed: "選擇目錄失敗",
     directoryPath: "目錄路徑",
     globalProxy: {
+      label: "全域代理伺服器",
+      hint: "代理所有請求（API、Skills 下載等）。開啟本地路由時，應用程式的請求也會經過此代理伺服器。留空將繼承系統代理（無系統代理時直連），手動填寫則優先覆蓋系統代理。",
       showPassword: "顯示密碼",
       hidePassword: "隱藏密碼",
     },
@@ -460,6 +493,8 @@ const zhTW: Messages = {
     },
     importExportHint:
       "匯入/匯出資料庫 SQL 備份（僅支援匯入由 LuchiKey 匯出的備份）。備份包含明文 API Key 與代理設定（不含 LuchiKey 帳號登入態），匯入會覆寫本機設定與工具已綁定的 Key。",
+    importRefreshWarning:
+      "設定已匯入，但畫面未更新。請重新開啟應用程式查看最新設定，無須再次匯入。",
     portableUpdateHint:
       "可攜版：點擊上方按鈕將開啟下載頁，下載新版可攜壓縮包後解壓並覆寫目錄內的 luchikey-switch.exe 及同目錄執行庫（MinGW 建置如附帶 WebView2Loader.dll 也請一併覆寫，注意保留 portable.ini）即可。設定與資料儲存在使用者目錄下的 .luchikey-switch，不會因覆寫而遺失。",
     portableUpdateHintLinux:
@@ -510,6 +545,7 @@ const zhTW: Messages = {
     },
   },
   autoUpdate: {
+    unsupported: "可攜版和 Linux 的 deb / .tar.gz / rpm 安裝套件不支援自動更新",
     downloadFailed: "下載更新失敗",
   },
   firstRunNotice: {
@@ -710,6 +746,15 @@ const enNewCommon: Messages = {
   expand: "Expand",
   show: "Show",
   hide: "Hide",
+  copied: "Copied",
+};
+
+const enNewProvider: Messages = {
+  loadFailed: "Failed to load providers",
+};
+
+const enNewQuota: Messages = {
+  viewErrorDetail: "View error details",
 };
 
 const enNewDeeplink: Messages = {
@@ -747,6 +792,8 @@ const enNewDeeplink: Messages = {
 
 const enNewSessionManager: Messages = {
   loadFailed: "Failed to load sessions",
+  launchAndCopyFailed:
+    "Couldn’t open {{terminal}}: {{error}}. Could not copy the resume command either; copy it manually: {{command}}",
 };
 
 const enNewTrayPanel: Messages = {
@@ -756,6 +803,8 @@ const enNewTrayPanel: Messages = {
 const enNewSettings: Messages = {
   selectDirFailed: "Failed to select directory",
   directoryPath: "Directory path",
+  importRefreshWarning:
+    "Configuration imported. Reopen the app to refresh the display. No need to import again.",
   openDownloadPage: "Open download page",
   checkUpdateTimeout:
     "Update check timed out after {{seconds}}s. Check your network or proxy settings, or open the download page.",
@@ -765,6 +814,7 @@ const enNewSettings: Messages = {
     "This Linux package does not support in-app auto-updates. Click above to open the download page and install the latest .deb or .tar.gz package.",
   goToDownloadVersion: "Download v{{version}}",
   globalProxy: {
+    label: "Global Proxy",
     showPassword: "Show password",
     hidePassword: "Hide password",
   },
@@ -811,9 +861,15 @@ const en: Messages = {
   app: { title: BRAND_NAME },
   mode: enNewMode,
   common: enNewCommon,
+  provider: enNewProvider,
+  quota: enNewQuota,
   deeplink: enNewDeeplink,
   sessionManager: enNewSessionManager,
   backgroundTask: {
+    updateCheckFailed: {
+      description:
+        "At startup LuchiKey contacts luchikeyai.com/luchikey-switch to look for a new version, and this time it failed: {{detail}}. Nothing else is affected; if your network or firewall blocks it, you can ignore this.",
+    },
     modelsDevSyncDisabled:
       "Model pricing auto sync is off. You can turn it back on under Usage → This computer.",
   },
@@ -840,6 +896,10 @@ const en: Messages = {
       checkToolUpdatesHelp: `When on, ${BRAND_NAME} checks your installed command-line apps for new versions each time it starts, and shows a dot on Tools → More tools if it finds one. Nothing is upgraded automatically.`,
     },
     ...enNewSettings,
+    globalProxy: {
+      ...(enNewSettings.globalProxy as Messages),
+      hint: "Proxy all requests (API, Skills download, etc.). When local routing is enabled, app traffic is also routed through this proxy. Leave empty to inherit the system proxy (direct when none is set); a manual value overrides the system proxy.",
+    },
   },
   appsPage: {
     showInSidebar: "Show {{name}} in Tools",
@@ -859,6 +919,8 @@ const en: Messages = {
     },
   },
   autoUpdate: {
+    unsupported:
+      "Not available for the portable build or Linux deb / .tar.gz / rpm packages",
     ...enNewAutoUpdate,
   },
   firstRunNotice: {
@@ -1349,7 +1411,10 @@ export const APP_WORDING_BY_LANG: Readonly<Record<string, Messages>> = {
 export const ENGLISH_APP_WORDING: Messages = APP_WORDING_BY_LANG.en;
 
 export const NEW_KEYS_ONLY: Messages = {
+  app: { title: BRAND_NAME },
   common: enNewCommon,
+  provider: enNewProvider,
+  quota: enNewQuota,
   deeplink: enNewDeeplink,
   sessionManager: enNewSessionManager,
   trayPanel: enNewTrayPanel,

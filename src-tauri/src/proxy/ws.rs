@@ -2857,7 +2857,7 @@ impl<'de> Deserialize<'de> for WsClientTurnHeader {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ParsedWsClientTurn {
     model: Option<String>,
-    requested_fast: bool,
+    requested_speed: super::usage::codex_pricing::SpeedTier,
     reasoning_effort: Option<String>,
 }
 
@@ -2890,11 +2890,15 @@ fn parse_ws_client_turn(text: &str) -> Option<ParsedWsClientTurn> {
         .map(str::trim)
         .filter(|m| !m.is_empty())
         .map(str::to_string);
-    let requested_fast = matches!(header.service_tier.as_deref(), Some("priority" | "fast"));
+    let requested_speed = match header.service_tier.as_deref() {
+        Some("priority" | "fast") => super::usage::codex_pricing::SpeedTier::Fast,
+        Some("ultrafast") => super::usage::codex_pricing::SpeedTier::Ultrafast,
+        _ => super::usage::codex_pricing::SpeedTier::Standard,
+    };
     let reasoning_effort = extract_ws_reasoning_effort(&header);
     Some(ParsedWsClientTurn {
         model,
-        requested_fast,
+        requested_speed,
         reasoning_effort,
     })
 }
@@ -3938,7 +3942,7 @@ impl WsTurnTracker {
     fn build_turn_collector(
         &self,
         request_model: String,
-        requested_fast: bool,
+        requested_speed: super::usage::codex_pricing::SpeedTier,
         reasoning_effort: Option<String>,
     ) -> Option<SseUsageCollector> {
         if !usage_logging_enabled(&self.state) {
@@ -3962,7 +3966,7 @@ impl WsTurnTracker {
                         Some("response.failed" | "error")
                     )
                 });
-                let fast = super::usage::codex_pricing::stream_fast(&events, requested_fast);
+                let speed = super::usage::codex_pricing::stream_speed(&events, requested_speed);
                 let parsed_usage = stream_parser(&events);
                 let status_code = if is_failed && parsed_usage.is_none() {
                     500
@@ -3985,7 +3989,7 @@ impl WsTurnTracker {
                         &state,
                         &provider_id,
                         rates,
-                        fast,
+                        speed,
                         "codex",
                         &model,
                         &request_model,
@@ -3997,6 +4001,7 @@ impl WsTurnTracker {
                         true,
                         status_code,
                         Some(session_id),
+                        None,
                         None,
                     )
                     .await;
@@ -4021,7 +4026,7 @@ impl WsTurnTracker {
             .map(|t| t.collector);
 
         if let Some(collector) =
-            self.build_turn_collector(model, turn.requested_fast, turn.reasoning_effort)
+            self.build_turn_collector(model, turn.requested_speed, turn.reasoning_effort)
         {
             self.active_turn = Some(ActiveWsTurn {
                 collector,
@@ -4058,8 +4063,11 @@ impl WsTurnTracker {
 
         // Lazily initialize a turn if upstream sends events without a prior `response.create`.
         if self.active_turn.is_none() && frame.is_response_event() {
-            if let Some(collector) = self.build_turn_collector(self.last_model.clone(), false, None)
-            {
+            if let Some(collector) = self.build_turn_collector(
+                self.last_model.clone(),
+                super::usage::codex_pricing::SpeedTier::Standard,
+                None,
+            ) {
                 self.active_turn = Some(ActiveWsTurn {
                     collector,
                     has_events: false,
@@ -6987,7 +6995,7 @@ mod tests {
             parsed,
             ParsedWsClientTurn {
                 model: Some("gpt-5.4".to_string()),
-                requested_fast: true,
+                requested_speed: crate::proxy::usage::codex_pricing::SpeedTier::Fast,
                 reasoning_effort: None,
             }
         );
@@ -7016,7 +7024,7 @@ mod tests {
             parse_ws_client_turn(fallback_effort),
             Some(ParsedWsClientTurn {
                 model: Some("gpt-5.5".to_string()),
-                requested_fast: false,
+                requested_speed: crate::proxy::usage::codex_pricing::SpeedTier::Standard,
                 reasoning_effort: Some("xhigh".to_string()),
             })
         );
@@ -7027,7 +7035,7 @@ mod tests {
             parse_ws_client_turn(weird_types),
             Some(ParsedWsClientTurn {
                 model: None,
-                requested_fast: false,
+                requested_speed: crate::proxy::usage::codex_pricing::SpeedTier::Standard,
                 reasoning_effort: None,
             })
         );
@@ -7055,7 +7063,7 @@ mod tests {
             parsed,
             ParsedWsClientTurn {
                 model: Some("gpt-6.2-sol".to_string()),
-                requested_fast: true,
+                requested_speed: crate::proxy::usage::codex_pricing::SpeedTier::Fast,
                 reasoning_effort: Some("high".to_string()),
             }
         );
@@ -7080,7 +7088,7 @@ mod tests {
         };
         let mut tracker = WsTurnTracker::new(&ctx);
 
-        // Start turn with requested_fast = true.
+        // Start turn with requested_speed = Fast.
         let turn_start = parse_ws_client_turn(
             r#"{"type":"response.create","model":"gpt-6.2-sol","service_tier":"priority"}"#,
         )

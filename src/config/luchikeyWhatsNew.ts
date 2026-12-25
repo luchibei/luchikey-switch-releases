@@ -34,6 +34,50 @@ export function resolveWhatsNewLang(
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.65": {
+    version: "1.0.65",
+    items: [
+      {
+        title: {
+          zh: "Codex 会话保活、压缩改投与 Gemini Native 工具增强",
+          "zh-TW": "Codex 對話保活、壓縮改投與 Gemini Native 工具增強",
+          en: "Codex Session Keep-Alive, Compaction Reroute & Gemini Native",
+        },
+        detail: {
+          zh: "迁移 Codex 会话历史时原地改写元数据，打开中的会话新对话不再丢失；聚合模式下旧模型不可用触发回合前压缩失败时，自动改发给会话新选模型；保存官方或第三方卡片时保留 Codex 中已选模型与推理强度，官方卡支持关闭 WebSocket；Gemini Native 启用按需工具加载（突破 512 函数限制）并修复 AI Studio 路径规范化。",
+          "zh-TW":
+            "遷移 Codex 對話歷史時原地改寫中繼資料，開啟中的對話新回合不再遺失；聚合模式下舊模型不可用導致回合前壓縮失敗時，自動改發給對話新選模型；儲存官方或第三方卡片時保留 Codex 中已選模型與推理強度，官方卡支援關閉 WebSocket；Gemini Native 啟用按需工具載入（突破 512 函式限制）並修復 AI Studio 路徑正規化。",
+          en: "Codex history migration now patches session metadata in place so active sessions keep new turns; failed model-switch pre-turn compactions in Aggregation automatically reroute to the newly selected model; saving official or third-party cards preserves the model and reasoning effort picked in Codex, and official cards can opt out of WebSocket; Gemini Native enables on-demand tool loading past the 512-function cap and normalizes AI Studio base URLs.",
+        },
+      },
+      {
+        title: {
+          zh: "用量速度、Codex Ultrafast、思考强度与失败流统计升级",
+          "zh-TW": "用量速度、Codex Ultrafast、思考強度與失敗串流統計升級",
+          en: "Output Speed, Codex Ultrafast, Reasoning Effort & Failed Streams",
+        },
+        detail: {
+          zh: "Claude Code 与 Codex 输出速度剔除首字等待时间更贴近真实吐字速率；新增 Codex Ultrafast 标识与计价、DeepSeek Harness 与 Antigravity 思考强度展示、Oh My Pi 首字时间导入；补齐 Gemini/Antigravity 仅思考中断或流报错记录，并内置 Kimi K3.2 Flash 定价。",
+          "zh-TW":
+            "Claude Code 與 Codex 輸出速度剔除首字等待時間，更貼近實際輸出速率；新增 Codex Ultrafast 標示與計價、DeepSeek Harness 與 Antigravity 思考強度顯示、Oh My Pi 首字時間匯入；補齊 Gemini/Antigravity 僅思考中斷或串流錯誤紀錄，並內建 Kimi K3.2 Flash 定價。",
+          en: "Claude Code and Codex speed metrics now exclude time to first token for accurate throughput; added Codex Ultrafast labels and pricing, DeepSeek Harness and Antigravity reasoning effort tracking, Oh My Pi TTFT import, failed Gemini/Antigravity stream logging, and built-in Kimi K3.2 Flash pricing.",
+        },
+      },
+      {
+        title: {
+          zh: "供应商路由目录、授权中心与桌面端体验优化",
+          "zh-TW": "供應商路由目錄、授權中心與桌面端體驗最佳化",
+          en: "Provider Catalog, Authorization Center & Desktop Polish",
+        },
+        detail: {
+          zh: "Claude 路由模式发布 Opus / Sonnet 5.6 目录 ID，OpenCode Go / Zen 切换至最新地址，Qoder 接入授权中心统一样式，统一供应商管理页恢复添加按钮；修复 Windows NVM 2.x 代理下的安装识别，并进一步精简依赖与安装包体积。",
+          "zh-TW":
+            "Claude 路由模式發布 Opus / Sonnet 5.6 目錄 ID，OpenCode Go / Zen 切換至最新位址，Qoder 接入授權中心統一樣式，統一供應商管理頁恢復新增按鈕；修復 Windows NVM 2.x 代理下的安裝識別，並進一步精簡相依套件與安裝檔體積。",
+          en: "Published Claude Opus / Sonnet 5.6 route catalog IDs, updated OpenCode Go / Zen endpoints, unified Qoder inside the Authorization Center, restored the Add button on the Universal Providers page, improved NVM for Windows 2.x install detection, and trimmed bundle size.",
+        },
+      },
+    ],
+  },
   "1.0.64": {
     version: "1.0.64",
     items: [
