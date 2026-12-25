@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import i18n from "i18next";
 import { copyText } from "@/lib/clipboard";
 import {
   copySecret,
@@ -72,7 +73,21 @@ export function useCopyFeedback() {
           setCopied(false);
           timerRef.current = null;
         }, COPY_FEEDBACK_MS);
-        if (nextProtection === "fallback" && options?.fallbackMessage) {
+        if (nextProtection === "fallback" && options?.secret) {
+          const fallbackMessage =
+            options.fallbackMessage ||
+            i18n.t("luchikey.keyTools.clipboardFallbackWarning", {
+              defaultValue:
+                "已通过普通剪贴板复制（当前环境不支持受保护剪贴板，不会自动清除，且可能进入剪贴板历史；粘贴后请手动清空）",
+            });
+          if (typeof toast.warning === "function") {
+            toast.warning(fallbackMessage);
+          } else if (typeof toast.info === "function") {
+            toast.info(fallbackMessage);
+          } else {
+            toast.success(fallbackMessage);
+          }
+        } else if (nextProtection === "fallback" && options?.fallbackMessage) {
           if (typeof toast.warning === "function") {
             toast.warning(options.fallbackMessage);
           } else if (typeof toast.info === "function") {

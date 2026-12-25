@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { ExternalLink, Gauge, Info, Share2 } from "lucide-react";
 import {
@@ -117,6 +117,14 @@ function ElsewhereBody({
     Record<string, NetworkSelfCheckOriginResult>
   >({});
   const [wsProbeOk, setWsProbeOk] = useState<boolean | null>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const defaultBaseRoot = relayApiBase(
     settings.data?.apiBaseUrl,
@@ -224,6 +232,7 @@ function ElsewhereBody({
           best = { origin: key, ms: item.latencyMs };
         }
       }
+      if (!mountedRef.current) return;
       setLatencyByOrigin(map);
       setWsProbeOk(report.wsProbeOk);
       if (best && endpointOptions.some((opt) => opt.endpoint === best.origin)) {
@@ -232,7 +241,9 @@ function ElsewhereBody({
     } catch {
       // ignore probe failure when running outside Tauri
     } finally {
-      setProbing(false);
+      if (mountedRef.current) {
+        setProbing(false);
+      }
     }
   };
 

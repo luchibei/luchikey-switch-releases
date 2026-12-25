@@ -587,12 +587,18 @@ export function useApplyRelayKey() {
       );
 
       for (const result of results.filter((item) => !item.ok)) {
-        const errorText = result.savedBeforeSwitchError
-          ? t("luchikey.setup.savedPartialSwitchFailed", {
-              error: result.error ?? t("common.unknown"),
-              defaultValue: "配置已保存，但切换失败：{{error}}",
+        const rawError = result.needsRouting
+          ? t("luchikey.setup.desktopNeedsRouting", {
+              defaultValue:
+                "Claude Desktop 当前卡片包含非 Claude 模型路由映射。请先在 Claude Desktop 开启「本地路由模式」，再应用此 Key。",
             })
           : (result.error ?? t("common.unknown"));
+        const errorText = result.savedBeforeSwitchError
+          ? t("luchikey.setup.savedPartialSwitchFailed", {
+              error: rawError,
+              defaultValue: "配置已保存，但切换失败：{{error}}",
+            })
+          : rawError;
         toast.error(
           t("luchikey.setup.failed", {
             app: APP_DISPLAY_NAME[result.appId],

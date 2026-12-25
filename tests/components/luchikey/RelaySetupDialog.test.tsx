@@ -387,7 +387,7 @@ describe("RelaySetupDialog", () => {
       "没能自动识别（暂时连不上中转站，请检查网络或代理设置后重试），可以手动勾选后保存。",
     );
     expect(notice).toBeInTheDocument();
-    expect(notice).toHaveAttribute("title", "network unreachable");
+    expect(notice).not.toHaveAttribute("title");
     // 原来勾着的不动
     expect(checkbox("Claude Code").checked).toBe(true);
     await user.click(screen.getByRole("button", { name: "保存并切换" }));
@@ -746,5 +746,22 @@ describe("RelaySetupDialog", () => {
     await user.click(checkbox("Codex"));
     await waitFor(() => expect(usageApi.publicSettings).toHaveBeenCalled());
     expect(await screen.findByText("支持生图")).toBeInTheDocument();
+  });
+
+  it("hardens key input attributes and omits raw check.message from tooltip", async () => {
+    fetchModelsForConfig.mockRejectedValueOnce(
+      new Error("HTTP 403 forbidden raw-upstream-secret-token"),
+    );
+    const user = userEvent.setup();
+    renderDialog();
+
+    const input = screen.getByLabelText("API Key");
+    expect(input).toHaveAttribute("autocomplete", "off");
+    expect(input).toHaveAttribute("spellcheck", "false");
+
+    await user.type(input, "sk-forbidden-key");
+    const alert = await screen.findByRole("alert");
+    expect(alert).not.toHaveAttribute("title");
+    expect(alert).not.toHaveTextContent("raw-upstream-secret-token");
   });
 });

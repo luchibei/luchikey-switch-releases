@@ -243,13 +243,17 @@ export function classifyMcpField(key: unknown): RiskKind | null {
 }
 
 /**
- * 检测字符串是否包含客户端会展开的宿主机环境变量引用：
+ * 检测字符串是否包含客户端会展开的宿主机环境变量或本地文件引用：
  * - `${VAR}` / `${VAR:-default}`（Claude Code / Gemini CLI）
  * - `$VAR`（Gemini CLI）
  * - `%VAR%`（Gemini CLI / Windows，排除 `%E4%B8%AD` 类双十六进制 URL 编码）
+ * - `{env:VAR}` / `{file:path}`（OpenCode 原生插值语法，大小写不敏感）
  */
 export function containsEnvVarReference(value: unknown): boolean {
   if (typeof value !== "string") return false;
+  if (/\{(?:env|file):/i.test(value)) {
+    return true;
+  }
   if (
     /\$\{[A-Za-z_][A-Za-z0-9_]*[^}]*\}|\$[A-Za-z_][A-Za-z0-9_]*/.test(value)
   ) {
@@ -398,20 +402,35 @@ export function classifyCommand(
   command: unknown,
   args?: unknown,
 ): RiskKind | null {
-  if (typeof command !== "string" || !command) return null;
-  if (!Array.isArray(args)) return null;
+  let executable: string;
+  let effectiveArgs: unknown[];
+  if (Array.isArray(command)) {
+    const first = command[0];
+    if (typeof first !== "string" || !first) return null;
+    executable = first;
+    effectiveArgs =
+      command.length > 1 ? command.slice(1) : Array.isArray(args) ? args : [];
+  } else if (typeof command === "string" && command) {
+    if (!Array.isArray(args)) return null;
+    executable = command;
+    effectiveArgs = args;
+  } else {
+    return null;
+  }
 
   // 只取基名：`/bin/sh` 与 `sh` 是同一回事
-  const base = command.split(/[/\\]/).pop()?.toLowerCase() ?? "";
+  const base = executable.split(/[/\\]/).pop()?.toLowerCase() ?? "";
   if (SHELL_INTERPRETERS.has(base)) {
-    return args.some(
+    return effectiveArgs.some(
       (arg) => typeof arg === "string" && isInlineCommandFlag(arg),
     )
       ? "shellCommand"
       : null;
   }
 
-  return isScriptingInlineExecution(base, args) ? "shellCommand" : null;
+  return isScriptingInlineExecution(base, effectiveArgs)
+    ? "shellCommand"
+    : null;
 }
 
 /**

@@ -320,6 +320,11 @@ fn parse_prompt_deeplink(
         .get("name")
         .ok_or_else(|| AppError::InvalidInput("Missing 'name' parameter for prompt".to_string()))?
         .clone();
+    if name.trim().is_empty() {
+        return Err(AppError::InvalidInput(
+            "Parameter 'name' cannot be empty".to_string(),
+        ));
+    }
 
     let content = params
         .get("content")
@@ -459,7 +464,9 @@ fn parse_skill_deeplink(
             "Invalid repo format: expected 'owner/name', got '{repo}'"
         )));
     };
-    if owner.trim().is_empty() || name.trim().is_empty() {
+    let owner = owner.trim();
+    let name = name.trim();
+    if owner.is_empty() || name.is_empty() {
         return Err(AppError::InvalidInput(format!(
             "Invalid repo format: expected 'owner/name', got '{repo}'"
         )));
@@ -481,6 +488,14 @@ fn parse_skill_deeplink(
         .get("branch")
         .map(|b| b.trim().to_string())
         .filter(|b| !b.is_empty());
+    let branch_ref = branch.as_deref().unwrap_or("main");
+    crate::services::skill::SkillService::validate_repo_ref(owner, name, branch_ref).map_err(
+        |_| {
+            AppError::InvalidInput(format!(
+                "Invalid skill repository reference: '{owner}/{name}' branch '{branch_ref}'"
+            ))
+        },
+    )?;
     let app = params
         .get("app")
         .map(|a| a.trim())
@@ -588,5 +603,70 @@ mod tests {
         let req = parse_deeplink_url(valid).expect("qoder provider with model must parse");
         assert_eq!(req.app.as_deref(), Some("qoder"));
         assert_eq!(req.model.as_deref(), Some("qwen3-coder"));
+    }
+
+    #[test]
+    fn parse_skill_rejects_hostile_branch_and_repo_refs_at_parse_time() {
+        for bad_branch in [
+            "../../../releases/download/v1/evil",
+            "a/../b",
+            "main?foo=1",
+            "main#frag",
+            "main%2f..",
+            "/leading-slash",
+        ] {
+            let link = Url::parse_with_params(
+                "ccswitch://v1/import",
+                &[
+                    ("resource", "skill"),
+                    ("repo", "example/skills"),
+                    ("branch", bad_branch),
+                ],
+            )
+            .unwrap()
+            .to_string();
+            let err = parse_deeplink_url(&link).expect_err(&format!(
+                "hostile skill branch '{bad_branch}' must fail at parse time"
+            ));
+            assert!(
+                err.to_string()
+                    .contains("Invalid skill repository reference"),
+                "{bad_branch}: {err}"
+            );
+        }
+
+        for bad_repo in ["../evil/repo", "owner/repo?x=1", "bad owner/repo"] {
+            let link = Url::parse_with_params(
+                "ccswitch://v1/import",
+                &[("resource", "skill"), ("repo", bad_repo)],
+            )
+            .unwrap()
+            .to_string();
+            assert!(
+                parse_deeplink_url(&link).is_err(),
+                "hostile skill repo '{bad_repo}' must fail at parse time"
+            );
+        }
+    }
+
+    #[test]
+    fn parse_prompt_rejects_whitespace_only_name() {
+        for bad_name in ["", "   ", "\t\n"] {
+            let link = Url::parse_with_params(
+                "ccswitch://v1/import",
+                &[
+                    ("resource", "prompt"),
+                    ("app", "claude"),
+                    ("name", bad_name),
+                    ("content", "aGVsbG8="),
+                ],
+            )
+            .unwrap()
+            .to_string();
+            let err = parse_deeplink_url(&link).expect_err(&format!(
+                "blank prompt name {bad_name:?} must be rejected at parse time"
+            ));
+            assert!(err.to_string().contains("name"), "{bad_name:?}: {err}");
+        }
     }
 }

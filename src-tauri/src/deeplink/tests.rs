@@ -2858,3 +2858,303 @@ fn claude_desktop_proxy_deeplink_in_direct_mode_saves_without_switching_or_faili
         "two imported cards + official seed, zero orphan duplicates"
     );
 }
+
+#[test]
+#[serial_test::serial]
+fn claude_desktop_luchikey_proxy_deeplink_in_direct_mode_preserves_active_direct_canonical_card() {
+    use crate::claude_desktop_config::needs_routing;
+    use crate::mode::current::{is_proxy, provider_for, Purpose};
+    use crate::provider::ClaudeDesktopMode;
+
+    let _home = TempUserHome::new();
+    let state = AppState::new(Arc::new(Database::memory().unwrap()));
+    assert!(!is_proxy(&AppType::ClaudeDesktop));
+
+    // 1. Seed canonical `luchikey-claude-desktop` in Direct mode and activate it as Direct current.
+    let direct_id = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=claude-desktop&name=LuchiKey&endpoint=https%3A%2F%2Fsub2api.luchi.cc&apiKey=sk-direct-active&enabled=true").unwrap(),
+    )
+    .expect("direct canonical luchikey-claude-desktop import should activate");
+    assert_eq!(direct_id, "luchikey-claude-desktop");
+    assert_eq!(
+        provider_for(&state.db, &AppType::ClaudeDesktop, Purpose::Direct)
+            .unwrap()
+            .as_deref(),
+        Some("luchikey-claude-desktop")
+    );
+
+    // 2. Importing a LuchiKey proxy-mode link with enabled=false must NOT reuse/overwrite
+    //    the active Direct canonical card or fail with `switch.desktop_needs_routing`.
+    let proxy_disabled_id = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=claude-desktop&name=LuchiKey%20DeepSeek&endpoint=https%3A%2F%2Fsub2api.luchi.cc&apiKey=sk-proxy-1&model=deepseek-chat&enabled=false").unwrap(),
+    )
+    .expect("proxy-mode LuchiKey link (enabled=false) must allocate a new card instead of failing");
+    assert_ne!(proxy_disabled_id, "luchikey-claude-desktop");
+
+    let proxy_disabled = state
+        .db
+        .get_provider_by_id(&proxy_disabled_id, &AppType::ClaudeDesktop)
+        .unwrap()
+        .expect("new proxy card saved");
+    assert_eq!(
+        proxy_disabled
+            .meta
+            .as_ref()
+            .and_then(|m| m.claude_desktop_mode.clone()),
+        Some(ClaudeDesktopMode::Proxy)
+    );
+    assert!(needs_routing(&proxy_disabled));
+
+    // 3. Importing a LuchiKey proxy-mode link with enabled=true in Direct mode must also
+    //    allocate a new card and save without switching or clobbering the active Direct card.
+    let proxy_enabled_id = super::import_provider_from_deeplink(
+        &state,
+        parse_deeplink_url("luchikey://v1/import?resource=provider&app=claude-desktop&name=LuchiKey%20OpenAI&endpoint=https%3A%2F%2Fluchikeyai.com&apiKey=sk-proxy-2&apiFormat=openai_chat&model=claude-sonnet-4-6&enabled=true").unwrap(),
+    )
+    .expect("proxy-mode LuchiKey link (enabled=true) must save without switching or failing");
+    assert_ne!(proxy_enabled_id, "luchikey-claude-desktop");
+
+    // 4. The active Direct canonical card remains completely untouched and still active.
+    let canonical = state
+        .db
+        .get_provider_by_id("luchikey-claude-desktop", &AppType::ClaudeDesktop)
+        .unwrap()
+        .expect("canonical Direct card still exists");
+    assert_eq!(
+        canonical
+            .meta
+            .as_ref()
+            .and_then(|m| m.claude_desktop_mode.clone()),
+        Some(ClaudeDesktopMode::Direct)
+    );
+    assert_eq!(
+        canonical.settings_config["env"]["ANTHROPIC_AUTH_TOKEN"],
+        "sk-direct-active"
+    );
+    assert_eq!(
+        provider_for(&state.db, &AppType::ClaudeDesktop, Purpose::Direct)
+            .unwrap()
+            .as_deref(),
+        Some("luchikey-claude-desktop")
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn switch_mode_provider_import_rolls_back_db_row_when_switch_fails_without_pending() {
+    let _home = TempUserHome::new();
+    let state = AppState::new(Arc::new(Database::memory().unwrap()));
+
+    // Corrupt ~/.claude/settings.json so switch fails up front (before publishing / no pending).
+    let settings_path = crate::config::get_claude_settings_path();
+    std::fs::create_dir_all(settings_path.parent().unwrap()).unwrap();
+    std::fs::write(&settings_path, "{ broken json").unwrap();
+
+    let url = "ccswitch://v1/import?resource=provider&app=claude&name=RollbackTest&endpoint=https%3A%2F%2Fapi.example.com&apiKey=sk-rb-1&enabled=true";
+    let err = super::import_provider_from_deeplink(&state, parse_deeplink_url(url).unwrap())
+        .expect_err("broken Claude settings.json must fail switch");
+    assert!(
+        !crate::mode::operation::has_pending(AppType::Claude.as_str()),
+        "up-front parse failure must leave no pending op: {err}"
+    );
+    assert!(
+        state
+            .db
+            .get_all_providers(&AppType::Claude)
+            .unwrap()
+            .is_empty(),
+        "failed switch without pending op must roll back newly inserted provider row"
+    );
+
+    // After fixing settings.json, retrying imports cleanly with exactly 1 row (zero duplicates).
+    std::fs::write(&settings_path, "{}").unwrap();
+    let id = super::import_provider_from_deeplink(&state, parse_deeplink_url(url).unwrap())
+        .expect("retry after fixing settings.json must succeed");
+    let all = state.db.get_all_providers(&AppType::Claude).unwrap();
+    assert_eq!(all.len(), 1);
+    assert!(all.contains_key(&id));
+
+    // When updating an existing canonical relay card and switch fails, keep the canonical card!
+    let seed_url = "luchikey://v1/import?resource=provider&app=claude&name=LuchiKey&endpoint=https%3A%2F%2Fsub2api.luchi.cc&apiKey=sk-lk-1&enabled=false";
+    let canonical_id =
+        super::import_provider_from_deeplink(&state, parse_deeplink_url(seed_url).unwrap())
+            .unwrap();
+    assert_eq!(canonical_id, "luchikey-claude");
+    std::fs::write(&settings_path, "{ broken json").unwrap();
+    let update_url = "luchikey://v1/import?resource=provider&app=claude&name=LuchiKey&endpoint=https%3A%2F%2Fsub2api.luchi.cc&apiKey=sk-lk-2&enabled=true";
+    assert!(
+        super::import_provider_from_deeplink(&state, parse_deeplink_url(update_url).unwrap())
+            .is_err()
+    );
+    assert!(
+        state
+            .db
+            .get_provider_by_id("luchikey-claude", &AppType::Claude)
+            .unwrap()
+            .is_some(),
+        "existing canonical relay card must not be deleted on switch failure"
+    );
+}
+
+#[test]
+fn claude_desktop_deeplink_translates_1m_marker_to_supports_1m_field() {
+    use crate::claude_desktop_config::{needs_routing, validate_provider, DEFAULT_PROXY_ROUTES};
+    use crate::provider::ClaudeDesktopMode;
+
+    let build = |extra: &str| {
+        let url = format!(
+            "ccswitch://v1/import?resource=provider&app=claude-desktop&name=Relay&endpoint=https%3A%2F%2Fapi.example.com&apiKey=sk-test{extra}"
+        );
+        let request = parse_deeplink_url(&url).unwrap();
+        build_provider_from_request(&AppType::ClaudeDesktop, &request).unwrap()
+    };
+
+    // 1. Direct card with [1M]/[1m] markers stays Direct and translates markers to supports_1m.
+    let direct = build(
+        "&model=claude-sonnet-4-6%5B1M%5D&opusModel=claude-opus-4-6%5B1m%5D&haikuModel=claude-haiku-4-5",
+    );
+    let meta = direct.meta.as_ref().unwrap();
+    assert_eq!(meta.claude_desktop_mode, Some(ClaudeDesktopMode::Direct));
+    assert!(!needs_routing(&direct));
+    assert_eq!(
+        meta.claude_desktop_model_routes["claude-sonnet-4-6"].model,
+        "claude-sonnet-4-6"
+    );
+    assert_eq!(
+        meta.claude_desktop_model_routes["claude-sonnet-4-6"].supports_1m,
+        Some(true)
+    );
+    assert_eq!(
+        meta.claude_desktop_model_routes["claude-opus-4-6"].supports_1m,
+        Some(true)
+    );
+    assert_eq!(
+        meta.claude_desktop_model_routes["claude-haiku-4-5"].supports_1m,
+        None
+    );
+    validate_provider(&direct).unwrap();
+
+    // Duplicate Direct model where one tier carries [1M] preserves supports_1m = Some(true).
+    let merged_direct = build("&model=claude-sonnet-4-6&sonnetModel=claude-sonnet-4-6%5B1M%5D");
+    assert_eq!(
+        merged_direct
+            .meta
+            .as_ref()
+            .unwrap()
+            .claude_desktop_model_routes["claude-sonnet-4-6"]
+            .supports_1m,
+        Some(true)
+    );
+
+    // 2. Proxy card strips [1M] from route.model and label_override, setting supports_1m=Some(true).
+    let proxy = build("&model=glm-5%5B1M%5D&haikuModel=glm-5-air");
+    let meta = proxy.meta.as_ref().unwrap();
+    assert_eq!(meta.claude_desktop_mode, Some(ClaudeDesktopMode::Proxy));
+    for route in DEFAULT_PROXY_ROUTES {
+        let entry = &meta.claude_desktop_model_routes[route.route_id];
+        if route.env_key == "ANTHROPIC_DEFAULT_HAIKU_MODEL" {
+            assert_eq!(entry.model, "glm-5-air");
+            assert_eq!(entry.label_override.as_deref(), Some("glm-5-air"));
+            assert_eq!(entry.supports_1m, None);
+        } else {
+            assert_eq!(entry.model, "glm-5");
+            assert_eq!(entry.label_override.as_deref(), Some("glm-5"));
+            assert_eq!(entry.supports_1m, Some(true));
+        }
+    }
+    validate_provider(&proxy).unwrap();
+}
+
+#[test]
+#[serial_test::serial]
+fn prompt_deeplink_rolls_back_new_prompt_when_enable_fails_and_rejects_blank_name() {
+    let _home = TempUserHome::new();
+    let state = AppState::new(Arc::new(Database::memory().unwrap()));
+    let content = BASE64_URL_SAFE_NO_PAD.encode("Prompt body");
+
+    // 1. Blank/whitespace-only name is rejected even when bypassing parse_deeplink_url.
+    let blank_req = DeepLinkImportRequest {
+        version: "v1".into(),
+        resource: "prompt".into(),
+        app: Some("claude".into()),
+        name: Some("   \t ".into()),
+        content: Some(content.clone()),
+        enabled: Some(false),
+        ..Default::default()
+    };
+    assert!(import_prompt_from_deeplink(&state, blank_req).is_err());
+    assert!(state.db.get_prompts(&AppType::Claude).unwrap().is_empty());
+
+    // 2. Place a directory at CLAUDE.md so enable_prompt fails with an I/O error;
+    //    the newly saved prompt must be rolled back so Retry will not duplicate rows.
+    let prompt_path = crate::prompt_files::prompt_file_path(&AppType::Claude).unwrap();
+    std::fs::create_dir_all(&prompt_path).unwrap();
+
+    let req = parse_deeplink_url(&format!(
+        "ccswitch://v1/import?resource=prompt&app=claude&name=RollbackPrompt&content={content}&enabled=true"
+    ))
+    .unwrap();
+    assert!(
+        import_prompt_from_deeplink(&state, req).is_err(),
+        "enabling prompt onto a directory path must fail"
+    );
+    assert!(
+        state.db.get_prompts(&AppType::Claude).unwrap().is_empty(),
+        "newly inserted prompt must be deleted when enable_prompt fails"
+    );
+}
+
+#[test]
+#[serial_test::serial]
+fn mcp_and_codex_url_errors_redact_sensitive_query_and_userinfo() {
+    let _home = TempUserHome::new();
+    let state = AppState::new(Arc::new(Database::memory().unwrap()));
+
+    // 1. MCP invalid URL error redacts query tokens and bare userinfo.
+    let mcp_cfg = BASE64_URL_SAFE_NO_PAD.encode(
+        json!({
+            "mcpServers": {
+                "bad-url": {
+                    "url": "not-a-valid-url://user:supersecret@mcp.example/sse?token=mcp-secret-999"
+                }
+            }
+        })
+        .to_string(),
+    );
+    let mcp_req = parse_deeplink_url(&format!(
+        "ccswitch://v1/import?resource=mcp&apps=claude&config={mcp_cfg}"
+    ))
+    .unwrap();
+    let mcp_res = super::mcp::import_mcp_from_deeplink(&state, mcp_req).unwrap();
+    assert_eq!(mcp_res.imported_count, 0);
+    assert_eq!(mcp_res.failed.len(), 1);
+    let mcp_err = &mcp_res.failed[0].error;
+    assert!(
+        !mcp_err.contains("mcp-secret-999") && !mcp_err.contains("supersecret"),
+        "MCP URL error must redact query/userinfo: {mcp_err}"
+    );
+
+    // 2. Codex cross-origin model_catalog_url error redacts query tokens from both URLs.
+    let codex_cfg = json!({
+        "auth": { "OPENAI_API_KEY": "sk-test" },
+        "config": concat!(
+            "model_provider = \"custom\"\n",
+            "[model_providers.custom]\n",
+            "base_url = \"https://api.relay.example/v1?api_key=ep-secret-111\"\n",
+            "model_catalog_url = \"https://other.example/v1/models?token=cat-secret-222\"\n"
+        )
+    });
+    let codex_err = import_codex_with_config(
+        codex_cfg,
+        Some("https://api.relay.example/v1?api_key=ep-secret-111"),
+        Some("gpt-5"),
+    )
+    .expect_err("cross-origin model_catalog_url must fail")
+    .to_string();
+    assert!(
+        !codex_err.contains("ep-secret-111") && !codex_err.contains("cat-secret-222"),
+        "Codex catalog origin error must redact query parameters: {codex_err}"
+    );
+}

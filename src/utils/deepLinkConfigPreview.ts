@@ -61,7 +61,17 @@ export function parseDeepLinkConfigPreview(
       };
     }
 
+    if (request.app === "codex" && format === "toml") {
+      return {
+        type: "codex",
+        tomlConfig: sanitizeTomlForPreview(decoded),
+      };
+    }
+
     const parsed = JSON.parse(decoded) as Record<string, unknown>;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return null;
+    }
     if (request.app === "claude" || request.app === "claude-desktop") {
       return {
         type: "claude",
@@ -69,11 +79,26 @@ export function parseDeepLinkConfigPreview(
       };
     }
     if (request.app === "codex") {
-      const config = typeof parsed.config === "string" ? parsed.config : "";
+      const hasStringConfig = typeof parsed.config === "string";
+      const hasAuthKey = Object.prototype.hasOwnProperty.call(parsed, "auth");
+      const hasConfigKey = Object.prototype.hasOwnProperty.call(
+        parsed,
+        "config",
+      );
+      const isFlatCodexConfig =
+        !hasStringConfig &&
+        !hasAuthKey &&
+        !hasConfigKey &&
+        Object.keys(parsed).length > 0;
+      const tomlSource = hasStringConfig
+        ? (parsed.config as string)
+        : isFlatCodexConfig
+          ? stringifyToml(parsed)
+          : "";
       return {
         type: "codex",
         auth: (parsed.auth as Record<string, string>) || {},
-        tomlConfig: config ? sanitizeTomlForPreview(config) : "",
+        tomlConfig: tomlSource ? sanitizeTomlForPreview(tomlSource) : "",
       };
     }
     if (request.app === "agy") {

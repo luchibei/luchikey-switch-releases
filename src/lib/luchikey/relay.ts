@@ -5,9 +5,15 @@
  * 配置文件怎么改、官方登录怎么保留、Codex 会话怎么归组，都由它负责。
  */
 import { providersApi, settingsApi } from "@/lib/api";
+import { proxyApi } from "@/lib/api/proxy";
 import type { CodexHistorySplitHint, SwitchResult } from "@/lib/api/providers";
 import { fetchModelsForConfig } from "@/lib/api/model-fetch";
-import type { Provider } from "@/types";
+import type {
+  ClaudeDesktopModelRoute,
+  ClaudeStackModel,
+  Provider,
+  ProviderMeta,
+} from "@/types";
 import type { RouteSwitchResult } from "@/types/proxy";
 import {
   EDITION,
@@ -482,6 +488,76 @@ export function withRelayKey(
 // Claude 及标准 Claude Code 兼容模型前缀（DeepSeek / Kimi / MiniMax / GLM / Grok / Mistral / Qwen 等）
 const CLAUDE_MODEL =
   /^(claude[-_.]|deepseek[-_.]|kimi[-_.]|moonshot[-_.]|minimax[-_.]|glm[-_.]|grok[-_.]|mistral[-_.]|qwen[-_.])/i;
+// Claude Desktop 1.12603.1+ 直连模式安全模型校验（与后端 `is_claude_safe_model_id` 对齐）
+const CLAUDE_SAFE_ONE_M_MARKER = "[1m]";
+const CLAUDE_SAFE_ROLES = ["sonnet-", "opus-", "haiku-", "fable-"] as const;
+const ONE_M_SUFFIX_RE = /\[1m\]$/i;
+const DESKTOP_NEEDS_ROUTING_ERROR = "switch.desktop_needs_routing";
+
+class RelayDesktopNeedsRoutingError extends Error {
+  constructor() {
+    super(DESKTOP_NEEDS_ROUTING_ERROR);
+    this.name = "RelayDesktopNeedsRoutingError";
+  }
+}
+
+function isClaudeSafeModelId(model: string): boolean {
+  const normalized = model.trim().toLowerCase();
+  if (!normalized || normalized.includes(CLAUDE_SAFE_ONE_M_MARKER)) {
+    return false;
+  }
+  const routeTail = normalized.startsWith("anthropic/claude-")
+    ? normalized.slice("anthropic/claude-".length)
+    : normalized.startsWith("claude-")
+      ? normalized.slice("claude-".length)
+      : "";
+  return CLAUDE_SAFE_ROLES.some(
+    (prefix) =>
+      routeTail.startsWith(prefix) && routeTail.length > prefix.length,
+  );
+}
+
+function areClaudeDesktopRoutesDirectSafe(
+  routes?: Record<string, ClaudeDesktopModelRoute>,
+): boolean {
+  if (!routes) return true;
+  const entries = Object.entries(routes);
+  if (entries.length === 0) return true;
+  return entries.every(([routeId, entry]) => {
+    if (!isClaudeSafeModelId(routeId)) return false;
+    const target = entry?.model?.trim();
+    return !target || isClaudeSafeModelId(target);
+  });
+}
+
+function areClaudeDesktopMetaDirectSafe(meta?: ProviderMeta): boolean {
+  if (!meta) return true;
+  if (meta.isFullUrl === true) return false;
+  const apiFormat = meta.apiFormat?.trim();
+  if (apiFormat && apiFormat !== "anthropic") return false;
+  return areClaudeDesktopRoutesDirectSafe(meta.claudeDesktopModelRoutes);
+}
+
+function toClaudeStackModels(modelIds: readonly string[]): ClaudeStackModel[] {
+  const result: ClaudeStackModel[] = [];
+  for (const rawId of modelIds) {
+    const trimmed = rawId.trim();
+    if (!trimmed) continue;
+    const oneM = ONE_M_SUFFIX_RE.test(trimmed);
+    const model = trimmed.replace(ONE_M_SUFFIX_RE, "").trim();
+    if (!model) continue;
+    const existing = result.find((entry) => entry.model === model);
+    if (existing) {
+      if (oneM) existing.oneM = true;
+      continue;
+    }
+    result.push({
+      model,
+      ...(oneM ? { oneM: true } : {}),
+    });
+  }
+  return result;
+}
 // `chatgpt-*` 是 Chat Completions 的别名，不是 Codex 能用的 Responses 模型
 const CODEX_MODEL = /^(gpt-|o\d|codex)/i;
 const GEMINI_MODEL = /^gemini[-_.]/i;
@@ -494,8 +570,8 @@ export interface RelayKeyCapabilities {
   apps: RelayAppId[];
   /** 建卡片时用的模型：默认模型在列表里就用默认的，否则用列表里版本最新的 */
   models: RelayModelChoice;
-  /** 这把 Key 能用的 Codex、Gemini 模型（换 Key 时判断卡片原来的模型还能不能用） */
-  catalog: { codex: string[]; gemini: string[] };
+  /** 这把 Key 能用的 Codex、Gemini 及 Claude 模型（换 Key 与聚合模式候选） */
+  catalog: { codex: string[]; gemini: string[]; claude?: string[] };
   /** 这把 Key 返回的可用对话模型总数（含 Claude 等不枚举到 catalog 的模型） */
   chatModelCount: number;
 }
@@ -522,7 +598,10 @@ export function classifyRelayModels(modelIds: string[]): RelayKeyCapabilities {
     .filter((id) => id && !NOT_A_CHAT_MODEL.test(id));
   const codexModels = chatModels.filter((id) => CODEX_MODEL.test(id));
   const geminiModels = chatModels.filter((id) => GEMINI_MODEL.test(id));
-  const hasClaude = chatModels.some((id) => CLAUDE_MODEL.test(id));
+  const claudeModels = Array.from(
+    new Set(chatModels.filter((id) => CLAUDE_MODEL.test(id))),
+  );
+  const hasClaude = claudeModels.length > 0;
 
   const apps = RELAY_APPS.filter((app) =>
     app === "claude" || app === "claude-desktop"
@@ -539,7 +618,11 @@ export function classifyRelayModels(modelIds: string[]): RelayKeyCapabilities {
       ...(codex ? { codex } : {}),
       ...(gemini ? { gemini } : {}),
     },
-    catalog: { codex: codexModels, gemini: geminiModels },
+    catalog: {
+      codex: codexModels,
+      gemini: geminiModels,
+      ...(claudeModels.length > 0 ? { claude: claudeModels } : {}),
+    },
     chatModelCount: chatModels.length,
   };
 }
@@ -655,6 +738,8 @@ export interface RelayAppResult {
   savedBeforeSwitchError?: boolean;
   /** 没出错但什么都没改：已经是目标状态 */
   unchanged?: boolean;
+  /** Claude Desktop 处于直连模式但卡片包含非 Claude 代理路由，需要先开启本地路由模式 */
+  needsRouting?: boolean;
   error?: string;
   warnings?: string[];
   route?: RouteSwitchResult;
@@ -795,11 +880,48 @@ export async function applyRelayKey({
         baseUrl && effectiveRelayOrigin
           ? mapEditionUrlForHost(baseUrl, effectiveRelayOrigin)
           : baseUrl;
+      const seededStackModels =
+        appId === "claude" && catalog?.claude && catalog.claude.length > 0
+          ? toClaudeStackModels(catalog.claude)
+          : [];
       if (existing) {
+        let nextMeta: ProviderMeta | undefined = existing.meta;
+        if (
+          appId === "claude-desktop" &&
+          existing.meta?.claudeDesktopMode === "proxy"
+        ) {
+          const modeView = await proxyApi
+            .getAppMode("claude-desktop")
+            .catch(() => null);
+          if (modeView?.mode === "direct") {
+            if (areClaudeDesktopMetaDirectSafe(existing.meta)) {
+              const cleanedMeta: ProviderMeta = {
+                ...existing.meta,
+                claudeDesktopMode: "direct",
+              };
+              delete cleanedMeta.claudeDesktopModelRoutes;
+              nextMeta = cleanedMeta;
+            } else {
+              throw new RelayDesktopNeedsRoutingError();
+            }
+          }
+        }
+        if (
+          appId === "claude" &&
+          seededStackModels.length > 0 &&
+          (!existing.meta?.stackModels ||
+            existing.meta.stackModels.length === 0)
+        ) {
+          nextMeta = {
+            ...nextMeta,
+            stackModels: seededStackModels,
+          };
+        }
         const model = replacementModel(appId, existing, models, catalog);
         await providersApi.update(
           {
             ...existing,
+            ...(nextMeta !== existing.meta ? { meta: nextMeta } : {}),
             settingsConfig: withRelayKey(appId, existing.settingsConfig, key, {
               model,
               baseUrl: effectiveBaseUrl,
@@ -817,18 +939,27 @@ export async function applyRelayKey({
           providers,
           now,
         );
+        const baseCreated = buildRelayProvider(
+          appId,
+          key,
+          models,
+          now,
+          effectiveBaseUrl ?? effectiveRelayOrigin,
+          {
+            codexAllowImageGeneration,
+          },
+        );
         const created: Provider = {
-          ...buildRelayProvider(
-            appId,
-            key,
-            models,
-            now,
-            effectiveBaseUrl ?? effectiveRelayOrigin,
-            {
-              codexAllowImageGeneration,
-            },
-          ),
+          ...baseCreated,
           id: targetId,
+          ...(appId === "claude" && seededStackModels.length > 0
+            ? {
+                meta: {
+                  ...baseCreated.meta,
+                  stackModels: seededStackModels,
+                },
+              }
+            : {}),
         };
         providerName = created.name;
         await providersApi.add(created, appId);
@@ -854,13 +985,21 @@ export async function applyRelayKey({
         ),
       );
     } catch (error) {
+      const errorMessage = extractErrorMessage(error) || String(error);
+      const needsRouting =
+        error instanceof RelayDesktopNeedsRoutingError ||
+        /switch\.desktop_needs_routing/i.test(errorMessage);
       results.push({
         appId,
         ok: false,
         ...(savedTargetId
           ? { providerId: savedTargetId, savedBeforeSwitchError: true }
           : {}),
-        error: extractErrorMessage(error) || String(error),
+        ...(needsRouting ? { needsRouting: true } : {}),
+        error:
+          error instanceof RelayDesktopNeedsRoutingError
+            ? DESKTOP_NEEDS_ROUTING_ERROR
+            : errorMessage,
       });
     }
   }

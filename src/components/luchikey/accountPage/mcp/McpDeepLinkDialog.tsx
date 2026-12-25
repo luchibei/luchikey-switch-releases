@@ -28,31 +28,54 @@ export function McpDeepLinkDialog() {
   const userId = status?.user?.id ?? null;
   const queryClient = useQueryClient();
   const lastOwnerRef = useRef<number | null>(null);
+  const ownerEpochRef = useRef(0);
+  const isOpenRef = useRef(false);
+  const pullingRef = useRef(false);
+  const pendingQueuedRef = useRef(false);
   const promptedPendingRef = useRef(false);
   const [state, setState] = useState<{
     open: boolean;
     link: string | null;
     session: number;
   }>({ open: false, link: null, session: 0 });
+  isOpenRef.current = state.open;
   const [everOpened, setEverOpened] = useState(false);
   if (state.open && signedIn && !everOpened) {
     setEverOpened(true);
   }
 
   const pullPending = useCallback(async () => {
-    if (!signedIn || loginOpen) return;
+    if (!signedIn || loginOpen || isOpenRef.current) return;
+    if (pullingRef.current) {
+      pendingQueuedRef.current = true;
+      return;
+    }
+    pullingRef.current = true;
+    const epoch = ownerEpochRef.current;
     try {
-      const pending = await mcpGatewayApi.takePendingAuthLink();
-      const trimmed = pending?.trim();
-      if (!trimmed) return;
-      promptedPendingRef.current = false;
-      setState((prev) => ({
-        open: true,
-        link: trimmed,
-        session: prev.session + 1,
-      }));
+      do {
+        pendingQueuedRef.current = false;
+        const pending = await mcpGatewayApi.takePendingAuthLink();
+        if (epoch !== ownerEpochRef.current || isOpenRef.current) return;
+        const trimmed = pending?.trim();
+        if (!trimmed) continue;
+        promptedPendingRef.current = false;
+        isOpenRef.current = true;
+        setState((prev) => ({
+          open: true,
+          link: trimmed,
+          session: prev.session + 1,
+        }));
+        return;
+      } while (
+        pendingQueuedRef.current &&
+        epoch === ownerEpochRef.current &&
+        !isOpenRef.current
+      );
     } catch {
       // 单测环境或未注册命令时静默忽略
+    } finally {
+      pullingRef.current = false;
     }
   }, [signedIn, loginOpen]);
 
@@ -60,6 +83,9 @@ export function McpDeepLinkDialog() {
     const ownerChanged = lastOwnerRef.current !== (signedIn ? userId : null);
     lastOwnerRef.current = signedIn ? userId : null;
     if (!signedIn || ownerChanged) {
+      ownerEpochRef.current += 1;
+      isOpenRef.current = false;
+      pendingQueuedRef.current = false;
       setState((prev) =>
         prev.open || prev.link !== null
           ? { open: false, link: null, session: prev.session + 1 }
@@ -67,7 +93,9 @@ export function McpDeepLinkDialog() {
       );
     }
     if (signedIn && !loginOpen) {
-      void pullPending();
+      if (!state.open || ownerChanged) {
+        void pullPending();
+      }
       return;
     }
     // 冷启动带着 mcp-authorize 深链接启动且处于「先不登录」/未登录状态时，提示并拉起登录页（不提前消费队列）
@@ -86,14 +114,25 @@ export function McpDeepLinkDialog() {
         active = false;
       };
     }
-  }, [signedIn, loginOpen, loading, userId, pullPending, openLogin, t]);
+  }, [
+    signedIn,
+    loginOpen,
+    loading,
+    userId,
+    state.open,
+    pullPending,
+    openLogin,
+    t,
+  ]);
 
   useTauriEvent("luchikey-mcp-authorize-link", () => {
     if (signedIn && !loginOpen) {
-      void pullPending();
+      if (!isOpenRef.current) {
+        void pullPending();
+      }
       return;
     }
-    if (!signedIn) {
+    if (!loading && !signedIn) {
       promptedPendingRef.current = true;
       openLogin();
       toast.info(t("luchikey.mcp.signInToAuthorize"));
@@ -109,13 +148,14 @@ export function McpDeepLinkDialog() {
         key={state.session}
         open={state.open}
         initialLink={state.link}
-        onOpenChange={(open) =>
+        onOpenChange={(open) => {
+          isOpenRef.current = open;
           setState((prev) => ({
             ...prev,
             open,
             link: open ? prev.link : null,
-          }))
-        }
+          }));
+        }}
         onCompleted={() =>
           void queryClient.invalidateQueries({
             queryKey: relayQueryKeys.mcpGrants,

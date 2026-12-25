@@ -121,11 +121,18 @@ pub fn import_provider_from_deeplink(
     // Build provider configuration based on app type
     let mut provider = build_provider_from_request(&app_type, &merged_request)?;
 
+    let skip_canonical_desktop_reuse = matches!(app_type, AppType::ClaudeDesktop)
+        && crate::claude_desktop_config::needs_routing(&provider)
+        && !crate::mode::current::is_proxy(&AppType::ClaudeDesktop);
+
     let mut updating_canonical_relay = false;
     if is_luchikey_gateway_url(primary_endpoint) {
         if let Some(canonical_id) = canonical_luchikey_relay_id(&app_type) {
             match state.db.get_provider_by_id(canonical_id, &app_type)? {
-                Some(existing) if provider_points_to_luchikey_or_blank(&app_type, &existing) => {
+                Some(existing)
+                    if provider_points_to_luchikey_or_blank(&app_type, &existing)
+                        && !skip_canonical_desktop_reuse =>
+                {
                     provider.id = canonical_id.to_string();
                     provider.created_at = existing.created_at.or(provider.created_at);
                     provider.sort_index = existing.sort_index;
@@ -159,7 +166,9 @@ pub fn import_provider_from_deeplink(
                         provider.sort_index = Some(0);
                     }
                 }
-                // User manually repurposed the fixed ID to a third-party gateway; keep it untouched.
+                // User manually repurposed the fixed ID to a third-party gateway, or Desktop is in
+                // Direct mode and the incoming card requires local routing: keep the canonical
+                // card untouched and allocate a new ID.
                 Some(_) => {}
             }
         }
@@ -225,7 +234,7 @@ pub fn import_provider_from_deeplink(
 
     if updating_canonical_relay {
         ProviderService::update(state, app_type.clone(), Some(&provider_id), provider)?;
-    } else if (activate && !skip_desktop_direct_switch) || additive {
+    } else if additive {
         ProviderService::add(state, app_type.clone(), provider, activate)?;
     } else {
         ProviderService::add_without_switching(state, app_type.clone(), provider)?;
@@ -255,8 +264,17 @@ pub fn import_provider_from_deeplink(
             log::warn!(
                 "Provider '{provider_id}' requires local routing mode for Claude Desktop; saved without switching"
             );
+        } else if let Err(err) = ProviderService::switch(state, app_type.clone(), &provider_id) {
+            if !updating_canonical_relay && !crate::mode::operation::has_pending(app_type.as_str())
+            {
+                if let Err(rollback_err) = state.db.delete_provider(&app_type, &provider_id) {
+                    return Err(AppError::Message(format!(
+                        "切换供应商失败: {err}; 回滚已导入供应商失败: {rollback_err}"
+                    )));
+                }
+            }
+            return Err(err);
         } else {
-            ProviderService::switch(state, app_type.clone(), &provider_id)?;
             log::info!("Provider '{provider_id}' set as current for {app_type:?}");
         }
     }
@@ -810,6 +828,26 @@ fn build_claude_settings(request: &DeepLinkImportRequest) -> Result<serde_json::
     Ok(json!({ "env": env }))
 }
 
+fn strip_claude_desktop_1m_marker(raw_model: &str) -> Option<(String, bool)> {
+    let raw_model = raw_model.trim();
+    if raw_model.is_empty() {
+        return None;
+    }
+    let marker = crate::claude_desktop_config::ONE_M_CONTEXT_MARKER.as_bytes();
+    let raw_bytes = raw_model.as_bytes();
+    let has_1m_marker = raw_bytes.len() >= marker.len()
+        && raw_bytes[raw_bytes.len() - marker.len()..].eq_ignore_ascii_case(marker);
+    let stripped = if has_1m_marker {
+        raw_model[..raw_model.len() - marker.len()].trim_end()
+    } else {
+        raw_model
+    };
+    if stripped.is_empty() {
+        return None;
+    }
+    Some((stripped.to_string(), has_1m_marker))
+}
+
 /// Claude Desktop 只认 `claude-*` 模型名，按链接里的模型名分成两种卡：Anthropic 格式、模型全是
 /// Claude 名字（或没写模型）的导成直连卡；有别的名字或别的格式的导成模型映射卡，经本地路由转发，
 /// 和在 Desktop 页面手动新建的映射卡一样占满四档，没单独写模型的档用链接的主模型。
@@ -818,15 +856,9 @@ fn fill_claude_desktop_card(
     request: &DeepLinkImportRequest,
     api_format: Option<ApiFormat>,
 ) -> Result<(), AppError> {
-    let trimmed = |value: &Option<String>| {
-        value
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    };
+    let parsed = |value: &Option<String>| value.as_deref().and_then(strip_claude_desktop_1m_marker);
     let format = api_format.unwrap_or(ApiFormat::Anthropic);
-    let models: Vec<String> = [
+    let models: Vec<(String, bool)> = [
         &request.model,
         &request.sonnet_model,
         &request.opus_model,
@@ -834,27 +866,36 @@ fn fill_claude_desktop_card(
         &request.fable_model,
     ]
     .into_iter()
-    .filter_map(trimmed)
+    .filter_map(parsed)
     .collect();
 
-    if format == ApiFormat::Anthropic && models.iter().all(|model| is_claude_safe_model_id(model)) {
+    if format == ApiFormat::Anthropic
+        && models
+            .iter()
+            .all(|(model, _)| is_claude_safe_model_id(model))
+    {
         meta.claude_desktop_mode = Some(ClaudeDesktopMode::Direct);
         meta.api_format = Some("anthropic".to_string());
-        meta.claude_desktop_model_routes = models
-            .into_iter()
-            .map(|model| {
-                let route = ClaudeDesktopModelRoute {
-                    model: model.clone(),
+        let mut routes = std::collections::HashMap::new();
+        for (model, has_1m) in models {
+            routes
+                .entry(model.clone())
+                .and_modify(|existing: &mut ClaudeDesktopModelRoute| {
+                    if has_1m {
+                        existing.supports_1m = Some(true);
+                    }
+                })
+                .or_insert_with(|| ClaudeDesktopModelRoute {
+                    model,
                     label_override: None,
-                    supports_1m: None,
-                };
-                (model, route)
-            })
-            .collect();
+                    supports_1m: has_1m.then_some(true),
+                });
+        }
+        meta.claude_desktop_model_routes = routes;
         return Ok(());
     }
 
-    let primary = models.first().cloned().ok_or_else(|| {
+    let (primary_model, primary_has_1m) = models.first().cloned().ok_or_else(|| {
         AppError::InvalidInput(
             "Claude Desktop links that use a non-Anthropic apiFormat need a model; add 'model' \
              to the link"
@@ -869,17 +910,18 @@ fn fill_claude_desktop_card(
         .iter()
         .map(|route| {
             let tier = match route.env_key {
-                "ANTHROPIC_DEFAULT_SONNET_MODEL" => trimmed(&request.sonnet_model),
-                "ANTHROPIC_DEFAULT_OPUS_MODEL" => trimmed(&request.opus_model),
-                "ANTHROPIC_DEFAULT_HAIKU_MODEL" => trimmed(&request.haiku_model),
-                "ANTHROPIC_DEFAULT_FABLE_MODEL" => trimmed(&request.fable_model),
+                "ANTHROPIC_DEFAULT_SONNET_MODEL" => parsed(&request.sonnet_model),
+                "ANTHROPIC_DEFAULT_OPUS_MODEL" => parsed(&request.opus_model),
+                "ANTHROPIC_DEFAULT_HAIKU_MODEL" => parsed(&request.haiku_model),
+                "ANTHROPIC_DEFAULT_FABLE_MODEL" => parsed(&request.fable_model),
                 _ => None,
             };
-            let upstream = tier.unwrap_or_else(|| primary.clone());
+            let (upstream, has_1m) =
+                tier.unwrap_or_else(|| (primary_model.clone(), primary_has_1m));
             let mapped = ClaudeDesktopModelRoute {
                 model: upstream.clone(),
                 label_override: Some(upstream),
-                supports_1m: None,
+                supports_1m: has_1m.then_some(true),
             };
             (route.route_id.to_string(), mapped)
         })

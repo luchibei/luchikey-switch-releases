@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import {
   Sheet,
   SheetBody,
@@ -21,6 +22,7 @@ import {
 } from "@/components/ui/select";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { useProxyStack, useSetProxyStackRoleBindings } from "@/lib/query/proxy";
+import type { ProvidersQueryData } from "@/lib/query/queries";
 import {
   STACK_ROLES,
   type StackRole,
@@ -60,6 +62,7 @@ const roleLabel = (role: StackRole): string =>
 interface ClaudeStackSettingsSheetProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onConfigureModels?: (providerId: string) => void;
 }
 
 /**
@@ -70,10 +73,28 @@ interface ClaudeStackSettingsSheetProps {
 export function ClaudeStackSettingsSheet({
   open,
   onOpenChange,
+  onConfigureModels,
 }: ClaudeStackSettingsSheetProps) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const queryClient = useQueryClient();
   const { data: stack, isPending: loading } = useProxyStack("claude", open);
   const setRoleBindings = useSetProxyStackRoleBindings();
+
+  const emptyMembers = useMemo(
+    () =>
+      (stack?.members ?? []).filter(
+        (member) => member.modelIds.length === 0 && member.memberModels === 0,
+      ),
+    [stack?.members],
+  );
+  const emptyMemberNames = useMemo(() => {
+    const providers =
+      queryClient.getQueryData<ProvidersQueryData>(["providers", "claude"])
+        ?.providers ?? {};
+    return emptyMembers.map(
+      (member) => providers[member.providerId]?.name ?? member.providerId,
+    );
+  }, [emptyMembers, queryClient]);
 
   const candidates = useMemo(
     () => stack?.roleCandidates ?? [],
@@ -170,6 +191,40 @@ export function ClaudeStackSettingsSheet({
               <p className="text-caption text-warning-text">
                 {t("mode.roleBindingsUnavailable")}
               </p>
+            )}
+            {emptyMembers.length > 0 && (
+              <div
+                role="status"
+                className="flex flex-col gap-2 rounded-control bg-warning-soft px-3 py-2 text-caption text-warning-text"
+              >
+                <p className="m-0">
+                  {t("mode.roleBindingsEmptyMembers", {
+                    providers: emptyMemberNames.join(
+                      i18n.language?.startsWith("zh") ? "、" : ", ",
+                    ),
+                    defaultValue:
+                      "{{providers}} 暂未发布任何模型，无法作为档位候选。请编辑该供应商卡片，拉取或配置模型列表后重试。",
+                  })}
+                </p>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="compact"
+                  className="self-start"
+                  onClick={() => {
+                    const first = emptyMembers[0];
+                    if (onConfigureModels && first) {
+                      onConfigureModels(first.providerId);
+                    } else {
+                      onOpenChange(false);
+                    }
+                  }}
+                >
+                  {t("mode.roleBindingsConfigureModels", {
+                    defaultValue: "前往配置模型",
+                  })}
+                </Button>
+              </div>
             )}
             {STACK_ROLES.map((role) => {
               const current = draft?.[role] ?? null;

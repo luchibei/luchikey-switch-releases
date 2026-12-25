@@ -33,6 +33,11 @@ pub fn import_prompt_from_deeplink(
     let name = request
         .name
         .ok_or_else(|| AppError::InvalidInput("Missing 'name' field for prompt".to_string()))?;
+    if name.trim().is_empty() {
+        return Err(AppError::InvalidInput(
+            "Prompt 'name' cannot be empty".to_string(),
+        ));
+    }
 
     // Parse app type
     let app_type = AppType::from_str(app_str)
@@ -76,7 +81,14 @@ pub fn import_prompt_from_deeplink(
 
     // If enabled flag is set, enable this prompt (which will disable others)
     if should_enable {
-        PromptService::enable_prompt(state, app_type, &id)?;
+        if let Err(err) = PromptService::enable_prompt(state, app_type.clone(), &id) {
+            if let Err(rollback_err) = state.db.delete_prompt(&app_type, &id) {
+                return Err(AppError::Message(format!(
+                    "启用提示词失败: {err}; 回滚已导入提示词失败: {rollback_err}"
+                )));
+            }
+            return Err(err);
+        }
         log::info!("Successfully imported and enabled prompt '{name}' for {app_str}");
     } else {
         log::info!("Successfully imported prompt '{name}' for {app_str} (disabled)");

@@ -14,6 +14,9 @@ const providersApi = vi.hoisted(() => ({
   update: vi.fn(),
   switch: vi.fn(),
 }));
+const proxyApi = vi.hoisted(() => ({
+  getAppMode: vi.fn(),
+}));
 const settingsApi = vi.hoisted(() => ({
   get: vi.fn(),
   save: vi.fn(),
@@ -26,6 +29,10 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api")>()),
   providersApi,
   settingsApi,
+}));
+vi.mock("@/lib/api/proxy", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/api/proxy")>()),
+  proxyApi,
 }));
 vi.mock("@/lib/api/model-fetch", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/model-fetch")>()),
@@ -86,6 +93,12 @@ beforeEach(() => {
   providersApi.add.mockReset().mockResolvedValue(true);
   providersApi.update.mockReset().mockResolvedValue(true);
   providersApi.switch.mockReset().mockResolvedValue({});
+  proxyApi.getAppMode.mockReset().mockResolvedValue({
+    mode: "direct",
+    attached: false,
+    routeProviderId: null,
+    directProviderId: null,
+  });
   settingsApi.get.mockReset().mockResolvedValue({ skipClaudeOnboarding: true });
   settingsApi.save.mockReset().mockResolvedValue(true);
   settingsApi.applyClaudeOnboardingSkip.mockReset().mockResolvedValue(true);
@@ -100,7 +113,11 @@ describe("classifyRelayModels", () => {
     ).toEqual({
       apps: ["claude-desktop", "claude"],
       models: {},
-      catalog: { codex: [], gemini: [] },
+      catalog: {
+        codex: [],
+        gemini: [],
+        claude: ["claude-sonnet-4-6", "claude-opus-4-6"],
+      },
       chatModelCount: 2,
     });
   });
@@ -152,6 +169,7 @@ describe("classifyRelayModels", () => {
     expect(result.catalog).toEqual({
       codex: ["gpt-6.2-sol"],
       gemini: ["gemini-3.8-flash"],
+      claude: ["claude-sonnet-4-6", "grok-4.5"],
     });
   });
 
@@ -187,7 +205,20 @@ describe("classifyRelayModels", () => {
     ).toEqual({
       apps: ["claude-desktop", "claude"],
       models: {},
-      catalog: { codex: [], gemini: [] },
+      catalog: {
+        codex: [],
+        gemini: [],
+        claude: [
+          "deepseek-chat",
+          "deepseek-reasoner",
+          "kimi-k2.5",
+          "MiniMax-M2.5",
+          "glm-4.7",
+          "grok-4.7",
+          "mistral-large",
+          "qwen-3.5-plus",
+        ],
+      },
       chatModelCount: 8,
     });
   });
@@ -276,7 +307,7 @@ describe("checkRelayKey", () => {
       relayOrigin: RELAY_ORIGINS.at(-1),
       apps: ["claude-desktop", "claude"],
       models: {},
-      catalog: { codex: [], gemini: [] },
+      catalog: { codex: [], gemini: [], claude: ["claude-sonnet-4-6"] },
       chatModelCount: 1,
     });
     expect(fetchModelsForConfig.mock.calls).toEqual(
@@ -1300,5 +1331,156 @@ describe("claude-desktop relay support", () => {
       "claude",
       "codex",
     ]);
+  });
+
+  it("resets claude-desktop proxy meta to direct in Direct mode when routes are empty or Claude-safe", async () => {
+    const baseCard: Provider = {
+      ...buildRelayProvider("claude-desktop", "sk-old"),
+      meta: {
+        claudeDesktopMode: "proxy",
+        apiFormat: "anthropic",
+        claudeDesktopModelRoutes: {
+          "claude-sonnet-4-6": { model: "claude-sonnet-4-6" },
+        },
+      },
+    };
+    providersApi.getAll.mockResolvedValue({ [baseCard.id]: baseCard });
+    providersApi.getCurrent.mockResolvedValue(baseCard.id);
+    proxyApi.getAppMode.mockResolvedValue({
+      mode: "direct",
+      attached: false,
+      routeProviderId: null,
+      directProviderId: baseCard.id,
+    });
+
+    const results = await applyRelayKey({
+      apiKey: "sk-new",
+      apps: ["claude-desktop"],
+      activate: true,
+    });
+    expect(results).toEqual([
+      { appId: "claude-desktop", ok: true, providerId: baseCard.id },
+    ]);
+    const updated = providersApi.update.mock.calls[0][0] as Provider;
+    expect(updated.meta?.claudeDesktopMode).toBe("direct");
+    expect(updated.meta?.claudeDesktopModelRoutes).toBeUndefined();
+  });
+
+  it("returns structured needsRouting error instead of failing raw when non-Claude proxy routes exist in Direct mode", async () => {
+    const proxyCard: Provider = {
+      ...buildRelayProvider("claude-desktop", "sk-old"),
+      meta: {
+        claudeDesktopMode: "proxy",
+        apiFormat: "anthropic",
+        claudeDesktopModelRoutes: {
+          "claude-sonnet-4-6": { model: "deepseek-chat" },
+        },
+      },
+    };
+    providersApi.getAll.mockResolvedValue({ [proxyCard.id]: proxyCard });
+    providersApi.getCurrent.mockResolvedValue(proxyCard.id);
+    proxyApi.getAppMode.mockResolvedValue({
+      mode: "direct",
+      attached: false,
+      routeProviderId: null,
+      directProviderId: proxyCard.id,
+    });
+
+    const results = await applyRelayKey({
+      apiKey: "sk-new",
+      apps: ["claude-desktop"],
+      activate: true,
+    });
+    expect(results).toEqual([
+      {
+        appId: "claude-desktop",
+        ok: false,
+        needsRouting: true,
+        error: "switch.desktop_needs_routing",
+      },
+    ]);
+    expect(providersApi.update).not.toHaveBeenCalled();
+    expect(providersApi.switch).not.toHaveBeenCalled();
+  });
+
+  it("preserves claude-desktop proxy meta when Claude Desktop is already in route mode", async () => {
+    const proxyCard: Provider = {
+      ...buildRelayProvider("claude-desktop", "sk-old"),
+      meta: {
+        claudeDesktopMode: "proxy",
+        apiFormat: "anthropic",
+        claudeDesktopModelRoutes: {
+          "claude-sonnet-4-6": { model: "deepseek-chat" },
+        },
+      },
+    };
+    providersApi.getAll.mockResolvedValue({ [proxyCard.id]: proxyCard });
+    providersApi.getCurrent.mockResolvedValue(proxyCard.id);
+    proxyApi.getAppMode.mockResolvedValue({
+      mode: "route",
+      attached: true,
+      routeProviderId: proxyCard.id,
+      directProviderId: null,
+    });
+
+    const results = await applyRelayKey({
+      apiKey: "sk-new",
+      apps: ["claude-desktop"],
+      activate: true,
+    });
+    expect(results).toEqual([
+      { appId: "claude-desktop", ok: true, providerId: proxyCard.id },
+    ]);
+    const updated = providersApi.update.mock.calls[0][0] as Provider;
+    expect(updated.meta?.claudeDesktopMode).toBe("proxy");
+    expect(updated.meta?.claudeDesktopModelRoutes).toEqual({
+      "claude-sonnet-4-6": { model: "deepseek-chat" },
+    });
+  });
+
+  it("seeds meta.stackModels on applyRelayKey for claude without polluting env vars or overwriting user list", async () => {
+    // New card
+    providersApi.getAll.mockResolvedValue({});
+    providersApi.getCurrent.mockResolvedValue("");
+    await applyRelayKey({
+      apiKey: "sk-claude",
+      apps: ["claude"],
+      activate: false,
+      catalog: {
+        codex: [],
+        gemini: [],
+        claude: [
+          "claude-sonnet-4-6",
+          "claude-opus-4-6[1M]",
+          "claude-sonnet-4-6",
+        ],
+      },
+    });
+    const added = providersApi.add.mock.calls[0][0] as Provider;
+    expect(added.meta?.stackModels).toEqual([
+      { model: "claude-sonnet-4-6" },
+      { model: "claude-opus-4-6", oneM: true },
+    ]);
+    expect(added.settingsConfig.env.ANTHROPIC_MODEL).toBeUndefined();
+    expect(
+      added.settingsConfig.env.ANTHROPIC_DEFAULT_SONNET_MODEL,
+    ).toBeUndefined();
+
+    // Existing card with custom stackModels is preserved
+    providersApi.update.mockClear();
+    const customCard: Provider = {
+      ...buildRelayProvider("claude", "sk-old"),
+      meta: { stackModels: [{ model: "claude-haiku-4-5" }] },
+    };
+    providersApi.getAll.mockResolvedValue({ [customCard.id]: customCard });
+    providersApi.getCurrent.mockResolvedValue(customCard.id);
+    await applyRelayKey({
+      apiKey: "sk-new",
+      apps: ["claude"],
+      activate: false,
+      catalog: { codex: [], gemini: [], claude: ["claude-sonnet-4-6"] },
+    });
+    const updated = providersApi.update.mock.calls[0][0] as Provider;
+    expect(updated.meta?.stackModels).toEqual([{ model: "claude-haiku-4-5" }]);
   });
 });

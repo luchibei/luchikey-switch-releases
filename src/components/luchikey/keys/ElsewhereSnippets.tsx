@@ -120,6 +120,11 @@ export function ElsewhereSnippets({
             );
             void settingsApi.openExternal(docsUrl).catch((error) => {
               console.warn("[luchikey] Failed to open docs URL", error);
+              toast.error(
+                t("luchikey.keyTools.elsewhere.openDocsFailed", {
+                  defaultValue: "无法打开文档链接，请稍后重试",
+                }),
+              );
             });
           }}
         >
@@ -297,7 +302,9 @@ export function ElsewhereSnippets({
             />
             <div className="flex flex-wrap items-center gap-2">
               <SegmentedSwitch<CodexCatalogMode>
-                ariaLabel={t("luchikey.keyTools.elsewhere.codexCatalogRemote")}
+                ariaLabel={t("luchikey.keyTools.elsewhere.codexCatalogLabel", {
+                  defaultValue: "Codex 模型目录来源",
+                })}
                 value={codexCatalogMode}
                 onChange={setCodexCatalogMode}
                 options={[

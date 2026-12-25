@@ -63,6 +63,14 @@ const zh: Messages = {
     mcp: {
       headers: "请求头",
     },
+    skill: {
+      status: "导入后状态",
+      statusInstall: "启用并立即安装",
+      statusEnabled: "启用",
+      statusDisabled: "仅保存（未启用）",
+      installHintDetail:
+        "导入后将从该 GitHub 仓库下载目标目录并立即安装到 {{app}}。",
+    },
     codexAuthLabel: "Auth 配置：",
     codexTomlLabel: "TOML 配置：",
     targetDesktop: "Claude Desktop",
@@ -79,6 +87,9 @@ const zh: Messages = {
       "此链接为非 Anthropic 格式且未指定模型，Claude Desktop 需要模型名才能导入。",
     targetBothSuccessDescription: "已将 {{name}} 导入到 {{apps}}",
     targetPartialError: "部分导入完成，但 {{app}} 失败：{{error}}",
+    importSavedNeedsRouting: "已保存，需要开启本地路由模式",
+    importSavedNeedsRoutingDescription:
+      "{{description}}。Claude Desktop 当前为直连模式，此配置需要开启本地路由模式后才能激活。",
   },
   sessionManager: {
     loadFailed: "加载会话列表失败",
@@ -372,6 +383,14 @@ const zhTW: Messages = {
     mcp: {
       headers: "請求標頭",
     },
+    skill: {
+      status: "匯入後狀態",
+      statusInstall: "啟用並立即安裝",
+      statusEnabled: "啟用",
+      statusDisabled: "僅儲存（未啟用）",
+      installHintDetail:
+        "匯入後將從該 GitHub 倉庫下載目標目錄並立即安裝到 {{app}}。",
+    },
     codexAuthLabel: "Auth 設定：",
     codexTomlLabel: "TOML 設定：",
     targetDesktop: "Claude Desktop",
@@ -388,6 +407,9 @@ const zhTW: Messages = {
       "此連結為非 Anthropic 格式且未指定模型，Claude Desktop 需要模型名稱才能匯入。",
     targetBothSuccessDescription: "已將 {{name}} 匯入到 {{apps}}",
     targetPartialError: "部分匯入完成，但 {{app}} 失敗：{{error}}",
+    importSavedNeedsRouting: "已儲存，需要開啟本機路由模式",
+    importSavedNeedsRoutingDescription:
+      "{{description}}。Claude Desktop 目前為直連模式，此設定需要開啟本機路由模式後才能啟用。",
   },
   sessionManager: {
     loadFailed: "載入對話列表失敗",
@@ -680,6 +702,14 @@ const enNewDeeplink: Messages = {
   mcp: {
     headers: "Headers",
   },
+  skill: {
+    status: "Status after import",
+    statusInstall: "Enable and install now",
+    statusEnabled: "Enabled",
+    statusDisabled: "Save only (disabled)",
+    installHintDetail:
+      "After import, the target directory will be downloaded from this GitHub repository and installed into {{app}}.",
+  },
   codexAuthLabel: "Auth:",
   codexTomlLabel: "TOML Config:",
   targetDesktop: "Claude Desktop",
@@ -696,6 +726,9 @@ const enNewDeeplink: Messages = {
     "This link uses a non-Anthropic format without a model; Claude Desktop requires a model name.",
   targetBothSuccessDescription: "Imported {{name}} into {{apps}}",
   targetPartialError: "Partially imported, but {{app}} failed: {{error}}",
+  importSavedNeedsRouting: "Saved — local routing required",
+  importSavedNeedsRoutingDescription:
+    "{{description}}. Claude Desktop is in Direct mode; enable local routing mode to activate this configuration.",
 };
 
 const enNewSessionManager: Messages = {

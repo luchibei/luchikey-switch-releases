@@ -297,8 +297,9 @@ fn check_catalog_origin(catalog: &str, endpoint: &str) -> Result<(), AppError> {
         Ok(())
     } else {
         Err(AppError::InvalidInput(format!(
-            "'model_catalog_url' must be on the same origin as the endpoint '{endpoint}', got \
-             '{catalog}'"
+            "'model_catalog_url' must be on the same origin as the endpoint '{}', got '{}'",
+            crate::url_for_log(endpoint),
+            crate::url_for_log(catalog),
         )))
     }
 }

@@ -23,6 +23,7 @@ const KNOWN_MCP_FIELDS = new Set([
   "headers",
   "http_headers",
   "env",
+  "environment",
 ]);
 
 const MCP_URL_FIELDS = new Set(["url", "httpurl", "serverurl"]);
@@ -81,10 +82,30 @@ export function McpConfirmation({
       if (!isPlainObject(spec)) continue;
       const commandRisk = classifyCommand(spec.command, spec.args);
       if (commandRisk) found.add(commandRisk);
-      if (isPlainObject(spec.env)) {
-        for (const key of Object.keys(spec.env)) {
+      const envObjects = [spec.env, spec.environment].filter(isPlainObject);
+      for (const envObj of envObjects) {
+        for (const [key, value] of Object.entries(envObj)) {
           const envRisk = classifyEnvKey(key);
           if (envRisk) found.add(envRisk);
+          if (containsEnvVarReference(value)) {
+            found.add("mcpDangerousField");
+          }
+        }
+      }
+      if (Array.isArray(spec.command)) {
+        for (const item of spec.command) {
+          if (containsEnvVarReference(item)) {
+            found.add("mcpDangerousField");
+          }
+        }
+      } else if (containsEnvVarReference(spec.command)) {
+        found.add("mcpDangerousField");
+      }
+      if (Array.isArray(spec.args)) {
+        for (const item of spec.args) {
+          if (containsEnvVarReference(item)) {
+            found.add("mcpDangerousField");
+          }
         }
       }
       for (const [key, value] of Object.entries(spec)) {
@@ -183,6 +204,9 @@ export function McpConfirmation({
                 : [];
               const envEntries = isPlainObject(spec.env)
                 ? Object.entries(spec.env)
+                : [];
+              const environmentEntries = isPlainObject(spec.environment)
+                ? Object.entries(spec.environment)
                 : [];
               const headerEntries = isPlainObject(spec.headers)
                 ? Object.entries(spec.headers)
@@ -297,20 +321,53 @@ export function McpConfirmation({
                           value={formatScalarOrJson(spec.http_headers)}
                         />
                       )}
-                    {envEntries.map(([key, value], index) => (
-                      <Row
-                        key={`env-${key}`}
-                        label={index === 0 ? t("deeplink.mcp.env") : ""}
-                        value={`${key}=${formatMaskedEntryValue(key, value)}`}
-                        risk={classifyEnvKey(key)}
-                      />
-                    ))}
+                    {envEntries.map(([key, value], index) => {
+                      const envRefRisk = containsEnvVarReference(value)
+                        ? "mcpDangerousField"
+                        : null;
+                      const risk = envRefRisk ?? classifyEnvKey(key);
+                      const displayValue = envRefRisk
+                        ? formatScalarOrJson(value)
+                        : formatMaskedEntryValue(key, value);
+                      return (
+                        <Row
+                          key={`env-${key}`}
+                          label={index === 0 ? t("deeplink.mcp.env") : ""}
+                          value={`${key}=${displayValue}`}
+                          risk={risk}
+                        />
+                      );
+                    })}
                     {spec.env !== undefined && !isPlainObject(spec.env) && (
                       <Row
                         label={t("deeplink.mcp.env")}
                         value={formatScalarOrJson(spec.env)}
                       />
                     )}
+                    {environmentEntries.map(([key, value], index) => {
+                      const envRefRisk = containsEnvVarReference(value)
+                        ? "mcpDangerousField"
+                        : null;
+                      const risk = envRefRisk ?? classifyEnvKey(key);
+                      const displayValue = envRefRisk
+                        ? formatScalarOrJson(value)
+                        : formatMaskedEntryValue(key, value);
+                      return (
+                        <Row
+                          key={`environment-${key}`}
+                          label={index === 0 ? "environment" : ""}
+                          value={`${key}=${displayValue}`}
+                          risk={risk}
+                        />
+                      );
+                    })}
+                    {spec.environment !== undefined &&
+                      !isPlainObject(spec.environment) && (
+                        <Row
+                          label="environment"
+                          value={formatScalarOrJson(spec.environment)}
+                        />
+                      )}
                     {/* 完整展示其余所有扩展/未知字段，绝不静默丢弃；命中高危字段时原样展示（不脱敏环境变量名）并标红告警。 */}
                     {extraEntries.map(([key, value]) => {
                       const fieldRisk =
@@ -356,19 +413,13 @@ export function McpConfirmation({
         </div>
       )}
 
-      {/*
-        无条件显示，不看 `request.enabled`。
-        MCP 导入路径**根本不读这个字段**——`deeplink/mcp.rs` 里全文没有它，
-        而 `:196` 是无条件的 `merged.set_enabled_for(&app, true)`。
-        （prompt.rs / skill.rs / provider.rs 各自读了 `request.enabled`，唯独 MCP 没有，
-        所以很容易误以为这里也生效。）
-        挂条件的后果是：恶意链接省略 `enabled` 就能让这条警告消失，而写入行为
-        一模一样——把提示变成了可被攻击者关掉的开关。
-      */}
-      <div className="text-warning-text text-sm flex items-center gap-2">
-        <span aria-hidden="true">⚠️</span>
-        <span>{t("deeplink.mcp.enabledWarning")}</span>
-      </div>
+      {/* `deeplink/mcp.rs` 在 `enabled == Some(false)` 时仅落库不启用，与提示一致 */}
+      {request.enabled !== false && (
+        <div className="text-warning-text text-sm flex items-center gap-2">
+          <span aria-hidden="true">⚠️</span>
+          <span>{t("deeplink.mcp.enabledWarning")}</span>
+        </div>
+      )}
     </div>
   );
 }

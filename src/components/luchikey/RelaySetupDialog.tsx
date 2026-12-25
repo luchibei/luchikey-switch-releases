@@ -406,12 +406,18 @@ export function RelaySetupDialog({
       const succeeded = results.filter((result) => result.ok);
       const failed = results.filter((result) => !result.ok);
       for (const result of failed) {
-        const errorText = result.savedBeforeSwitchError
-          ? t("luchikey.setup.savedPartialSwitchFailed", {
-              error: result.error ?? t("common.unknown"),
-              defaultValue: "配置已保存，但切换失败：{{error}}",
+        const rawError = result.needsRouting
+          ? t("luchikey.setup.desktopNeedsRouting", {
+              defaultValue:
+                "Claude Desktop 当前卡片包含非 Claude 模型路由映射。请先在 Claude Desktop 开启「本地路由模式」，再应用此 Key。",
             })
           : (result.error ?? t("common.unknown"));
+        const errorText = result.savedBeforeSwitchError
+          ? t("luchikey.setup.savedPartialSwitchFailed", {
+              error: rawError,
+              defaultValue: "配置已保存，但切换失败：{{error}}",
+            })
+          : rawError;
         toast.error(
           t("luchikey.setup.failed", {
             app: APP_DISPLAY_NAME[result.appId],
@@ -651,6 +657,8 @@ export function RelaySetupDialog({
                     type={showKey ? "text" : "password"}
                     value={apiKey}
                     placeholder={t("luchikey.setup.apiKeyPlaceholder")}
+                    autoComplete="off"
+                    spellCheck={false}
                     aria-invalid={
                       check.status === "invalid" || check.status === "rejected"
                     }
@@ -890,7 +898,6 @@ function KeyCheckLine({ check }: { check: CheckState }) {
     return (
       <p
         role="alert"
-        title={check.message}
         className={cn(base, "font-semibold text-[var(--lk-danger-fg)]")}
       >
         {formatRelayKeyCheckError(t, check)}
@@ -899,10 +906,7 @@ function KeyCheckLine({ check }: { check: CheckState }) {
   }
   if (check.status === "error") {
     return (
-      <p
-        title={check.message}
-        className={cn(base, "text-[var(--lk-status-warn-fg)]")}
-      >
+      <p className={cn(base, "text-[var(--lk-status-warn-fg)]")}>
         {t("luchikey.setup.detectFailed", {
           error: formatRelayKeyCheckError(t, check),
         })}

@@ -225,7 +225,10 @@ fn validate_deeplink_mcp_spec(server_spec: &Value) -> Result<(), AppError> {
                 )));
             }
             let parsed = url::Url::parse(raw_url.trim()).map_err(|e| {
-                AppError::InvalidInput(format!("Invalid MCP server URL '{raw_url}': {e}"))
+                AppError::InvalidInput(format!(
+                    "Invalid MCP server URL '{}': {e}",
+                    crate::url_for_log(raw_url)
+                ))
             })?;
             if !parsed.username().is_empty() || parsed.password().is_some() {
                 return Err(AppError::InvalidInput(format!(

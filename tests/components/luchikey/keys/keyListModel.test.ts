@@ -120,6 +120,15 @@ describe("effectiveKeyStatus", () => {
     expect(effectiveKeyStatus(apiKey({ expiresAt: "garbage" }), NOW)).toBe(
       "active",
     );
+    expect(effectiveKeyStatus(apiKey({ status: "disabled" }), NOW)).toBe(
+      "inactive",
+    );
+    expect(
+      effectiveKeyStatus(
+        apiKey({ status: "disabled", expiresAt: "2026-12-01T00:00:00Z" }),
+        NOW,
+      ),
+    ).toBe("expired");
   });
 });
 
@@ -225,6 +234,7 @@ describe("sortKeys", () => {
   it("orders by status: used up, expired, active, disabled", () => {
     const byStatus = [
       { ...KEYS[0], id: 20, status: "inactive", expiresAt: null },
+      { ...KEYS[0], id: 24, status: "disabled", expiresAt: null },
       { ...KEYS[0], id: 21, status: "active", expiresAt: null },
       {
         ...KEYS[0],
@@ -235,8 +245,19 @@ describe("sortKeys", () => {
       { ...KEYS[0], id: 23, status: "quota_exhausted", expiresAt: null },
     ];
     expect(ids(sortKeys(byStatus, "status", usage, undefined, NOW))).toEqual([
-      23, 22, 21, 20,
+      23, 22, 21, 24, 20,
     ]);
+    expect(keyStatusCounts(byStatus, NOW).inactive).toBe(2);
+    expect(
+      ids(
+        filterKeys(
+          byStatus,
+          { query: "", status: "inactive", groupId: null },
+          GROUPS,
+          NOW,
+        ),
+      ),
+    ).toEqual([20, 24]);
   });
 
   it("pins keys in use by a tool on top whatever the order, keeping the rest stable", () => {

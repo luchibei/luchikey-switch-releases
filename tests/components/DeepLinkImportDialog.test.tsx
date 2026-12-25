@@ -1560,4 +1560,194 @@ describe("Claude Desktop vs Claude Code deep link target selector", () => {
     await waitFor(() => expect(payloads).toHaveLength(1));
     expect(payloads[0]).toMatchObject({ app: "claude", enabled: false });
   });
+
+  it("suppresses desktop restart toast and shows warning when skippedReason is desktop_needs_routing", async () => {
+    const scopedSuccess = vi.spyOn(toastModule, "showScopedSuccess");
+    const warning = vi.spyOn(toast, "warning");
+    server.use(
+      http.post("http://tauri.local/import_from_deeplink_unified", () =>
+        HttpResponse.json({
+          type: "provider",
+          id: "luchikey-claude-desktop-2",
+          activated: false,
+          skippedReason: "desktop_needs_routing",
+        }),
+      ),
+    );
+    try {
+      render(<DeepLinkImportDialog />, { wrapper: Wrapper });
+
+      act(() => {
+        deliverDeepLink({
+          version: "v1",
+          resource: "provider",
+          app: "claude",
+          model: "deepseek-chat",
+          enabled: true,
+          name: "DeepSeek Desktop",
+          endpoint: "https://luchikeyai.com",
+          apiKey: "sk-test-routing-skip",
+        });
+      });
+
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "deeplink.import" }));
+
+      await waitFor(() => expect(warning).toHaveBeenCalledTimes(1));
+      expect(scopedSuccess).not.toHaveBeenCalled();
+      expect(warning).toHaveBeenCalledWith(
+        "deeplink.importSavedNeedsRouting",
+        expect.objectContaining({
+          description: expect.stringContaining(
+            "deeplink.importSavedNeedsRoutingDescription",
+          ),
+        }),
+      );
+    } finally {
+      scopedSuccess.mockRestore();
+      warning.mockRestore();
+    }
+  });
+
+  it("includes failureSummary in partial MCP import warning toast", async () => {
+    const warning = vi.spyOn(toast, "warning");
+    server.use(
+      http.post(
+        "http://tauri.local/merge_deeplink_config",
+        async ({ request }) => {
+          const body = (await request.json()) as {
+            request: Record<string, unknown>;
+          };
+          return HttpResponse.json(body.request);
+        },
+      ),
+      http.post("http://tauri.local/import_from_deeplink_unified", () =>
+        HttpResponse.json({
+          type: "mcp",
+          importedCount: 1,
+          importedIds: ["ok-srv"],
+          failed: [{ id: "bad-srv", error: "invalid url" }],
+          failureSummary: "bad-srv: invalid url",
+        }),
+      ),
+    );
+    try {
+      render(<DeepLinkImportDialog />, { wrapper: Wrapper });
+
+      act(() => {
+        deliverDeepLink({
+          version: "v1",
+          resource: "mcp",
+          apps: "claude",
+          config: btoa(
+            JSON.stringify({
+              mcpServers: {
+                "ok-srv": { type: "http", url: "https://ok.example/mcp" },
+                "bad-srv": { type: "http", url: "https://bad.example/mcp" },
+              },
+            }),
+          ),
+        });
+      });
+
+      await userEvent
+        .setup()
+        .click(await screen.findByRole("button", { name: "deeplink.import" }));
+
+      await waitFor(() => expect(warning).toHaveBeenCalledTimes(1));
+      expect(warning).toHaveBeenCalledWith(
+        "deeplink.mcpPartialSuccess",
+        expect.objectContaining({
+          description: expect.stringContaining("bad-srv: invalid url"),
+        }),
+      );
+    } finally {
+      warning.mockRestore();
+    }
+  });
+
+  it("recovers queued deep link without stalling after ack failure + duplicate peek", async () => {
+    const user = userEvent.setup();
+    const queue = [
+      {
+        id: 101,
+        link: {
+          kind: "import",
+          request: {
+            version: "v1",
+            resource: "provider",
+            app: "claude",
+            name: "First Stalled",
+            endpoint: "https://api.example.com",
+            apiKey: "sk-1",
+          },
+        },
+      },
+      {
+        id: 102,
+        link: {
+          kind: "import",
+          request: {
+            version: "v1",
+            resource: "provider",
+            app: "claude",
+            name: "Second Queued",
+            endpoint: "https://api.example.com",
+            apiKey: "sk-2",
+          },
+        },
+      },
+    ];
+    let firstAckFailed = false;
+    let releaseAck!: () => void;
+    const ackGate = new Promise<void>((resolve) => (releaseAck = resolve));
+    let markAckInFlight!: () => void;
+    const ackInFlight = new Promise<void>(
+      (resolve) => (markAckInFlight = resolve),
+    );
+    let ackCalls = 0;
+
+    server.use(
+      http.post("http://tauri.local/peek_pending_deeplink", () =>
+        HttpResponse.json(queue[0] ?? null),
+      ),
+      http.post(
+        "http://tauri.local/ack_pending_deeplink",
+        async ({ request }) => {
+          const { id } = (await request.json()) as { id: number };
+          ackCalls += 1;
+          if (ackCalls === 1) {
+            markAckInFlight();
+            await ackGate;
+            firstAckFailed = true;
+            return HttpResponse.json(
+              { message: "transient ack error" },
+              { status: 500 },
+            );
+          }
+          const idx = queue.findIndex((item) => item.id === id);
+          if (idx >= 0) queue.splice(idx, 1);
+          return HttpResponse.json(null);
+        },
+      ),
+    );
+
+    render(<DeepLinkImportDialog />, { wrapper: Wrapper });
+    expect(await screen.findByText("First Stalled")).toBeInTheDocument();
+
+    // Cancel fires ack #1 which hangs; an event arriving mid-IPC must NOT bypass isOpenRef
+    await user.click(screen.getByRole("button", { name: "common.cancel" }));
+    await ackInFlight;
+    act(() => {
+      emitTauriEvent("deeplink-pending", null);
+    });
+    expect(ackCalls).toBe(1);
+
+    // Let ack #1 fail so entry 101 stays at head; processPending re-peeks 101 (=== shownIdRef),
+    // acks it cleanly, and MUST set rerun=true to immediately open entry 102 without stalling.
+    releaseAck();
+    await waitFor(() => expect(firstAckFailed).toBe(true));
+    expect(await screen.findByText("Second Queued")).toBeInTheDocument();
+  });
 });

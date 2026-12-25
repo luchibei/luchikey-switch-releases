@@ -24,7 +24,8 @@ export interface DeepLinkImportRequest {
     | "dsh"
     | "omp"
     | "workbuddy"
-    | "zcode";
+    | "zcode"
+    | "qoder";
   name?: string;
   enabled?: boolean;
 
@@ -76,13 +77,19 @@ export interface DeepLinkImportRequest {
 }
 
 export type ImportResult =
-  | { type: "provider"; id: string }
+  | {
+      type: "provider";
+      id: string;
+      activated?: boolean;
+      skippedReason?: string;
+    }
   | { type: "prompt"; id: string }
   | {
       type: "mcp";
       importedCount: number;
       importedIds: string[];
       failed: Array<{ id: string; error: string }>;
+      failureSummary?: string | null;
     }
   | { type: "skill"; key: string };
 

@@ -1,10 +1,12 @@
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
+import { settingsApi } from "@/lib/api/settings";
+import { toast } from "@/lib/toast";
 import { UseElsewhereDialog } from "@/components/luchikey/keys/UseElsewhereDialog";
 
 const baseGroup: RelayGroup = {
@@ -211,5 +213,44 @@ describe("ElsewhereSnippets", () => {
     expect(
       within(blockedDialog).getAllByTestId("lk-key-snippet")[0],
     ).not.toHaveTextContent("image_generation = true");
+  });
+
+  it("uses a group ariaLabel for Codex catalog mode and toasts when typesafe docs fail to open", async () => {
+    const user = userEvent.setup();
+    const openaiGroup: RelayGroup = {
+      ...baseGroup,
+      id: 4,
+      name: "OpenAI",
+      platform: "openai",
+    };
+    const first = renderElsewhere(
+      { ...baseKey, groupId: 4, groupIds: [4], group: openaiGroup },
+      [openaiGroup],
+    );
+    expect(
+      screen.getByRole("group", { name: "Codex 模型目录来源" }),
+    ).toBeInTheDocument();
+    first.unmount();
+
+    const openSpy = vi
+      .spyOn(settingsApi, "openExternal")
+      .mockRejectedValueOnce(new Error("boom"));
+    const toastSpy = vi.spyOn(toast, "error").mockImplementation(() => "");
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const typesafeGroup: RelayGroup = {
+      ...baseGroup,
+      id: 5,
+      platform: "typesafe",
+    };
+    renderElsewhere(
+      { ...baseKey, groupId: 5, groupIds: [5], group: typesafeGroup },
+      [typesafeGroup],
+    );
+    await user.click(screen.getByRole("button", { name: /文档/ }));
+    expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(toastSpy).toHaveBeenCalledWith("无法打开文档链接，请稍后重试");
+    openSpy.mockRestore();
+    toastSpy.mockRestore();
+    warnSpy.mockRestore();
   });
 });

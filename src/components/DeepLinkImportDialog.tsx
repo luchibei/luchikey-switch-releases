@@ -62,7 +62,6 @@ export function DeepLinkImportDialog() {
     const id = activeEntryIdRef.current;
     activeEntryIdRef.current = null;
     shownRequestRef.current = null;
-    isOpenRef.current = false;
     setIsOpen(false);
     if (id !== null) {
       try {
@@ -71,6 +70,7 @@ export function DeepLinkImportDialog() {
         console.error("Failed to ack pending deep link:", error);
       }
     }
+    isOpenRef.current = false;
     void processPendingRef.current?.();
   };
 
@@ -132,6 +132,7 @@ export function DeepLinkImportDialog() {
         if (entry.id === shownIdRef.current) {
           // 显示过但上次确认没送达
           await deeplinkApi.ackPendingDeeplink(entry.id);
+          rerun = true;
           return;
         }
         const outcome = await showPending(entry.link);

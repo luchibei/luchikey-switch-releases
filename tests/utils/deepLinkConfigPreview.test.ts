@@ -147,6 +147,70 @@ value = "array-table-secret"
     expect(preview?.tomlConfig).not.toContain("secret-config-key");
   });
 
+  it("previews direct Codex TOML (configFormat=toml) and masks secrets", () => {
+    const codexToml = `model = "gpt-5"
+model_catalog_url = "https://relay.example/models.json"
+experimental_bearer_token = "secret-codex-toml-key"
+
+[model_providers.relay.http_headers]
+Authorization = "Bearer secret-header-token"
+X-Client = "luchikey"
+`;
+    const preview = parseDeepLinkConfigPreview({
+      app: "codex",
+      config: encodeBase64(codexToml),
+      configFormat: "toml",
+    });
+
+    expect(preview?.type).toBe("codex");
+    expect(preview?.tomlConfig).toContain('model = "gpt-5"');
+    expect(preview?.tomlConfig).toContain(
+      'model_catalog_url = "https://relay.example/models.json"',
+    );
+    expect(preview?.tomlConfig).toContain('X-Client = "luchikey"');
+    expect(preview?.tomlConfig).not.toContain("secret-codex-toml-key");
+    expect(preview?.tomlConfig).not.toContain("secret-header-token");
+  });
+
+  it("previews flat JSON Codex configs without config/auth wrapper keys", () => {
+    const preview = parseDeepLinkConfigPreview({
+      app: "codex",
+      config: encodeBase64(
+        JSON.stringify({
+          model: "gpt-5",
+          review_model: "gpt-5-mini",
+          experimental_bearer_token: "secret-flat-codex-key",
+          http_headers: {
+            "X-Test": "visible",
+          },
+        }),
+      ),
+      configFormat: "json",
+    });
+
+    expect(preview?.type).toBe("codex");
+    expect(preview?.tomlConfig).toContain('model = "gpt-5"');
+    expect(preview?.tomlConfig).toContain('review_model = "gpt-5-mini"');
+    expect(preview?.tomlConfig).toContain('X-Test = "visible"');
+    expect(preview?.tomlConfig).not.toContain("secret-flat-codex-key");
+  });
+
+  it("keeps empty tomlConfig for Codex JSON containing only auth", () => {
+    const preview = parseDeepLinkConfigPreview({
+      app: "codex",
+      config: encodeBase64(
+        JSON.stringify({
+          auth: { OPENAI_API_KEY: "secret-auth-only" },
+        }),
+      ),
+      configFormat: "json",
+    });
+
+    expect(preview?.type).toBe("codex");
+    expect(preview?.auth).toEqual({ OPENAI_API_KEY: "secret-auth-only" });
+    expect(preview?.tomlConfig).toBe("");
+  });
+
   it("previews claude-desktop env config identically to claude", () => {
     const preview = parseDeepLinkConfigPreview({
       app: "claude-desktop",

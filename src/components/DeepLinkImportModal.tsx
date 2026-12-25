@@ -230,6 +230,7 @@ export function DeepLinkImportModal({
       }
       if (isClaudeProviderLink) {
         const targetErrors: Array<{ app: AppId; error: unknown }> = [];
+        let desktopNeedsRoutingSkipped = false;
         for (const targetApp of claudeTargetApps) {
           if (importedTargetsRef.current.has(targetApp)) continue;
           try {
@@ -241,6 +242,12 @@ export function DeepLinkImportModal({
             if (result.type === "provider") {
               importedTargetsRef.current.add(targetApp);
               anyTargetSucceeded = true;
+              if (
+                targetApp === "claude-desktop" &&
+                result.skippedReason === "desktop_needs_routing"
+              ) {
+                desktopNeedsRoutingSkipped = true;
+              }
               if (targetApp === "claude" && activateAfterImport) {
                 await skipClaudeOnboarding();
                 await syncClaudePlugin(false);
@@ -289,7 +296,17 @@ export function DeepLinkImportModal({
             : t("deeplink.importSuccessDescription", {
                 name: importingRequest.name,
               });
-        if (targetsToImport.includes("claude-desktop") && activateAfterImport) {
+        if (desktopNeedsRoutingSkipped) {
+          toast.warning(t("deeplink.importSavedNeedsRouting"), {
+            description: t("deeplink.importSavedNeedsRoutingDescription", {
+              description,
+            }),
+            closeButton: true,
+          });
+        } else if (
+          targetsToImport.includes("claude-desktop") &&
+          activateAfterImport
+        ) {
           showDesktopRestartableToast({
             app: "claude-desktop",
             message: t("deeplink.importSuccess"),
@@ -361,7 +378,14 @@ export function DeepLinkImportModal({
           const successDescription = t("deeplink.importSuccessDescription", {
             name: importingRequest.name,
           });
-          if (
+          if (result.skippedReason === "desktop_needs_routing") {
+            toast.warning(t("deeplink.importSavedNeedsRouting"), {
+              description: t("deeplink.importSavedNeedsRoutingDescription", {
+                description: successDescription,
+              }),
+              closeButton: true,
+            });
+          } else if (
             activateAfterImport &&
             importingRequest.app &&
             appHas(importingRequest.app, "desktopApp")
@@ -404,11 +428,19 @@ export function DeepLinkImportModal({
           });
 
           if (result.failed.length > 0) {
+            const baseDescription = t("deeplink.mcpPartialSuccessDescription", {
+              success: result.importedCount,
+              failed: result.failed.length,
+            });
+            const summary =
+              result.failureSummary?.trim() ||
+              result.failed
+                .map((item) => `${item.id}: ${item.error}`)
+                .join("; ");
             toast.warning(t("deeplink.mcpPartialSuccess"), {
-              description: t("deeplink.mcpPartialSuccessDescription", {
-                success: result.importedCount,
-                failed: result.failed.length,
-              }),
+              description: summary
+                ? `${baseDescription} (${summary})`
+                : baseDescription,
             });
           } else {
             toast.success(t("deeplink.mcpImportSuccess"), {

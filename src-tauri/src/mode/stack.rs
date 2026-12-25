@@ -707,6 +707,17 @@ pub fn claude_published(members: &[Member]) -> Vec<StackModel> {
         .collect()
 }
 
+fn matches_claude_tier(model: &str, alias: &str) -> bool {
+    model
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .any(|segment| {
+            let lower = segment.to_ascii_lowercase();
+            lower
+                .strip_prefix(alias)
+                .is_some_and(|rest| rest.is_empty() || rest.bytes().all(|b| b.is_ascii_digit()))
+        })
+}
+
 /// 未绑定的 Claude Code 档位用默认那家（路由）的哪个模型。路由那家不在发布的成员里或没有
 /// 模型时为空。
 ///
@@ -716,7 +727,10 @@ pub fn claude_published(members: &[Member]) -> Vec<StackModel> {
 ///   `/model` 里显示什么，映射的模型不在列表里也照用；
 /// - 映射就是主模型的不算单独配过，跟着第一个走：保存时主模型会补进空着的档位
 ///   （`normalize_claude_models_in_value`）。haiku、sonnet、opus 三档一样时也是补进来的，
-///   只是后来换过第一个模型。
+///   只是后来换过第一个模型；
+/// - 行里没有任何模型/档位 env 映射时（例如仅配置了地址与密钥、模型通过 `meta.stackModels`
+///   发布的 LuchiKey 直连卡），按 `haiku`/`sonnet`/`opus`/`fable` 优先从列表匹配对应档位，
+///   未命中的档位再回落到第一个模型。
 ///
 /// 「聚合设置」按它显示每一档没绑定时用哪个（[`StackView::role_defaults`]）。
 pub fn claude_tier_defaults(members: &[Member]) -> BTreeMap<&'static str, StackModel> {
@@ -739,27 +753,36 @@ pub fn claude_tier_defaults(members: &[Member]) -> BTreeMap<&'static str, StackM
     let filled = [Tier::Haiku, Tier::Sonnet]
         .into_iter()
         .all(|tier| own(tier).map(bare) == opus);
+    let has_env_overrides =
+        main.is_some() || Tier::ENV_ORDER.into_iter().any(|tier| own(tier).is_some());
     Tier::ENV_ORDER
         .into_iter()
         .map(|tier| {
-            let model = own(tier)
-                .filter(|_| tier != Tier::Opus)
-                .filter(|model| {
-                    let model = Some(bare(model));
-                    model != main && !(filled && model == opus)
-                })
-                .and_then(|upstream| {
-                    listed
-                        .iter()
-                        .find(|model| bare(&model.upstream) == bare(upstream))
-                        .cloned()
-                        .or_else(|| {
-                            let mut found = Vec::new();
-                            let name = mapped(tier.name_key()).map(str::to_string);
-                            push_found(&mut found, upstream, name);
-                            stack_models(&route.key, &route.provider, found).pop()
-                        })
-                });
+            let model = if !has_env_overrides {
+                listed
+                    .iter()
+                    .find(|model| matches_claude_tier(bare(&model.upstream), tier.alias()))
+                    .cloned()
+            } else {
+                own(tier)
+                    .filter(|_| tier != Tier::Opus)
+                    .filter(|model| {
+                        let model = Some(bare(model));
+                        model != main && !(filled && model == opus)
+                    })
+                    .and_then(|upstream| {
+                        listed
+                            .iter()
+                            .find(|model| bare(&model.upstream) == bare(upstream))
+                            .cloned()
+                            .or_else(|| {
+                                let mut found = Vec::new();
+                                let name = mapped(tier.name_key()).map(str::to_string);
+                                push_found(&mut found, upstream, name);
+                                stack_models(&route.key, &route.provider, found).pop()
+                            })
+                    })
+            };
             (tier.alias(), model.unwrap_or_else(|| first.clone()))
         })
         .collect()
@@ -1744,6 +1767,60 @@ mod tests {
                 json!([{ "model": "new" }, { "model": "old" }])
             ),
             ["new"; 4]
+        );
+    }
+
+    #[test]
+    fn bare_env_matches_claude_tiers_from_listed_stack_models_before_falling_back_to_first() {
+        // 行里仅有地址与密钥（无任何模型/档位 env 映射）时，按 haiku/sonnet/opus/fable
+        // 从 meta.stackModels 匹配对应档位，未命中的再回落到第一个模型。
+        let bare_env = json!({
+            "ANTHROPIC_BASE_URL": "https://sub2api.luchi.cc",
+            "ANTHROPIC_AUTH_TOKEN": "sk-luchikey"
+        });
+        assert_eq!(
+            tier_ids(
+                bare_env.clone(),
+                json!([
+                    { "model": "claude-sonnet-4-6" },
+                    { "model": "claude-opus-4-6", "oneM": true },
+                    { "model": "claude-haiku-4-5" },
+                    { "model": "claude-fable-5-2" }
+                ])
+            ),
+            [
+                "claude-haiku-4-5",
+                "claude-sonnet-4-6",
+                "claude-opus-4-6[1m]",
+                "claude-fable-5-2",
+            ]
+        );
+
+        // 缺少 opus/fable 时回落到列表首个模型，不会误匹配包含 "opus" 子串的无关模型名。
+        assert_eq!(
+            tier_ids(
+                bare_env.clone(),
+                json!([
+                    { "model": "claude-sonnet-4-6" },
+                    { "model": "octopus-v1" },
+                    { "model": "claude-haiku-4-5" }
+                ])
+            ),
+            [
+                "claude-haiku-4-5",
+                "claude-sonnet-4-6",
+                "claude-sonnet-4-6",
+                "claude-sonnet-4-6",
+            ]
+        );
+
+        // 非 Claude 模型列表全部回落到第一个模型。
+        assert_eq!(
+            tier_ids(
+                bare_env,
+                json!([{ "model": "kimi-k3-mini" }, { "model": "kimi-k3" }])
+            ),
+            ["kimi-k3-mini"; 4]
         );
     }
 

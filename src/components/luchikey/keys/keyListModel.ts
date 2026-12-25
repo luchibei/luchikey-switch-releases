@@ -3,7 +3,11 @@ import type {
   RelayGroup,
   RelayKeyUsage,
 } from "@/lib/api/relayAccount";
-import { keyGroups, maskKey } from "@/lib/luchikey/keyTools";
+import {
+  keyGroups,
+  maskKey,
+  normalizeKeyStatus,
+} from "@/lib/luchikey/keyTools";
 import { groupSearchHaystack } from "@/lib/luchikey/localizedGroupCopy";
 
 /** Key 达到该数量即显示搜索、筛选、排序工具条（哪怕只有 1-3 把 Key 也能按分组筛选与多选） */
@@ -61,11 +65,12 @@ export function effectiveKeyStatus(
   key: Pick<RelayApiKey, "status" | "expiresAt">,
   now: number,
 ): string {
-  if (key.status === "expired") return key.status;
+  const normalized = normalizeKeyStatus(key.status);
+  if (normalized === "expired") return normalized;
   const expiresAt = key.expiresAt ? Date.parse(key.expiresAt) : NaN;
   return Number.isFinite(expiresAt) && expiresAt <= now
     ? "expired"
-    : key.status;
+    : normalized;
 }
 
 /** 搜索：名称、Key 的末几位（或打码后的样子）、分组名，不分大小写 */

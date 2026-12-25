@@ -44,7 +44,11 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../account/accountQueries";
-import { relayQueryKeys, usePublicSettings } from "../account/queries";
+import {
+  relayQueryKeys,
+  usePublicSettings,
+  useRelayStatus,
+} from "../account/queries";
 import { GroupSelector } from "../keys/GroupSelector";
 import { keyGroupText } from "../keys/keyRowModel";
 import { useApplyRelayKey } from "../useRelayActions";
@@ -155,6 +159,8 @@ function QuickSetupBody({
   const mountedRef = useRef(true);
   const submittingRef = useRef(false);
 
+  const relayStatus = useRelayStatus();
+  const effectiveOrigin = relayStatus.data?.effectiveOrigin;
   const publicSettings = usePublicSettings(appId === "codex").data;
   const codexFallback = useMemo<CodexImageFallbackConfig | undefined>(
     () =>
@@ -347,7 +353,7 @@ function QuickSetupBody({
       const results = await applyKey({
         apiKey: selectedKey.key,
         apps: [appId],
-        baseUrl: relayBaseUrlFor(selectedKey, groups),
+        baseUrl: relayBaseUrlFor(selectedKey, groups, effectiveOrigin),
         codexAllowImageGeneration:
           appId === "codex"
             ? codexAllowsImageGeneration(selectedKey, groups, codexFallback)
@@ -363,11 +369,16 @@ function QuickSetupBody({
         const detail =
           failed?.error === "invalid"
             ? t("luchikey.setup.invalidKey")
-            : failed?.error ||
-              t("luchikey.setup.failed", {
-                app: appName,
-                error: t("common.unknown"),
-              });
+            : failed?.needsRouting
+              ? t("luchikey.setup.desktopNeedsRouting", {
+                  defaultValue:
+                    "Claude Desktop 当前卡片包含非 Claude 模型路由映射。请先在 Claude Desktop 开启「本地路由模式」，再应用此 Key。",
+                })
+              : failed?.error ||
+                t("luchikey.setup.failed", {
+                  app: appName,
+                  error: t("common.unknown"),
+                });
         setError(detail);
       }
     } catch (err) {
@@ -445,7 +456,7 @@ function QuickSetupBody({
         results = await applyKey({
           apiKey: created.key,
           apps: [appId],
-          baseUrl: relayBaseUrlFor(created, groups),
+          baseUrl: relayBaseUrlFor(created, groups, effectiveOrigin),
           codexAllowImageGeneration:
             appId === "codex"
               ? (codexAllowsImageGeneration(created, groups, codexFallback) ??
@@ -478,11 +489,16 @@ function QuickSetupBody({
         const detail =
           failed?.error === "invalid"
             ? t("luchikey.setup.invalidKey")
-            : failed?.error ||
-              t("luchikey.setup.failed", {
-                app: appName,
-                error: t("common.unknown"),
-              });
+            : failed?.needsRouting
+              ? t("luchikey.setup.desktopNeedsRouting", {
+                  defaultValue:
+                    "Claude Desktop 当前卡片包含非 Claude 模型路由映射。请先在 Claude Desktop 开启「本地路由模式」，再应用此 Key。",
+                })
+              : failed?.error ||
+                t("luchikey.setup.failed", {
+                  app: appName,
+                  error: t("common.unknown"),
+                });
         setError(detail);
       }
     } finally {
