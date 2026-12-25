@@ -460,7 +460,7 @@ pub async fn auth_poll_for_account(
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     let result = match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
-            let auth_manager = copilot_state.0.write().await;
+            let auth_manager = copilot_state.0.read().await;
             match auth_manager
                 .poll_for_token(&device_code, github_domain.as_deref())
                 .await
@@ -497,7 +497,7 @@ pub async fn auth_poll_for_account(
             }
         }
         AUTH_PROVIDER_XAI_OAUTH => {
-            let auth_manager = xai_state.0.write().await;
+            let auth_manager = xai_state.0.read().await;
             match auth_manager.poll_for_token(&device_code).await {
                 Ok(account) => {
                     let default_account_id = auth_manager.get_status().await.default_account_id;
@@ -831,7 +831,7 @@ pub(crate) async fn remove_account_and_cards<R: tauri::Runtime>(
         AppType::Copilot => handle
             .state::<CopilotAuthState>()
             .0
-            .write()
+            .read()
             .await
             .remove_account(account_id)
             .await
@@ -909,7 +909,7 @@ pub async fn auth_set_default_account(
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     let result = match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
-            let auth_manager = copilot_state.0.write().await;
+            let auth_manager = copilot_state.0.read().await;
             auth_manager
                 .set_default_account(&account_id)
                 .await
@@ -923,7 +923,7 @@ pub async fn auth_set_default_account(
                 .map_err(|e| e.to_string())
         }
         AUTH_PROVIDER_XAI_OAUTH => {
-            let auth_manager = xai_state.0.write().await;
+            let auth_manager = xai_state.0.read().await;
             auth_manager
                 .set_default_account(&account_id)
                 .await
@@ -994,7 +994,7 @@ pub async fn auth_logout(
     let auth_provider = ensure_auth_provider(&auth_provider)?;
     let result = match auth_provider {
         AUTH_PROVIDER_GITHUB_COPILOT => {
-            let auth_manager = copilot_state.0.write().await;
+            let auth_manager = copilot_state.0.read().await;
             auth_manager.clear_auth().await.map_err(|e| e.to_string())
         }
         AUTH_PROVIDER_CODEX_OAUTH => logout_codex_oauth_with_switch_lock(app_state.inner()).await,

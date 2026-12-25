@@ -1453,8 +1453,14 @@ async fn handle_responses_for_app(
         && matches!(app_type, AppType::Codex)
         && !super::providers::is_codex_official_provider(&ctx.provider)
     {
-        return handle_codex_native_compaction_response(response, &ctx, &state, connection_guard)
-            .await;
+        return handle_codex_native_compaction_response(
+            response,
+            &ctx,
+            &state,
+            is_stream,
+            connection_guard,
+        )
+        .await;
     }
 
     // Native Responses passthrough that needs namespace restoration (xAI or
@@ -1513,15 +1519,30 @@ async fn handle_responses_for_app(
     .await
 }
 
+/// 只有未压缩或 gzip/x-gzip 的流才会被 `codex_native_responses_stream` 增量解码成明文 SSE；
+/// `br`/`zstd`/`deflate` 或未知编码不能喂给明文 SSE 改写器，也不能剥掉 `Content-Encoding`。
+fn can_decode_sse_stream(headers: &axum::http::HeaderMap) -> bool {
+    matches!(
+        get_content_encoding(headers).as_deref(),
+        None | Some("gzip" | "x-gzip")
+    )
+}
+
 /// 在上游 SSE 里补发或改写事件的流式响应：响应体和上游的不一样长了，除了逐跳头还要去掉
 /// Content-Length 等实体头，否则客户端读到上游声明的长度就停，补上的事件一个都收不到。
-/// （SSE 路径请求上游时强制 `accept-encoding: identity`，去掉 Content-Encoding 也安全。）
+/// 仅当响应体为明文或可由 `codex_native_responses_stream` 解码（gzip/x-gzip）时才剥离
+/// `Content-Encoding`。
 fn rewritten_sse_response_builder(
     status: StatusCode,
     upstream_headers: &axum::http::HeaderMap,
 ) -> axum::http::response::Builder {
     let mut headers = upstream_headers.clone();
-    strip_entity_headers_for_rebuilt_body(&mut headers);
+    let decoded_or_plain = can_decode_sse_stream(&headers);
+    headers.remove(axum::http::header::CONTENT_LENGTH);
+    headers.remove(axum::http::header::TRANSFER_ENCODING);
+    if decoded_or_plain {
+        headers.remove(axum::http::header::CONTENT_ENCODING);
+    }
     prepare_downstream_response_headers(&mut headers, false);
     let mut builder = axum::response::Response::builder().status(status);
     for (key, value) in &headers {
@@ -1548,17 +1569,22 @@ async fn handle_codex_native_compaction_response(
     response: super::hyper_client::ProxyResponse,
     ctx: &RequestContext,
     state: &ProxyState,
+    is_stream: bool,
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
-    // 错误体和非流式响应照常透传：Codex 的压缩请求总是流式，错误交给它按原样重试。
-    if !status.is_success() || !response.is_sse() {
+    // 错误体、非流式响应以及无法增量解码的非 gzip 压缩流照常透传：Codex 的压缩请求
+    // 总是流式，错误交给它按原样重试；未解码的压缩流不可喂给明文 SSE 改写器。
+    if !status.is_success()
+        || !is_sse_response(&response, is_stream)
+        || !can_decode_sse_stream(response.headers())
+    {
         return process_response(
             response,
             ctx,
             state,
             &CODEX_PARSER_CONFIG,
-            false,
+            is_stream,
             connection_guard,
         )
         .await;
@@ -1737,7 +1763,10 @@ async fn handle_codex_late_arguments_repair(
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<axum::response::Response, ProxyError> {
     let status = response.status();
-    if !status.is_success() || !response.is_sse() {
+    if !status.is_success()
+        || !is_sse_response(&response, is_stream)
+        || !can_decode_sse_stream(response.headers())
+    {
         return process_response(
             response,
             ctx,
@@ -1818,11 +1847,21 @@ async fn handle_codex_xai_native_responses_rewrite(
         .await;
     }
 
-    let (response, mut terminal_hook) = response.take_success_terminal_hook();
-
     // A streaming request whose upstream omitted Content-Type is still SSE;
     // buffering it as JSON would stall the client and skip every rewrite.
     if is_sse_response(&response, is_stream) {
+        if !can_decode_sse_stream(response.headers()) {
+            return process_response(
+                response,
+                ctx,
+                state,
+                &CODEX_PARSER_CONFIG,
+                is_stream,
+                connection_guard,
+            )
+            .await;
+        }
+        let (response, terminal_hook) = response.take_success_terminal_hook();
         let builder = rewritten_sse_response_builder(status, response.headers());
 
         // Copilot: stabilize item IDs, then repair late tool arguments, then restore
@@ -1872,6 +1911,7 @@ async fn handle_codex_xai_native_responses_rewrite(
 
     // Non-streaming: restore the flattened function-call names in the full body,
     // then account usage from the (restore-neutral) Responses payload.
+    let (response, mut terminal_hook) = response.take_success_terminal_hook();
     let _connection_guard = connection_guard;
     let body_timeout =
         if ctx.app_config.auto_failover_enabled && ctx.app_config.non_streaming_timeout > 0 {
@@ -1897,8 +1937,8 @@ async fn handle_codex_xai_native_responses_rewrite(
     // Apply protocol-preserving compatibility rewrites when the body parses as
     // JSON; otherwise pass the bytes through untouched (a native Responses
     // non-stream body is always JSON, so this only guards against a malformed
-    // upstream).
-    let compatible_bytes = match serde_json::from_slice::<Value>(&body_bytes) {
+    // or undecoded upstream response).
+    let (compatible_bytes, reserialized) = match serde_json::from_slice::<Value>(&body_bytes) {
         Ok(mut value) => {
             if restore_namespaces {
                 transform_codex_responses_namespace::restore_response_namespaces(
@@ -1964,27 +2004,28 @@ async fn handle_codex_xai_native_responses_rewrite(
                 });
             }
             match serde_json::to_vec(&value) {
-                Ok(bytes) => Bytes::from(bytes),
+                Ok(bytes) => (Bytes::from(bytes), true),
                 Err(e) => {
                     log::error!("[{}] 序列化 Responses 兼容响应失败: {e}", ctx.tag);
-                    body_bytes
+                    (body_bytes, false)
                 }
             }
         }
-        Err(_) => body_bytes,
+        Err(_) => (body_bytes, false),
     };
 
-    strip_entity_headers_for_rebuilt_body(&mut response_headers);
-    response_headers.remove(axum::http::header::CONTENT_TYPE);
+    if reserialized {
+        strip_entity_headers_for_rebuilt_body(&mut response_headers);
+        response_headers.insert(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("application/json"),
+        );
+    }
 
     let mut builder = axum::response::Response::builder().status(status);
     for (key, value) in response_headers.iter() {
         builder = builder.header(key, value);
     }
-    builder = builder.header(
-        axum::http::header::CONTENT_TYPE,
-        axum::http::HeaderValue::from_static("application/json"),
-    );
     builder
         .body(axum::body::Body::from(compatible_bytes))
         .map_err(|e| {
@@ -3197,10 +3238,7 @@ pub async fn handle_gemini(
         .map(|pq| pq.as_str())
         .unwrap_or(uri.path());
 
-    let is_stream = body
-        .get("stream")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let is_stream = super::upstream_stream_mode::client_wants_streaming(endpoint, &body);
 
     let forwarder = ctx.create_forwarder(&state);
     let mut result = match forwarder
@@ -3355,10 +3393,7 @@ pub async fn handle_agy(
         }
     }
 
-    let is_stream = body
-        .get("stream")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
+    let is_stream = super::upstream_stream_mode::client_wants_streaming(&endpoint, &body);
 
     let forwarder = ctx.create_forwarder(&state);
     let mut result = match forwarder
@@ -3515,7 +3550,10 @@ async fn agy_upstream_model_list_with(
                     if let Some(list) = list {
                         return Some(list);
                     }
-                    log::warn!("[agy] {endpoint} 返回的不是模型列表");
+                    log::warn!(
+                        "[agy] {} 返回的不是模型列表",
+                        crate::redact_url_for_log(endpoint)
+                    );
                 }
                 Err(error) => log::warn!("[agy] 取默认供应商的模型列表失败: {error}"),
             }
@@ -6185,6 +6223,7 @@ mod copilot_native_responses_tests {
             upstream(&changing_message_ids()),
             &ctx,
             &state,
+            true,
             None,
         )
         .await
@@ -7770,7 +7809,7 @@ mod stack_tests {
                 headers,
                 stream,
             );
-            let out = handle_codex_native_compaction_response(resp, &ctx, &state, None)
+            let out = handle_codex_native_compaction_response(resp, &ctx, &state, true, None)
                 .await
                 .expect("compaction response should succeed");
             assert!(out.headers().get("content-encoding").is_none());
@@ -8399,6 +8438,390 @@ mod stack_tests {
         assert!(
             !matches!(err, ProxyError::InvalidRequest(_)),
             "handle_agy must decompress gzip before JSON parse, got: {err:?}"
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn handle_gemini_and_handle_agy_detect_streaming_endpoints_without_content_type() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // Guard HOME so `mode::current::routing_providers` reads isolated test state.
+        let _home = crate::test_support::TempUserHome::new();
+
+        // Spawn a raw HTTP/1.1 server returning 200 OK WITHOUT Content-Type header,
+        // flushing chunk 1 immediately and waiting for a release signal before chunk 2.
+        // If `is_stream` were misclassified as `false`, `process_response` would buffer
+        // the whole response before returning headers and deadlock before chunk 1 is read.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let release_chunk2 = Arc::new(tokio::sync::Notify::new());
+        let release_clone = Arc::clone(&release_chunk2);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let notify = Arc::clone(&release_clone);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    let header_end = loop {
+                        let Ok(n) = stream.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let header_str = String::from_utf8_lossy(&buf[..header_end]);
+                    let content_len: usize = header_str
+                        .lines()
+                        .skip(1)
+                        .find_map(|l| {
+                            let (k, v) = l.split_once(':')?;
+                            k.eq_ignore_ascii_case("content-length")
+                                .then(|| v.trim().parse().ok())
+                                .flatten()
+                        })
+                        .unwrap_or(0);
+                    while buf.len() < header_end + content_len {
+                        let Ok(n) = stream.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    let chunk1 = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"hello\"}]}}]}\n\n";
+                    let chunk2 = "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\" world\"}]},\"finishReason\":\"STOP\"}]}\n\n";
+                    let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
+                    let _ = stream.write_all(head.as_bytes()).await;
+                    let frame1 = format!("{:x}\r\n{chunk1}\r\n", chunk1.len());
+                    let _ = stream.write_all(frame1.as_bytes()).await;
+                    let _ = stream.flush().await;
+                    notify.notified().await;
+                    let frame2 = format!("{:x}\r\n{chunk2}\r\n0\r\n\r\n", chunk2.len());
+                    let _ = stream.write_all(frame2.as_bytes()).await;
+                    let _ = stream.flush().await;
+                });
+            }
+        });
+
+        let state = proxy_state();
+        state.config.write().await.enable_logging = false;
+
+        // 1. Gemini: `:streamGenerateContent` without `"stream"` in JSON body
+        let gemini_provider = crate::provider::Provider::with_id(
+            "gem-stream-test".into(),
+            "Gemini Test".into(),
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": "test-gem-key",
+                    "GOOGLE_GEMINI_BASE_URL": format!("http://{addr}")
+                }
+            }),
+            None,
+        );
+        state
+            .db
+            .save_provider(&AppType::Gemini, &gemini_provider)
+            .unwrap();
+        state
+            .db
+            .set_current_provider(&AppType::Gemini, &gemini_provider.id)
+            .unwrap();
+
+        let gem_uri: axum::http::Uri =
+            "/v1beta/models/gemini-2.5-pro:streamGenerateContent?alt=sse"
+                .parse()
+                .unwrap();
+        let gem_req = axum::http::Request::builder()
+            .method(axum::http::Method::POST)
+            .uri(gem_uri.clone())
+            .header("content-type", "application/json")
+            .body(axum::body::Body::from(
+                r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+            ))
+            .unwrap();
+        let gem_resp = tokio::time::timeout(
+            std::time::Duration::from_secs(3),
+            handle_gemini(State(state.clone()), gem_uri, gem_req),
+        )
+        .await
+        .expect("handle_gemini must stream live without buffering until EOF")
+        .expect("handle_gemini should succeed");
+        assert_eq!(gem_resp.status(), StatusCode::OK);
+        let mut gem_body = gem_resp.into_body();
+        let first_frame = tokio::time::timeout(std::time::Duration::from_secs(3), gem_body.frame())
+            .await
+            .expect("first SSE chunk must arrive before chunk 2 is released")
+            .unwrap()
+            .unwrap()
+            .into_data()
+            .unwrap();
+        assert!(String::from_utf8_lossy(&first_frame).contains("\"hello\""));
+        release_chunk2.notify_one();
+        let mut rest = Vec::new();
+        while let Some(frame) = gem_body.frame().await {
+            if let Ok(data) = frame.unwrap().into_data() {
+                rest.extend_from_slice(&data);
+            }
+        }
+        assert!(String::from_utf8_lossy(&rest).contains("\" world\""));
+
+        // 2. AGY genai: `:generateContent?alt=sse` AND `:streamGenerateContent` without `"stream"`
+        let agy_provider = crate::provider::Provider::with_id(
+            "agy-stream-test".into(),
+            "Agy Test".into(),
+            json!({
+                "env": {
+                    "GEMINI_API_KEY": "test-agy-key",
+                    "GOOGLE_GEMINI_BASE_URL": format!("http://{addr}")
+                },
+                "gateway": { "wireProtocol": "genai" }
+            }),
+            None,
+        );
+        state
+            .db
+            .save_provider(&AppType::Agy, &agy_provider)
+            .unwrap();
+        state
+            .db
+            .set_current_provider(&AppType::Agy, &agy_provider.id)
+            .unwrap();
+
+        for agy_path in [
+            "/agy/v1beta/models/gemini-2.5-pro:streamGenerateContent",
+            "/agy/v1beta/models/gemini-2.5-pro:generateContent?alt=sse",
+        ] {
+            let agy_uri: axum::http::Uri = agy_path.parse().unwrap();
+            let agy_req = axum::http::Request::builder()
+                .method(axum::http::Method::POST)
+                .uri(agy_uri.clone())
+                .header("content-type", "application/json")
+                .body(axum::body::Body::from(
+                    r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+                ))
+                .unwrap();
+            let agy_resp = tokio::time::timeout(
+                std::time::Duration::from_secs(3),
+                handle_agy(State(state.clone()), agy_uri, agy_req),
+            )
+            .await
+            .unwrap_or_else(|_| panic!("handle_agy ({agy_path}) must stream live"))
+            .expect("handle_agy should succeed");
+            assert_eq!(agy_resp.status(), StatusCode::OK);
+            let mut agy_body = agy_resp.into_body();
+            let first_frame =
+                tokio::time::timeout(std::time::Duration::from_secs(3), agy_body.frame())
+                    .await
+                    .expect("first AGY SSE chunk must arrive before chunk 2 is released")
+                    .unwrap()
+                    .unwrap()
+                    .into_data()
+                    .unwrap();
+            assert!(String::from_utf8_lossy(&first_frame).contains("\"hello\""));
+            release_chunk2.notify_one();
+            let mut rest = Vec::new();
+            while let Some(frame) = agy_body.frame().await {
+                if let Ok(data) = frame.unwrap().into_data() {
+                    rest.extend_from_slice(&data);
+                }
+            }
+            assert!(String::from_utf8_lossy(&rest).contains("\" world\""));
+        }
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn codex_rewriters_handle_unmarked_sse_and_preserve_undecoded_content_encoding() {
+        use crate::database::Database;
+        use crate::mode::stack::StackTarget;
+        use crate::provider::Provider;
+
+        let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
+        state.config.write().await.enable_logging = false;
+        let req_json = serde_json::json!({ "model": "gpt-6.1-sol", "stream": true });
+        let ctx = RequestContext::new(
+            &state,
+            &req_json,
+            &axum::http::HeaderMap::new(),
+            AppType::Codex,
+            "Codex",
+            "codex",
+            Some(StackTarget {
+                provider: Provider::with_id("p1".into(), "P1".into(), serde_json::json!({}), None),
+                upstream_model: "gpt-6.1-sol".into(),
+                original_model: "gpt-6.1-sol".into(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        // 1. Unmarked SSE (omitted Content-Type) with is_stream = true must still be rewritten
+        // by compaction and late-arguments repair handlers.
+        let compaction_sse = concat!(
+            "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_unmarked\"}}\n\n",
+            "event: response.output_item.done\ndata: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"summary\"}]}}\n\n",
+            "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_unmarked\",\"status\":\"completed\",\"output\":[{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"summary\"}]}]}}\n\n",
+        );
+        let unmarked_compaction = super::super::hyper_client::ProxyResponse::buffered(
+            StatusCode::OK,
+            axum::http::HeaderMap::new(),
+            Bytes::from_static(compaction_sse.as_bytes()),
+        );
+        let out_compaction =
+            handle_codex_native_compaction_response(unmarked_compaction, &ctx, &state, true, None)
+                .await
+                .unwrap();
+        let compaction_bytes = out_compaction
+            .into_body()
+            .collect()
+            .await
+            .unwrap()
+            .to_bytes();
+        assert!(
+            String::from_utf8_lossy(&compaction_bytes).contains("\"type\":\"compaction\""),
+            "unmarked SSE compaction response must still synthesize compaction item"
+        );
+
+        let late_args_sse = concat!(
+            "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"\"}}\n\n",
+            "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"\"}}\n\n",
+            "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"delta\":\"{\\\"path\\\":\\\"a\\\"}\"}\n\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_late\",\"status\":\"completed\",\"output\":[{\"type\":\"function_call\",\"id\":\"fc_1\",\"call_id\":\"call_1\",\"name\":\"read\",\"arguments\":\"{\\\"path\\\":\\\"a\\\"}\"}]}}\n\n",
+        );
+        let unmarked_late = super::super::hyper_client::ProxyResponse::buffered(
+            StatusCode::OK,
+            axum::http::HeaderMap::new(),
+            Bytes::from_static(late_args_sse.as_bytes()),
+        );
+        let out_late = handle_codex_late_arguments_repair(unmarked_late, &ctx, &state, true, None)
+            .await
+            .unwrap();
+        let late_bytes = out_late.into_body().collect().await.unwrap().to_bytes();
+        let late_text = String::from_utf8_lossy(&late_bytes);
+        let done_event = SseBlocks::new(&late_text)
+            .filter_map(|block| {
+                let data = block
+                    .lines()
+                    .filter_map(|line| strip_sse_field(line, "data"))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                serde_json::from_str::<Value>(&data).ok()
+            })
+            .find(|event| event["type"] == "response.output_item.done")
+            .expect("repaired SSE must contain response.output_item.done");
+        assert_eq!(
+            done_event["item"]["arguments"], "{\"path\":\"a\"}",
+            "unmarked SSE late-arguments response must backfill empty output_item.done arguments"
+        );
+
+        // 2. Non-gzip compressed SSE (Content-Encoding: br) must NOT have Content-Encoding
+        // stripped and must pass through original bytes without SSE parser corruption.
+        let br_payload = Bytes::from_static(b"\x8b\x01\x80raw-brotli-bytes");
+        let make_br_sse = || {
+            let mut h = axum::http::HeaderMap::new();
+            h.insert("content-type", "text/event-stream".parse().unwrap());
+            h.insert("content-encoding", "br".parse().unwrap());
+            super::super::hyper_client::ProxyResponse::buffered(
+                StatusCode::OK,
+                h,
+                br_payload.clone(),
+            )
+        };
+        let out_br_compact =
+            handle_codex_native_compaction_response(make_br_sse(), &ctx, &state, true, None)
+                .await
+                .unwrap();
+        assert_eq!(out_br_compact.headers()["content-encoding"], "br");
+        assert_eq!(
+            out_br_compact
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes(),
+            br_payload
+        );
+
+        let out_br_late =
+            handle_codex_late_arguments_repair(make_br_sse(), &ctx, &state, true, None)
+                .await
+                .unwrap();
+        assert_eq!(out_br_late.headers()["content-encoding"], "br");
+        assert_eq!(
+            out_br_late.into_body().collect().await.unwrap().to_bytes(),
+            br_payload
+        );
+
+        let out_br_xai = handle_codex_xai_native_responses_rewrite(
+            make_br_sse(),
+            &ctx,
+            &state,
+            true,
+            None,
+            std::collections::HashMap::new(),
+            NativeResponsesRewriteOptions {
+                restore_namespaces: true,
+                xai_sanitize: true,
+                grokbuild_compat: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(out_br_xai.headers()["content-encoding"], "br");
+        assert_eq!(
+            out_br_xai.into_body().collect().await.unwrap().to_bytes(),
+            br_payload
+        );
+
+        // 3. Non-streaming undecoded body fallback in xAI rewrite must preserve original
+        // Content-Encoding and Content-Type instead of stripping encoding / forcing JSON.
+        let opaque_payload = Bytes::from_static(b"\xde\xad\xbe\xefundecoded-custom-body");
+        let mut opaque_headers = axum::http::HeaderMap::new();
+        opaque_headers.insert("content-type", "application/octet-stream".parse().unwrap());
+        opaque_headers.insert("content-encoding", "x-custom".parse().unwrap());
+        opaque_headers.insert(
+            "content-length",
+            opaque_payload.len().to_string().parse().unwrap(),
+        );
+        let out_opaque = handle_codex_xai_native_responses_rewrite(
+            super::super::hyper_client::ProxyResponse::buffered(
+                StatusCode::OK,
+                opaque_headers,
+                opaque_payload.clone(),
+            ),
+            &ctx,
+            &state,
+            false,
+            None,
+            std::collections::HashMap::new(),
+            NativeResponsesRewriteOptions {
+                restore_namespaces: true,
+                xai_sanitize: true,
+                grokbuild_compat: false,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(out_opaque.headers()["content-encoding"], "x-custom");
+        assert_eq!(
+            out_opaque.headers()["content-type"],
+            "application/octet-stream"
+        );
+        assert_eq!(
+            out_opaque.headers()["content-length"],
+            opaque_payload.len().to_string()
+        );
+        assert_eq!(
+            out_opaque.into_body().collect().await.unwrap().to_bytes(),
+            opaque_payload
         );
     }
 }

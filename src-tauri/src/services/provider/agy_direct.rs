@@ -133,29 +133,33 @@ fn save_row(
         previous.as_ref(),
         &provider,
     )?;
-    let binding_changed = binding != previous.as_ref().and_then(bound_account_id);
+    let previous_binding = previous.as_ref().and_then(bound_account_id);
+    let binding_changed = binding != previous_binding;
+    // 上面的原生锁就是切换锁，先补完上一次没做完的写入，再读直连指针和模式状态。
+    crate::mode::controller::settle_locked(state, &app)?;
     let current =
         crate::mode::current::provider_for(&state.db, &app, crate::mode::current::Purpose::Direct)?;
     let is_current = current.as_deref() == Some(provider.id.as_str());
     // 路由模式下 config.json 是代理契约：直连投影不能写进去。只存行、写全局设置；这张卡是路由
     // 那家时按新行重算契约（契约没变就不碰文件）。直连那张官方卡换了绑定账号照样换登录：
     // 网关在用时登录不生效，退出路由后就是它。
-    // 上面的原生锁就是切换锁，这里只补完上一次没做完的写入。
-    crate::mode::controller::settle_locked(state, &app)?;
     if crate::mode::current::is_proxy(&app) {
         state.db.save_provider(&app, &provider)?;
         let mut resync_changed = false;
-        let written = (|| {
-            if binding_changed && is_current {
-                tauri::async_runtime::block_on(switch_to_bound_account(accounts, &provider))?;
-            }
-            write_edits(&state.db, &edits)?;
-            resync_changed = futures::executor::block_on(
-                crate::mode::controller::resync_saved_row_locked(state, &app, &provider),
-            )
-            .map_err(AppError::Message)?;
-            Ok(())
-        })();
+        let written = with_bound_account_switch(
+            accounts,
+            &provider,
+            previous_binding.as_deref(),
+            binding_changed && is_current,
+            || {
+                write_edits(&state.db, &edits)?;
+                resync_changed = futures::executor::block_on(
+                    crate::mode::controller::resync_saved_row_locked(state, &app, &provider),
+                )
+                .map_err(AppError::Message)?;
+                Ok(())
+            },
+        );
         ProviderService::keep_row_if_written(
             state,
             &app,
@@ -185,21 +189,63 @@ fn save_row(
     }
 
     state.db.save_provider(&app, &provider)?;
-    let written = (|| {
-        if binding_changed {
-            tauri::async_runtime::block_on(switch_to_bound_account(accounts, &provider))?;
-        }
-        if is_current {
-            write_with_edits(&state.db, previous.as_ref(), &provider, None, &edits)?;
-        } else {
-            write_with_edits(&state.db, None, &provider, Some(&provider.id), &edits)?;
-        }
-        Ok(())
-    })();
+    let written = with_bound_account_switch(
+        accounts,
+        &provider,
+        previous_binding.as_deref(),
+        binding_changed,
+        || {
+            if is_current {
+                write_with_edits(&state.db, previous.as_ref(), &provider, None, &edits)?;
+            } else {
+                write_with_edits(&state.db, None, &provider, Some(&provider.id), &edits)?;
+            }
+            Ok(())
+        },
+    );
     ProviderService::keep_row_if_written(state, &app, &provider.id, previous.as_ref(), written)?;
     Ok(super::ProviderMutationResult {
         client_config_changed: true,
     })
+}
+
+/// 切到 `provider` 绑定的账号并执行 `write`；若已切换钥匙串但后续 live 写入失败且没有
+/// 未落定的 pending（行将被回滚），尽最大努力把钥匙串恢复回先前的绑定账号。
+fn with_bound_account_switch<R>(
+    accounts: &AgyAccountManager,
+    provider: &Provider,
+    previous_binding: Option<&str>,
+    switch_login: bool,
+    write: impl FnOnce() -> Result<R, AppError>,
+) -> Result<R, AppError> {
+    let target_binding = switch_login
+        .then(|| bound_account_id(provider))
+        .flatten()
+        .filter(|_| keychain::supported());
+    let restore_account = if let Some(target_id) = target_binding.as_deref() {
+        let current_live = tauri::async_runtime::block_on(accounts.status())
+            .ok()
+            .and_then(|status| status.current_account_id);
+        let prior = current_live.or_else(|| previous_binding.map(str::to_string));
+        tauri::async_runtime::block_on(switch_to_bound_account(accounts, provider))?;
+        prior.filter(|id| id != target_id)
+    } else {
+        None
+    };
+
+    let result = write();
+    if result.is_err() && !crate::mode::operation::has_pending(app()) {
+        if let Some(previous_id) = restore_account {
+            if let Err(restore_err) =
+                tauri::async_runtime::block_on(accounts.switch_to(&previous_id))
+            {
+                log::warn!(
+                    "[AgyDirect] 写 live 失败后恢复先前的 Antigravity 绑定账号失败: {restore_err}"
+                );
+            }
+        }
+    }
+    result
 }
 
 /// 切到 `id`（供应商列表的「启用」）。官方卡绑了授权中心账号时，先换 agy 的登录（`accounts`
@@ -903,5 +949,103 @@ mod tests {
         let mut row = provider("Relay");
         row.settings_config["env"]["GEMINI_API_KEY"] = json!("bad\nkey");
         assert!(live_settings(&row).is_err());
+    }
+
+    #[cfg(any(target_os = "macos", windows, target_os = "linux"))]
+    #[test]
+    #[serial_test::serial]
+    fn save_row_restores_keychain_on_live_write_failure() {
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+
+        use crate::provider::{AuthBinding, AuthBindingSource, ProviderMeta};
+        use crate::services::agy_account::keychain::AgyLoginStore;
+        use crate::test_support::TestHome;
+
+        #[derive(Default)]
+        struct MemStore(StdMutex<Option<String>>);
+
+        impl AgyLoginStore for MemStore {
+            fn read(&self) -> Result<Option<String>, AppError> {
+                Ok(self.0.lock().unwrap().clone())
+            }
+            fn write(&self, value: &str) -> Result<(), AppError> {
+                *self.0.lock().unwrap() = Some(value.to_string());
+                Ok(())
+            }
+            fn delete(&self) -> Result<(), AppError> {
+                *self.0.lock().unwrap() = None;
+                Ok(())
+            }
+        }
+
+        let make_cred = |sub: &str| {
+            let token = format!(
+                "e30.{}.sig",
+                URL_SAFE_NO_PAD.encode(
+                    serde_json::to_vec(&json!({"sub": sub, "email": format!("{sub}@example.com")}))
+                        .unwrap()
+                )
+            );
+            json!({
+                "token": {
+                    "access_token": format!("access-{sub}"),
+                    "token_type": "Bearer",
+                    "refresh_token": format!("refresh-{sub}"),
+                    "expiry": "2026-10-21T13:41:43.657824+08:00",
+                    "expires_in": 3599
+                },
+                "auth_method": "consumer",
+                "id_token": token,
+            })
+        };
+
+        let _home = TestHome::new();
+        let account_dir = tempfile::tempdir().unwrap();
+        let login = Arc::new(MemStore::default());
+        let accounts =
+            AgyAccountManager::with_login_store(account_dir.path().to_path_buf(), login.clone());
+
+        // Seed alice and bob into Auth Center via import_current, leaving alice active in Keychain.
+        *login.0.lock().unwrap() = Some(keychain::encode(&make_cred("bob")).unwrap());
+        tauri::async_runtime::block_on(accounts.import_current()).unwrap();
+        *login.0.lock().unwrap() = Some(keychain::encode(&make_cred("alice")).unwrap());
+        tauri::async_runtime::block_on(accounts.import_current()).unwrap();
+
+        // Corrupt ~/.gemini/config/config.json so the live config write fails after switch_to_bound_account.
+        let cfg_path = agy_config::gateway_config_path();
+        std::fs::create_dir_all(cfg_path.parent().unwrap()).unwrap();
+        std::fs::write(&cfg_path, "{ broken json").unwrap();
+
+        let state = AppState::new(Arc::new(Database::memory().unwrap()));
+        let mut bob_card = Provider::with_id(
+            "official-bob".into(),
+            "Bob Official".into(),
+            json!({ "env": {} }),
+            None,
+        );
+        bob_card.category = Some("official".into());
+        bob_card.meta = Some(ProviderMeta {
+            auth_binding: Some(AuthBinding {
+                source: AuthBindingSource::ManagedAccount,
+                auth_provider: Some("agy_oauth".into()),
+                account_id: Some("bob".into()),
+            }),
+            ..Default::default()
+        });
+
+        let err = save_from_editor(&state, &accounts, bob_card.clone(), None)
+            .expect_err("corrupt config.json must fail live write");
+        assert!(!err.to_string().is_empty());
+
+        // DB row must be rolled back AND Keychain must be restored back to alice.
+        assert!(state
+            .db
+            .get_provider_by_id(&bob_card.id, &AppType::Agy)
+            .unwrap()
+            .is_none());
+        let status = tauri::async_runtime::block_on(accounts.status()).unwrap();
+        assert_eq!(status.current_account_id.as_deref(), Some("alice"));
     }
 }

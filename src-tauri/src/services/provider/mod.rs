@@ -6642,9 +6642,10 @@ impl ProviderService {
             &app_type,
             crate::mode::current::Purpose::Direct,
         )?;
-        if current.is_none() {
+        if current.is_none() && !crate::mode::current::is_proxy(&app_type) {
             // 第一个供应商同样只写关键字段，不覆盖用户已有的配置文件；写 live 失败且没有
             // pending 状态时撤回刚存的行，避免留下用不了的孤儿供应商。
+            // 代理模式下客户端文件归代理契约，这里只存行，不写直连配置。
             let mut client_config_changed = true;
             let written = match app_type {
                 AppType::Claude => {
@@ -6654,20 +6655,12 @@ impl ProviderService {
                     gemini_direct::switch_to(state.db.as_ref(), &provider).map(|_| ())
                 }
                 AppType::Agy => {
-                    // 路由模式下 config.json 归路由那家：只存行（行已在上面存过）。
-                    let proxy_mode = crate::mode::current::is_proxy(&app_type);
-                    client_config_changed = !proxy_mode;
-                    if !proxy_mode {
-                        agy_direct::switch_to(state.db.as_ref(), None, &provider).map(|_| ())
-                    } else {
-                        Ok(())
-                    }
+                    agy_direct::switch_to(state.db.as_ref(), None, &provider).map(|_| ())
                 }
                 AppType::GrokBuild => grok_direct::switch_to(state, None, &provider).map(|_| ()),
                 AppType::ClaudeDesktop => {
-                    // 要经路由的卡直连写不进去，路由模式下配置文件归路由那家：只存行。
-                    let wrote_live = !crate::mode::current::is_proxy(&app_type)
-                        && !crate::claude_desktop_config::needs_routing(&provider);
+                    // 要经路由的卡直连写不进去：只存行。
+                    let wrote_live = !crate::claude_desktop_config::needs_routing(&provider);
                     client_config_changed = wrote_live;
                     if wrote_live {
                         crate::claude_desktop_config::write_direct(
@@ -6710,7 +6703,7 @@ impl ProviderService {
             &app_type,
             crate::mode::current::Purpose::Direct,
         )?;
-        if current.is_some() {
+        if current.is_some() || crate::mode::current::is_proxy(&app_type) {
             state.db.save_provider(&app_type, &provider)?;
             return Ok(ProviderMutationResult::UNCHANGED);
         }
@@ -7134,15 +7127,16 @@ impl ProviderService {
         keep_common_config_for_old_versions(&mut provider);
 
         let existing = state.db.get_provider_by_id(&provider.id, &app_type)?;
-        let first = crate::mode::current::provider_for(
-            &state.db,
-            &app_type,
-            crate::mode::current::Purpose::Direct,
-        )?
-        .is_none();
+        let write_key_fields = !crate::mode::current::is_proxy(&app_type)
+            && crate::mode::current::provider_for(
+                &state.db,
+                &app_type,
+                crate::mode::current::Purpose::Direct,
+            )?
+            .is_none();
         state.db.save_provider(&app_type, &provider)?;
 
-        let key_fields = first.then_some(claude_editor::KeyFieldWrite {
+        let key_fields = write_key_fields.then_some(claude_editor::KeyFieldWrite {
             prev: None,
             target: &provider,
             set_pointer: true,
@@ -7151,7 +7145,7 @@ impl ProviderService {
             claude_editor::write_live(state.db.as_ref(), &plan, editor.on_conflict, key_fields);
         Self::keep_row_if_written(state, &app_type, &provider.id, existing.as_ref(), written)?;
         Ok(ProviderMutationResult {
-            client_config_changed: first || !plan.is_empty(),
+            client_config_changed: write_key_fields || !plan.is_empty(),
         })
     }
 
@@ -7432,10 +7426,28 @@ impl ProviderService {
 
             // WorkBuddy's write can be refused (a model ID owned by someone else in
             // models.json) without touching the file: write it first so a refusal
-            // leaves the saved row unchanged too.
+            // leaves the saved row unchanged too, and roll back models.json if DB save fails.
             if app_type == AppType::WorkBuddy && live_config_managed {
+                let previous_live = match crate::workbuddy_config::get_providers() {
+                    Ok(providers) => providers.get(&provider.id).cloned(),
+                    Err(_) => existing_provider
+                        .as_ref()
+                        .filter(|prev| !crate::workbuddy_config::is_official_provider(prev))
+                        .map(|prev| prev.settings_config.clone()),
+                };
                 write_live_for_state(state, &app_type, &provider)?;
-                state.db.save_provider(&app_type, &provider)?;
+                if let Err(error) = state.db.save_provider(&app_type, &provider) {
+                    let rollback = match &previous_live {
+                        Some(prev_config) => {
+                            crate::workbuddy_config::set_provider(&provider.id, prev_config)
+                        }
+                        None => crate::workbuddy_config::remove_provider(&provider.id),
+                    };
+                    if let Err(rollback_err) = rollback {
+                        log::warn!("Failed to roll back WorkBuddy models.json: {rollback_err}");
+                    }
+                    return Err(error);
+                }
                 return Ok(ProviderMutationResult::UNCHANGED);
             }
             if app_type == AppType::OpenCode {
@@ -7590,12 +7602,12 @@ impl ProviderService {
             if crate::mode::operation::has_pending(AppType::Codex.as_str()) {
                 return Err(error);
             }
-            if let Some(existing) = existing {
-                if let Err(rollback) = state.db.save_provider(&app_type, existing) {
-                    return Err(AppError::Message(format!(
-                        "更新 Codex 供应商失败: {error}; 恢复供应商数据同时失败: {rollback}"
-                    )));
-                }
+            if let Err(rollback) =
+                rollback_provider_row(state.db.as_ref(), &app_type, &provider.id, existing)
+            {
+                return Err(AppError::Message(format!(
+                    "更新 Codex 供应商失败: {error}; 恢复供应商数据同时失败: {rollback}"
+                )));
             }
             return Err(error);
         }
@@ -9630,24 +9642,50 @@ impl ProviderService {
         // 获取统一供应商（用于删除生成的子供应商）
         let provider = state.db.get_universal_provider(id)?;
 
-        // 删除统一供应商
-        state.db.delete_universal_provider(id)?;
-
-        // 删除生成的子供应商
+        // 按固定顺序持锁校验所有受影响应用的子供应商：任一子行正在被使用则直接拒绝，
+        // 避免先删统一供应商或误删正在使用的直连/代理/Stack 供应商。
         if let Some(p) = provider {
-            if p.apps.claude {
-                let claude_id = format!("universal-claude-{id}");
-                let _ = state.db.delete_provider(&AppType::Claude, &claude_id);
+            let candidates = [
+                (
+                    AppType::Claude,
+                    p.apps.claude,
+                    format!("universal-claude-{id}"),
+                ),
+                (
+                    AppType::Codex,
+                    p.apps.codex,
+                    format!("universal-codex-{id}"),
+                ),
+                (
+                    AppType::Gemini,
+                    p.apps.gemini,
+                    format!("universal-gemini-{id}"),
+                ),
+            ];
+            let mut affected = Vec::new();
+            for (app, enabled, child_id) in candidates {
+                if enabled || state.db.provider_exists(&child_id, &app)? {
+                    let guard = crate::mode::controller::lock_settled_blocking(state, &app)?;
+                    affected.push((app, child_id, guard));
+                }
             }
-            if p.apps.codex {
-                let codex_id = format!("universal-codex-{id}");
-                let _ = state.db.delete_provider(&AppType::Codex, &codex_id);
+
+            for (app, child_id, _) in &affected {
+                if crate::mode::current::is_referenced(&state.db, app, child_id)? {
+                    return Err(AppError::Message(
+                        "无法删除当前正在使用的供应商".to_string(),
+                    ));
+                }
             }
-            if p.apps.gemini {
-                let gemini_id = format!("universal-gemini-{id}");
-                let _ = state.db.delete_provider(&AppType::Gemini, &gemini_id);
+
+            for (app, child_id, _) in &affected {
+                Self::remove_universal_child_from_stack_locked(state, app, child_id)?;
+                state.db.delete_provider(app, child_id)?;
             }
         }
+
+        // 删除统一供应商
+        state.db.delete_universal_provider(id)?;
 
         Ok(true)
     }
@@ -9666,86 +9704,48 @@ impl ProviderService {
         // updated, but it must still be reported instead of returning success.
         let mut live_failures = Vec::new();
 
-        // 同步到 Claude
-        if let Some(mut claude_provider) = provider.to_claude_provider() {
-            // 合并已有配置
-            if let Some(existing) = state
-                .db
-                .get_provider_by_id(&claude_provider.id, &AppType::Claude)?
-            {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &claude_provider.settings_config);
-                claude_provider.settings_config = merged;
-                // 已有子供应商的应用专属配置与排序不属于统一供应商管理的字段。
-                claude_provider.meta = existing.meta;
-                claude_provider.created_at = existing.created_at;
-                claude_provider.sort_index = existing.sort_index;
-            }
-            state.db.save_provider(&AppType::Claude, &claude_provider)?;
-            Self::project_universal_child_to_live(
-                state,
+        let targets = [
+            (
                 AppType::Claude,
-                &claude_provider.id,
-                &mut live_failures,
-            );
-        } else {
-            // 如果禁用了 Claude，删除对应的子供应商
-            let claude_id = format!("universal-claude-{id}");
-            let _ = state.db.delete_provider(&AppType::Claude, &claude_id);
-        }
-
-        // 同步到 Codex
-        if let Some(mut codex_provider) = provider.to_codex_provider() {
-            // 合并已有配置
-            if let Some(existing) = state
-                .db
-                .get_provider_by_id(&codex_provider.id, &AppType::Codex)?
-            {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &codex_provider.settings_config);
-                codex_provider.settings_config = merged;
-                // 已有子供应商的应用专属配置与排序不属于统一供应商管理的字段。
-                codex_provider.meta = existing.meta;
-                codex_provider.created_at = existing.created_at;
-                codex_provider.sort_index = existing.sort_index;
-            }
-            state.db.save_provider(&AppType::Codex, &codex_provider)?;
-            Self::project_universal_child_to_live(
-                state,
+                format!("universal-claude-{id}"),
+                provider.to_claude_provider(),
+            ),
+            (
                 AppType::Codex,
-                &codex_provider.id,
-                &mut live_failures,
-            );
-        } else {
-            let codex_id = format!("universal-codex-{id}");
-            let _ = state.db.delete_provider(&AppType::Codex, &codex_id);
-        }
-
-        // 同步到 Gemini
-        if let Some(mut gemini_provider) = provider.to_gemini_provider() {
-            // 合并已有配置
-            if let Some(existing) = state
-                .db
-                .get_provider_by_id(&gemini_provider.id, &AppType::Gemini)?
-            {
-                let mut merged = existing.settings_config.clone();
-                Self::merge_json(&mut merged, &gemini_provider.settings_config);
-                gemini_provider.settings_config = merged;
-                // 已有子供应商的应用专属配置与排序不属于统一供应商管理的字段。
-                gemini_provider.meta = existing.meta;
-                gemini_provider.created_at = existing.created_at;
-                gemini_provider.sort_index = existing.sort_index;
-            }
-            state.db.save_provider(&AppType::Gemini, &gemini_provider)?;
-            Self::project_universal_child_to_live(
-                state,
+                format!("universal-codex-{id}"),
+                provider.to_codex_provider(),
+            ),
+            (
                 AppType::Gemini,
-                &gemini_provider.id,
-                &mut live_failures,
-            );
-        } else {
-            let gemini_id = format!("universal-gemini-{id}");
-            let _ = state.db.delete_provider(&AppType::Gemini, &gemini_id);
+                format!("universal-gemini-{id}"),
+                provider.to_gemini_provider(),
+            ),
+        ];
+
+        for (app_type, child_id, next_child) in targets {
+            let _switch_guard = crate::mode::controller::lock_settled_blocking(state, &app_type)?;
+            if let Some(mut child) = next_child {
+                let existing = state.db.get_provider_by_id(&child.id, &app_type)?;
+                if let Some(existing) = &existing {
+                    let mut merged = existing.settings_config.clone();
+                    Self::merge_json(&mut merged, &child.settings_config);
+                    child.settings_config = merged;
+                    // 已有子供应商的应用专属配置与排序不属于统一供应商管理的字段。
+                    child.meta = existing.meta.clone();
+                    child.created_at = existing.created_at;
+                    child.sort_index = existing.sort_index;
+                }
+                state.db.save_provider(&app_type, &child)?;
+                Self::project_universal_child_to_live_locked(
+                    state,
+                    app_type,
+                    &child,
+                    existing.as_ref(),
+                    &mut live_failures,
+                );
+            } else {
+                Self::delete_universal_child_locked(state, &app_type, &child_id)?;
+            }
         }
 
         if live_failures.is_empty() {
@@ -9758,22 +9758,61 @@ impl ProviderService {
         }
     }
 
-    /// Re-project a generated universal child only when it is the effective
-    /// current provider for that app. Failures are collected by the caller so
-    /// the other applications can continue syncing.
-    fn project_universal_child_to_live(
+    fn remove_universal_child_from_stack_locked(
+        state: &AppState,
+        app_type: &AppType,
+        child_id: &str,
+    ) -> Result<(), AppError> {
+        if crate::mode::stack::is_member(app_type, child_id)? {
+            futures::executor::block_on(crate::mode::controller::set_stack_member_holding_lock(
+                state, app_type, child_id, false,
+            ))
+            .map_err(|error| AppError::Message(error.message))?;
+        }
+        Ok(())
+    }
+
+    fn delete_universal_child_locked(
+        state: &AppState,
+        app_type: &AppType,
+        child_id: &str,
+    ) -> Result<(), AppError> {
+        if crate::mode::current::is_referenced(&state.db, app_type, child_id)? {
+            return Err(AppError::Message(
+                "无法删除当前正在使用的供应商".to_string(),
+            ));
+        }
+        Self::remove_universal_child_from_stack_locked(state, app_type, child_id)?;
+        state.db.delete_provider(app_type, child_id)
+    }
+
+    /// Re-project a generated universal child while holding the app's switch lock:
+    /// - In proxy mode: resync proxy/Stack contracts whenever the child is the route or a Stack member.
+    /// - In direct mode: re-project live config & MCP only when the child is the direct current provider.
+    fn project_universal_child_to_live_locked(
         state: &AppState,
         app_type: AppType,
-        child_id: &str,
+        child: &Provider,
+        previous: Option<&Provider>,
         failures: &mut Vec<String>,
     ) {
-        // 正在用的那家（代理模式下是代理路由）才需要重投影。
+        if crate::mode::current::is_proxy(&app_type) {
+            if let Err(err) = Self::resync_proxy_for_saved_row(state, &app_type, child) {
+                log::warn!(
+                    "统一供应商同步后重写 {} 代理契约失败: {err}",
+                    app_type.as_str()
+                );
+                failures.push(app_type.as_str().to_string());
+            }
+            return;
+        }
+
         let is_current = match crate::mode::current::provider_for(
             &state.db,
             &app_type,
-            crate::mode::current::Purpose::InUse,
+            crate::mode::current::Purpose::Direct,
         ) {
-            Ok(current) => current.as_deref() == Some(child_id),
+            Ok(current) => current.as_deref() == Some(child.id.as_str()),
             Err(err) => {
                 log::warn!(
                     "读取 {} 当前供应商失败，跳过统一供应商的 live 重投影: {err}",
@@ -9787,7 +9826,16 @@ impl ProviderService {
             return;
         }
 
-        if let Err(err) = Self::sync_current_provider_for_app(state, app_type.clone()) {
+        let result =
+            live::sync_live_for_provider_respecting_mode(state, &app_type, child, previous)
+                .and_then(|outcome| {
+                    if outcome == LiveSyncOutcome::WroteLive {
+                        McpService::sync_enabled_for_app(state, &app_type)
+                    } else {
+                        Ok(())
+                    }
+                });
+        if let Err(err) = result {
             log::warn!(
                 "统一供应商同步后重写 {} live 配置失败: {err}",
                 app_type.as_str()
@@ -9976,5 +10024,193 @@ mod client_config_changed_tests {
         for result in [added, updated, deleted] {
             assert!(!result.client_config_changed);
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn delete_and_sync_universal_enforce_in_use_guards() {
+        let (_home, state) = test_state();
+        let mut universal = crate::provider::UniversalProvider::new(
+            "u1".into(),
+            "Unified".into(),
+            "custom".into(),
+            "https://api.example.com".into(),
+            "sk-u1".into(),
+        );
+        universal.apps.claude = true;
+        universal.apps.gemini = true;
+        state.db.save_universal_provider(&universal).unwrap();
+        ProviderService::sync_universal_to_apps(&state, "u1").unwrap();
+
+        let claude_child_id = "universal-claude-u1";
+        let gemini_child_id = "universal-gemini-u1";
+        state
+            .db
+            .set_current_provider(&AppType::Claude, claude_child_id)
+            .unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, Some(claude_child_id)).unwrap();
+
+        // Deleting universal while Claude child is referenced must fail and keep everything intact.
+        assert!(ProviderService::delete_universal(&state, "u1").is_err());
+        assert!(state.db.get_universal_provider("u1").unwrap().is_some());
+        assert!(state
+            .db
+            .get_provider_by_id(claude_child_id, &AppType::Claude)
+            .unwrap()
+            .is_some());
+        assert!(state
+            .db
+            .get_provider_by_id(gemini_child_id, &AppType::Gemini)
+            .unwrap()
+            .is_some());
+
+        // Disabling Claude on universal while Claude child is referenced must also fail without deleting it.
+        universal.apps.claude = false;
+        state.db.save_universal_provider(&universal).unwrap();
+        assert!(ProviderService::sync_universal_to_apps(&state, "u1").is_err());
+        assert!(state
+            .db
+            .get_provider_by_id(claude_child_id, &AppType::Claude)
+            .unwrap()
+            .is_some());
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn add_first_provider_in_proxy_mode_preserves_proxy_contract() {
+        let (_home, state) = test_state();
+        let store = crate::live::engine::DeviceStore::for_device();
+
+        // Mark Claude and Codex as Proxy mode with no direct pointer set.
+        crate::mode::state::update(&store, |live| {
+            for app in [AppType::Claude, AppType::Codex] {
+                live.apps
+                    .entry(app.as_str().to_string())
+                    .or_default()
+                    .set_mode_state(crate::mode::state::ModeState {
+                        mode: Some(crate::mode::state::Mode::Proxy),
+                        attached: true,
+                        proxy_route: Some("route-placeholder".into()),
+                        contract: None,
+                    });
+            }
+        })
+        .unwrap();
+
+        // Seed proxy contract in Claude settings.json and Codex config.toml.
+        let claude_path = crate::config::get_claude_settings_path();
+        std::fs::create_dir_all(claude_path.parent().unwrap()).unwrap();
+        let claude_proxy = json!({
+            "env": {
+                "ANTHROPIC_BASE_URL": "http://127.0.0.1:15721",
+                "ANTHROPIC_AUTH_TOKEN": "PROXY_MANAGED"
+            }
+        });
+        crate::config::write_json_file(&claude_path, &claude_proxy).unwrap();
+
+        let codex_path = crate::codex_config::get_codex_config_path();
+        std::fs::create_dir_all(codex_path.parent().unwrap()).unwrap();
+        let codex_proxy = "model_provider = \"custom\"\n\n[model_providers.custom]\nbase_url = \"http://127.0.0.1:15721/v1\"\nexperimental_bearer_token = \"PROXY_MANAGED\"\n";
+        std::fs::write(&codex_path, codex_proxy).unwrap();
+
+        // 1. ProviderService::add_with_outcome for Claude in proxy mode must not clobber settings.json.
+        let claude_card = Provider::with_id(
+            "c-first".into(),
+            "Claude First".into(),
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://direct.example",
+                    "ANTHROPIC_AUTH_TOKEN": "sk-direct"
+                }
+            }),
+            None,
+        );
+        let res =
+            ProviderService::add_with_outcome(&state, AppType::Claude, claude_card, true).unwrap();
+        assert!(!res.client_config_changed);
+        let live_claude: Value = crate::config::read_json_file(&claude_path).unwrap();
+        assert_eq!(
+            live_claude["env"]["ANTHROPIC_AUTH_TOKEN"].as_str(),
+            Some("PROXY_MANAGED")
+        );
+
+        // 2. add_claude_from_editor in proxy mode must also not clobber proxy key fields.
+        let claude_editor_card = Provider::with_id(
+            "c-editor".into(),
+            "Claude Editor".into(),
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": "https://direct-editor.example",
+                    "ANTHROPIC_AUTH_TOKEN": "sk-direct-editor"
+                }
+            }),
+            None,
+        );
+        let editor_res = ProviderService::add_from_editor_with_outcome(
+            &state,
+            AppType::Claude,
+            claude_editor_card,
+            true,
+            Some(claude_editor::EditorSave {
+                base: claude_proxy.clone(),
+                draft: None,
+                on_conflict: claude_editor::ConflictPolicy::KeepMine,
+            }),
+        )
+        .unwrap();
+        assert!(!editor_res.client_config_changed);
+        let live_claude_after: Value = crate::config::read_json_file(&claude_path).unwrap();
+        assert_eq!(
+            live_claude_after["env"]["ANTHROPIC_AUTH_TOKEN"].as_str(),
+            Some("PROXY_MANAGED")
+        );
+
+        // 3. add_codex in proxy mode must not clobber config.toml.
+        let codex_card = Provider::with_id(
+            "x-first".into(),
+            "Codex First".into(),
+            json!({
+                "auth": { "OPENAI_API_KEY": "sk-codex-direct" },
+                "config": "model_provider = \"custom\"\n\n[model_providers.custom]\nbase_url = \"https://codex-direct.example/v1\"\nwire_api = \"responses\"\n"
+            }),
+            None,
+        );
+        let codex_res =
+            ProviderService::add_with_outcome(&state, AppType::Codex, codex_card, true).unwrap();
+        assert!(!codex_res.client_config_changed);
+        let live_codex = std::fs::read_to_string(&codex_path).unwrap();
+        assert!(live_codex.contains("PROXY_MANAGED"), "{live_codex}");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn update_codex_rolls_back_new_row_when_existing_is_none() {
+        let (_home, state) = test_state();
+        let codex_path = crate::codex_config::get_codex_config_path();
+        std::fs::create_dir_all(codex_path.parent().unwrap()).unwrap();
+        // Corrupt live config.toml so live write fails after save_provider.
+        std::fs::write(&codex_path, "broken = [\n").unwrap();
+
+        let card = Provider::with_id(
+            "codex-new".into(),
+            "Codex New".into(),
+            json!({
+                "auth": { "OPENAI_API_KEY": "sk-test" },
+                "config": "model_provider = \"custom\"\n\n[model_providers.custom]\nbase_url = \"https://api.example.com/v1\"\nwire_api = \"responses\"\n"
+            }),
+            None,
+        );
+
+        let err = ProviderService::update_codex(&state, &card, None, true)
+            .expect_err("corrupt config.toml must fail update_codex");
+        assert!(!err.to_string().is_empty());
+        assert!(
+            state
+                .db
+                .get_provider_by_id("codex-new", &AppType::Codex)
+                .unwrap()
+                .is_none(),
+            "inserted row must be rolled back when existing is None"
+        );
     }
 }

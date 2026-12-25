@@ -334,8 +334,7 @@ fn init_edition_with(
     app_installed: impl Fn(WorkBuddyEdition) -> bool,
     has_data: impl Fn(WorkBuddyEdition) -> bool,
 ) -> Option<WorkBuddyEdition> {
-    let mut settings = crate::settings::get_settings();
-    if settings.workbuddy_edition.is_some() {
+    if crate::settings::get_settings().workbuddy_edition.is_some() {
         return None;
     }
     let cn_app = app_installed(WorkBuddyEdition::Cn);
@@ -349,12 +348,17 @@ fn init_edition_with(
         (false, false)
     };
     let detected = detect_sole_installed_edition_with(cn_app, global_app, cn_data, global_data)?;
-    settings.workbuddy_edition = Some(detected);
-    if let Err(error) = crate::settings::update_settings(settings) {
+    let mut updated = false;
+    if let Err(error) = crate::settings::mutate_settings(|settings| {
+        if settings.workbuddy_edition.is_none() {
+            settings.workbuddy_edition = Some(detected);
+            updated = true;
+        }
+    }) {
         log::warn!("保存检测到的 WorkBuddy 版本失败: {error}");
         return None;
     }
-    Some(detected)
+    updated.then_some(detected)
 }
 
 /// 启动时若尚未选定 WorkBuddy 版本且本机只安装了其中一版，则将其写入设置固定下来。

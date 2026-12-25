@@ -186,6 +186,102 @@ async fn zstd_body(plain: &Bytes) -> Option<Vec<u8>> {
     }
 }
 
+/// Read up to `max_bytes` from `response` within `timeout`, preserving already-read
+/// prefix bytes if the body exceeds `max_bytes`, errors, or times out.
+/// Returns `(body, truncated_or_incomplete)`.
+async fn read_bounded_prefix_with_timeout(
+    response: ProxyResponse,
+    max_bytes: usize,
+    timeout: std::time::Duration,
+) -> (Bytes, bool) {
+    let mut buf = bytes::BytesMut::new();
+    let mut truncated_or_incomplete = false;
+    let read_res = tokio::time::timeout(timeout, async {
+        let mut stream = response.bytes_stream();
+        while let Some(item) = stream.next().await {
+            let chunk = match item {
+                Ok(chunk) => chunk,
+                Err(_) => {
+                    truncated_or_incomplete = true;
+                    return;
+                }
+            };
+            let remaining = max_bytes.saturating_sub(buf.len());
+            if chunk.len() > remaining {
+                buf.extend_from_slice(&chunk[..remaining]);
+                truncated_or_incomplete = true;
+                return;
+            }
+            buf.extend_from_slice(&chunk);
+        }
+    })
+    .await;
+    if read_res.is_err() {
+        truncated_or_incomplete = true;
+    }
+    (buf.freeze(), truncated_or_incomplete)
+}
+
+/// Buffer up to `max_bytes` of an HTTP 400 response within `timeout` to inspect
+/// whether the upstream rejected a proxy-compressed request body.
+///
+/// Keeps already-read prefix bytes when the body exceeds `max_bytes`, errors, or
+/// times out, and strips `content-encoding`, `content-length`, and `transfer-encoding`
+/// whenever the buffered body is truncated or replaced so downstream framing and
+/// decompression never see mismatched headers.
+pub(super) async fn buffer_400_for_rejection_check<F>(
+    response: ProxyResponse,
+    max_bytes: usize,
+    timeout: std::time::Duration,
+    is_rejection: F,
+) -> (ProxyResponse, bool)
+where
+    F: FnOnce(&[u8]) -> bool,
+{
+    let status = response.status();
+    let mut headers = response.headers().clone();
+    let (mut body, truncated_or_incomplete) =
+        read_bounded_prefix_with_timeout(response, max_bytes, timeout).await;
+
+    let decoded_for_check = if truncated_or_incomplete {
+        let decoded_prefix =
+            match get_content_encoding(&headers) {
+                Some(encoding) if !body.is_empty() => {
+                    match crate::proxy::content_encoding::read_stream_decoded_prefix(
+                        &encoding,
+                        futures::stream::once(futures::future::ready(Ok::<Bytes, std::io::Error>(
+                            body.clone(),
+                        ))),
+                        max_bytes,
+                        max_bytes,
+                    )
+                    .await
+                    {
+                        Ok(crate::proxy::content_encoding::PrefixDecompressResult::Decoded(
+                            plain,
+                        )) if !plain.is_empty() => Some(plain),
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+        crate::proxy::response_processor::strip_entity_headers_for_rebuilt_body(&mut headers);
+        if let Some(plain) = decoded_prefix {
+            body = Bytes::from(plain);
+        }
+        None
+    } else {
+        get_content_encoding(&headers).and_then(|encoding| {
+            decompress_body_with_limit(&encoding, &body, max_bytes)
+                .ok()
+                .flatten()
+        })
+    };
+
+    let rejected = is_rejection(decoded_for_check.as_deref().unwrap_or(&body));
+    (ProxyResponse::buffered(status, headers, body), rejected)
+}
+
 /// 判断响应是不是在拒绝压缩体。要看正文时会读完它，所以连同可继续使用的响应一起返回。
 async fn detect_compression_rejection(response: ProxyResponse) -> (ProxyResponse, bool) {
     match response.status() {
@@ -193,25 +289,13 @@ async fn detect_compression_rejection(response: ProxyResponse) -> (ProxyResponse
         http::StatusCode::BAD_REQUEST => {}
         _ => return (response, false),
     }
-    let status = response.status();
-    let headers = response.headers().clone();
-    let body = match tokio::time::timeout(
+    buffer_400_for_rejection_check(
+        response,
+        MAX_RESPONSE_BODY_BYTES,
         REJECTION_BODY_TIMEOUT,
-        response.bytes_with_limit(MAX_RESPONSE_BODY_BYTES),
+        is_compression_rejection,
     )
     .await
-    {
-        Ok(Ok(body)) => body,
-        // 正文读不到就按普通 400 交给后面处理
-        _ => Bytes::new(),
-    };
-    let decoded = get_content_encoding(&headers).and_then(|encoding| {
-        decompress_body_with_limit(&encoding, &body, MAX_RESPONSE_BODY_BYTES)
-            .ok()
-            .flatten()
-    });
-    let rejected = is_compression_rejection(decoded.as_deref().unwrap_or(&body));
-    (ProxyResponse::buffered(status, headers, body), rejected)
 }
 
 /// 400 的正文是不是说压缩体有问题。
@@ -235,4 +319,152 @@ pub(super) fn is_compression_rejection(body: &[u8]) -> bool {
                 .iter()
                 .any(|marker| text.contains(marker))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flate2::{write::GzEncoder, Compression};
+    use std::io::Write;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn buffer_400_preserves_prefix_and_strips_stale_headers_over_cap() {
+        let full = vec![b'x'; 80 * 1024];
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_str(&full.len().to_string()).unwrap(),
+        );
+        headers.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("text/plain"),
+        );
+        let chunks: Vec<Result<Bytes, std::io::Error>> = full
+            .chunks(16 * 1024)
+            .map(|c| Ok(Bytes::copy_from_slice(c)))
+            .collect();
+        let resp = ProxyResponse::streamed(
+            http::StatusCode::BAD_REQUEST,
+            headers,
+            futures::stream::iter(chunks),
+        );
+
+        let (buffered, rejected) = buffer_400_for_rejection_check(
+            resp,
+            64 * 1024,
+            Duration::from_secs(5),
+            is_compression_rejection,
+        )
+        .await;
+        assert!(!rejected);
+        assert!(buffered
+            .headers()
+            .get(http::header::CONTENT_LENGTH)
+            .is_none());
+        assert!(buffered
+            .headers()
+            .get(http::header::CONTENT_ENCODING)
+            .is_none());
+        assert_eq!(
+            buffered.headers().get(http::header::CONTENT_TYPE).unwrap(),
+            "text/plain"
+        );
+        let body = buffered.bytes_with_limit(128 * 1024).await.unwrap();
+        assert_eq!(body.len(), 64 * 1024);
+        assert_eq!(body.as_ref(), &full[..64 * 1024]);
+    }
+
+    #[tokio::test]
+    async fn buffer_400_strips_content_encoding_and_length_on_truncated_gzip_or_timeout() {
+        // Case 1: gzip response exceeding the 64 KiB compressed cap -> strips stale headers and
+        // preserves decoded plaintext prefix.
+        let mut plain = Vec::with_capacity(140 * 1024);
+        plain.extend_from_slice(b"err-line-000000-payload-data\n");
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        while plain.len() < 128 * 1024 {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            // High-entropy printable ASCII so gzip output reliably exceeds 64 KiB.
+            plain.push(b'!' + ((state % 94) as u8));
+        }
+        let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(&plain).unwrap();
+        let compressed = encoder.finish().unwrap();
+        assert!(compressed.len() > 64 * 1024);
+
+        let mut headers = http::HeaderMap::new();
+        headers.insert(
+            http::header::CONTENT_ENCODING,
+            http::HeaderValue::from_static("gzip"),
+        );
+        headers.insert(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_str(&compressed.len().to_string()).unwrap(),
+        );
+        let resp = ProxyResponse::buffered(
+            http::StatusCode::BAD_REQUEST,
+            headers,
+            Bytes::from(compressed),
+        );
+
+        let (buffered, rejected) = buffer_400_for_rejection_check(
+            resp,
+            64 * 1024,
+            Duration::from_secs(5),
+            is_compression_rejection,
+        )
+        .await;
+        assert!(!rejected);
+        assert!(buffered
+            .headers()
+            .get(http::header::CONTENT_ENCODING)
+            .is_none());
+        assert!(buffered
+            .headers()
+            .get(http::header::CONTENT_LENGTH)
+            .is_none());
+        let body = buffered.bytes_with_limit(128 * 1024).await.unwrap();
+        assert!(!body.is_empty());
+        assert!(body.starts_with(b"err-line-000000-payload-data\n"));
+
+        // Case 2: stalled stream timeout after partial chunk -> keeps prefix & strips stale headers.
+        let mut stalled_headers = http::HeaderMap::new();
+        stalled_headers.insert(
+            http::header::CONTENT_ENCODING,
+            http::HeaderValue::from_static("gzip"),
+        );
+        stalled_headers.insert(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_static("9999"),
+        );
+        let stalled_stream = async_stream::stream! {
+            yield Ok::<Bytes, std::io::Error>(Bytes::from_static(b"partial-error"));
+            futures::future::pending::<()>().await;
+        };
+        let stalled = ProxyResponse::streamed(
+            http::StatusCode::BAD_REQUEST,
+            stalled_headers,
+            stalled_stream,
+        );
+        let (buffered, rejected) = buffer_400_for_rejection_check(
+            stalled,
+            64 * 1024,
+            Duration::from_millis(30),
+            is_compression_rejection,
+        )
+        .await;
+        assert!(!rejected);
+        assert!(buffered
+            .headers()
+            .get(http::header::CONTENT_ENCODING)
+            .is_none());
+        assert!(buffered
+            .headers()
+            .get(http::header::CONTENT_LENGTH)
+            .is_none());
+        let body = buffered.bytes_with_limit(64 * 1024).await.unwrap();
+        assert_eq!(body.as_ref(), b"partial-error");
+    }
 }

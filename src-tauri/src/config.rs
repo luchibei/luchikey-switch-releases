@@ -178,6 +178,14 @@ pub(crate) fn path_is_within(base: &Path, path: &Path) -> bool {
         return true;
     }
 
+    if base_key.is_empty() {
+        return false;
+    }
+
+    if base_key.ends_with('/') {
+        return path_key.starts_with(&base_key);
+    }
+
     let prefix = format!("{base_key}/");
     path_key.starts_with(&prefix)
 }
@@ -1446,6 +1454,19 @@ mod tests {
         let value: serde_json::Value = read_json_file(&path).expect("read bom json");
         assert_eq!(value["ok"], serde_json::json!(true));
         assert_eq!(value["count"], serde_json::json!(2));
+    }
+
+    #[test]
+    fn path_is_within_handles_root_and_boundaries() {
+        assert!(path_is_within(Path::new("/"), Path::new("/")));
+        assert!(path_is_within(Path::new("/"), Path::new("/foo")));
+        assert!(path_is_within(Path::new("/"), Path::new("/foo/bar")));
+        assert!(!path_is_within(Path::new("/"), Path::new("foo")));
+        assert!(!path_is_within(Path::new(""), Path::new("/foo")));
+        assert!(path_is_within(Path::new("/foo"), Path::new("/foo/bar")));
+        assert!(path_is_within(Path::new("/foo/"), Path::new("/foo/bar")));
+        assert!(!path_is_within(Path::new("/foo"), Path::new("/foobar")));
+        assert!(!path_is_within(Path::new("/foo"), Path::new("/foo/../bar")));
     }
 }
 

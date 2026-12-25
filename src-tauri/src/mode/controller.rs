@@ -1300,11 +1300,12 @@ pub async fn detach_all(state: &AppState) {
     }
 }
 
-/// 崩溃急救 / `--detach-proxy` 专用：先执行 `detach_all`，再对仍残留 `PROXY_TOKEN_PLACEHOLDER`
-/// 的客户端配置兜底写回直连，确保无运行中的 15721 时 CLI 不会持续 `Connection refused`。
+/// 崩溃急救 / `--detach-proxy` 专用：将全部已接上本地路由的应用（含 `ClaudeDesktop`）写回
+/// 直连，再对仍残留 `PROXY_TOKEN_PLACEHOLDER` 的客户端配置兜底写回直连，确保无运行中的 15721
+/// 时 CLI 与桌面端都不会持续 `Connection refused`。
 pub async fn detach_all_for_recovery(state: &AppState) -> usize {
     let mut recovered = 0usize;
-    for app in route_mode_apps().filter(|app| *app != AppType::ClaudeDesktop) {
+    for app in route_mode_apps() {
         let result = match lock_settled(state, &app).await {
             Ok(_guard) => {
                 let mode = current::mode_state(&app);
@@ -2504,3 +2505,46 @@ mod tests;
 
 #[cfg(test)]
 mod mode_tests;
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::*;
+    use crate::database::Database;
+    use crate::test_support::TestHome;
+    use serial_test::serial;
+    use std::sync::Arc;
+
+    #[tokio::test]
+    #[serial]
+    async fn detach_all_for_recovery_includes_attached_claude_desktop() {
+        let _home = TestHome::new();
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let state = AppState::new(db);
+        let store = DeviceStore::for_device();
+
+        state::update(&store, |live| {
+            let entry = live
+                .apps
+                .entry(AppType::ClaudeDesktop.as_str().to_string())
+                .or_default();
+            entry.set_mode_state(ModeState {
+                mode: Some(Mode::Proxy),
+                attached: true,
+                proxy_route: Some("desktop-relay".to_string()),
+                contract: None,
+            });
+        })
+        .expect("seed attached ClaudeDesktop state");
+
+        let recovered = detach_all_for_recovery(&state).await;
+        assert_eq!(recovered, 1);
+
+        let after = current::mode_state(&AppType::ClaudeDesktop);
+        assert!(after.is_proxy(), "mode should remain proxy after detach");
+        assert!(
+            !after.attached,
+            "ClaudeDesktop must be detached by recovery"
+        );
+        assert!(after.contract.is_none());
+    }
+}

@@ -621,35 +621,68 @@ fn timestamp_secs_to_ms(secs: f64) -> Option<i64> {
     (secs.is_finite() && secs > 0.0).then(|| (secs * 1000.0).round() as i64)
 }
 
+#[cfg(windows)]
+fn reject_wsl_sqlite_delete(db_path: &Path) -> Result<(), String> {
+    if crate::session_manager::hermes_wsl::is_wsl(db_path) {
+        return Err(
+            "Deleting Hermes SQLite sessions stored in WSL is not supported directly from Windows (opening WSL SQLite databases over 9P can corrupt WAL). Delete the session from inside WSL instead."
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
 /// Delete a session from the Hermes SQLite database.
 pub fn delete_session_sqlite(session_id: &str, source: &str) -> Result<bool, String> {
-    let (db_path, ref_session_id) = parse_sqlite_source(source)
+    let (raw_db_path, ref_session_id) = parse_sqlite_source(source)
         .ok_or_else(|| format!("Invalid SQLite source reference: {source}"))?;
-    let db_path = db_path
-        .canonicalize()
-        .map_err(|e| format!("Failed to canonicalize Hermes database path: {e}"))?;
-    let expected_db_path = get_hermes_db_path()
-        .canonicalize()
-        .map_err(|e| format!("Failed to canonicalize expected Hermes database path: {e}"))?;
 
     if ref_session_id != session_id {
         return Err(format!(
             "Hermes SQLite session ID mismatch: expected {session_id}, found {ref_session_id}"
         ));
     }
+
+    #[cfg(windows)]
+    reject_wsl_sqlite_delete(&raw_db_path)?;
+
+    let db_path = raw_db_path
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize Hermes database path: {e}"))?;
+
+    #[cfg(windows)]
+    reject_wsl_sqlite_delete(&db_path)?;
+
+    let expected_db_path = get_hermes_db_path()
+        .canonicalize()
+        .map_err(|e| format!("Failed to canonicalize expected Hermes database path: {e}"))?;
+
     if db_path != expected_db_path {
         return Err("SQLite path does not match expected Hermes database".to_string());
     }
 
     let conn =
         Connection::open(&db_path).map_err(|e| format!("Failed to open Hermes database: {e}"))?;
+    delete_session_from_conn(&conn, session_id)
+}
 
+fn delete_session_from_conn(conn: &Connection, session_id: &str) -> Result<bool, String> {
     let tx = conn
         .unchecked_transaction()
         .map_err(|e| format!("Failed to begin transaction: {e}"))?;
 
-    // Delete messages first (child records)
-    let _ = tx.execute("DELETE FROM messages WHERE session_id = ?1", [session_id]);
+    // Delete messages first (child records); skip only when the messages table does not exist.
+    let has_messages: bool = tx
+        .query_row(
+            "SELECT COUNT(*) > 0 FROM sqlite_master WHERE type='table' AND name='messages'",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("Failed to inspect Hermes database schema: {e}"))?;
+    if has_messages {
+        tx.execute("DELETE FROM messages WHERE session_id = ?1", [session_id])
+            .map_err(|e| format!("Failed to delete Hermes messages: {e}"))?;
+    }
 
     let deleted = tx
         .execute("DELETE FROM sessions WHERE id = ?1", [session_id])
@@ -903,7 +936,30 @@ pub fn load_messages(path: &Path) -> Result<Vec<SessionMessage>, String> {
 }
 
 /// Delete a Hermes JSONL session file.
-pub fn delete_session(_root: &Path, path: &Path, _session_id: &str) -> Result<bool, String> {
+pub fn delete_session(_root: &Path, path: &Path, session_id: &str) -> Result<bool, String> {
+    let ext = path.extension().and_then(|e| e.to_str());
+    if !matches!(ext, Some("jsonl" | "json")) {
+        return Err(format!(
+            "Unsupported Hermes session file extension: {}",
+            path.display()
+        ));
+    }
+
+    let meta =
+        parse_jsonl_session_with_status(path, &mut ScanStatus::default()).ok_or_else(|| {
+            format!(
+                "Failed to parse Hermes session metadata: {}",
+                path.display()
+            )
+        })?;
+
+    if meta.session_id != session_id {
+        return Err(format!(
+            "Hermes session ID mismatch: expected {session_id}, found {}",
+            meta.session_id
+        ));
+    }
+
     std::fs::remove_file(path).map_err(|e| {
         format!(
             "Failed to delete Hermes session file {}: {e}",
@@ -1038,6 +1094,100 @@ mod tests {
 
         delete_session(dir.path(), &path, "session").expect("should delete");
         assert!(!path.exists());
+    }
+
+    #[test]
+    fn delete_session_rejects_unsupported_extension_and_id_mismatch() {
+        let dir = tempdir().expect("tempdir");
+
+        let txt_path = dir.path().join("notes.txt");
+        std::fs::write(&txt_path, r#"{"type":"session","id":"notes"}"#).expect("write txt");
+        let err = delete_session(dir.path(), &txt_path, "notes")
+            .expect_err("non-json/jsonl extension must be rejected");
+        assert!(err.contains("extension"), "{err}");
+        assert!(txt_path.exists());
+
+        let jsonl_path = dir.path().join("file-stem.jsonl");
+        std::fs::write(&jsonl_path, r#"{"type":"session","id":"real-session-id"}"#)
+            .expect("write jsonl");
+        let err = delete_session(dir.path(), &jsonl_path, "file-stem")
+            .expect_err("mismatched session_id must be rejected");
+        assert!(err.contains("mismatch"), "{err}");
+        assert!(jsonl_path.exists());
+
+        assert!(delete_session(dir.path(), &jsonl_path, "real-session-id")
+            .expect("matching session_id should delete"));
+        assert!(!jsonl_path.exists());
+    }
+
+    #[test]
+    fn delete_session_from_conn_handles_missing_messages_table_and_propagates_errors() {
+        if crate::config::sqlite_unsupported_in_temp_dir() {
+            return;
+        }
+        // 1. Standard schema deletes both messages and session rows cleanly.
+        let dir = tempdir().expect("tempdir");
+        let (_path, conn) = hermes_db(dir.path());
+        conn.execute_batch(
+            "INSERT INTO sessions (id, title, started_at) VALUES ('s1', 'One', 1.0);
+             INSERT INTO sessions (id, title, started_at) VALUES ('s2', 'Two', 2.0);",
+        )
+        .expect("insert sessions");
+        insert_message(&conn, "s1", "user", "bye", 1.0);
+        insert_message(&conn, "s2", "user", "stay", 2.0);
+        assert!(delete_session_from_conn(&conn, "s1").expect("delete s1"));
+        let remaining_sessions: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        let remaining_messages: i64 = conn
+            .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(remaining_sessions, 1);
+        assert_eq!(remaining_messages, 1);
+
+        // 2. Error deleting from messages must propagate and roll back session deletion.
+        conn.execute_batch(
+            "CREATE TRIGGER block_msg_delete BEFORE DELETE ON messages
+             BEGIN SELECT RAISE(ABORT, 'messages delete blocked'); END;",
+        )
+        .expect("create trigger");
+        let err = delete_session_from_conn(&conn, "s2")
+            .expect_err("DELETE FROM messages error must propagate");
+        assert!(err.contains("messages delete blocked"), "{err}");
+        let s2_still_exists: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sessions WHERE id = 's2'", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(s2_still_exists, 1);
+
+        // 3. Missing messages table is tolerated.
+        let sessions_only_conn = Connection::open_in_memory().expect("open in-memory db");
+        sessions_only_conn
+            .execute_batch(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, started_at REAL NOT NULL);
+                 INSERT INTO sessions (id, started_at) VALUES ('solo', 1.0);",
+            )
+            .expect("seed sessions-only db");
+        assert!(delete_session_from_conn(&sessions_only_conn, "solo")
+            .expect("missing messages table should be ignored"));
+        let count: i64 = sessions_only_conn
+            .query_row("SELECT COUNT(*) FROM sessions", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 0);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn delete_session_sqlite_fails_closed_for_wsl_unc_paths() {
+        for source in [
+            r"sqlite:\\wsl.localhost\Ubuntu\home\user\.hermes\state.db#s1",
+            r"sqlite:\\wsl$\Ubuntu\home\user\.hermes\state.db#s1",
+        ] {
+            let err = delete_session_sqlite("s1", source)
+                .expect_err("WSL SQLite deletion must fail closed on Windows");
+            assert!(err.contains("WSL") && err.contains("WAL"), "{err}");
+        }
     }
 
     // ── SQLite (state.db) ───────────────────────────────────────────

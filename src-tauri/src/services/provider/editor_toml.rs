@@ -6,7 +6,7 @@
 use std::path::Path;
 
 use serde_json::Value;
-use toml_edit::{DocumentMut, Item, Table, TableLike};
+use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike};
 
 use crate::error::AppError;
 use crate::live::patch::toml::TomlDocPatch;
@@ -151,27 +151,33 @@ impl TomlDocPatch for TomlEdits {
     }
 }
 
-pub(crate) fn insert_at(doc: &mut DocumentMut, path: &[String], item: Item) {
+pub(crate) fn insert_at(doc: &mut DocumentMut, path: &[String], mut item: Item) {
     let Some((last, parents)) = path.split_last() else {
         return;
     };
     let mut current: &mut dyn TableLike = doc.as_table_mut();
-    // 内联表（`model_providers = { … }`）里只能放值：表要转成内联表。
+    // 内联表（`model_providers = { … }`）里只能放值：表（含缺失的中间层级）要转成内联表。
     let mut inline = false;
     for segment in parents {
         if current.get(segment).and_then(Item::as_table_like).is_none() {
-            current.insert(segment, Item::Table(Table::new()));
+            let child = if inline {
+                Item::Value(toml_edit::Value::InlineTable(InlineTable::new()))
+            } else {
+                Item::Table(Table::new())
+            };
+            current.insert(segment, child);
         }
         let child = current.get_mut(segment).expect("just ensured a table");
-        inline = matches!(child, Item::Value(_));
+        inline |= matches!(child, Item::Value(_));
         current = child.as_table_like_mut().expect("just ensured a table");
     }
-    let item = match item {
-        Item::Table(table) if inline => {
-            Item::Value(toml_edit::Value::InlineTable(table.into_inline_table()))
-        }
-        other => other,
-    };
+    let existing_inline = matches!(
+        current.get(last),
+        Some(Item::Value(toml_edit::Value::InlineTable(_)))
+    );
+    if inline || (existing_inline && matches!(item, Item::Table(_))) {
+        item.make_value();
+    }
     match current.get_mut(last) {
         Some(slot) => {
             let decor = match &*slot {
@@ -234,4 +240,33 @@ fn changes(base_entries: &[Entry], edited_entries: &[Entry]) -> Vec<Change> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn insert_at_creates_nested_inline_tables_without_panicking() {
+        let mut doc: DocumentMut = "outer = { keep = true }\n".parse().unwrap();
+        insert_at(
+            &mut doc,
+            &["outer".into(), "inner".into(), "leaf".into()],
+            toml_edit::value("ok"),
+        );
+
+        let mut nested = Table::new();
+        nested.insert("k", toml_edit::value("v"));
+        insert_at(
+            &mut doc,
+            &["outer".into(), "deep".into(), "sub".into()],
+            Item::Table(nested),
+        );
+
+        let rendered = doc.to_string();
+        let reparsed: DocumentMut = rendered.parse().expect("valid TOML after insert_at");
+        assert_eq!(reparsed["outer"]["keep"].as_bool(), Some(true));
+        assert_eq!(reparsed["outer"]["inner"]["leaf"].as_str(), Some("ok"));
+        assert_eq!(reparsed["outer"]["deep"]["sub"]["k"].as_str(), Some("v"));
+    }
 }

@@ -554,11 +554,7 @@ fn apply_anthropic_delta(block: &mut Value, delta: &Value, tool_input: &mut Stri
     match delta.get("type").and_then(Value::as_str).unwrap_or("") {
         "text_delta" => append("text", delta.get("text").and_then(Value::as_str)),
         "thinking_delta" => append("thinking", delta.get("thinking").and_then(Value::as_str)),
-        "signature_delta" => {
-            if let Some(signature) = delta.get("signature") {
-                object.insert("signature".to_string(), signature.clone());
-            }
-        }
+        "signature_delta" => append("signature", delta.get("signature").and_then(Value::as_str)),
         "input_json_delta" => {
             if let Some(partial) = delta.get("partial_json").and_then(Value::as_str) {
                 tool_input.push_str(partial);

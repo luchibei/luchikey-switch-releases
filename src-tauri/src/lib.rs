@@ -1391,9 +1391,9 @@ pub fn run() {
                 if fresh_install_at_startup {
                     log::info!("✓ First-run welcome notice pending");
                 } else {
-                    let mut settings = crate::settings::get_settings();
-                    settings.first_run_notice_confirmed = Some(true);
-                    if let Err(e) = crate::settings::update_settings(settings) {
+                    if let Err(e) = crate::settings::mutate_settings(|settings| {
+                        settings.first_run_notice_confirmed = Some(true);
+                    }) {
                         log::warn!("✗ Failed to persist existing-user first-run confirmation: {e}");
                     }
                 }

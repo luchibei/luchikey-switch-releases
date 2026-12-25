@@ -4,7 +4,7 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
+use toml_edit::{DocumentMut, InlineTable, Item, Table, TableLike, Value};
 
 use super::{decode_utf8, line_column, KeyPath, LivePatch, LiveWriteError};
 
@@ -60,24 +60,26 @@ impl TomlPatch {
 
         for (key_path, item) in &self.set {
             let (parent, key) = split(key_path);
-            let table = ensure_table_mut(path, root, parent)?;
+            let (table, inline) = ensure_table_mut(path, root, parent)?;
             match table.get_mut(key) {
                 Some(slot) => {
-                    let mut replacement = item.clone();
+                    let target_inline =
+                        inline || matches!(slot, Item::Value(Value::InlineTable(_)));
+                    let mut replacement = item_for_container(item.clone(), target_inline);
                     keep_layout(slot, &mut replacement);
                     *slot = replacement;
                 }
                 None => {
-                    table.insert(key, item.clone());
+                    table.insert(key, item_for_container(item.clone(), inline));
                 }
             }
         }
 
         for (key_path, item) in &self.seed {
             let (parent, key) = split(key_path);
-            let table = ensure_table_mut(path, root, parent)?;
+            let (table, inline) = ensure_table_mut(path, root, parent)?;
             if !table.contains_key(key) {
-                table.insert(key, item.clone());
+                table.insert(key, item_for_container(item.clone(), inline));
             }
         }
 
@@ -216,25 +218,41 @@ fn table_at_mut<'a>(
     Ok(Some(current))
 }
 
-/// 沿路径找到表，缺失的层级建成隐式标准表（不单独输出 `[a]` 表头）。
+/// 内联表里只能放值：按容器形态把标准表/表数组转成内联值。
+fn item_for_container(mut item: Item, inline: bool) -> Item {
+    if inline {
+        item.make_value();
+    }
+    item
+}
+
+/// 沿路径找到表，缺失的层级建成隐式标准表（不单独输出 `[a]` 表头）；外层已是内联表时，
+/// 内层缺失的层级建成内联表。返回目标表以及它是否位于内联表内。
 fn ensure_table_mut<'a>(
     path: &Path,
     root: &'a mut Table,
     segments: &[String],
-) -> Result<&'a mut dyn TableLike, LiveWriteError> {
+) -> Result<(&'a mut dyn TableLike, bool), LiveWriteError> {
     let mut current: &mut dyn TableLike = root;
+    let mut inline = false;
     for (depth, segment) in segments.iter().enumerate() {
         if !current.contains_key(segment) {
-            let mut table = Table::new();
-            table.set_implicit(true);
-            current.insert(segment, Item::Table(table));
+            let child = if inline {
+                Item::Value(Value::InlineTable(InlineTable::new()))
+            } else {
+                let mut table = Table::new();
+                table.set_implicit(true);
+                Item::Table(table)
+            };
+            current.insert(segment, child);
         }
-        current = current
-            .get_mut(segment)
-            .and_then(Item::as_table_like_mut)
+        let item = current.get_mut(segment).expect("just ensured segment");
+        inline |= matches!(item, Item::Value(_));
+        current = item
+            .as_table_like_mut()
             .ok_or_else(|| shape_error(path, &segments[..=depth]))?;
     }
-    Ok(current)
+    Ok((current, inline))
 }
 
 #[cfg(test)]
@@ -403,5 +421,44 @@ command = "fs-server"
         };
         let out = apply(&patch, "\u{feff}model = \"old\"\n[ui]\nk = 1\n");
         assert_eq!(out, "\u{feff}model = \"gpt-5\"\n[ui]\nk = 1\n");
+    }
+
+    #[test]
+    fn inline_tables_support_nested_missing_parents_and_table_items() {
+        let patch = TomlPatch {
+            set: vec![
+                (
+                    KeyPath::new(&["outer", "missing", "leaf"]),
+                    value("nested-val"),
+                ),
+                (
+                    KeyPath::new(&["providers", "new_one"]),
+                    table("name = \"New\"\nbase_url = \"https://new.example/v1\"\n"),
+                ),
+                (
+                    KeyPath::new(&["providers", "existing"]),
+                    table("name = \"Updated\"\nbase_url = \"https://upd.example/v1\"\n"),
+                ),
+            ],
+            seed: vec![(
+                KeyPath::new(&["providers", "seeded"]),
+                table("name = \"Seeded\"\n"),
+            )],
+            ..TomlPatch::default()
+        };
+        let pre = concat!(
+            "outer = { keep = 1 }\n",
+            "providers = { existing = { name = \"Old\" } }\n",
+        );
+        let out = apply(&patch, pre);
+        let doc: DocumentMut = out.parse().expect("valid TOML after inline patch");
+        assert_eq!(doc["outer"]["keep"].as_integer(), Some(1));
+        assert_eq!(doc["outer"]["missing"]["leaf"].as_str(), Some("nested-val"));
+        assert_eq!(doc["providers"]["new_one"]["name"].as_str(), Some("New"));
+        assert_eq!(
+            doc["providers"]["existing"]["name"].as_str(),
+            Some("Updated")
+        );
+        assert_eq!(doc["providers"]["seeded"]["name"].as_str(), Some("Seeded"));
     }
 }

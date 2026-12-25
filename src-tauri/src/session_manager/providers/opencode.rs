@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::path::{Path, PathBuf};
+use std::ffi::OsStr;
+use std::path::{Component, Path, PathBuf};
 
 use rusqlite::{Connection, OptionalExtension};
 use serde_json::Value;
@@ -724,8 +725,44 @@ fn load_session_parts(
     map
 }
 
+fn validate_single_path_segment(value: &str, label: &str) -> Result<(), String> {
+    if value.is_empty() || value.contains(['/', '\\', ':', '\0']) {
+        return Err(format!("Invalid {label}: {value:?}"));
+    }
+    let mut components = Path::new(value).components();
+    match (components.next(), components.next()) {
+        (Some(Component::Normal(segment)), None) if segment == OsStr::new(value) => Ok(()),
+        _ => Err(format!("Invalid {label}: {value:?}")),
+    }
+}
+
 pub fn delete_session(storage: &Path, path: &Path, session_id: &str) -> Result<bool, String> {
-    if path.file_name().and_then(|name| name.to_str()) != Some(session_id) {
+    validate_single_path_segment(session_id, "OpenCode session ID")?;
+
+    let expected_message_root = storage.join("message").canonicalize().map_err(|e| {
+        format!(
+            "Failed to resolve OpenCode message root {}: {e}",
+            storage.join("message").display()
+        )
+    })?;
+    let canonical_path = path.canonicalize().map_err(|e| {
+        format!(
+            "Failed to resolve OpenCode session path {}: {e}",
+            path.display()
+        )
+    })?;
+
+    if canonical_path.parent() != Some(expected_message_root.as_path()) {
+        return Err(format!(
+            "OpenCode session path must reside directly under {}: found {}",
+            expected_message_root.display(),
+            canonical_path.display()
+        ));
+    }
+
+    if path.file_name().and_then(|name| name.to_str()) != Some(session_id)
+        || canonical_path.file_name().and_then(|name| name.to_str()) != Some(session_id)
+    {
         return Err(format!(
             "OpenCode session path does not match session ID: expected {session_id}, found {}",
             path.display()
@@ -733,7 +770,7 @@ pub fn delete_session(storage: &Path, path: &Path, session_id: &str) -> Result<b
     }
 
     let mut message_files = Vec::new();
-    collect_json_files(path, &mut message_files);
+    collect_json_files(&canonical_path, &mut message_files);
 
     let mut message_ids = Vec::new();
     for message_path in &message_files {
@@ -746,6 +783,7 @@ pub fn delete_session(storage: &Path, path: &Path, session_id: &str) -> Result<b
             Err(_) => continue,
         };
         if let Some(message_id) = value.get("id").and_then(Value::as_str) {
+            validate_single_path_segment(message_id, "OpenCode message ID")?;
             message_ids.push(message_id.to_string());
         }
     }
@@ -770,10 +808,10 @@ pub fn delete_session(storage: &Path, path: &Path, session_id: &str) -> Result<b
         )
     })?;
 
-    remove_dir_all_if_exists(path).map_err(|e| {
+    remove_dir_all_if_exists(&canonical_path).map_err(|e| {
         format!(
             "Failed to delete OpenCode message directory {}: {e}",
-            path.display()
+            canonical_path.display()
         )
     })?;
 
@@ -1195,6 +1233,100 @@ mod tests {
             .join("project")
             .join(format!("{project_id}.json"))
             .exists());
+    }
+
+    #[test]
+    fn delete_session_rejects_message_id_path_traversal_and_absolute_paths() {
+        let temp = tempdir().expect("tempdir");
+        let storage = temp.path().join("storage");
+        let session_id = "ses_traversal";
+        let message_dir = storage.join("message").join(session_id);
+        let evil_dir = storage.join("evil");
+        let outside_dir = temp.path().join("outside");
+
+        std::fs::create_dir_all(&message_dir).expect("create message dir");
+        std::fs::create_dir_all(storage.join("part")).expect("create part dir");
+        std::fs::create_dir_all(&evil_dir).expect("create evil dir");
+        std::fs::create_dir_all(&outside_dir).expect("create outside dir");
+        std::fs::write(evil_dir.join("keep.txt"), "keep").expect("write evil sentinel");
+        std::fs::write(outside_dir.join("keep.txt"), "keep").expect("write outside sentinel");
+
+        let outside_abs = outside_dir.to_string_lossy().into_owned();
+        let cases = [
+            "../evil",
+            "..\\evil",
+            outside_abs.as_str(),
+            "/abs/evil",
+            "C:evil",
+            "..",
+            ".",
+            "",
+        ];
+
+        for bad_id in cases {
+            std::fs::write(
+                message_dir.join("msg.json"),
+                serde_json::json!({ "id": bad_id, "sessionID": session_id, "role": "user" })
+                    .to_string(),
+            )
+            .expect("write malicious message");
+
+            let err = delete_session(&storage, &message_dir, session_id)
+                .expect_err(&format!("message_id {bad_id:?} must be rejected"));
+            assert!(
+                err.contains("Invalid OpenCode message ID"),
+                "unexpected error for {bad_id:?}: {err}"
+            );
+            assert!(evil_dir.join("keep.txt").exists());
+            assert!(outside_dir.join("keep.txt").exists());
+            assert!(message_dir.exists());
+        }
+    }
+
+    #[test]
+    fn delete_session_rejects_non_message_parent_and_invalid_session_ids() {
+        let temp = tempdir().expect("tempdir");
+        let storage = temp.path().join("storage");
+        let session_root = storage.join("session");
+        let part_root = storage.join("part");
+        let nested_dir = storage.join("message").join("nested").join("ses_nested");
+
+        std::fs::create_dir_all(&session_root).expect("create session root");
+        std::fs::create_dir_all(&part_root).expect("create part root");
+        std::fs::create_dir_all(&nested_dir).expect("create nested dir");
+        std::fs::write(session_root.join("keep.json"), "{}").expect("write session sentinel");
+        std::fs::write(part_root.join("keep.json"), "{}").expect("write part sentinel");
+
+        // source_path = storage/session with session_id = "session" must NOT wipe storage/session
+        let err = delete_session(&storage, &session_root, "session")
+            .expect_err("storage/session must be rejected");
+        assert!(err.contains("must reside directly under"), "{err}");
+        assert!(session_root.join("keep.json").exists());
+
+        // source_path = storage/part with session_id = "part" must NOT wipe storage/part
+        let err = delete_session(&storage, &part_root, "part")
+            .expect_err("storage/part must be rejected");
+        assert!(err.contains("must reside directly under"), "{err}");
+        assert!(part_root.join("keep.json").exists());
+
+        // Deeply nested directory under storage/message must also be rejected
+        let err = delete_session(&storage, &nested_dir, "ses_nested")
+            .expect_err("nested message dir must be rejected");
+        assert!(err.contains("must reside directly under"), "{err}");
+        assert!(nested_dir.exists());
+
+        // Traversal and absolute session_id values must be rejected up front
+        let valid_dir = storage.join("message").join("ses_valid");
+        std::fs::create_dir_all(&valid_dir).expect("create valid dir");
+        for bad_session_id in ["../evil", "..\\evil", "/tmp/evil", "C:evil", "..", ""] {
+            let err = delete_session(&storage, &valid_dir, bad_session_id)
+                .expect_err(&format!("session_id {bad_session_id:?} must be rejected"));
+            assert!(
+                err.contains("Invalid OpenCode session ID"),
+                "unexpected error for {bad_session_id:?}: {err}"
+            );
+        }
+        assert!(valid_dir.exists());
     }
 
     #[test]

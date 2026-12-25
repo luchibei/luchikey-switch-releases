@@ -123,7 +123,7 @@ pub fn remove_env_entries_preserving_layout(
             && entry.split_once('=').is_some_and(|(key, value)| {
                 doomed
                     .get(key.trim())
-                    .is_some_and(|doomed_value| doomed_value == value.trim())
+                    .is_some_and(|doomed_value| doomed_value == env_value(value))
             });
 
         if hit {
@@ -611,5 +611,38 @@ KEY_WITH-DASH=value";
         let cleaned = remove_env_entries_preserving_layout(content, &doomed)
             .expect("BOM-prefixed first line must match and be removed");
         assert_eq!(cleaned, "\u{feff}GEMINI_MODEL=gemini-2.5-pro\n");
+    }
+
+    #[test]
+    fn test_remove_env_entries_matches_quoted_and_inline_commented_lines() {
+        let content = concat!(
+            "# header\n",
+            "GOOGLE_API_KEY=\"AIza-leaked\"\n",
+            "GEMINI_API_KEY='sk-leaked'\n",
+            "GOOGLE_GEMINI_BASE_URL=`https://leaked.example` # trailing comment\n",
+            "export GOOGLE_CLOUD_PROJECT=\"proj-leaked\" # exported\n",
+            "GEMINI_MODEL=gemini-2.5-pro # inline note\n",
+            "GOOGLE_API_KEY=\"AIza-keep\" # user key\n",
+            "OTHER_KEY=keep\n",
+        );
+        let mut doomed = HashMap::new();
+        doomed.insert("GOOGLE_API_KEY".to_string(), "AIza-leaked".to_string());
+        doomed.insert("GEMINI_API_KEY".to_string(), "sk-leaked".to_string());
+        doomed.insert(
+            "GOOGLE_GEMINI_BASE_URL".to_string(),
+            "https://leaked.example".to_string(),
+        );
+        doomed.insert(
+            "GOOGLE_CLOUD_PROJECT".to_string(),
+            "proj-leaked".to_string(),
+        );
+        doomed.insert("GEMINI_MODEL".to_string(), "gemini-2.5-pro".to_string());
+
+        let cleaned = remove_env_entries_preserving_layout(content, &doomed)
+            .expect("quoted and inline-commented leaked entries must be removed");
+        assert_eq!(
+            cleaned,
+            "# header\nGOOGLE_API_KEY=\"AIza-keep\" # user key\nOTHER_KEY=keep\n"
+        );
     }
 }

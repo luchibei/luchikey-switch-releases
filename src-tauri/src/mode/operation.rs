@@ -434,7 +434,7 @@ pub fn commit_target(
                 entry.written = Some(written.clone());
             }
             if let Some(stack) = &target.stack {
-                route_changed |= entry.stack.enabled != stack.enabled;
+                route_changed |= entry.stack != *stack;
                 entry.stack = stack.clone();
             }
         })?;
@@ -1209,5 +1209,62 @@ mod tests {
             .collect();
         assert_eq!(backups.len(), 2);
         assert!(backups.contains(&b"{\n  \"user\": 1,\n  \"key\": \"old\"\n}".to_vec()));
+    }
+
+    #[test]
+    fn commit_target_advances_route_revision_on_stack_member_change() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = DeviceStore::at(dir.path().to_path_buf());
+        let db = crate::database::Database::memory().unwrap();
+        let app = crate::app_config::AppType::Codex;
+
+        let initial_stack = crate::mode::state::StackState {
+            enabled: true,
+            ..Default::default()
+        };
+        commit_target(
+            &db,
+            &store,
+            app.as_str(),
+            &PendingTarget {
+                stack: Some(initial_stack.clone()),
+                ..PendingTarget::default()
+            },
+        )
+        .unwrap();
+        let rev_after_enable = db.route_revision(&app);
+        assert!(rev_after_enable > 0);
+
+        // Committing an identical StackState must not advance route_revision.
+        commit_target(
+            &db,
+            &store,
+            app.as_str(),
+            &PendingTarget {
+                stack: Some(initial_stack.clone()),
+                ..PendingTarget::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(db.route_revision(&app), rev_after_enable);
+
+        // Adding a Stack member while enabled stays true must advance route_revision
+        // so live Codex WS tunnels close and fall back cleanly.
+        let mut with_member = initial_stack;
+        with_member.members.push("relay-a".to_string());
+        with_member
+            .keys
+            .insert("relay".to_string(), "relay-a".to_string());
+        commit_target(
+            &db,
+            &store,
+            app.as_str(),
+            &PendingTarget {
+                stack: Some(with_member),
+                ..PendingTarget::default()
+            },
+        )
+        .unwrap();
+        assert!(db.route_revision(&app) > rev_after_enable);
     }
 }

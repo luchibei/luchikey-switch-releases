@@ -72,10 +72,17 @@ impl Default for CircuitBreakerConfig {
     }
 }
 
+/// 状态与上次打开时间放在同一把锁下，保证 Open 状态与 `last_opened_at` 原子更新，
+/// 杜绝 HalfOpen 探测失败重回 Open 时并发读到新状态 + 过期时间戳而绕过冷却期。
+struct CircuitStateInner {
+    state: CircuitState,
+    last_opened_at: Option<Instant>,
+}
+
 /// 熔断器实例
 pub struct CircuitBreaker {
-    /// 当前状态
-    state: Arc<RwLock<CircuitState>>,
+    /// 当前状态与上次打开时间
+    inner: Arc<RwLock<CircuitStateInner>>,
     /// 连续失败计数
     consecutive_failures: Arc<AtomicU32>,
     /// 连续成功计数（半开状态）
@@ -84,8 +91,6 @@ pub struct CircuitBreaker {
     total_requests: Arc<AtomicU32>,
     /// 失败请求计数
     failed_requests: Arc<AtomicU32>,
-    /// 上次打开时间
-    last_opened_at: Arc<RwLock<Option<Instant>>>,
     /// 配置（支持热更新）
     config: Arc<RwLock<CircuitBreakerConfig>>,
     /// 半开探测名额：高 32 位是第几轮 HalfOpen，低 32 位是这一轮已放出的名额数。
@@ -137,12 +142,14 @@ impl CircuitBreaker {
     /// 创建新的熔断器
     pub fn new(config: CircuitBreakerConfig) -> Self {
         Self {
-            state: Arc::new(RwLock::new(CircuitState::Closed)),
+            inner: Arc::new(RwLock::new(CircuitStateInner {
+                state: CircuitState::Closed,
+                last_opened_at: None,
+            })),
             consecutive_failures: Arc::new(AtomicU32::new(0)),
             consecutive_successes: Arc::new(AtomicU32::new(0)),
             total_requests: Arc::new(AtomicU32::new(0)),
             failed_requests: Arc::new(AtomicU32::new(0)),
-            last_opened_at: Arc::new(RwLock::new(None)),
             config: Arc::new(RwLock::new(config)),
             half_open_slots: Arc::new(AtomicU64::new(0)),
             label: String::new(),
@@ -169,77 +176,80 @@ impl CircuitBreaker {
     /// 注意：真正发起请求前仍需调用 `allow_request()` 来获取 HalfOpen 探测名额，
     /// 并在请求结束后通过 `record_success()` / `record_failure()` 释放。
     pub async fn is_available(&self) -> bool {
-        let state = *self.state.read().await;
-        let config = self.config.read().await;
-
-        match state {
-            CircuitState::Closed | CircuitState::HalfOpen => true,
-            CircuitState::Open => {
-                if let Some(opened_at) = *self.last_opened_at.read().await {
-                    if opened_at.elapsed().as_secs() >= config.timeout_seconds {
-                        drop(config); // 释放读锁再转换状态
-                        log::info!(
-                            "[{}] 熔断器 [{}] Open → HalfOpen (超时恢复)",
-                            log_cb::OPEN_TO_HALF_OPEN,
-                            self.label
-                        );
-                        self.transition_to_half_open().await;
-                        return true;
-                    }
+        let should_try_half_open = {
+            let inner = self.inner.read().await;
+            match inner.state {
+                CircuitState::Closed | CircuitState::HalfOpen => return true,
+                CircuitState::Open => {
+                    let config = self.config.read().await;
+                    inner.last_opened_at.is_some_and(|opened_at| {
+                        opened_at.elapsed().as_secs() >= config.timeout_seconds
+                    })
                 }
-                false
             }
+        };
+
+        if should_try_half_open {
+            let timeout_seconds = self.config.read().await.timeout_seconds;
+            return !matches!(
+                self.transition_to_half_open_if_elapsed(timeout_seconds)
+                    .await,
+                CircuitState::Open
+            );
         }
+
+        false
     }
 
     /// 检查是否允许请求通过
     pub async fn allow_request(&self) -> AllowResult {
-        let state = *self.state.read().await;
-
-        match state {
-            CircuitState::Closed => AllowResult {
-                allowed: true,
-                used_half_open_permit: false,
-                half_open_round: 0,
-            },
-            CircuitState::Open => {
-                let config = self.config.read().await;
-                // 检查是否应该尝试半开
-                if let Some(opened_at) = *self.last_opened_at.read().await {
-                    if opened_at.elapsed().as_secs() >= config.timeout_seconds {
-                        drop(config); // 释放读锁再转换状态
-                        log::info!(
-                            "[{}] 熔断器 [{}] Open → HalfOpen (超时恢复)",
-                            log_cb::OPEN_TO_HALF_OPEN,
-                            self.label
-                        );
-                        self.transition_to_half_open().await;
-
-                        // 转换后按当前状态决定是否需要获取 HalfOpen 探测名额
-                        let current_state = *self.state.read().await;
-                        return match current_state {
-                            CircuitState::Closed => AllowResult {
-                                allowed: true,
-                                used_half_open_permit: false,
-                                half_open_round: 0,
-                            },
-                            CircuitState::HalfOpen => self.allow_half_open_probe(),
-                            CircuitState::Open => AllowResult {
-                                allowed: false,
-                                used_half_open_permit: false,
-                                half_open_round: 0,
-                            },
-                        };
-                    }
+        let should_try_half_open = {
+            let inner = self.inner.read().await;
+            match inner.state {
+                CircuitState::Closed => {
+                    return AllowResult {
+                        allowed: true,
+                        used_half_open_permit: false,
+                        half_open_round: 0,
+                    };
                 }
+                CircuitState::HalfOpen => {
+                    drop(inner);
+                    return self.allow_half_open_probe();
+                }
+                CircuitState::Open => {
+                    let config = self.config.read().await;
+                    inner.last_opened_at.is_some_and(|opened_at| {
+                        opened_at.elapsed().as_secs() >= config.timeout_seconds
+                    })
+                }
+            }
+        };
 
-                AllowResult {
+        if should_try_half_open {
+            let timeout_seconds = self.config.read().await.timeout_seconds;
+            return match self
+                .transition_to_half_open_if_elapsed(timeout_seconds)
+                .await
+            {
+                CircuitState::Closed => AllowResult {
+                    allowed: true,
+                    used_half_open_permit: false,
+                    half_open_round: 0,
+                },
+                CircuitState::HalfOpen => self.allow_half_open_probe(),
+                CircuitState::Open => AllowResult {
                     allowed: false,
                     used_half_open_permit: false,
                     half_open_round: 0,
-                }
-            }
-            CircuitState::HalfOpen => self.allow_half_open_probe(),
+                },
+            };
+        }
+
+        AllowResult {
+            allowed: false,
+            used_half_open_permit: false,
+            half_open_round: 0,
         }
     }
 
@@ -249,7 +259,7 @@ impl CircuitBreaker {
     /// `release_half_open_permit()`，避免重复释放；`used_half_open_permit` 仅用于确认
     /// 本次回报来自合法 HalfOpen 探测并驱动状态迁移。
     pub async fn record_success(&self, used_half_open_permit: bool) {
-        let state = *self.state.read().await;
+        let state = self.inner.read().await.state;
         let config = self.config.read().await;
 
         if state == CircuitState::HalfOpen && !used_half_open_permit {
@@ -294,7 +304,7 @@ impl CircuitBreaker {
     /// `release_half_open_permit()`，避免重复释放；`used_half_open_permit` 仅用于确认
     /// 本次回报来自合法 HalfOpen 探测并驱动状态迁移。
     pub async fn record_failure(&self, used_half_open_permit: bool) {
-        let state = *self.state.read().await;
+        let state = self.inner.read().await.state;
         let config = self.config.read().await;
 
         if state == CircuitState::HalfOpen && !used_half_open_permit {
@@ -369,8 +379,8 @@ impl CircuitBreaker {
         if self.total_requests.load(Ordering::Acquire) < decay_threshold {
             return;
         }
-        let state_guard = self.state.write().await;
-        if *state_guard != CircuitState::Closed {
+        let inner = self.inner.write().await;
+        if inner.state != CircuitState::Closed {
             return;
         }
         let total = self.total_requests.load(Ordering::SeqCst);
@@ -386,14 +396,14 @@ impl CircuitBreaker {
     /// 获取当前状态
     #[cfg(test)]
     pub async fn get_state(&self) -> CircuitState {
-        *self.state.read().await
+        self.inner.read().await.state
     }
 
     /// 获取统计信息
     #[cfg(test)]
     pub async fn get_stats(&self) -> CircuitBreakerStats {
         CircuitBreakerStats {
-            state: *self.state.read().await,
+            state: self.inner.read().await.state,
             consecutive_failures: self.consecutive_failures.load(Ordering::SeqCst),
             consecutive_successes: self.consecutive_successes.load(Ordering::SeqCst),
             total_requests: self.total_requests.load(Ordering::SeqCst),
@@ -460,20 +470,48 @@ impl CircuitBreaker {
 
     /// 转换到打开状态
     async fn transition_to_open(&self) {
-        *self.state.write().await = CircuitState::Open;
-        *self.last_opened_at.write().await = Some(Instant::now());
+        let mut inner = self.inner.write().await;
+        inner.last_opened_at = Some(Instant::now());
+        inner.state = CircuitState::Open;
         self.consecutive_failures.store(0, Ordering::SeqCst);
         self.consecutive_successes.store(0, Ordering::SeqCst);
     }
 
+    /// 在写锁下二次校验冷却期已过，才将 Open 转为 HalfOpen，避免过期读绕过新一轮冷却。
+    async fn transition_to_half_open_if_elapsed(&self, timeout_seconds: u64) -> CircuitState {
+        let mut inner = self.inner.write().await;
+        if inner.state != CircuitState::Open {
+            return inner.state;
+        }
+        let elapsed = inner
+            .last_opened_at
+            .is_some_and(|opened_at| opened_at.elapsed().as_secs() >= timeout_seconds);
+        if !elapsed {
+            return CircuitState::Open;
+        }
+
+        log::info!(
+            "[{}] 熔断器 [{}] Open → HalfOpen (超时恢复)",
+            log_cb::OPEN_TO_HALF_OPEN,
+            self.label
+        );
+        self.enter_half_open_locked(&mut inner);
+        CircuitState::HalfOpen
+    }
+
     /// 转换到半开状态
+    #[cfg(test)]
     async fn transition_to_half_open(&self) {
-        let mut state = self.state.write().await;
-        if *state != CircuitState::Open {
+        let mut inner = self.inner.write().await;
+        if inner.state != CircuitState::Open {
             return;
         }
 
-        *state = CircuitState::HalfOpen;
+        self.enter_half_open_locked(&mut inner);
+    }
+
+    fn enter_half_open_locked(&self, inner: &mut CircuitStateInner) {
+        inner.state = CircuitState::HalfOpen;
         self.consecutive_successes.store(0, Ordering::SeqCst);
         // 进入新一轮：轮次加一、名额计数清零（上一轮没还的名额就此作废）
         let _ = self
@@ -486,7 +524,8 @@ impl CircuitBreaker {
 
     /// 转换到关闭状态
     async fn transition_to_closed(&self) {
-        *self.state.write().await = CircuitState::Closed;
+        let mut inner = self.inner.write().await;
+        inner.state = CircuitState::Closed;
         self.consecutive_failures.store(0, Ordering::SeqCst);
         self.consecutive_successes.store(0, Ordering::SeqCst);
         // 重置计数器
@@ -704,5 +743,70 @@ mod tests {
         breaker.reset().await;
         assert_eq!(breaker.get_state().await, CircuitState::Closed);
         assert!(breaker.allow_request().await.allowed);
+    }
+
+    #[tokio::test]
+    async fn transition_to_open_atomically_refreshes_last_opened_at_against_concurrent_readers() {
+        use std::sync::atomic::AtomicBool;
+        use std::time::Duration;
+
+        let config = CircuitBreakerConfig {
+            failure_threshold: 1,
+            success_threshold: 1,
+            timeout_seconds: 60,
+            ..Default::default()
+        };
+        let breaker = Arc::new(CircuitBreaker::new(config));
+
+        for _ in 0..50 {
+            // 构造一次已过期的 Open → HalfOpen 轮次，并占住唯一的探测名额
+            {
+                let mut inner = breaker.inner.write().await;
+                inner.last_opened_at = Instant::now().checked_sub(Duration::from_secs(120));
+                inner.state = CircuitState::Open;
+            }
+            let probe = breaker.allow_request().await;
+            assert!(probe.allowed && probe.used_half_open_permit);
+            assert_eq!(breaker.get_state().await, CircuitState::HalfOpen);
+            let _permit_guard = HalfOpenPermitGuard::new(breaker.clone(), probe.half_open_round);
+
+            let stop = Arc::new(AtomicBool::new(false));
+            let leaked_allow = Arc::new(AtomicBool::new(false));
+            let mut readers = Vec::new();
+            for _ in 0..4 {
+                let b = breaker.clone();
+                let stop_flag = stop.clone();
+                let leak_flag = leaked_allow.clone();
+                readers.push(tokio::spawn(async move {
+                    while !stop_flag.load(Ordering::Relaxed) {
+                        if b.allow_request().await.allowed {
+                            leak_flag.store(true, Ordering::SeqCst);
+                        }
+                        tokio::task::yield_now().await;
+                    }
+                }));
+            }
+
+            // 探测失败重回 Open：last_opened_at 必须与 Open 原子刷新，
+            // 并发 allow_request 不得看到 Open + 过期时间戳而绕过 60s 冷却期。
+            breaker.record_failure(probe.used_half_open_permit).await;
+            tokio::task::yield_now().await;
+            stop.store(true, Ordering::Relaxed);
+            for handle in readers {
+                handle.await.unwrap();
+            }
+
+            assert!(!leaked_allow.load(Ordering::SeqCst));
+            assert_eq!(breaker.get_state().await, CircuitState::Open);
+            let opened_at = breaker
+                .inner
+                .read()
+                .await
+                .last_opened_at
+                .expect("last_opened_at must be set on Open");
+            assert!(opened_at.elapsed() < Duration::from_secs(5));
+            assert!(!breaker.is_available().await);
+            assert!(!breaker.allow_request().await.allowed);
+        }
     }
 }

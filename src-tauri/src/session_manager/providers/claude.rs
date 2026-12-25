@@ -349,9 +349,24 @@ fn collect_jsonl_files_with_status(root: &Path, files: &mut Vec<PathBuf>, status
 }
 
 fn remove_path_if_exists(path: &Path) -> std::io::Result<()> {
-    match std::fs::metadata(path) {
+    match std::fs::symlink_metadata(path) {
         Ok(meta) => {
-            if meta.is_dir() {
+            if meta.file_type().is_symlink() {
+                #[cfg(windows)]
+                {
+                    match std::fs::remove_file(path) {
+                        Ok(()) => Ok(()),
+                        Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied => {
+                            std::fs::remove_dir(path)
+                        }
+                        Err(err) => Err(err),
+                    }
+                }
+                #[cfg(not(windows))]
+                {
+                    std::fs::remove_file(path)
+                }
+            } else if meta.is_dir() {
                 std::fs::remove_dir_all(path)
             } else {
                 std::fs::remove_file(path)
@@ -3046,5 +3061,51 @@ mod transcript_tests {
         }
         // 有 blocks 的消息不下发 content（前端从 blocks 推导）
         assert!(messages.iter().all(|m| m.content.is_empty()));
+    }
+
+    #[test]
+    fn remove_path_if_exists_removes_files_dirs_and_ignores_missing() {
+        let temp = tempdir().expect("tempdir");
+        let file = temp.path().join("sidecar.txt");
+        let dir = temp.path().join("sidecar-dir");
+        let missing = temp.path().join("does-not-exist");
+
+        std::fs::write(&file, "data").expect("write file");
+        std::fs::create_dir_all(dir.join("nested")).expect("create dir");
+        std::fs::write(dir.join("nested/file.txt"), "nested").expect("write nested");
+
+        remove_path_if_exists(&file).expect("remove file");
+        remove_path_if_exists(&dir).expect("remove dir");
+        remove_path_if_exists(&missing).expect("missing is ok");
+
+        assert!(!file.exists());
+        assert!(!dir.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_path_if_exists_unlinks_symlinks_without_following() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempdir().expect("tempdir");
+        let target_dir = temp.path().join("target-dir");
+        std::fs::create_dir_all(&target_dir).expect("create target dir");
+        std::fs::write(target_dir.join("keep.txt"), "keep").expect("write sentinel");
+
+        let dir_link = temp.path().join("dir-link");
+        symlink(&target_dir, &dir_link).expect("symlink dir");
+        remove_path_if_exists(&dir_link).expect("unlink dir symlink");
+        assert!(std::fs::symlink_metadata(&dir_link).is_err());
+        assert!(target_dir.join("keep.txt").exists());
+
+        let dangling = temp.path().join("dangling-link");
+        symlink(temp.path().join("nonexistent-target"), &dangling).expect("dangling symlink");
+        remove_path_if_exists(&dangling).expect("unlink dangling symlink");
+        assert!(std::fs::symlink_metadata(&dangling).is_err());
+
+        let loop_link = temp.path().join("loop-link");
+        symlink(&loop_link, &loop_link).expect("loop symlink");
+        remove_path_if_exists(&loop_link).expect("unlink loop symlink");
+        assert!(std::fs::symlink_metadata(&loop_link).is_err());
     }
 }

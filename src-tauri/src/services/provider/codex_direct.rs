@@ -1618,7 +1618,7 @@ pub(crate) fn refresh_catalog(db: &Database, provider: &Provider) -> Result<bool
     let projection = project(provider)?;
     let Some(catalog) = plan_codex_model_catalog(
         &provider.settings_config,
-        &projection.catalog_input_text(),
+        &catalog_input(provider, &projection),
         crate::proxy::providers::resolve_codex_catalog_tool_profile(provider),
     )?
     .catalog

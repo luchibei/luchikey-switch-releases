@@ -144,8 +144,7 @@ fn macos_launch_agent_plist_path() -> Option<std::path::PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn cleanup_macos_legacy_login_item_once() {
-    let mut settings = crate::settings::get_settings();
-    if settings
+    if crate::settings::get_settings()
         .local_migrations
         .as_ref()
         .and_then(|m| m.macos_legacy_login_item_cleaned_v1)
@@ -156,11 +155,12 @@ fn cleanup_macos_legacy_login_item_once() {
     if let Ok(legacy) = build_auto_launch(false) {
         let _ = legacy.disable();
     }
-    settings
-        .local_migrations
-        .get_or_insert_with(Default::default)
-        .macos_legacy_login_item_cleaned_v1 = Some(true);
-    if let Err(e) = crate::settings::update_settings(settings) {
+    if let Err(e) = crate::settings::mutate_settings(|settings| {
+        settings
+            .local_migrations
+            .get_or_insert_with(Default::default)
+            .macos_legacy_login_item_cleaned_v1 = Some(true);
+    }) {
         log::warn!("保存 macOS 旧版 Login Item 清理迁移标记失败: {e}");
     }
 }

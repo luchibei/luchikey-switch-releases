@@ -277,22 +277,9 @@ impl GrokConfigPatch {
         self.follow_session_summary(path, root, target_name, &retired_here)?;
 
         if let Some((name, table)) = &self.target {
+            let container_inline = matches!(root.get("model"), Some(Item::Value(_)));
             let tables = table_mut(path, root, "model", true)?.expect("created");
-            let mut table = table.clone();
-            match tables.get_mut(name) {
-                Some(slot) => {
-                    if let Item::Table(old) = slot {
-                        *table.decor_mut() = old.decor().clone();
-                        if let Some(position) = old.position() {
-                            table.set_position(position);
-                        }
-                    }
-                    *slot = Item::Table(table);
-                }
-                None => {
-                    tables.insert(name, Item::Table(table));
-                }
-            }
+            put_table(tables, name, table.clone(), container_inline);
         }
 
         // 删空了的 `[models]`、`[model]` 一并去掉：Grok 靠「没有这两张表」认出官方状态。
@@ -368,6 +355,42 @@ impl GrokConfigPatch {
 impl TomlDocPatch for GrokConfigPatch {
     fn apply_to(&self, path: &Path, doc: &mut DocumentMut) -> Result<(), LiveWriteError> {
         Self::apply_to(self, path, doc)
+    }
+}
+
+/// 按容器原来的形式写表：内联容器（或原来就是内联表）写内联表，否则写标准表，并留在
+/// 原来的位置。
+fn put_table(tables: &mut dyn TableLike, name: &str, table: Table, container_inline: bool) {
+    let existing_inline = matches!(tables.get(name), Some(Item::Value(_)));
+    if container_inline || existing_inline {
+        let mut inline = Item::Value(toml_edit::Value::InlineTable(table.into_inline_table()));
+        match tables.get_mut(name) {
+            Some(slot) => {
+                if let (Item::Value(old), Item::Value(new)) = (&*slot, &mut inline) {
+                    *new.decor_mut() = old.decor().clone();
+                }
+                *slot = inline;
+            }
+            None => {
+                tables.insert(name, inline);
+            }
+        }
+        return;
+    }
+    let mut table = table;
+    match tables.get_mut(name) {
+        Some(slot) => {
+            if let Item::Table(old) = slot {
+                *table.decor_mut() = old.decor().clone();
+                if let Some(position) = old.position() {
+                    table.set_position(position);
+                }
+            }
+            *slot = Item::Table(table);
+        }
+        None => {
+            tables.insert(name, Item::Table(table));
+        }
     }
 }
 
@@ -603,5 +626,36 @@ api_key = "PROXY_MANAGED"
         let table = out.find("[model.b]").unwrap();
         assert!(out.starts_with(live), "{out}");
         assert!(table < headers, "{out}");
+    }
+
+    #[test]
+    fn inline_model_container_inserts_and_replaces_without_panicking() {
+        let live = r#"models = { default = "grok-4.5" }
+model = { "grok-4.5" = { model = "old", base_url = "https://old.example/v1", api_key = "k-old" }, mine = { model = "keep" } }
+"#;
+        // Replace existing inline entry inside inline `model = { ... }` container.
+        let a = GrokProjection::of(&row(ROW_A), false).unwrap();
+        let out_replace = apply(&GrokConfigPatch::direct(&a, Vec::new(), PLACEHOLDER), live);
+        let doc: DocumentMut = out_replace.parse().expect("valid toml after replace");
+        assert_eq!(doc["models"]["default"].as_str(), Some("grok-4.5"));
+        assert_eq!(doc["model"]["grok-4.5"]["model"].as_str(), Some("a-model"));
+        assert_eq!(doc["model"]["mine"]["model"].as_str(), Some("keep"));
+
+        // Insert a brand-new table (including nested sub-table) into inline `model = { ... }`.
+        let with_headers = format!("{ROW_B}\n[model.b.extra_headers]\nX-Team = \"t\"\n");
+        let b = GrokProjection::of(&row(&with_headers), false).unwrap();
+        let out_insert = apply(
+            &GrokConfigPatch::direct(&b, vec!["grok-4.5".into()], PLACEHOLDER),
+            &out_replace,
+        );
+        let doc: DocumentMut = out_insert.parse().expect("valid toml after insert");
+        assert_eq!(doc["models"]["default"].as_str(), Some("b"));
+        assert!(doc["model"].get("grok-4.5").is_none(), "{out_insert}");
+        assert_eq!(doc["model"]["b"]["model"].as_str(), Some("b-model"));
+        assert_eq!(
+            doc["model"]["b"]["extra_headers"]["X-Team"].as_str(),
+            Some("t")
+        );
+        assert_eq!(doc["model"]["mine"]["model"].as_str(), Some("keep"));
     }
 }

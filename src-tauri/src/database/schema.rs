@@ -2046,7 +2046,14 @@ impl Database {
             "6.25",
         ),
         // Claude Sonnet 5.6（2026-12-21 发布；与 Sonnet 5.5 同价，缓存读同为 0.05x）
-        ("claude-sonnet-5-6", "Claude Sonnet 5.6", "2", "10", "0.10", "2.50"),
+        (
+            "claude-sonnet-5-6",
+            "Claude Sonnet 5.6",
+            "2",
+            "10",
+            "0.10",
+            "2.50",
+        ),
         // Claude Sonnet 5.5（2026-09-28 发布；同 Sonnet 5 价，但缓存读为
         // 0.05x = $0.10，非 Sonnet 5 的 $0.20）
         (
@@ -3294,10 +3301,38 @@ impl Database {
         // Mistral 系列
         // 2026-12-21 核对官方价页（docs.mistral.ai/inference/pricing）。官方模型页给每款
         // 列了两个 ID，Mistral 不走前缀匹配，须各占一行
-        ("mistral-5-flash", "Mistral 5 Flash", "0.21", "0.60", "0.025", "0"),
-        ("mistral-5-0-flash", "Mistral 5 Flash", "0.21", "0.60", "0.025", "0"),
-        ("mistral-5-nano", "Mistral 5 Nano", "0.105", "0.30", "0.0125", "0"),
-        ("mistral-5-0-nano", "Mistral 5 Nano", "0.105", "0.30", "0.0125", "0"),
+        (
+            "mistral-5-flash",
+            "Mistral 5 Flash",
+            "0.21",
+            "0.60",
+            "0.025",
+            "0",
+        ),
+        (
+            "mistral-5-0-flash",
+            "Mistral 5 Flash",
+            "0.21",
+            "0.60",
+            "0.025",
+            "0",
+        ),
+        (
+            "mistral-5-nano",
+            "Mistral 5 Nano",
+            "0.105",
+            "0.30",
+            "0.0125",
+            "0",
+        ),
+        (
+            "mistral-5-0-nano",
+            "Mistral 5 Nano",
+            "0.105",
+            "0.30",
+            "0.0125",
+            "0",
+        ),
         (
             "mistral-medium-3.5",
             "Mistral Medium 3.5",

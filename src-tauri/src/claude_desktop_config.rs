@@ -1670,7 +1670,7 @@ fn windows_local_app_data_dir() -> PathBuf {
         .unwrap_or_else(|| get_home_dir().join("AppData").join("Local"))
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 fn windows_paths_from_local_app_data(local_app_data: &Path) -> ClaudeDesktopPaths {
     let normal_dir = pick_windows_claude_dir(local_app_data, false)
         .unwrap_or_else(|| local_app_data.join("Claude"));
@@ -1679,11 +1679,59 @@ fn windows_paths_from_local_app_data(local_app_data: &Path) -> ClaudeDesktopPath
     paths_from_dirs(normal_dir, threep_dir)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
+fn has_claude_desktop_marker(dir: &Path, threep: bool) -> bool {
+    dir.join(CONFIG_FILE).is_file()
+        || (threep && dir.join(CONFIG_LIBRARY_DIR).is_dir())
+        || (!threep && dir.join("claude-code").is_dir())
+}
+
+#[cfg(any(windows, test))]
+fn is_known_claude_desktop_channel(channel: &str) -> bool {
+    matches!(
+        channel.to_ascii_lowercase().as_str(),
+        "dev" | "beta" | "canary" | "staging" | "preview" | "nightly" | "alpha" | "internal"
+    )
+}
+
+#[cfg(any(windows, test))]
+fn is_windows_claude_desktop_candidate(path: &Path, threep: bool) -> bool {
+    let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
+        return false;
+    };
+    let Some(suffix) = name
+        .get(..7)
+        .filter(|prefix| prefix.eq_ignore_ascii_case("Claude-"))
+        .map(|_| &name[7..])
+    else {
+        return false;
+    };
+    if suffix.is_empty() {
+        return false;
+    }
+    let segments: Vec<&str> = suffix.split('-').collect();
+    if segments.iter().any(|seg| seg.is_empty()) {
+        return false;
+    }
+    let has_threep = segments.iter().any(|seg| seg.eq_ignore_ascii_case("3p"));
+    if has_threep != threep {
+        return false;
+    }
+    let channel_segments: Vec<&str> = segments
+        .into_iter()
+        .filter(|seg| !seg.eq_ignore_ascii_case("3p"))
+        .collect();
+    if channel_segments.len() == 1 && is_known_claude_desktop_channel(channel_segments[0]) {
+        return true;
+    }
+    has_claude_desktop_marker(path, threep)
+}
+
+#[cfg(any(windows, test))]
 fn pick_windows_claude_dir(local_app_data: &Path, threep: bool) -> Option<PathBuf> {
     let exact_name = if threep { "Claude-3p" } else { "Claude" };
     let exact = local_app_data.join(exact_name);
-    if exact.exists() {
+    if exact.is_dir() {
         return Some(exact);
     }
 
@@ -1692,16 +1740,13 @@ fn pick_windows_claude_dir(local_app_data: &Path, threep: bool) -> Option<PathBu
         .filter_map(Result::ok)
         .map(|entry| entry.path())
         .filter(|path| path.is_dir())
-        .filter(|path| {
-            let Some(name) = path.file_name().and_then(|value| value.to_str()) else {
-                return false;
-            };
-            let starts = name.starts_with("Claude");
-            let is_threep = name.contains("-3p");
-            starts && is_threep == threep
-        })
+        .filter(|path| is_windows_claude_desktop_candidate(path, threep))
         .collect();
-    candidates.sort();
+    candidates.sort_by(|a, b| {
+        has_claude_desktop_marker(b, threep)
+            .cmp(&has_claude_desktop_marker(a, threep))
+            .then_with(|| a.cmp(b))
+    });
     candidates.into_iter().next()
 }
 
@@ -3537,5 +3582,70 @@ mod tests {
         assert_eq!(status.installed, installed_on_this_device(&paths));
 
         crate::settings::update_settings(prev).expect("restore settings");
+    }
+
+    #[test]
+    fn pick_windows_claude_dir_ignores_unrelated_dirs_like_claude_code() {
+        let dir = TempDir::new().expect("tempdir");
+        fs::create_dir_all(dir.path().join("ClaudeCode")).expect("create ClaudeCode");
+        fs::create_dir_all(dir.path().join("ClaudeCode-3p")).expect("create ClaudeCode-3p");
+        fs::create_dir_all(dir.path().join("Claude-Code")).expect("create Claude-Code");
+        fs::create_dir_all(dir.path().join("Claude-3party")).expect("create Claude-3party");
+
+        assert_eq!(pick_windows_claude_dir(dir.path(), false), None);
+        assert_eq!(pick_windows_claude_dir(dir.path(), true), None);
+
+        let paths = windows_paths_from_local_app_data(dir.path());
+        assert_eq!(
+            paths.normal_config_path,
+            dir.path().join("Claude").join(CONFIG_FILE)
+        );
+        assert_eq!(
+            paths.threep_config_path,
+            dir.path().join("Claude-3p").join(CONFIG_FILE)
+        );
+    }
+
+    #[test]
+    fn pick_windows_claude_dir_matches_exact_channels_and_desktop_markers() {
+        let dir = TempDir::new().expect("tempdir");
+        let dev_dir = dir.path().join("Claude-dev");
+        let dev_3p_dir = dir.path().join("Claude-dev-3p");
+        let custom_dir = dir.path().join("Claude-enterprise");
+        let custom_3p_dir = dir.path().join("Claude-enterprise-3p");
+        fs::create_dir_all(&dev_dir).expect("create Claude-dev");
+        fs::create_dir_all(&dev_3p_dir).expect("create Claude-dev-3p");
+        fs::create_dir_all(&custom_dir).expect("create Claude-enterprise");
+        fs::create_dir_all(&custom_3p_dir).expect("create Claude-enterprise-3p");
+
+        // Known channel dirs match when exact Claude / Claude-3p are absent.
+        assert_eq!(
+            pick_windows_claude_dir(dir.path(), false),
+            Some(dev_dir.clone())
+        );
+        assert_eq!(
+            pick_windows_claude_dir(dir.path(), true),
+            Some(dev_3p_dir.clone())
+        );
+
+        // A hyphenated dir with an actual Desktop marker is accepted and prioritized over empty channel dirs.
+        fs::write(custom_dir.join(CONFIG_FILE), "{}").expect("write desktop config");
+        fs::create_dir_all(custom_3p_dir.join(CONFIG_LIBRARY_DIR)).expect("create configLibrary");
+        assert_eq!(
+            pick_windows_claude_dir(dir.path(), false),
+            Some(custom_dir.clone())
+        );
+        assert_eq!(
+            pick_windows_claude_dir(dir.path(), true),
+            Some(custom_3p_dir.clone())
+        );
+
+        // Exact Claude / Claude-3p always take precedence when present.
+        let exact = dir.path().join("Claude");
+        let exact_3p = dir.path().join("Claude-3p");
+        fs::create_dir_all(&exact).expect("create Claude");
+        fs::create_dir_all(&exact_3p).expect("create Claude-3p");
+        assert_eq!(pick_windows_claude_dir(dir.path(), false), Some(exact));
+        assert_eq!(pick_windows_claude_dir(dir.path(), true), Some(exact_3p));
     }
 }

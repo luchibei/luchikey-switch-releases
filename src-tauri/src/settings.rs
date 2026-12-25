@@ -1262,7 +1262,10 @@ impl AppSettings {
             // 原文件没被完整读进来：先留一份原样的副本，之后的保存才不会把用户的设置冲掉。
             // 这会儿备份不了（比如文件正被别的进程独占），就记下来，留给第一次保存前再备份。
             match backup_settings_file(&path) {
-                Ok(dest) => log::warn!("设置文件未能完整读取，原文件已备份到 {}", dest.display()),
+                Ok(dest) => {
+                    SETTINGS_BACKUP_PENDING.store(false, Ordering::SeqCst);
+                    log::warn!("设置文件未能完整读取，原文件已备份到 {}", dest.display());
+                }
                 Err(err) => {
                     log::error!(
                         "设置文件未能完整读取，备份原文件也失败，保存前会再试: {}: {err}",
@@ -1271,6 +1274,8 @@ impl AppSettings {
                     SETTINGS_BACKUP_PENDING.store(true, Ordering::SeqCst);
                 }
             }
+        } else {
+            SETTINGS_BACKUP_PENDING.store(false, Ordering::SeqCst);
         }
         let mut settings = loaded.settings;
         settings.normalize_paths();
@@ -1450,16 +1455,41 @@ fn parse_settings_lenient(content: &str) -> (AppSettings, bool) {
     (settings, true)
 }
 
-/// 把原文件原样复制一份到同目录 `settings.json.broken-<时间>.bak`。
+/// 把原文件原样复制到同目录 `settings.json.broken-<时间>-<pid>-<序号>.bak`（Unix 上全程 0600 原子写入，
+/// 避免 `fs::copy` 在设权限前的默认 umask 窗口暴露 WebDAV/S3 凭据，并防止同秒覆盖）。
 fn backup_settings_file(path: &Path) -> std::io::Result<PathBuf> {
+    static BACKUP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    let bytes = fs::read(path)?;
     let file_name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_else(|| "settings.json".to_string());
     let stamp = chrono::Local::now().format("%Y%m%d-%H%M%S");
-    let dest = path.with_file_name(format!("{file_name}.broken-{stamp}.bak"));
-    // fs::copy 在 Unix 上连同权限位一起复制，副本和原文件一样是 0600（里面可能有同步密码）。
-    fs::copy(path, &dest)?;
+    let pid = std::process::id();
+
+    let mut dest = None;
+    for _ in 0..1024 {
+        let seq = BACKUP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_file_name(format!("{file_name}.broken-{stamp}-{pid}-{seq}.bak"));
+        match fs::symlink_metadata(&candidate) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                dest = Some(candidate);
+                break;
+            }
+            Ok(_) => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    let dest = dest.ok_or_else(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "无法生成唯一的设置备份文件名",
+        )
+    })?;
+
+    crate::config::atomic_write_private(&dest, &bytes)
+        .map_err(|err| std::io::Error::other(err.to_string()))?;
     Ok(dest)
 }
 
@@ -2726,6 +2756,80 @@ mod tests {
         let dest = backup_settings_file(&path).expect("backup");
         assert_ne!(dest, path);
         assert_eq!(fs::read_to_string(&dest).expect("read backup"), "not json");
+
+        // 同秒再次备份不会覆盖前一份副本
+        let second = backup_settings_file(&path).expect("second backup");
+        assert_ne!(second, dest);
+        assert_eq!(
+            fs::read_to_string(&second).expect("read second backup"),
+            "not json"
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&dest).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+            assert_eq!(
+                fs::metadata(&second).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn reload_settings_clears_pending_backup_flag_after_clean_load() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let prev_home = std::env::var_os("CC_SWITCH_TEST_HOME");
+        let prev_settings = get_settings();
+        let prev_pending = SETTINGS_BACKUP_PENDING.load(Ordering::SeqCst);
+        struct Restore {
+            prev_home: Option<std::ffi::OsString>,
+            prev_settings: AppSettings,
+            prev_pending: bool,
+        }
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                match &self.prev_home {
+                    Some(v) => std::env::set_var("CC_SWITCH_TEST_HOME", v),
+                    None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+                }
+                *write_settings() = self.prev_settings.clone();
+                SETTINGS_BACKUP_PENDING.store(self.prev_pending, Ordering::SeqCst);
+            }
+        }
+        let _restore = Restore {
+            prev_home,
+            prev_settings,
+            prev_pending,
+        };
+
+        std::env::set_var("CC_SWITCH_TEST_HOME", dir.path());
+        let path = AppSettings::settings_path().expect("settings path");
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).expect("create settings dir");
+        }
+        fs::write(&path, r#"{"language":"zh"}"#).expect("write valid settings");
+        SETTINGS_BACKUP_PENDING.store(true, Ordering::SeqCst);
+
+        reload_settings().expect("clean reload");
+        assert!(!SETTINGS_BACKUP_PENDING.load(Ordering::SeqCst));
+        assert_eq!(get_settings().language.as_deref(), Some("zh"));
+
+        mutate_settings(|s| s.language = Some("en".to_string())).expect("save after clean reload");
+        let parent = path.parent().expect("settings parent");
+        let backups: Vec<_> = fs::read_dir(parent)
+            .expect("read settings dir")
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".broken-"))
+            .collect();
+        assert!(
+            backups.is_empty(),
+            "clean reload must clear pending backup flag without creating spurious backups: {backups:?}"
+        );
     }
 
     #[test]

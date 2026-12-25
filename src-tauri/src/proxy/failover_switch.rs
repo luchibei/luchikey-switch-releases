@@ -11,11 +11,10 @@ use crate::{
     store::{AppState, WeakAppState},
 };
 use std::collections::HashSet;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 #[cfg(test)]
 use tokio::sync::mpsc;
-use tokio::sync::RwLock;
 
 /// 无 `tauri::AppHandle` 时用于还原 `AppState` 的弱引用句柄（避免 `ProxyService -> ProxyServer -> AppState -> ProxyService` 强引用环）
 #[derive(Clone)]
@@ -44,11 +43,27 @@ impl HeadlessAppStateHandle {
 #[derive(Clone, Default)]
 pub struct FailoverSwitchManager {
     /// 正在处理中的切换（同一应用、供应商和请求路由版本）
-    pending_switches: Arc<RwLock<HashSet<String>>>,
+    pending_switches: Arc<Mutex<HashSet<String>>>,
     /// 可选的弱引用应用状态：让纯路由写回脱离对 `tauri::AppHandle` 的硬依赖
     headless_state: Option<HeadlessAppStateHandle>,
     #[cfg(test)]
     test_switch: Option<TestSwitch>,
+}
+
+/// 持有进行中的切换去重标记；无论正常返回、future 取消还是 panic，Drop 时都会同步清理，
+/// 防止该 `(app_type, provider_id, route_revision)` 永久卡在 pending 状态。
+struct PendingSwitchGuard {
+    pending_switches: Arc<Mutex<HashSet<String>>>,
+    switch_key: String,
+}
+
+impl Drop for PendingSwitchGuard {
+    fn drop(&mut self) {
+        self.pending_switches
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.switch_key);
+    }
 }
 
 #[cfg(test)]
@@ -66,7 +81,7 @@ impl FailoverSwitchManager {
 
     pub(crate) fn with_headless_state(headless_state: Option<HeadlessAppStateHandle>) -> Self {
         Self {
-            pending_switches: Arc::new(RwLock::new(HashSet::new())),
+            pending_switches: Arc::new(Mutex::new(HashSet::new())),
             headless_state,
             #[cfg(test)]
             test_switch: None,
@@ -104,32 +119,29 @@ impl FailoverSwitchManager {
 
         // 去重检查：如果相同切换已在进行中，跳过
         {
-            let mut pending = self.pending_switches.write().await;
-            if pending.contains(&switch_key) {
+            let mut pending = self
+                .pending_switches
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !pending.insert(switch_key.clone()) {
                 log::debug!("[Failover] 切换已在进行中，跳过: {app_type} -> {provider_id}");
                 return Ok(false);
             }
-            pending.insert(switch_key.clone());
         }
+        let _pending_guard = PendingSwitchGuard {
+            pending_switches: Arc::clone(&self.pending_switches),
+            switch_key,
+        };
 
-        // 执行切换（确保最后清理 pending 标记）
-        let result = self
-            .do_switch(
-                app_handle,
-                app_type,
-                provider_id,
-                provider_name,
-                route_revision,
-            )
-            .await;
-
-        // 清理 pending 标记
-        {
-            let mut pending = self.pending_switches.write().await;
-            pending.remove(&switch_key);
-        }
-
-        result
+        // 执行切换（Drop guard 保证返回、取消或 panic 时都会清理 pending 标记）
+        self.do_switch(
+            app_handle,
+            app_type,
+            provider_id,
+            provider_name,
+            route_revision,
+        )
+        .await
     }
 
     async fn do_switch(
@@ -203,5 +215,28 @@ impl FailoverSwitchManager {
         }
 
         Ok(switched)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pending_switch_guard_clears_entry_on_drop() {
+        let pending = Arc::new(Mutex::new(HashSet::new()));
+        let key = "claude:p1:7".to_string();
+        pending.lock().unwrap().insert(key.clone());
+        {
+            let _guard = PendingSwitchGuard {
+                pending_switches: Arc::clone(&pending),
+                switch_key: key.clone(),
+            };
+            assert!(pending.lock().unwrap().contains(&key));
+        }
+        assert!(
+            !pending.lock().unwrap().contains(&key),
+            "PendingSwitchGuard must synchronously clear pending_switches on drop/cancel"
+        );
     }
 }

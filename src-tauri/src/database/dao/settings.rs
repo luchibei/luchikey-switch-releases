@@ -255,7 +255,9 @@ impl Database {
     ) -> Result<(), AppError> {
         let json = serde_json::to_string(config)
             .map_err(|e| AppError::Database(format!("序列化隐私过滤器配置失败: {e}")))?;
-        self.set_setting("privacy_filter_config", &json)
+        self.set_setting("privacy_filter_config", &json)?;
+        self.advance_route_revision(&AppType::Codex);
+        Ok(())
     }
 
     // --- Copilot 优化器配置 ---
@@ -289,5 +291,23 @@ impl Database {
         let json = serde_json::to_string(config)
             .map_err(|e| AppError::Database(format!("序列化日志配置失败: {e}")))?;
         self.set_setting("log_config", &json)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn set_privacy_filter_config_advances_codex_route_revision() {
+        let db = Database::memory().expect("memory db");
+        let before = db.route_revision(&AppType::Codex);
+        let config = crate::proxy::types::PrivacyFilterConfig {
+            enabled: true,
+            ..Default::default()
+        };
+        db.set_privacy_filter_config(&config)
+            .expect("save privacy filter config");
+        assert!(db.route_revision(&AppType::Codex) > before);
     }
 }

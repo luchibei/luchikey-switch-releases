@@ -1531,33 +1531,13 @@ impl RequestForwarder {
                 {
                     let status = response.status();
                     let (response, should_retry) = if status == http::StatusCode::BAD_REQUEST {
-                        let resp_headers = response.headers().clone();
-                        let resp_body = match tokio::time::timeout(
+                        super::request_compression::buffer_400_for_rejection_check(
+                            response,
+                            64 * 1024,
                             Duration::from_secs(5),
-                            response.bytes_with_limit(64 * 1024),
+                            crate::proxy::request_compression::is_zstd_400_rejection_body,
                         )
                         .await
-                        {
-                            Ok(Ok(b)) => b,
-                            _ => bytes::Bytes::new(),
-                        };
-                        let decoded = get_content_encoding(&resp_headers).and_then(|encoding| {
-                            crate::proxy::content_encoding::decompress_body_with_limit(
-                                &encoding,
-                                &resp_body,
-                                64 * 1024,
-                            )
-                            .ok()
-                            .flatten()
-                        });
-                        let rejected =
-                            crate::proxy::request_compression::is_zstd_400_rejection_body(
-                                decoded.as_deref().unwrap_or(&resp_body),
-                            );
-                        (
-                            ProxyResponse::buffered(status, resp_headers, resp_body),
-                            rejected,
-                        )
                     } else {
                         (response, true)
                     };
@@ -4403,6 +4383,135 @@ mod tests {
         let body = resp.bytes_with_limit(64 * 1024).await.unwrap();
         assert_eq!(body.as_ref(), err_json.as_bytes());
         assert_eq!(*seen.lock().unwrap(), vec![true]);
+        assert!(!is_host_in_gzip_cooldown(test_host));
+        server.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn send_upstream_large_400_preserves_prefix_and_strips_stale_headers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let _ = rustls::crypto::ring::default_provider().install_default();
+        global_host_cooldown().clear();
+        let test_host = "large400-zstd.luchi.cc";
+        let payload = large_json_bytes(MIN_COMPRESS_BYTES + 8192);
+
+        // Return an >64 KiB 400 body with Content-Length + Content-Encoding: gzip headers
+        // (compressed payload itself >64 KiB) to verify prefix preservation + header stripping.
+        let mut plain_err = Vec::with_capacity(140 * 1024);
+        plain_err.extend_from_slice(b"diagnostic-400-000000-detail\n");
+        let mut rng_state: u64 = 0xd1b5_4a32_d192_ed03;
+        while plain_err.len() < 128 * 1024 {
+            rng_state ^= rng_state << 13;
+            rng_state ^= rng_state >> 7;
+            rng_state ^= rng_state << 17;
+            plain_err.push(b'!' + ((rng_state % 94) as u8));
+        }
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        std::io::Write::write_all(&mut encoder, &plain_err).unwrap();
+        let gzip_err = encoder.finish().unwrap();
+        assert!(gzip_err.len() > 64 * 1024);
+        let gzip_err = Arc::new(gzip_err);
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen_compressed = Arc::new(Mutex::new(Vec::new()));
+        let seen_clone = Arc::clone(&seen_compressed);
+        let body_clone = Arc::clone(&gzip_err);
+        let server = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let seen_inner = Arc::clone(&seen_clone);
+                let body_inner = Arc::clone(&body_clone);
+                tokio::spawn(async move {
+                    let mut buf = Vec::new();
+                    let mut tmp = [0u8; 8192];
+                    let header_end = loop {
+                        let Ok(n) = stream.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            return;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+                            break pos + 4;
+                        }
+                    };
+                    let header_str = String::from_utf8_lossy(&buf[..header_end]).to_string();
+                    let mut content_len = 0usize;
+                    let mut is_zstd = false;
+                    for line in header_str.lines().skip(1) {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.eq_ignore_ascii_case("content-length") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            } else if k.eq_ignore_ascii_case("content-encoding")
+                                && v.trim().eq_ignore_ascii_case(UPLOAD_ENCODING)
+                            {
+                                is_zstd = true;
+                            }
+                        }
+                    }
+                    while buf.len() < header_end + content_len {
+                        let Ok(n) = stream.read(&mut tmp).await else {
+                            return;
+                        };
+                        if n == 0 {
+                            break;
+                        }
+                        buf.extend_from_slice(&tmp[..n]);
+                    }
+                    seen_inner.lock().unwrap().push(is_zstd);
+                    let resp_head = format!(
+                        "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body_inner.len()
+                    );
+                    let _ = stream.write_all(resp_head.as_bytes()).await;
+                    let _ = stream.write_all(&body_inner).await;
+                });
+            }
+        });
+
+        let url = format!("http://{addr}/v1/responses");
+        let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+        let mut h = http::HeaderMap::new();
+        h.insert(
+            http::header::HOST,
+            http::HeaderValue::from_str(&addr.to_string()).unwrap(),
+        );
+        h.insert(
+            http::header::CONTENT_TYPE,
+            http::HeaderValue::from_static("application/json"),
+        );
+
+        let resp = forwarder
+            .send_upstream_with_policy_host(
+                &url,
+                test_host,
+                &http::Method::POST,
+                h,
+                &http::Extensions::new(),
+                payload,
+                false,
+                false,
+                None,
+                Some(test_host),
+            )
+            .await
+            .expect("large 400 should be returned without transport error");
+        assert_eq!(resp.status(), http::StatusCode::BAD_REQUEST);
+        assert!(
+            resp.headers().get(http::header::CONTENT_ENCODING).is_none(),
+            "stale content-encoding must be stripped when 400 body is truncated/replaced"
+        );
+        assert!(
+            resp.headers().get(http::header::CONTENT_LENGTH).is_none(),
+            "stale content-length must be stripped when 400 body is truncated/replaced"
+        );
+        let body = resp.bytes_with_limit(128 * 1024).await.unwrap();
+        assert!(!body.is_empty(), "400 diagnostic prefix must not be wiped");
+        assert!(body.starts_with(b"diagnostic-400-000000-detail\n"));
+        assert_eq!(*seen_compressed.lock().unwrap(), vec![true]);
         assert!(!is_host_in_gzip_cooldown(test_host));
         server.abort();
     }
