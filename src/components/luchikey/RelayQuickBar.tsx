@@ -20,6 +20,7 @@ import {
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { PillButton } from "@/components/luchikey/kit";
 import { toast } from "@/lib/toast";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { cn } from "@/lib/utils";
 import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -106,7 +107,10 @@ async function isCurrentProvider(
   try {
     return (await providersApi.getCurrent(appId)) === providerId;
   } catch (error) {
-    console.error("[luchikey] Failed to read the current provider", error);
+    reportFrontendError(
+      "[luchikey] Failed to read the current provider",
+      error,
+    );
     return false;
   }
 }
@@ -233,7 +237,7 @@ export function RelayQuickBar({
       await task();
     } catch (error) {
       // 正常情况下切换结果都由 reportResults 提示；走到这里是意外，照样告诉用户哪个工具没切成
-      console.error("[luchikey] Relay switch failed", error);
+      reportFrontendError("[luchikey] Relay switch failed", error);
       toast.error(
         t("luchikey.switch.failed", {
           app:

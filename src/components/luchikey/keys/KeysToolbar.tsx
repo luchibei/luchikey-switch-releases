@@ -4,6 +4,7 @@ import { LayoutList, ListChecks, Rows3, Search, X } from "lucide-react";
 import {
   ChipGroup,
   FIELD_CLASS,
+  isImeComposing,
   PillButton,
   SegmentedSwitch,
 } from "@/components/luchikey/kit";
@@ -158,6 +159,7 @@ function SearchBox({
         onChange={(event) => onQueryChange(event.target.value)}
         onKeyDown={(event) => {
           // Esc 先清空搜索；空了再交给外层
+          if (isImeComposing(event)) return;
           if (event.key === "Escape" && query) {
             event.stopPropagation();
             onQueryChange("");

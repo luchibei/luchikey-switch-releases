@@ -4,7 +4,7 @@ import { cva, type VariantProps } from "class-variance-authority";
 import { cn } from "@/lib/utils";
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-control text-body font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
+  "inline-flex items-center justify-center gap-1.5 whitespace-nowrap rounded-control text-body font-medium motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50",
   {
     variants: {
       variant: {
@@ -41,19 +41,19 @@ const buttonVariants = cva(
         // 旧尺寸都映射到 v7 的三档（docs/design-system.html「按钮」）：
         // default = regular（32）、sm = compact（28）、icon = 32 见方，lg 只给少数大按钮（36）
         default:
-          "h-control px-3.5 transition-[background-color,filter,scale] active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
-        sm: "h-control-sm px-3 transition-[background-color,filter,scale] active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
-        lg: "h-9 px-4 transition-[background-color,filter,scale] active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
-        icon: "h-control w-control p-0 transition-[background-color,color,scale] active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
+          "h-control px-3.5 motion-safe:transition-[background-color,filter,scale] motion-safe:active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
+        sm: "h-control-sm px-3 motion-safe:transition-[background-color,filter,scale] motion-safe:active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
+        lg: "h-9 px-4 motion-safe:transition-[background-color,filter,scale] motion-safe:active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
+        icon: "h-control w-control p-0 motion-safe:transition-[background-color,color,scale] motion-safe:active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
         // v7：compact（卡片、对话框里）/ regular（页头、模式切换）/ 与 compact 同高的图标按钮。
         // 紧凑密度下是 28 / 32，舒适密度下是 32 / 36（--h-control-sm / --h-control）
         // 按下缩一下只给「执行动作」的按钮；打开菜单 / 弹层的触发器（aria-haspopup）不缩，弹层自己有进场动画
         compact:
-          "h-control-sm rounded-control px-3 text-body font-medium transition-[background-color,filter,scale] active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
+          "h-control-sm rounded-control px-3 text-body font-medium motion-safe:transition-[background-color,filter,scale] motion-safe:active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
         regular:
-          "h-control rounded-control px-3.5 text-body font-medium transition-[background-color,filter,scale] active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
+          "h-control rounded-control px-3.5 text-body font-medium motion-safe:transition-[background-color,filter,scale] motion-safe:active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
         "icon-compact":
-          "h-control-sm w-control-sm rounded-control p-0 text-fg-2 hover:text-fg-1 transition-[background-color,color,scale] active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
+          "h-control-sm w-control-sm rounded-control p-0 text-fg-2 hover:text-fg-1 motion-safe:transition-[background-color,color,scale] motion-safe:active:scale-[0.96] [&[aria-haspopup]]:active:scale-100",
       },
     },
     defaultVariants: {

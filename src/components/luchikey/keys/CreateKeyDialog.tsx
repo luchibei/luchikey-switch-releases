@@ -565,6 +565,7 @@ function FormStep({
 
   return (
     <form
+      className="flex min-h-0 flex-auto flex-col"
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -575,7 +576,7 @@ function FormStep({
         title={t("luchikey.keys.createTitle")}
         description={t("luchikey.keys.createGroupHint")}
       />
-      <div className="flex max-h-[min(70vh,580px)] flex-col gap-3 overflow-y-auto px-7 py-2.5">
+      <div className="flex min-h-0 flex-auto flex-col gap-3 overflow-y-auto px-7 py-2.5">
         <fieldset
           disabled={submitting}
           role="presentation"

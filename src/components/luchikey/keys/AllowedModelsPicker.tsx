@@ -2,7 +2,11 @@ import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { Plus, RotateCw, Search, TriangleAlert, X } from "lucide-react";
-import { FIELD_CLASS, FIELD_LABEL_CLASS } from "@/components/luchikey/kit";
+import {
+  FIELD_CLASS,
+  FIELD_LABEL_CLASS,
+  isImeComposing,
+} from "@/components/luchikey/kit";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
 import {
@@ -378,6 +382,7 @@ export function AllowedModelsPicker({
               value={search}
               onChange={(event) => setSearch(event.target.value)}
               onKeyDown={(event) => {
+                if (isImeComposing(event)) return;
                 if (event.key === "Enter") {
                   event.preventDefault();
                   if (canAddCustom && trimmedSearch.includes("*")) {

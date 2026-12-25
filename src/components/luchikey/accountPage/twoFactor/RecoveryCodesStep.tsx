@@ -9,6 +9,7 @@ import {
 } from "@/components/luchikey/kit";
 import { useMountedRef } from "@/hooks/useMountedRef";
 import { totpApi } from "@/lib/api/relayTotp";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { toast } from "@/lib/toast";
 import { recoveryCodesFileText } from "./otpauth";
 import { StepNotice } from "./StepNotice";
@@ -87,7 +88,7 @@ export function RecoveryCodesStep({
       if (path) toast.success(t("luchikey.twoFactor.codes.saved", { path }));
     } catch (error) {
       if (!mountedRef.current) return;
-      console.error("[luchikey] Failed to save recovery codes", error);
+      reportFrontendError("[luchikey] Failed to save recovery codes", error);
       toast.error(t("luchikey.twoFactor.codes.saveFailed"));
     } finally {
       saveInFlightRef.current = false;

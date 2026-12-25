@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, ChevronDown } from "lucide-react";
 import { FIELD_CLASS } from "@/components/luchikey/kit";
 import {
@@ -75,7 +75,11 @@ export function SearchableSelect({
 }: SearchableSelectProps) {
   const [open, setOpen] = useState(false);
   const [search, setSearch] = useState("");
+  const [listboxId, setListboxId] = useState<string | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
+  const handleListRef = useCallback((node: HTMLDivElement | null) => {
+    setListboxId(node?.id ?? null);
+  }, []);
 
   useEffect(() => {
     if (!open || !remote || !onSearch) return;
@@ -138,6 +142,7 @@ export function SearchableSelect({
           role="combobox"
           aria-haspopup="listbox"
           aria-expanded={open}
+          aria-controls={open && listboxId ? listboxId : undefined}
           aria-label={ariaLabel}
           title={displayLabel}
           className={cn(
@@ -170,7 +175,7 @@ export function SearchableSelect({
             onValueChange={setSearch}
             placeholder={searchPlaceholder}
           />
-          <CommandList className="max-h-[280px] p-1">
+          <CommandList ref={handleListRef} className="max-h-[280px] p-1">
             {loading && (
               <div className="px-2.5 py-2 text-[12px] text-[var(--lk-ink-3)]">
                 …

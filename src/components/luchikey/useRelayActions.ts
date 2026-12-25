@@ -21,6 +21,7 @@ import { proxyKeys } from "@/lib/query/proxy";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { usageKeys } from "@/lib/query/usage";
 import { toast } from "@/lib/toast";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { appHas } from "@/config/appSpecs";
 import { EDITION, type RelayAppId } from "@/config/edition";
 import type { CodexWebSocketUpgrade } from "@/types/proxy";
@@ -245,7 +246,7 @@ export function useRefreshTools() {
       try {
         await providersApi.updateTrayMenu();
       } catch (error) {
-        console.error("[luchikey] Failed to update tray menu", error);
+        reportFrontendError("[luchikey] Failed to update tray menu", error);
       }
     },
     [queryClient],
@@ -379,7 +380,7 @@ export function useAccountKeyContext() {
           codexImageFallbackPrice: imageInfo.fallbackPrice,
         };
       } catch (error) {
-        console.warn(
+        reportFrontendError(
           "[luchikey] Could not look the key up in the account",
           error,
         );

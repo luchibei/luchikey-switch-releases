@@ -1,7 +1,7 @@
 import { useId, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Search, X } from "lucide-react";
-import { FIELD_CLASS } from "@/components/luchikey/kit";
+import { FIELD_CLASS, isImeComposing } from "@/components/luchikey/kit";
 import { cn } from "@/lib/utils";
 
 /** V3 组件搜索（照 KeysToolbar 的搜索框）：Esc 先清空，已经为空时才交给外层 */
@@ -32,6 +32,7 @@ export function V3SearchBox({
         placeholder={t("luchikey.status.v3.searchPlaceholder")}
         onChange={(event) => onQueryChange(event.target.value)}
         onKeyDown={(event) => {
+          if (isImeComposing(event)) return;
           if (event.key === "Escape" && query) {
             event.stopPropagation();
             onQueryChange("");

@@ -325,6 +325,40 @@ function ElsewhereBody({
             <div
               role="radiogroup"
               aria-label={t("luchikey.keyTools.elsewhere.endpointLabel")}
+              onKeyDown={(event) => {
+                if (endpointOptions.length === 0) return;
+                const currentIndex = endpointOptions.findIndex(
+                  (opt) => opt.endpoint === baseRoot,
+                );
+                let nextIndex = -1;
+                if (event.key === "ArrowDown" || event.key === "ArrowRight") {
+                  nextIndex =
+                    currentIndex >= 0
+                      ? (currentIndex + 1) % endpointOptions.length
+                      : 0;
+                } else if (
+                  event.key === "ArrowUp" ||
+                  event.key === "ArrowLeft"
+                ) {
+                  nextIndex =
+                    currentIndex >= 0
+                      ? (currentIndex - 1 + endpointOptions.length) %
+                        endpointOptions.length
+                      : endpointOptions.length - 1;
+                } else if (event.key === "Home") {
+                  nextIndex = 0;
+                } else if (event.key === "End") {
+                  nextIndex = endpointOptions.length - 1;
+                }
+                if (nextIndex < 0) return;
+                event.preventDefault();
+                setSelectedEndpoint(endpointOptions[nextIndex].endpoint);
+                const buttons =
+                  event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                    '[role="radio"]',
+                  );
+                buttons[nextIndex]?.focus();
+              }}
               className="flex flex-wrap items-center gap-1.5"
             >
               <span className="me-1 text-[12px] font-semibold text-[var(--lk-ink-3)]">
@@ -339,6 +373,7 @@ function ElsewhereBody({
                     type="button"
                     role="radio"
                     aria-checked={selected}
+                    tabIndex={selected ? 0 : -1}
                     title={opt.description || opt.endpoint}
                     onClick={() => setSelectedEndpoint(opt.endpoint)}
                     className={cn(

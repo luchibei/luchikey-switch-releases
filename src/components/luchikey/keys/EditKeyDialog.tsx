@@ -465,12 +465,13 @@ function EditKeyForm({
 
   return (
     <form
+      className="flex min-h-0 flex-auto flex-col"
       onSubmit={(event) => {
         event.preventDefault();
         void save();
       }}
     >
-      <div className="flex max-h-[min(68vh,560px)] flex-col gap-4 overflow-y-auto px-7 py-3">
+      <div className="flex min-h-0 flex-auto flex-col gap-4 overflow-y-auto px-7 py-3">
         {recoverStatus ? (
           <EditKeyRecoverNotice
             status={recoverStatus}

@@ -315,6 +315,7 @@ function BulkEditBody({
 
   return (
     <form
+      className="flex min-h-0 flex-auto flex-col"
       onSubmit={(event) => {
         event.preventDefault();
         void submit();
@@ -325,7 +326,7 @@ function BulkEditBody({
         title={t("luchikey.keyTools.bulk.editTitle", { count: targets.length })}
         description={t("luchikey.keyTools.bulk.editHint")}
       />
-      <div className="flex max-h-[min(70vh,580px)] flex-col gap-3.5 overflow-y-auto px-7 py-2.5">
+      <div className="flex min-h-0 flex-auto flex-col gap-3.5 overflow-y-auto px-7 py-2.5">
         <fieldset
           disabled={busy}
           role="presentation"

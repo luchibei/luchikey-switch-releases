@@ -408,3 +408,32 @@ describe("prefill texts", () => {
     expect(crediting.body.endsWith("请描述遇到的问题：")).toBe(true);
   });
 });
+
+describe("isSendShortcut", () => {
+  it("accepts Ctrl/Meta+Enter outside IME composition and ignores keyCode 229", () => {
+    expect(
+      isSendShortcut({
+        key: "Enter",
+        ctrlKey: true,
+        metaKey: false,
+        nativeEvent: { isComposing: false, keyCode: 13 },
+      }),
+    ).toBe(true);
+    expect(
+      isSendShortcut({
+        key: "Enter",
+        ctrlKey: false,
+        metaKey: true,
+        nativeEvent: { isComposing: true, keyCode: 13 },
+      }),
+    ).toBe(false);
+    expect(
+      isSendShortcut({
+        key: "Enter",
+        ctrlKey: true,
+        metaKey: false,
+        nativeEvent: { isComposing: false, keyCode: 229 },
+      }),
+    ).toBe(false);
+  });
+});

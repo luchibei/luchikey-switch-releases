@@ -49,4 +49,17 @@ describe("useCommandPalette", () => {
     });
     expect(result.current.open).toBe(false);
   });
+
+  it("ignores Ctrl+K while IME is composing (keyCode 229)", () => {
+    const { result } = renderHook(() => useCommandPalette());
+    const event = new KeyboardEvent("keydown", {
+      key: "k",
+      ctrlKey: true,
+      keyCode: 229,
+    });
+    act(() => {
+      window.dispatchEvent(event);
+    });
+    expect(result.current.open).toBe(false);
+  });
 });

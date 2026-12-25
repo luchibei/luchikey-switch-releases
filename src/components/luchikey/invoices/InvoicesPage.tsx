@@ -1253,7 +1253,7 @@ function InvoiceOrderPickerCard({
       <div
         role="status"
         data-testid="lk-invoice-shop-end-at-banner"
-        className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3.5 py-2 text-[12px] leading-[18px] text-[var(--lk-status-warn-fg)]"
+        className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3.5 py-2 text-[12px] leading-[18px] text-[var(--lk-status-warn-fg)] forced-colors:border forced-colors:border-[CanvasText]"
       >
         {shopCutoffEnded ? (
           <TriangleAlert

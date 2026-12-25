@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { isMac } from "@/lib/platform";
+import { isImeComposing } from "@/utils/domUtils";
 import { SHELL_ROOT_SELECTOR } from "../shell/shellRoot";
 
 /** 快捷键的写法（提示文字里用）：macOS 是 ⌘ K，其他是 Ctrl K */
@@ -22,7 +23,7 @@ export function isPaletteHotkey(event: KeyboardEvent): boolean {
   if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) {
     return false;
   }
-  return event.key.toLowerCase() === "k" && !event.isComposing;
+  return event.key.toLowerCase() === "k" && !isImeComposing(event);
 }
 
 /** 别的对话框（或盖住窗口的登录页）开着：这时不抢它的键盘 */

@@ -572,10 +572,10 @@ export function UsageTab({
                         "block h-full rounded-full",
                         !relaySubExhausted && "min-w-[3px]",
                         relaySubExhausted
-                          ? "bg-red-500"
+                          ? "bg-red-600 dark:bg-red-400"
                           : relaySubMeter.remainingPercent <= 20
-                            ? "bg-amber-500"
-                            : "bg-blue-500",
+                            ? "bg-amber-700 dark:bg-amber-500"
+                            : "bg-blue-600 dark:bg-blue-400",
                       )}
                       style={{
                         width: relaySubExhausted
@@ -783,7 +783,7 @@ export function UsageTab({
                   {chartType === "bar" ? (
                     <Bar
                       dataKey={dataKey}
-                      fill="#38bdf8"
+                      fill="var(--tp-chart-accent)"
                       radius={[3, 3, 0, 0]}
                       maxBarSize={18}
                       isAnimationActive={false}
@@ -792,9 +792,9 @@ export function UsageTab({
                     <Area
                       type="monotone"
                       dataKey={dataKey}
-                      stroke="#38bdf8"
+                      stroke="var(--tp-chart-accent)"
                       strokeWidth={2}
-                      fill="#38bdf8"
+                      fill="var(--tp-chart-accent)"
                       fillOpacity={0.16}
                       dot={chartData.length === 1 ? { r: 3 } : false}
                       activeDot={{ r: 3 }}

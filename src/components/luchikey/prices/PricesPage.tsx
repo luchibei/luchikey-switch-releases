@@ -906,12 +906,18 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
           ) : (
             <>
               {canShowPublicPlaza && (
-                <div className="flex items-center justify-between gap-3 rounded-2xl bg-[var(--lk-notice-bg)] px-4 py-2 text-[12.5px] text-[var(--lk-ink-2)]">
-                  <div className="flex items-center gap-2">
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl bg-[var(--lk-notice-bg)] px-4 py-2 text-[12.5px] text-[var(--lk-ink-2)]">
+                  <div className="flex min-w-0 flex-[1_1_220px] items-center gap-2">
                     <Tags className="h-4 w-4 shrink-0 text-[var(--lk-link)]" />
-                    <span>{t("luchikey.pricing.plazaNotice")}</span>
+                    <span className="min-w-0">
+                      {t("luchikey.pricing.plazaNotice")}
+                    </span>
                   </div>
-                  <PillButton size="sm" onClick={() => openLogin()}>
+                  <PillButton
+                    size="sm"
+                    className="shrink-0"
+                    onClick={() => openLogin()}
+                  >
                     {t("luchikey.pricing.goSignInButton")}
                   </PillButton>
                 </div>

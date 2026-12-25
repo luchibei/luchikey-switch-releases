@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import i18n from "i18next";
@@ -327,6 +327,13 @@ describe("Model Plaza V2 & Available Channels parity (P0-2, P1-4, P1-5, P1-7, P1
                 avg_latency_ms: 2000,
                 requests: 120,
               },
+              {
+                start: "2026-12-20T02:00:00Z",
+                success_rate: 98.5,
+                avg_ttft_ms: 540,
+                avg_latency_ms: 2100,
+                requests: 120,
+              },
             ],
           };
         }
@@ -345,14 +352,35 @@ describe("Model Plaza V2 & Available Channels parity (P0-2, P1-4, P1-5, P1-7, P1
 
     const list = await screen.findByRole("list");
     const items = list.querySelectorAll('[role="listitem"]');
-    expect(items).toHaveLength(2);
+    expect(items).toHaveLength(3);
     const btn0 = items[0]!.querySelector("button")!;
     const btn1 = items[1]!.querySelector("button")!;
+    const btn2 = items[2]!.querySelector("button")!;
     expect(btn0).not.toHaveAttribute("role");
     expect(btn1).not.toHaveAttribute("role");
+    expect(btn2).not.toHaveAttribute("role");
 
-    btn0.focus();
+    // Initial roving tabIndex pins default-selected last bucket to 0
+    expect(btn0).toHaveAttribute("tabindex", "-1");
+    expect(btn1).toHaveAttribute("tabindex", "-1");
+    expect(btn2).toHaveAttribute("tabindex", "0");
+
+    act(() => {
+      btn0.focus();
+    });
     expect(document.activeElement).toBe(btn0);
+    expect(btn0).toHaveAttribute("tabindex", "0");
+    expect(btn2).toHaveAttribute("tabindex", "-1");
+    await user.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(btn1);
+    expect(btn1).toHaveAttribute("tabindex", "0");
+    expect(btn0).toHaveAttribute("tabindex", "-1");
+    await user.keyboard("{End}");
+    expect(document.activeElement).toBe(btn2);
+    expect(btn2).toHaveAttribute("tabindex", "0");
+    await user.keyboard("{Home}");
+    expect(document.activeElement).toBe(btn0);
+    expect(btn0).toHaveAttribute("tabindex", "0");
     await user.keyboard("{ArrowRight}");
     expect(document.activeElement).toBe(btn1);
     await user.keyboard("{ArrowLeft}");

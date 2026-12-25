@@ -36,6 +36,7 @@ export function RefundDialog({
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const reasonId = useId();
+  const errorId = useId();
   const [reason, setReason] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
@@ -125,7 +126,7 @@ export function RefundDialog({
               : ""
           }
         />
-        <div className="flex flex-col gap-2 px-7 py-3">
+        <div className="flex min-h-0 flex-auto flex-col gap-2 overflow-y-auto px-7 py-3">
           {order && (
             <div className="lk-panel rounded-[14px] px-3.5 py-2.5">
               <dl className="m-0 grid grid-cols-[1fr_auto] items-baseline gap-x-4 gap-y-1.5 text-[12.5px]">
@@ -177,6 +178,8 @@ export function RefundDialog({
             rows={3}
             maxLength={MAX_REASON_LENGTH}
             disabled={sending}
+            aria-invalid={error ? true : undefined}
+            aria-describedby={error ? errorId : undefined}
             placeholder={t("luchikey.orders.refundReasonPlaceholder")}
             className="rounded-[14px]"
             value={reason}
@@ -185,7 +188,7 @@ export function RefundDialog({
               setError(null);
             }}
           />
-          {error && <FormErrorAlert>{error}</FormErrorAlert>}
+          {error && <FormErrorAlert id={errorId}>{error}</FormErrorAlert>}
         </div>
         <DialogActions>
           <PillButton variant="muted" disabled={sending} onClick={close}>

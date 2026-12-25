@@ -545,6 +545,7 @@ function QuickSetupBody({
 
   return (
     <form
+      className="flex min-h-0 flex-auto flex-col"
       onSubmit={(event) => {
         event.preventDefault();
         if (showAnyLoading || showLoadProblem) return;
@@ -560,7 +561,7 @@ function QuickSetupBody({
         title={t("luchikey.tools.quickSetupTitle", { app: appName })}
         description={t("luchikey.tools.quickSetupSubtitle")}
       />
-      <div className="flex max-h-[min(64vh,520px)] flex-col gap-3.5 overflow-y-auto px-7 py-3">
+      <div className="flex min-h-0 flex-auto flex-col gap-3.5 overflow-y-auto px-7 py-3">
         {showAnyLoading ? (
           <p className="m-0 py-4 text-center text-[13px] text-[var(--lk-ink-3)]">
             {t("common.loading")}
@@ -623,6 +624,44 @@ function QuickSetupBody({
                 <div
                   role="radiogroup"
                   aria-label={t("luchikey.tools.quickSetupPickLabel")}
+                  onKeyDown={(event) => {
+                    if (submitting || compatibleKeys.length === 0) return;
+                    const currentIndex = compatibleKeys.findIndex(
+                      (k) => k.id === selectedKey?.id,
+                    );
+                    let nextIndex = -1;
+                    if (
+                      event.key === "ArrowDown" ||
+                      event.key === "ArrowRight"
+                    ) {
+                      nextIndex =
+                        currentIndex >= 0
+                          ? (currentIndex + 1) % compatibleKeys.length
+                          : 0;
+                    } else if (
+                      event.key === "ArrowUp" ||
+                      event.key === "ArrowLeft"
+                    ) {
+                      nextIndex =
+                        currentIndex >= 0
+                          ? (currentIndex - 1 + compatibleKeys.length) %
+                            compatibleKeys.length
+                          : compatibleKeys.length - 1;
+                    } else if (event.key === "Home") {
+                      nextIndex = 0;
+                    } else if (event.key === "End") {
+                      nextIndex = compatibleKeys.length - 1;
+                    }
+                    if (nextIndex < 0) return;
+                    event.preventDefault();
+                    setSelectedKeyId(compatibleKeys[nextIndex].id);
+                    setError(null);
+                    const buttons =
+                      event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                        '[role="radio"]',
+                      );
+                    buttons[nextIndex]?.focus();
+                  }}
                   className="flex flex-col gap-2"
                 >
                   {compatibleKeys.map((key) => {
@@ -639,13 +678,14 @@ function QuickSetupBody({
                         type="button"
                         role="radio"
                         aria-checked={checked}
+                        tabIndex={checked ? 0 : -1}
                         disabled={submitting}
                         onClick={() => {
                           setSelectedKeyId(key.id);
                           setError(null);
                         }}
                         className={cn(
-                          "flex w-full items-center gap-3 rounded-[16px] border px-3.5 py-2.5 text-start transition-colors",
+                          "flex w-full items-center gap-3 rounded-[16px] border px-3.5 py-2.5 text-start motion-safe:transition-colors",
                           checked
                             ? "border-[var(--lk-navy)] bg-[var(--lk-fill)]"
                             : "border-[var(--lk-line)] bg-[var(--lk-page)] hover:bg-[var(--lk-fill)]",

@@ -479,6 +479,7 @@ function ClaimGuestOrderDialog({
   const orderNoId = useId();
   const emailId = useId();
   const passwordId = useId();
+  const errorId = useId();
   const [orderNo, setOrderNo] = useState("");
   const [guestEmail, setGuestEmail] = useState("");
   const [guestPassword, setGuestPassword] = useState("");
@@ -583,94 +584,103 @@ function ClaimGuestOrderDialog({
           })}
         />
         <form
-          className="flex flex-col gap-3 px-7 py-2"
+          noValidate
+          className="flex min-h-0 flex-auto flex-col"
           onSubmit={(event) => {
             event.preventDefault();
             void handleSubmit();
           }}
         >
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor={orderNoId}
-              className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
-            >
-              {t("luchikey.shopOrders.claimGuest.orderNoLabel", {
-                defaultValue: "商店订单号",
-              })}
-            </label>
-            <input
-              id={orderNoId}
-              type="text"
-              autoComplete="off"
-              disabled={submitting}
-              value={orderNo}
-              onChange={(event) => {
-                setOrderNo(event.target.value);
-                if (error) setError(null);
-              }}
-              placeholder={t(
-                "luchikey.shopOrders.claimGuest.orderNoPlaceholder",
-                { defaultValue: "请输入订单号" },
-              )}
-              className={`${FIELD_CLASS} lk-num h-9 text-[13px]`}
-            />
+          <div className="flex min-h-0 flex-auto flex-col gap-3 overflow-y-auto px-7 py-2">
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor={orderNoId}
+                className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
+              >
+                {t("luchikey.shopOrders.claimGuest.orderNoLabel", {
+                  defaultValue: "商店订单号",
+                })}
+              </label>
+              <input
+                id={orderNoId}
+                type="text"
+                autoComplete="off"
+                disabled={submitting}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? errorId : undefined}
+                value={orderNo}
+                onChange={(event) => {
+                  setOrderNo(event.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder={t(
+                  "luchikey.shopOrders.claimGuest.orderNoPlaceholder",
+                  { defaultValue: "请输入订单号" },
+                )}
+                className={`${FIELD_CLASS} lk-num h-9 text-[13px]`}
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor={emailId}
+                className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
+              >
+                {t("luchikey.shopOrders.claimGuest.emailLabel", {
+                  defaultValue: "下单邮箱",
+                })}
+              </label>
+              <input
+                id={emailId}
+                type="email"
+                autoComplete="off"
+                disabled={submitting}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? errorId : undefined}
+                value={guestEmail}
+                onChange={(event) => {
+                  setGuestEmail(event.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder={t(
+                  "luchikey.shopOrders.claimGuest.emailPlaceholder",
+                  {
+                    defaultValue: "请输入下单时填写的邮箱",
+                  },
+                )}
+                className={`${FIELD_CLASS} h-9 text-[13px]`}
+              />
+            </div>
+            <div className="flex flex-col gap-1">
+              <label
+                htmlFor={passwordId}
+                className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
+              >
+                {t("luchikey.shopOrders.claimGuest.passwordLabel", {
+                  defaultValue: "查单密码",
+                })}
+              </label>
+              <input
+                id={passwordId}
+                type="password"
+                autoComplete="off"
+                disabled={submitting}
+                aria-invalid={error ? true : undefined}
+                aria-describedby={error ? errorId : undefined}
+                value={guestPassword}
+                onChange={(event) => {
+                  setGuestPassword(event.target.value);
+                  if (error) setError(null);
+                }}
+                placeholder={t(
+                  "luchikey.shopOrders.claimGuest.passwordPlaceholder",
+                  { defaultValue: "请输入查单密码" },
+                )}
+                className={`${FIELD_CLASS} h-9 text-[13px]`}
+              />
+            </div>
+            {error && <FormErrorAlert id={errorId}>{error}</FormErrorAlert>}
           </div>
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor={emailId}
-              className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
-            >
-              {t("luchikey.shopOrders.claimGuest.emailLabel", {
-                defaultValue: "下单邮箱",
-              })}
-            </label>
-            <input
-              id={emailId}
-              type="email"
-              autoComplete="off"
-              disabled={submitting}
-              value={guestEmail}
-              onChange={(event) => {
-                setGuestEmail(event.target.value);
-                if (error) setError(null);
-              }}
-              placeholder={t(
-                "luchikey.shopOrders.claimGuest.emailPlaceholder",
-                {
-                  defaultValue: "请输入下单时填写的邮箱",
-                },
-              )}
-              className={`${FIELD_CLASS} h-9 text-[13px]`}
-            />
-          </div>
-          <div className="flex flex-col gap-1">
-            <label
-              htmlFor={passwordId}
-              className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
-            >
-              {t("luchikey.shopOrders.claimGuest.passwordLabel", {
-                defaultValue: "查单密码",
-              })}
-            </label>
-            <input
-              id={passwordId}
-              type="password"
-              autoComplete="off"
-              disabled={submitting}
-              value={guestPassword}
-              onChange={(event) => {
-                setGuestPassword(event.target.value);
-                if (error) setError(null);
-              }}
-              placeholder={t(
-                "luchikey.shopOrders.claimGuest.passwordPlaceholder",
-                { defaultValue: "请输入查单密码" },
-              )}
-              className={`${FIELD_CLASS} h-9 text-[13px]`}
-            />
-          </div>
-          {error && <FormErrorAlert>{error}</FormErrorAlert>}
-          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--lk-line)] pt-4">
+          <div className="flex flex-shrink-0 flex-wrap items-center justify-end gap-2 border-t border-[var(--lk-line)] px-7 pb-6 pt-4">
             <PillButton
               type="button"
               variant="muted"

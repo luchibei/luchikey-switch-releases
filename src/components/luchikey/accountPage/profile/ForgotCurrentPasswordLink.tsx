@@ -20,6 +20,7 @@ import { Label } from "@/components/ui/label";
 import {
   FIELD_CLASS,
   FIELD_LABEL_CLASS,
+  isImeComposing,
   PillButton,
 } from "@/components/luchikey/kit";
 import { useMountedRef } from "@/hooks/useMountedRef";
@@ -438,6 +439,7 @@ function ForgotCurrentPasswordInner({
   };
 
   const handleCaptchaKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (isImeComposing(event)) return;
     if (event.key === "Enter") {
       event.preventDefault();
       event.stopPropagation();

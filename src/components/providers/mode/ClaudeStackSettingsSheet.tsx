@@ -195,7 +195,7 @@ export function ClaudeStackSettingsSheet({
             {emptyMembers.length > 0 && (
               <div
                 role="status"
-                className="flex flex-col gap-2 rounded-control bg-warning-soft px-3 py-2 text-caption text-warning-text"
+                className="flex flex-col gap-2 rounded-control bg-warning-soft px-3 py-2 text-caption text-warning-text forced-colors:border forced-colors:border-[CanvasText]"
               >
                 <p className="m-0">
                   {t("mode.roleBindingsEmptyMembers", {

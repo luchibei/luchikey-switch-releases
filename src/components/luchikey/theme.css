@@ -93,9 +93,9 @@
   --lk-navy: #16224a;
   --lk-navy-fg: #ffffff;
   --lk-navy-hover: #22306a;
-  /* 禁用态主按钮采用实色柔和底 + 清晰次级字（#5d6682 on #dde2ee = 4.39:1），避免半透明白字融底 */
+  /* 禁用态主按钮采用实色柔和底 + 清晰次级字（#59627d on #dde2ee = 4.67:1），避免半透明白字融底 */
   --lk-navy-disabled-bg: #dde2ee;
-  --lk-navy-disabled-fg: #5d6682;
+  --lk-navy-disabled-fg: #59627d;
   --lk-link: #2a4fd6;
   --lk-link-hover: #1c3ab0;
   --lk-selected: #e5ecff;
@@ -317,9 +317,9 @@
   --lk-navy: #e9edfa;
   --lk-navy-fg: #101833;
   --lk-navy-hover: #f7f8fd;
-  /* 深色禁用态主按钮：实色暗蓝胶囊 + 清晰可读次级字（#8892b0 on #252c44 = 4.46:1） */
+  /* 深色禁用态主按钮：实色暗蓝胶囊 + 清晰可读次级字（#8b95b3 on #252c44 = 4.63:1） */
   --lk-navy-disabled-bg: #252c44;
-  --lk-navy-disabled-fg: #8892b0;
+  --lk-navy-disabled-fg: #8b95b3;
   --lk-link: #8fa8ff;
   --lk-link-hover: #b3c4ff;
   --lk-selected: #1e2a52;

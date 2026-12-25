@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useId, useState, type ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { Download, ExternalLink, TriangleAlert } from "lucide-react";
 import { PillButton, SegmentedSwitch } from "@/components/luchikey/kit";
@@ -7,6 +7,7 @@ import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 import { isModelAllowedByList } from "@/lib/api/relayKeyEdit";
 import { settingsApi } from "@/lib/api/settings";
 import { copyText } from "@/lib/clipboard";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { groupAllowsImageGeneration } from "@/lib/luchikey/keyTools";
 import { getPreferredRelayOrigin } from "@/lib/luchikey/relay";
 import { toast } from "@/lib/toast";
@@ -69,6 +70,8 @@ export function ElsewhereSnippets({
   effectiveOrigin,
 }: ElsewhereSnippetsProps) {
   const { t } = useTranslation();
+  const idPrefix = useId();
+  const panelId = `${idPrefix}-panel`;
   const resolvedAllowImage =
     allowImageGeneration ?? groupAllowsImageGeneration(group);
   const tabs = clientTabsForGroup(group, {
@@ -119,7 +122,7 @@ export function ElsewhereSnippets({
               effectiveOrigin ?? getPreferredRelayOrigin(),
             );
             void settingsApi.openExternal(docsUrl).catch((error) => {
-              console.warn("[luchikey] Failed to open docs URL", error);
+              reportFrontendError("ElsewhereSnippets.openDocs", error);
               toast.error(
                 t("luchikey.keyTools.elsewhere.openDocsFailed", {
                   defaultValue: "无法打开文档链接，请稍后重试",
@@ -247,24 +250,32 @@ export function ElsewhereSnippets({
           return (
             <button
               key={id}
+              id={`${idPrefix}-tab-${id}`}
               type="button"
               role="tab"
               aria-selected={selected}
+              aria-controls={panelId}
               tabIndex={selected ? 0 : -1}
               onClick={() => setClient(id)}
               onKeyDown={(event) => {
-                if (event.key !== "ArrowRight" && event.key !== "ArrowLeft") {
-                  return;
+                let nextIdx = -1;
+                if (event.key === "ArrowRight") {
+                  nextIdx = (idx + 1) % tabs.length;
+                } else if (event.key === "ArrowLeft") {
+                  nextIdx = (idx - 1 + tabs.length) % tabs.length;
+                } else if (event.key === "Home") {
+                  nextIdx = 0;
+                } else if (event.key === "End") {
+                  nextIdx = tabs.length - 1;
                 }
+                if (nextIdx < 0) return;
                 event.preventDefault();
-                const delta = event.key === "ArrowRight" ? 1 : -1;
-                const next = tabs[(idx + delta + tabs.length) % tabs.length];
-                setClient(next);
+                setClient(tabs[nextIdx]);
                 const buttons =
                   event.currentTarget.parentElement?.querySelectorAll<HTMLButtonElement>(
                     '[role="tab"]',
                   );
-                buttons?.[(idx + delta + tabs.length) % tabs.length]?.focus();
+                buttons?.[nextIdx]?.focus();
               }}
               className={cn(
                 "inline-flex h-7 items-center rounded-full border px-2.5 text-[12px] font-semibold motion-safe:transition-colors",
@@ -279,128 +290,142 @@ export function ElsewhereSnippets({
         })}
       </div>
 
-      {activeClient === "codex" && (
-        <div
-          data-testid="lk-codex-options"
-          className="flex flex-col gap-2 rounded-[14px] border border-[var(--lk-line)] bg-[var(--lk-page)] p-3"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <SegmentedSwitch<CodexTransportMode>
-              ariaLabel={t("luchikey.keyTools.elsewhere.codexTransportLabel")}
-              value={codexTransport}
-              onChange={setCodexTransport}
-              options={[
-                {
-                  value: "ws",
-                  label: t("luchikey.keyTools.elsewhere.codexWs"),
-                },
-                {
-                  value: "http",
-                  label: t("luchikey.keyTools.elsewhere.codexHttp"),
-                },
-              ]}
-            />
-            <div className="flex flex-wrap items-center gap-2">
-              <SegmentedSwitch<CodexCatalogMode>
-                ariaLabel={t("luchikey.keyTools.elsewhere.codexCatalogLabel", {
-                  defaultValue: "Codex 模型目录来源",
-                })}
-                value={codexCatalogMode}
-                onChange={setCodexCatalogMode}
+      <div
+        role="tabpanel"
+        id={panelId}
+        aria-labelledby={`${idPrefix}-tab-${activeClient}`}
+        className="flex flex-col gap-2.5"
+      >
+        {activeClient === "codex" && (
+          <div
+            data-testid="lk-codex-options"
+            className="flex flex-col gap-2 rounded-[14px] border border-[var(--lk-line)] bg-[var(--lk-page)] p-3"
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <SegmentedSwitch<CodexTransportMode>
+                ariaLabel={t("luchikey.keyTools.elsewhere.codexTransportLabel")}
+                value={codexTransport}
+                onChange={setCodexTransport}
                 options={[
                   {
-                    value: "remote",
-                    label: t("luchikey.keyTools.elsewhere.codexCatalogRemote"),
+                    value: "ws",
+                    label: t("luchikey.keyTools.elsewhere.codexWs"),
                   },
                   {
-                    value: "file",
-                    label: t("luchikey.keyTools.elsewhere.codexCatalogLocal"),
+                    value: "http",
+                    label: t("luchikey.keyTools.elsewhere.codexHttp"),
                   },
                 ]}
               />
-              <PillButton
-                type="button"
-                variant="outline"
-                size="sm"
-                icon={Download}
-                onClick={() => void handleDownloadCatalog()}
-              >
-                {t("luchikey.keyTools.elsewhere.downloadCatalog")}
-              </PillButton>
-            </div>
-          </div>
-          {astraAllowed && (
-            <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium text-[var(--lk-ink-2)]">
-              <Checkbox
-                checked={preferAstra}
-                onCheckedChange={(checked) => setPreferAstra(checked === true)}
-              />
-              <span>{t("luchikey.keyTools.elsewhere.codexAstraToggle")}</span>
-            </label>
-          )}
-          {wsProbeOk === false && codexTransport === "ws" && (
-            <p className="m-0 flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--lk-status-warn-fg)]">
-              <TriangleAlert
-                aria-hidden="true"
-                className="h-3.5 w-3.5 shrink-0"
-              />
-              <span>{t("luchikey.keyTools.elsewhere.wsUnavailable")}</span>
-            </p>
-          )}
-        </div>
-      )}
-
-      {usesShell && (
-        <SegmentedSwitch
-          ariaLabel={t("luchikey.keyTools.elsewhere.shell")}
-          value={shell}
-          onChange={setShell}
-          options={SHELLS.map((id) => ({
-            value: id,
-            label: t(`luchikey.keyTools.elsewhere.shells.${id}`),
-          }))}
-          className="self-start"
-        />
-      )}
-
-      {activeClient === "cherryStudio" && cherryBanner}
-
-      <div className="flex flex-col gap-2.5">
-        {blocks.map((block) => (
-          <div key={block.id} className="flex flex-col gap-1">
-            <div className="flex items-baseline justify-between gap-2">
-              <span className="text-[12px] font-semibold text-[var(--lk-ink-2)]">
-                {block.title}
-              </span>
-              {block.filePath && (
-                <span className="font-mono text-[11px] text-[var(--lk-ink-3)]">
-                  {block.filePath}
-                </span>
-              )}
-            </div>
-            <div className="relative">
-              <pre
-                data-testid="lk-key-snippet"
-                aria-label={block.title}
-                className="m-0 max-h-[200px] overflow-auto whitespace-pre rounded-[14px] border border-[var(--lk-line)] bg-[var(--lk-fill)] py-3 pe-12 ps-3.5 font-mono text-[12.5px] leading-5 text-[var(--lk-ink-1)]"
-              >
-                {block.code}
-              </pre>
-              <div className="absolute end-2 top-2">
-                <CopyValueButton
-                  value={block.copyCode}
-                  secret
-                  label={t("luchikey.keyTools.elsewhere.copySnippet")}
+              <div className="flex flex-wrap items-center gap-2">
+                <SegmentedSwitch<CodexCatalogMode>
+                  ariaLabel={t(
+                    "luchikey.keyTools.elsewhere.codexCatalogLabel",
+                    {
+                      defaultValue: "Codex 模型目录来源",
+                    },
+                  )}
+                  value={codexCatalogMode}
+                  onChange={setCodexCatalogMode}
+                  options={[
+                    {
+                      value: "remote",
+                      label: t(
+                        "luchikey.keyTools.elsewhere.codexCatalogRemote",
+                      ),
+                    },
+                    {
+                      value: "file",
+                      label: t("luchikey.keyTools.elsewhere.codexCatalogLocal"),
+                    },
+                  ]}
                 />
+                <PillButton
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  icon={Download}
+                  onClick={() => void handleDownloadCatalog()}
+                >
+                  {t("luchikey.keyTools.elsewhere.downloadCatalog")}
+                </PillButton>
               </div>
             </div>
+            {astraAllowed && (
+              <label className="flex cursor-pointer items-center gap-2 text-[12px] font-medium text-[var(--lk-ink-2)]">
+                <Checkbox
+                  checked={preferAstra}
+                  onCheckedChange={(checked) =>
+                    setPreferAstra(checked === true)
+                  }
+                />
+                <span>{t("luchikey.keyTools.elsewhere.codexAstraToggle")}</span>
+              </label>
+            )}
+            {wsProbeOk === false && codexTransport === "ws" && (
+              <p className="m-0 flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--lk-status-warn-fg)]">
+                <TriangleAlert
+                  aria-hidden="true"
+                  className="h-3.5 w-3.5 shrink-0"
+                />
+                <span>{t("luchikey.keyTools.elsewhere.wsUnavailable")}</span>
+              </p>
+            )}
           </div>
-        ))}
-      </div>
+        )}
 
-      <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
-        {t(`luchikey.keyTools.elsewhere.clientHints.${activeClient}`)}
-      </p>
+        {usesShell && (
+          <SegmentedSwitch
+            ariaLabel={t("luchikey.keyTools.elsewhere.shell")}
+            value={shell}
+            onChange={setShell}
+            options={SHELLS.map((id) => ({
+              value: id,
+              label: t(`luchikey.keyTools.elsewhere.shells.${id}`),
+            }))}
+            className="self-start"
+          />
+        )}
+
+        {activeClient === "cherryStudio" && cherryBanner}
+
+        <div className="flex flex-col gap-2.5">
+          {blocks.map((block) => (
+            <div key={block.id} className="flex flex-col gap-1">
+              <div className="flex items-baseline justify-between gap-2">
+                <span className="text-[12px] font-semibold text-[var(--lk-ink-2)]">
+                  {block.title}
+                </span>
+                {block.filePath && (
+                  <span className="font-mono text-[11px] text-[var(--lk-ink-3)]">
+                    {block.filePath}
+                  </span>
+                )}
+              </div>
+              <div className="relative">
+                <pre
+                  data-testid="lk-key-snippet"
+                  aria-label={block.title}
+                  className="m-0 max-h-[200px] overflow-auto whitespace-pre rounded-[14px] border border-[var(--lk-line)] bg-[var(--lk-fill)] py-3 pe-12 ps-3.5 font-mono text-[12.5px] leading-5 text-[var(--lk-ink-1)]"
+                >
+                  {block.code}
+                </pre>
+                <div className="absolute end-2 top-2">
+                  <CopyValueButton
+                    value={block.copyCode}
+                    secret
+                    label={t("luchikey.keyTools.elsewhere.copySnippet")}
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
+        <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
+          {t(`luchikey.keyTools.elsewhere.clientHints.${activeClient}`)}
+        </p>
+      </div>
     </section>
   );
 }

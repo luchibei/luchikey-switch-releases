@@ -45,7 +45,7 @@ import { LoginExploreLinks } from "./LoginExploreLinks";
 export function LoginBrandPanel({ disabled = false }: { disabled?: boolean }) {
   const { t } = useTranslation();
   return (
-    <section className="sticky top-0 hidden min-h-[calc(100vh-68px)] max-h-[calc(100vh-68px)] min-w-0 flex-[0_1_400px] flex-col justify-center gap-6 self-start px-6 py-4 md:flex [@media(max-height:740px)]:gap-3.5 [@media(max-height:740px)]:py-2">
+    <section className="sticky top-0 hidden min-h-[calc(100vh-68px)] max-h-[calc(100vh-68px)] min-w-0 flex-[0_1_400px] flex-col justify-center gap-6 self-start overflow-y-auto px-6 py-4 md:flex [@media(max-height:740px)]:gap-3.5 [@media(max-height:740px)]:py-2">
       <CardWithKeyEdges>
         <MemberCard
           variant="large"

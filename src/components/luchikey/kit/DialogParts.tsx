@@ -83,7 +83,7 @@ export function FormErrorAlert({
     <div
       id={id}
       role="alert"
-      className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-danger-bg)] px-3 py-2 text-caption font-medium leading-[18px] text-[var(--lk-danger-fg)]"
+      className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-danger-bg)] px-3 py-2 text-caption font-medium leading-[18px] text-[var(--lk-danger-fg)] forced-colors:border forced-colors:border-[CanvasText]"
     >
       <CircleAlert
         aria-hidden="true"

@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { QueryClientContext } from "@tanstack/react-query";
 import { DEFAULT_LANGUAGE, isLanguage, type Language } from "@/i18n/languages";
 import { providersApi, settingsApi } from "@/lib/api";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { toast } from "@/lib/toast";
 
@@ -32,7 +33,10 @@ export function useQuickLanguage() {
       try {
         await providersApi.updateTrayMenu();
       } catch (trayErr) {
-        console.warn("[LanguageMenu] Failed to update tray menu", trayErr);
+        reportFrontendError(
+          "[LanguageMenu] Failed to update tray menu",
+          trayErr,
+        );
       }
     } catch (error) {
       toast.error(

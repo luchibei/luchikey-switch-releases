@@ -176,7 +176,8 @@ describe("tray panel UsageTab", () => {
     const bar = await screen.findByTestId("tray-relay-usage-sub-bar");
     expect(bar).toHaveAttribute("data-exhausted", "true");
     expect(bar.style.width).toBe("100%");
-    expect(bar.className).toContain("bg-red-500");
+    expect(bar.className).toContain("bg-red-600");
+    expect(bar.className).toContain("dark:bg-red-400");
     expect(screen.getByTestId("tray-relay-usage-sub-meter")).toHaveTextContent(
       "luchikey.shell.tray.subscriptionExhausted",
     );
@@ -292,7 +293,11 @@ describe("tray panel UsageTab", () => {
 
   it("clears local sessionExpired state and refetches when switching signed-in account", async () => {
     relayMocks.dashboard
-      .mockRejectedValueOnce({ kind: "sessionExpired", status: 401, message: "expired" })
+      .mockRejectedValueOnce({
+        kind: "sessionExpired",
+        status: 401,
+        message: "expired",
+      })
       .mockResolvedValueOnce({
         balance: 50,
         availableBalance: 50,

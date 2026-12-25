@@ -117,15 +117,16 @@ interface ShortcutEvent {
   key: string;
   ctrlKey: boolean;
   metaKey: boolean;
-  nativeEvent: { isComposing?: boolean };
+  nativeEvent: { isComposing?: boolean; keyCode?: number };
 }
 
-/** Ctrl / ⌘ + Enter 发送（输入法正在选字时不算） */
+/** Ctrl / ⌘ + Enter 发送（输入法正在选字时不算，兼容 WebKit keyCode 229） */
 export function isSendShortcut(event: ShortcutEvent): boolean {
   return (
     event.key === "Enter" &&
     (event.ctrlKey || event.metaKey) &&
-    event.nativeEvent.isComposing !== true
+    event.nativeEvent.isComposing !== true &&
+    event.nativeEvent.keyCode !== 229
   );
 }
 

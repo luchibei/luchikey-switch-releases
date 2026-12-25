@@ -216,7 +216,11 @@ export function InvoiceEditDialog({
         className="max-w-[540px]"
         data-testid="lk-invoice-edit-dialog"
       >
-        <form onSubmit={(e) => void handleSubmit(e)} noValidate>
+        <form
+          className="flex min-h-0 flex-auto flex-col"
+          onSubmit={(e) => void handleSubmit(e)}
+          noValidate
+        >
           <DialogHeading
             icon={Pencil}
             tone="blue"
@@ -230,7 +234,7 @@ export function InvoiceEditDialog({
             }
           />
 
-          <div className="flex max-h-[min(60vh,500px)] flex-col gap-3.5 overflow-y-auto px-7 py-2">
+          <div className="flex min-h-0 flex-auto flex-col gap-3.5 overflow-y-auto px-7 py-2">
             {profiles.length > 0 && (
               <div className="flex flex-col gap-1.5">
                 <span className={FIELD_LABEL_CLASS}>

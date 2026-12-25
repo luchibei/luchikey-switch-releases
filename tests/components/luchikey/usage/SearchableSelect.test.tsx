@@ -31,7 +31,11 @@ describe("SearchableSelect", () => {
     );
 
     const trigger = screen.getByRole("combobox", { name: "模型" });
+    expect(trigger).not.toHaveAttribute("aria-controls");
     await user.click(trigger);
+    const controlledId = trigger.getAttribute("aria-controls");
+    expect(controlledId).toBeTruthy();
+    expect(screen.getByRole("listbox")).toHaveAttribute("id", controlledId);
     const input = screen.getByPlaceholderText("搜索模型");
     await user.type(input, "son");
     expect(

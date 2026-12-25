@@ -537,14 +537,24 @@ describe("ShopOrdersTab fee display & ClaimGuestOrderDialog (#822 P1-1, P2-5)", 
 
     await user.click(screen.getByRole("button", { name: "认领游客订单" }));
     const dialog = await screen.findByTestId("lk-claim-guest-order-dialog");
+    const form = dialog.querySelector("form");
+    expect(form).toHaveAttribute("novalidate");
+    const orderNoInput = within(dialog).getByLabelText("商店订单号");
+    const emailInput = within(dialog).getByLabelText("下单邮箱");
     const pwdInput = within(dialog).getByLabelText("查单密码");
     expect(pwdInput).toHaveAttribute("type", "password");
 
-    await user.type(within(dialog).getByLabelText("商店订单号"), "DJ-CLAIM-1");
-    await user.type(
-      within(dialog).getByLabelText("下单邮箱"),
-      "Guest@Example.COM",
-    );
+    // Empty submit links all 3 inputs to the error alert via aria-invalid / aria-describedby
+    await user.click(within(dialog).getByRole("button", { name: "确认认领" }));
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert.id).toBeTruthy();
+    for (const input of [orderNoInput, emailInput, pwdInput]) {
+      expect(input).toHaveAttribute("aria-invalid", "true");
+      expect(input).toHaveAttribute("aria-describedby", alert.id);
+    }
+
+    await user.type(orderNoInput, "DJ-CLAIM-1");
+    await user.type(emailInput, "Guest@Example.COM");
     await user.type(pwdInput, "pw-1234");
     await user.click(within(dialog).getByRole("button", { name: "确认认领" }));
 

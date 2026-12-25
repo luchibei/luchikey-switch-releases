@@ -6,6 +6,7 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 import { settingsApi } from "@/lib/api/settings";
+import * as frontendLogger from "@/lib/frontendLogger";
 import { toast } from "@/lib/toast";
 import { UseElsewhereDialog } from "@/components/luchikey/keys/UseElsewhereDialog";
 
@@ -64,11 +65,19 @@ describe("ElsewhereSnippets", () => {
     renderElsewhere(baseKey);
     const tablist = screen.getByRole("tablist");
     const first = within(tablist).getByRole("tab", { name: "Claude Code" });
+    const panel = screen.getByRole("tabpanel");
+    expect(first).toHaveAttribute("aria-controls", panel.id);
+    expect(panel).toHaveAttribute("aria-labelledby", first.id);
     first.focus();
     await user.keyboard("{ArrowRight}");
     expect(
       within(tablist).getByRole("tab", { name: "OpenCode" }),
     ).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{End}");
+    const tabs = within(tablist).getAllByRole("tab");
+    expect(tabs[tabs.length - 1]).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Home}");
+    expect(tabs[0]).toHaveAttribute("aria-selected", "true");
   });
 
   it("shows a masked key and copies the full key", () => {
@@ -236,7 +245,9 @@ describe("ElsewhereSnippets", () => {
       .spyOn(settingsApi, "openExternal")
       .mockRejectedValueOnce(new Error("boom"));
     const toastSpy = vi.spyOn(toast, "error").mockImplementation(() => "");
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const logSpy = vi
+      .spyOn(frontendLogger, "reportFrontendError")
+      .mockImplementation(() => {});
     const typesafeGroup: RelayGroup = {
       ...baseGroup,
       id: 5,
@@ -248,9 +259,13 @@ describe("ElsewhereSnippets", () => {
     );
     await user.click(screen.getByRole("button", { name: /文档/ }));
     expect(openSpy).toHaveBeenCalledTimes(1);
+    expect(logSpy).toHaveBeenCalledWith(
+      "ElsewhereSnippets.openDocs",
+      expect.any(Error),
+    );
     expect(toastSpy).toHaveBeenCalledWith("无法打开文档链接，请稍后重试");
     openSpy.mockRestore();
     toastSpy.mockRestore();
-    warnSpy.mockRestore();
+    logSpy.mockRestore();
   });
 });

@@ -46,9 +46,11 @@ import {
   syncDocumentLanguage,
 } from "@/i18n/languages";
 import { cn } from "@/lib/utils";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { isRelayError, relayAccountApi } from "@/lib/api/relayAccount";
 import { formatUsd } from "@/lib/luchikey/format";
 import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
+import { isImeComposing } from "@/utils/domUtils";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import type { AppMode } from "@/types/proxy";
 import {
@@ -152,7 +154,7 @@ function syncLanguage() {
           syncLanguageFromSettings(language),
         )
         .catch((error) => {
-          console.error("[TrayPanel] changeLanguage failed", error);
+          reportFrontendError("TrayPanel.changeLanguage", error);
         });
     }
   } catch {
@@ -162,7 +164,7 @@ function syncLanguage() {
 
 function reportTrayInvokeError(op: string) {
   return (error: unknown) => {
-    console.error(`[TrayPanel] ${op} failed`, error);
+    reportFrontendError(`TrayPanel.${op}`, error);
   };
 }
 
@@ -437,13 +439,14 @@ function QuotaBlock({
                 {line.shortLabel}
               </span>
               <QuotaMeter
+                className="tp-quota"
                 percent={barPercent(left, quota.showsUsed)}
                 fillClassName={
                   left <= 0
-                    ? "bg-red-500"
+                    ? "bg-red-600 dark:bg-red-500"
                     : line.warn
-                      ? "bg-amber-500"
-                      : "bg-blue-500"
+                      ? "bg-amber-700 dark:bg-amber-500"
+                      : "bg-blue-600 dark:bg-blue-500"
                 }
                 trackClassName="bg-black/10 dark:bg-white/10"
                 pace={line.pace}
@@ -515,13 +518,14 @@ function QuotaBlock({
               <span />
             ) : (
               <QuotaMeter
+                className="tp-quota"
                 percent={barPercent(line.left, quota.showsUsed)}
                 fillClassName={
                   line.left <= 0
-                    ? "bg-red-500"
+                    ? "bg-red-600 dark:bg-red-500"
                     : line.warn
-                      ? "bg-amber-500"
-                      : "bg-blue-500"
+                      ? "bg-amber-700 dark:bg-amber-500"
+                      : "bg-blue-600 dark:bg-blue-500"
                 }
                 trackClassName="bg-black/10 dark:bg-white/10"
                 pace={line.pace}
@@ -1197,7 +1201,7 @@ export function TrayPanel() {
         setState(next);
         setPanelError(null);
       } catch (error) {
-        console.error("[TrayPanel] 读取托盘面板数据失败", error);
+        reportFrontendError("TrayPanel.load", error);
         const fallback = getFallbackPanelTexts(placementRef.current?.texts);
         setPanelError({
           message: extractErrorMessage(error) || fallback.loadFailed,
@@ -1734,6 +1738,7 @@ export function TrayPanel() {
       const target = event.target as HTMLElement | null;
       const inInput = target?.tagName === "INPUT";
       if (event.key === "Escape") {
+        if (isImeComposing(event)) return;
         event.preventDefault();
         if (query) setQuery("");
         else if (openApp) {
@@ -1750,7 +1755,7 @@ export function TrayPanel() {
         }
         return;
       }
-      if (inInput && event.key === "Enter" && !event.isComposing) {
+      if (inInput && event.key === "Enter" && !isImeComposing(event)) {
         const first = subRef.current?.querySelector<HTMLElement>(
           "[data-nav]:not([disabled])",
         );
@@ -2134,15 +2139,15 @@ export function TrayPanel() {
                 <span
                   aria-hidden="true"
                   className={cn(
-                    "relative h-[18px] w-8 shrink-0 rounded-full border transition-colors",
+                    "tp-switch-track relative h-[18px] w-8 shrink-0 rounded-full border motion-safe:transition-colors",
                     state.lightweight
                       ? "border-blue-600 bg-blue-600"
-                      : "border-slate-500/70 bg-slate-400/50 dark:border-white/45 dark:bg-white/20",
+                      : "border-[#747e9b] bg-[#747e9b] dark:border-white/45 dark:bg-white/20",
                   )}
                 >
                   <span
                     className={cn(
-                      "absolute top-[1px] h-[14px] w-[14px] rounded-full bg-white shadow transition-[left]",
+                      "tp-switch-thumb absolute top-[1px] h-[14px] w-[14px] rounded-full bg-white shadow motion-safe:transition-[left]",
                       state.lightweight ? "left-[15px]" : "left-[1px]",
                     )}
                   />

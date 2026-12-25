@@ -290,7 +290,7 @@ export function InvoiceFeePayDialog({
         />
 
         {active && (
-          <div className="flex flex-col items-center gap-3.5 px-7 py-2">
+          <div className="flex min-h-0 flex-auto flex-col items-center gap-3.5 overflow-y-auto px-7 py-2">
             <div className="lk-panel flex w-full flex-col gap-2 p-4">
               <div className="flex items-center justify-between gap-2">
                 <span className="truncate text-[13.5px] font-bold text-[var(--lk-ink-1)]">

@@ -1,7 +1,11 @@
 import { useId, useState, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
 import { LayoutGrid, LogIn, Search, X } from "lucide-react";
-import { PillButton, SheetHeader } from "@/components/luchikey/kit";
+import {
+  isImeComposing,
+  PillButton,
+  SheetHeader,
+} from "@/components/luchikey/kit";
 import { Input } from "@/components/ui/input";
 import type { AppId } from "@/lib/api";
 import type { SettingsSection } from "@/lib/navigation";
@@ -155,6 +159,7 @@ function HubSearchBox({
           onChange={(event) => onChange(event.target.value)}
           onKeyDown={(event) => {
             // Esc 先清空搜索（清空后再按交给外面）
+            if (isImeComposing(event)) return;
             if (event.key === "Escape" && value !== "") {
               event.stopPropagation();
               onChange("");

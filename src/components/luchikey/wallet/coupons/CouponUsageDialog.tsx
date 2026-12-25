@@ -6,6 +6,7 @@ import {
   DialogHeading,
   FIELD_CLASS,
   FormErrorAlert,
+  isImeComposing,
   PillButton,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -237,6 +238,7 @@ function UsageSearchBox({
         onChange={(event) => onChange(event.target.value)}
         onKeyDown={(event) => {
           // Esc 先清空搜索；空了再交给对话框（关掉）
+          if (isImeComposing(event)) return;
           if (event.key === "Escape" && value) {
             event.stopPropagation();
             onChange("");

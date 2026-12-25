@@ -31,6 +31,7 @@ import { formatDownloadProgress } from "@/lib/updater";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useOptionalRelayAccount } from "./account/RelayAccountProvider";
 import { useGatewaySettings } from "./account/queries";
@@ -183,7 +184,7 @@ export function EditionAboutSection({
         if (active) setVersion(appVersion);
       })
       .catch((error: unknown) => {
-        console.error(
+        reportFrontendError(
           "[EditionAboutSection] Failed to load app version",
           error,
         );
@@ -196,7 +197,7 @@ export function EditionAboutSection({
   const open = useCallback(
     (url: string) =>
       void settingsApi.openExternal(url).catch((error: unknown) => {
-        console.error(
+        reportFrontendError(
           "[EditionAboutSection] Failed to open external URL",
           error,
         );
@@ -236,7 +237,12 @@ export function EditionAboutSection({
         const saved = await onAutoSave({ autoUpdateEnabled: enabled });
         if (!saved) return;
         await refreshAutoUpdate();
-        providersApi.updateTrayMenu().catch(console.error);
+        providersApi.updateTrayMenu().catch((error: unknown) => {
+          reportFrontendError(
+            "[EditionAboutSection] Failed to update tray menu",
+            error,
+          );
+        });
         if (enabled) void startAutoDownload();
       } finally {
         autoUpdateSavingRef.current = false;
@@ -255,7 +261,10 @@ export function EditionAboutSection({
             updateInfo?.availableVersion ?? "",
           );
         } catch (error) {
-          console.error("[EditionAboutSection] Portable update failed", error);
+          reportFrontendError(
+            "[EditionAboutSection] Portable update failed",
+            error,
+          );
           toast.error(t("settings.updateFailed"), {
             description: extractErrorMessage(error) || undefined,
             closeButton: true,
@@ -277,7 +286,7 @@ export function EditionAboutSection({
           toast.success(t("settings.upToDate"), { closeButton: true });
         }
       } catch (error) {
-        console.error("[EditionAboutSection] Update failed", error);
+        reportFrontendError("[EditionAboutSection] Update failed", error);
         const errText = extractErrorMessage(error) || String(error);
         setInstallError(errText);
         clearDownloadProgress?.();
@@ -299,7 +308,7 @@ export function EditionAboutSection({
         toast.success(t("settings.upToDate"), { closeButton: true });
       }
     } catch (error) {
-      console.error("[EditionAboutSection] Check update failed", error);
+      reportFrontendError("[EditionAboutSection] Check update failed", error);
       toast.error(t("settings.checkUpdateFailed"), {
         description: extractErrorMessage(error) || undefined,
         closeButton: true,
@@ -337,7 +346,7 @@ export function EditionAboutSection({
         toast.success(t("settings.upToDate"), { closeButton: true });
       }
     } catch (error) {
-      console.error("[EditionAboutSection] Recheck update failed", error);
+      reportFrontendError("[EditionAboutSection] Recheck update failed", error);
       toast.error(t("settings.checkUpdateFailed"), {
         description: extractErrorMessage(error) || undefined,
         closeButton: true,
@@ -371,7 +380,7 @@ export function EditionAboutSection({
                 variant="secondary"
                 className="gap-1 px-1.5 py-0 text-badge"
               >
-                <Info className="h-3 w-3" />
+                <Info aria-hidden="true" className="h-3 w-3" />
                 {t("settings.portableMode")}
               </Badge>
             )}
@@ -397,14 +406,17 @@ export function EditionAboutSection({
             >
               {isDownloading || autoUpdateDownloading ? (
                 <>
-                  <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                  <Loader2
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 motion-safe:animate-spin"
+                  />
                   {progressText
                     ? `${t("settings.updating")} ${progressText}`
                     : t("settings.updating")}
                 </>
               ) : hasUpdate ? (
                 <>
-                  <Download className="h-3.5 w-3.5" />
+                  <Download aria-hidden="true" className="h-3.5 w-3.5" />
                   {isPortable || !autoUpdateSupported
                     ? t("settings.goToDownloadVersion", {
                         version: updateInfo?.availableVersion ?? "",
@@ -415,12 +427,15 @@ export function EditionAboutSection({
                 </>
               ) : isChecking ? (
                 <>
-                  <RefreshCw className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                  <RefreshCw
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 motion-safe:animate-spin"
+                  />
                   {t("settings.checking")}
                 </>
               ) : (
                 <>
-                  <RefreshCw className="h-3.5 w-3.5" />
+                  <RefreshCw aria-hidden="true" className="h-3.5 w-3.5" />
                   {t("settings.checkForUpdates")}
                 </>
               )}
@@ -436,6 +451,7 @@ export function EditionAboutSection({
                 title={t("settings.checkForUpdates")}
               >
                 <RefreshCw
+                  aria-hidden="true"
                   className={
                     isChecking
                       ? "h-3.5 w-3.5 motion-safe:animate-spin"
@@ -455,7 +471,7 @@ export function EditionAboutSection({
               void invoke("check_for_updates").catch(() => open(downloadUrl))
             }
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download aria-hidden="true" className="h-3.5 w-3.5" />
             {t("luchikey.about.getNewVersion")}
           </Button>
         )}
@@ -507,19 +523,28 @@ export function EditionAboutSection({
           ) : null}
           {isDownloading && progressText ? (
             <p className="flex items-center gap-1.5 text-fg-2">
-              <Loader2 className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />
+              <Loader2
+                aria-hidden="true"
+                className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin"
+              />
               {`${t("settings.updating")} ${progressText}`}
             </p>
           ) : autoUpdateEnabled && autoUpdateSupported && !isPortable ? (
             <>
               {readyUpdate?.version === updateInfo.availableVersion ? (
                 <p className="flex items-center gap-1.5 text-fg-2">
-                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-success-text" />
+                  <CheckCircle2
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 text-success-text"
+                  />
                   {t("autoUpdate.downloadedInline")}
                 </p>
               ) : autoUpdateDownloading ? (
                 <p className="flex items-center gap-1.5 text-fg-2">
-                  <Loader2 className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin" />
+                  <Loader2
+                    aria-hidden="true"
+                    className="h-3.5 w-3.5 shrink-0 motion-safe:animate-spin"
+                  />
                   {t("autoUpdate.downloadingInline")}
                   {progressText ? ` (${progressText})` : ""}
                 </p>
@@ -549,7 +574,7 @@ export function EditionAboutSection({
                 size="compact"
                 onClick={() => open(downloadUrl)}
               >
-                <Download className="h-3 w-3" />
+                <Download aria-hidden="true" className="h-3 w-3" />
                 {t("settings.openDownloadPage")}
               </Button>
               <Button
@@ -562,7 +587,7 @@ export function EditionAboutSection({
                     : handleCheckUpdate())
                 }
               >
-                <RefreshCw className="h-3 w-3" />
+                <RefreshCw aria-hidden="true" className="h-3 w-3" />
                 {t("common.retry")}
               </Button>
             </div>
@@ -611,7 +636,7 @@ export function EditionAboutSection({
           size="compact"
           onClick={() => void openConsole("dashboard")}
         >
-          <Globe className="h-3.5 w-3.5" />
+          <Globe aria-hidden="true" className="h-3.5 w-3.5" />
           {t("luchikey.bar.console")}
         </Button>
         <Button
@@ -620,7 +645,7 @@ export function EditionAboutSection({
           size="compact"
           onClick={() => void openConsole("keys")}
         >
-          <KeyRound className="h-3.5 w-3.5" />
+          <KeyRound aria-hidden="true" className="h-3.5 w-3.5" />
           {t("luchikey.setup.getKey")}
         </Button>
         <Button
@@ -629,7 +654,7 @@ export function EditionAboutSection({
           size="compact"
           onClick={() => open(docsUrl)}
         >
-          <BookOpen className="h-3.5 w-3.5" />
+          <BookOpen aria-hidden="true" className="h-3.5 w-3.5" />
           {t("luchikey.about.docs")}
         </Button>
         <Button
@@ -638,7 +663,7 @@ export function EditionAboutSection({
           size="compact"
           onClick={() => void openConsole("tutorial")}
         >
-          <Compass className="h-3.5 w-3.5" />
+          <Compass aria-hidden="true" className="h-3.5 w-3.5" />
           {t("luchikey.aboutExtra.tutorial")}
         </Button>
         <LegalDocumentsButton />
@@ -651,7 +676,7 @@ export function EditionAboutSection({
               void invoke("check_for_updates").catch(() => open(downloadUrl))
             }
           >
-            <Download className="h-3.5 w-3.5" />
+            <Download aria-hidden="true" className="h-3.5 w-3.5" />
             {t("luchikey.about.getNewVersion")}
           </Button>
         )}
@@ -665,9 +690,12 @@ export function EditionAboutSection({
             onClick={() => void clearConsoleLogin()}
           >
             {clearingConsole ? (
-              <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+              <Loader2
+                aria-hidden="true"
+                className="h-3.5 w-3.5 motion-safe:animate-spin"
+              />
             ) : (
-              <LogOut className="h-3.5 w-3.5" />
+              <LogOut aria-hidden="true" className="h-3.5 w-3.5" />
             )}
             {t("luchikey.account.signOutTitle")}
           </Button>
@@ -686,7 +714,7 @@ export function EditionAboutSection({
           size="compact"
           onClick={() => open(EDITION.upstreamUrl)}
         >
-          <Github className="h-3.5 w-3.5" />
+          <Github aria-hidden="true" className="h-3.5 w-3.5" />
           {t("luchikey.about.viewUpstream")}
         </Button>
       </div>
@@ -705,7 +733,7 @@ function LegalDocumentsButton() {
         size="compact"
         onClick={() => setOpen(true)}
       >
-        <FileText className="h-3.5 w-3.5" />
+        <FileText aria-hidden="true" className="h-3.5 w-3.5" />
         {t("luchikey.auth.legal.entry")}
       </Button>
       <AgreementDocumentsDialog open={open} onOpenChange={setOpen} />

@@ -17,6 +17,7 @@ import { proxyApi } from "@/lib/api/proxy";
 import { providersQueryOptions, useSettingsQuery } from "@/lib/query";
 import { proxyKeys, useAppMode } from "@/lib/query/proxy";
 import { toast } from "@/lib/toast";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { deferPopupsThisSession } from "./notices/noticeSession";
 import {
@@ -115,7 +116,10 @@ export function LocalRoutingNotice({
     if (offer !== "mark" || markedRef.current) return;
     markedRef.current = true;
     void persistSettled().catch((error) =>
-      console.error("Failed to save localRoutingNoticeConfirmed:", error),
+      reportFrontendError(
+        "[LocalRoutingNotice] Failed to save localRoutingNoticeConfirmed",
+        error,
+      ),
     );
   }, [offer, persistSettled]);
 
@@ -134,8 +138,8 @@ export function LocalRoutingNotice({
           directProviderId,
         );
       } catch (error) {
-        console.warn(
-          "Auto-enable Codex local routing for new install failed; falling back to interactive prompt:",
+        reportFrontendError(
+          "[LocalRoutingNotice] Auto-enable Codex local routing for new install failed; falling back to interactive prompt",
           error,
         );
         if (mountedRef.current) {
@@ -168,8 +172,8 @@ export function LocalRoutingNotice({
           );
         }
       } catch (saveError) {
-        console.warn(
-          "Failed to clear codexAutoLocalRoutingPending:",
+        reportFrontendError(
+          "[LocalRoutingNotice] Failed to clear codexAutoLocalRoutingPending",
           saveError,
         );
       }
@@ -199,7 +203,10 @@ export function LocalRoutingNotice({
     try {
       await persistSettled();
     } catch (error) {
-      console.error("Failed to save localRoutingNoticeConfirmed:", error);
+      reportFrontendError(
+        "[LocalRoutingNotice] Failed to save localRoutingNoticeConfirmed",
+        error,
+      );
     }
   };
 
@@ -233,7 +240,10 @@ export function LocalRoutingNotice({
         );
       }
     } catch (error) {
-      console.error("Failed to persist localRoutingNoticeConfirmed:", error);
+      reportFrontendError(
+        "[LocalRoutingNotice] Failed to persist localRoutingNoticeConfirmed",
+        error,
+      );
     } finally {
       if (mountedRef.current) {
         setBusy(false);

@@ -1,6 +1,7 @@
 import type { QueryClient } from "@tanstack/react-query";
 import type { TFunction } from "i18next";
 import { settingsApi } from "@/lib/api/settings";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { toast } from "@/lib/toast";
 import type { Settings } from "@/types";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -82,7 +83,10 @@ export async function maybePromptAutostartForLocalRouting(
     void persistAutostartPromptState(queryClient, {
       localRoutingAutostartPrompted: true,
     }).catch((error) => {
-      console.warn("Failed to persist localRoutingAutostartPrompted:", error);
+      reportFrontendError(
+        "[localRoutingAutostart] Failed to persist localRoutingAutostartPrompted",
+        error,
+      );
     });
   };
 
@@ -134,8 +138,8 @@ export async function maybePromptAutostartForLocalRouting(
                 localRoutingAutostartPrompted: true,
               });
             } catch (persistError) {
-              console.warn(
-                "Failed to persist launchOnStartup after enabling autostart:",
+              reportFrontendError(
+                "[localRoutingAutostart] Failed to persist launchOnStartup after enabling autostart",
                 persistError,
               );
             } finally {

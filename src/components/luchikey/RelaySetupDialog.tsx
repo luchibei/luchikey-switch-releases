@@ -513,12 +513,13 @@ export function RelaySetupDialog({
           </DialogHeader>
 
           <form
+            className="flex min-h-0 flex-auto flex-col"
             onSubmit={(event) => {
               event.preventDefault();
               void handleSave();
             }}
           >
-            <div className="max-h-[min(62vh,520px)] space-y-4 overflow-y-auto px-6 py-2">
+            <div className="min-h-0 flex-auto space-y-4 overflow-y-auto px-6 py-2">
               {signedIn && (
                 <div
                   className="space-y-2 rounded-xl border border-[var(--lk-line)] bg-[var(--lk-fill)] p-3"
@@ -585,7 +586,7 @@ export function RelaySetupDialog({
                               disabled={saving}
                               onClick={() => handleChangeKey(item.key, tools)}
                               className={cn(
-                                "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-[12.5px] transition-colors",
+                                "flex w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-[12.5px] motion-safe:transition-colors",
                                 active
                                   ? "border-[var(--lk-link)] bg-[var(--lk-selected)] text-[var(--lk-ink-1)]"
                                   : "border-[var(--lk-line)] bg-[var(--lk-page)] text-[var(--lk-ink-1)] hover:border-[var(--lk-line-strong)]",

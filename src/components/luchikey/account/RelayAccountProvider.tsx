@@ -21,6 +21,7 @@ import {
   type RelayError,
 } from "@/lib/api/relayAccount";
 import * as relayTicketsModule from "@/lib/api/relayTickets";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
 import { formatUsd } from "@/lib/luchikey/format";
@@ -239,7 +240,10 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     try {
       await clearRelayConsoleLogin(t("luchikey.account.windowTitle"));
     } catch (error) {
-      console.warn("[luchikey] Failed to clear the console login", error);
+      reportFrontendError(
+        "[luchikey] Failed to clear the console login",
+        error,
+      );
     }
   }, [t]);
 

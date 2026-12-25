@@ -8,13 +8,14 @@ import { normalizeTrayRelaySubscriptions } from "@/tray-panel/api";
 const ROOT = path.resolve(__dirname, "../..");
 const TRAY_DIR = path.join(ROOT, "src/tray-panel");
 
-/** 托盘面板允许调用的最小命令集（9 项基础只读/面板命令 + 3 项只读中转站命令） */
+/** 托盘面板允许调用的最小命令集（10 项基础只读/面板命令 + 3 项只读中转站命令） */
 const EXPECTED_TRAY_ALLOWED_COMMANDS = new Set([
   "tray_panel_state",
   "tray_panel_placement",
   "tray_panel_layout",
   "tray_panel_hide",
   "tray_panel_action",
+  "tray_panel_retry_quota",
   "get_usage_first_date",
   "get_usage_summary",
   "get_usage_trends",

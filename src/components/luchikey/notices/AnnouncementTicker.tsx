@@ -214,7 +214,7 @@ function SignedInAnnouncementTicker({ userId }: { userId: number }) {
             type="button"
             aria-label={t("luchikey.notices.tickerNext")}
             onClick={stepNext}
-            className="lk-num inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[11px] font-semibold text-[var(--lk-ink-3)] transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
+            className="lk-num inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[11px] font-semibold text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
           >
             <span>
               {t("luchikey.notices.tickerCounter", {
@@ -230,7 +230,7 @@ function SignedInAnnouncementTicker({ userId }: { userId: number }) {
           type="button"
           aria-label={t("luchikey.notices.tickerDismiss")}
           onClick={dismissCurrent}
-          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--lk-ink-3)] transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
         >
           <X className="h-3.5 w-3.5" aria-hidden="true" />
         </button>

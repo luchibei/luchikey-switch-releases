@@ -12,6 +12,7 @@ import {
   ChipGroup,
   FIELD_CLASS,
   FIELD_LABEL_CLASS,
+  isImeComposing,
 } from "@/components/luchikey/kit";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Input } from "@/components/ui/input";
@@ -263,6 +264,7 @@ export function ExtraGroupsPicker({
           onChange={(event) => setSearch(event.target.value)}
           // 在新建 / 编辑 Key 的表单里：回车只是筛选，不提交表单
           onKeyDown={(event) => {
+            if (isImeComposing(event)) return;
             if (event.key === "Enter") {
               event.preventDefault();
             } else if (event.key === "Escape" && search) {

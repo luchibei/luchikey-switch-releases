@@ -32,6 +32,7 @@ import { getCalibratedNowMs } from "@/lib/luchikey/paymentClock";
 import { forgetPayment } from "@/lib/luchikey/paymentStore";
 import { safePaymentUrl } from "@/lib/luchikey/safeUrl";
 import { stopSubscriptionWatch } from "@/lib/luchikey/subscriptionWatch";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
 import {
@@ -625,7 +626,7 @@ export function PayStep({
                       void settingsApi
                         .openExternal(payUrl)
                         .catch((error: unknown) => {
-                          console.error(
+                          reportFrontendError(
                             "[PayStep] Failed to open payment URL",
                             error,
                           );

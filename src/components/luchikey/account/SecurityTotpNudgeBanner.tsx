@@ -91,7 +91,7 @@ export function SecurityTotpNudgeBanner({
     <div
       role="status"
       data-testid="lk-security-totp-nudge-banner"
-      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[20px] bg-[var(--lk-status-warn-bg)] py-2.5 pe-2.5 ps-4"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[20px] bg-[var(--lk-status-warn-bg)] py-2.5 pe-2.5 ps-4 forced-colors:border forced-colors:border-[CanvasText]"
     >
       <ShieldAlert
         aria-hidden="true"

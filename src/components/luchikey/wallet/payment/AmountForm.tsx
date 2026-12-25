@@ -430,13 +430,14 @@ export function AmountForm(props: AmountFormProps) {
 
   return (
     <form
+      className="flex min-h-0 flex-auto flex-col"
       onSubmit={(event) => {
         event.preventDefault();
         submit();
       }}
     >
       <TopUpHeading />
-      <div className="flex max-h-[min(62vh,540px)] flex-col gap-4 overflow-y-auto px-7 py-3">
+      <div className="flex min-h-0 flex-auto flex-col gap-4 overflow-y-auto px-7 py-3">
         {closed ? <FormErrorAlert>{closedText}</FormErrorAlert> : null}
         {pendingTopUp && !pendingDismissed && (
           <PendingTopUpBanner

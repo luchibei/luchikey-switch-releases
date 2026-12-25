@@ -1,7 +1,12 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Check, Search, X } from "lucide-react";
-import { ChipGroup, FIELD_CLASS, StatusPill } from "@/components/luchikey/kit";
+import {
+  ChipGroup,
+  FIELD_CLASS,
+  isImeComposing,
+  StatusPill,
+} from "@/components/luchikey/kit";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { Input } from "@/components/ui/input";
 import type { RelayGroup } from "@/lib/api/relayAccount";
@@ -170,6 +175,7 @@ export function GroupSelector({
                 value={search}
                 onChange={(event) => setSearch(event.target.value)}
                 onKeyDown={(event) => {
+                  if (isImeComposing(event)) return;
                   if (event.key === "Enter") {
                     event.preventDefault();
                   } else if (event.key === "Escape" && search) {

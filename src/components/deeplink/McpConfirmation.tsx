@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import { useTranslation } from "react-i18next";
 import { getAppLabel } from "@/config/appConfig";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { DeepLinkImportRequest } from "../../lib/api/deeplink";
 import { decodeBase64Utf8 } from "../../lib/utils/base64";
 import {
@@ -67,7 +68,7 @@ export function McpConfirmation({
       const parsed = JSON.parse(decoded);
       return isPlainObject(parsed?.mcpServers) ? parsed.mcpServers : {};
     } catch (e) {
-      console.error("Failed to parse MCP config:", e);
+      reportFrontendError("[McpConfirmation] Failed to parse MCP config", e);
       return null;
     }
   }, [request.config]);

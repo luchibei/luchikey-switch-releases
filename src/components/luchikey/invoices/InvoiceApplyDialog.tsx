@@ -760,7 +760,11 @@ export function InvoiceApplyDialog({
         className="max-w-[640px]"
         data-testid="lk-invoice-apply-dialog"
       >
-        <form onSubmit={(e) => void handleSubmit(e)} noValidate>
+        <form
+          className="flex min-h-0 flex-auto flex-col"
+          onSubmit={(e) => void handleSubmit(e)}
+          noValidate
+        >
           <DialogHeading
             icon={ReceiptText}
             tone="blue"
@@ -779,7 +783,7 @@ export function InvoiceApplyDialog({
             }
           />
 
-          <div className="flex max-h-[min(64vh,560px)] flex-col gap-4 overflow-y-auto px-7 py-2">
+          <div className="flex min-h-0 flex-auto flex-col gap-4 overflow-y-auto px-7 py-2">
             {config.notice && (
               <div className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-status-info-bg)] px-3.5 py-2.5 text-[12.5px] leading-5 text-[var(--lk-status-info-fg)]">
                 <Info aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />
@@ -1080,12 +1084,37 @@ export function InvoiceApplyDialog({
                   aria-label={t("luchikey.invoices.apply.includeFeeLabel", {
                     defaultValue: "票面金额方式（官方代充）",
                   })}
+                  onKeyDown={(event) => {
+                    if (submitting) return;
+                    let nextValue: boolean | null = null;
+                    if (
+                      event.key === "ArrowDown" ||
+                      event.key === "ArrowRight" ||
+                      event.key === "ArrowUp" ||
+                      event.key === "ArrowLeft"
+                    ) {
+                      nextValue = !includeFee;
+                    } else if (event.key === "Home") {
+                      nextValue = false;
+                    } else if (event.key === "End") {
+                      nextValue = true;
+                    }
+                    if (nextValue === null) return;
+                    event.preventDefault();
+                    setIncludeFee(nextValue);
+                    const buttons =
+                      event.currentTarget.querySelectorAll<HTMLButtonElement>(
+                        '[role="radio"]',
+                      );
+                    buttons[nextValue ? 1 : 0]?.focus();
+                  }}
                   className="grid grid-cols-1 gap-2 sm:grid-cols-2"
                 >
                   <button
                     type="button"
                     role="radio"
                     aria-checked={!includeFee}
+                    tabIndex={!includeFee ? 0 : -1}
                     disabled={submitting}
                     onClick={() => setIncludeFee(false)}
                     className={cn(
@@ -1113,6 +1142,7 @@ export function InvoiceApplyDialog({
                     type="button"
                     role="radio"
                     aria-checked={includeFee}
+                    tabIndex={includeFee ? 0 : -1}
                     disabled={submitting}
                     onClick={() => setIncludeFee(true)}
                     className={cn(

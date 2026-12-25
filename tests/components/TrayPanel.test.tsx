@@ -7,6 +7,7 @@ import {
 } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
+import { http, HttpResponse } from "msw";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   TrayPanel,
@@ -23,6 +24,7 @@ import {
   type PanelTexts,
   type TrayPanelState,
 } from "@/tray-panel/api";
+import { server } from "../msw/server";
 import { emitTauriEvent } from "../msw/tauriMocks";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
@@ -1897,6 +1899,13 @@ describe("TrayPanel compact quota presentation", () => {
   });
 
   it("supports arrow-key navigation across LuchikeyTrayCard, AppRows, lightweight switch, and footer buttons, plus manual retry on script quota failure (UX-11 / TP-M3-17)", async () => {
+    const retryQuotaSpy = vi.fn();
+    server.use(
+      http.post("http://tauri.local/tray_panel_retry_quota", () => {
+        retryQuotaSpy();
+        return HttpResponse.json(null);
+      }),
+    );
     relayStatusMock.mockResolvedValue(null);
     relayDashboardMock.mockResolvedValue({
       balance: 10,
@@ -1937,6 +1946,7 @@ describe("TrayPanel compact quota presentation", () => {
     const callsBeforeRetry = vi.mocked(trayPanelApi.state).mock.calls.length;
     fireEvent.click(retryQuotaBtn);
     await waitFor(() => {
+      expect(retryQuotaSpy).toHaveBeenCalledTimes(1);
       expect(vi.mocked(trayPanelApi.state).mock.calls.length).toBeGreaterThan(
         callsBeforeRetry,
       );

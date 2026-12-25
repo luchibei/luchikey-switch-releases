@@ -409,6 +409,7 @@ export const GroupPerformanceStrip = memo(function GroupPerformanceStrip({
                       bucketBtnRefs.current[idx] = el;
                     }}
                     type="button"
+                    tabIndex={selected ? 0 : -1}
                     aria-label={label}
                     title={label}
                     onMouseEnter={() => setActiveIdx(idx)}
@@ -426,6 +427,15 @@ export const GroupPerformanceStrip = memo(function GroupPerformanceStrip({
                       ) {
                         e.preventDefault();
                         const target = idx + 1;
+                        setActiveIdx(target);
+                        bucketBtnRefs.current[target]?.focus();
+                      } else if (e.key === "Home" && idx > 0) {
+                        e.preventDefault();
+                        setActiveIdx(0);
+                        bucketBtnRefs.current[0]?.focus();
+                      } else if (e.key === "End" && idx < buckets.length - 1) {
+                        e.preventDefault();
+                        const target = buckets.length - 1;
                         setActiveIdx(target);
                         bucketBtnRefs.current[target]?.focus();
                       }

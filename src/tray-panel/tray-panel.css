@@ -1,10 +1,12 @@
 /* 覆盖 index.css 默认的橙色焦点环，与主窗口 LuchiKey 蓝一致 */
 :root {
   --ring: 224.2 66.5% 47.1%;
+  --tp-chart-accent: #0284c7;
 }
 
 html.dark {
   --ring: 226.6 100% 78%;
+  --tp-chart-accent: #38bdf8;
 }
 
 /* 系统模糊和 Windows 使用透明画布，Linux 回退模式在内层画布铺实色。 */
@@ -210,5 +212,45 @@ html[data-layout="floating"] .tp-sub[data-side="left"] {
   [role="switch"]:focus-visible {
     outline: 2px solid hsl(var(--ring)) !important;
     outline-offset: 1px !important;
+  }
+}
+
+@media (forced-colors: active) {
+  .tp-card {
+    border: 1px solid CanvasText;
+    box-shadow: none !important;
+  }
+
+  .tp-quota > span:first-child,
+  [data-testid="tray-relay-usage-sub-track"] {
+    border: 1px solid CanvasText;
+    background: Canvas;
+  }
+
+  .tp-quota > span:first-child > span,
+  [data-testid="tray-relay-usage-sub-bar"] {
+    forced-color-adjust: none;
+    background-color: Highlight;
+  }
+
+  [role="switch"] .tp-switch-track {
+    forced-color-adjust: none;
+    border-color: ButtonText;
+    background-color: Canvas;
+  }
+
+  [role="switch"][aria-checked="true"] .tp-switch-track {
+    border-color: Highlight;
+    background-color: Highlight;
+  }
+
+  [role="switch"] .tp-switch-thumb {
+    border: 1px solid CanvasText;
+    background-color: ButtonText;
+  }
+
+  [role="switch"][aria-checked="true"] .tp-switch-thumb {
+    border-color: HighlightText;
+    background-color: HighlightText;
   }
 }

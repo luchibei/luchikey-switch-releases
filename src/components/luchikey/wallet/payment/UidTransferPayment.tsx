@@ -11,6 +11,7 @@ import {
 import {
   FIELD_CLASS,
   FormErrorAlert,
+  isImeComposing,
   PillButton,
   useCopyFeedback,
 } from "@/components/luchikey/kit";
@@ -334,6 +335,7 @@ export function BinanceClaimForm({
               if (error) setError(null);
             }}
             onKeyDown={(event) => {
+              if (isImeComposing(event)) return;
               if (event.key === "Enter") {
                 event.preventDefault();
                 void submit();
