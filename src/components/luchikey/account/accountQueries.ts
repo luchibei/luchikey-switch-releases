@@ -10,6 +10,7 @@ import { qqBotApi } from "@/lib/api/relayQqBot";
 import { securityRecordsApi } from "@/lib/api/relaySecurityRecords";
 import { totpApi } from "@/lib/api/relayTotp";
 import {
+  relayPollInterval,
   relayQueryKeys,
   retryTransient,
   useGatewaySettings,
@@ -23,6 +24,8 @@ import {
 
 /** 资料、两步验证状态多久算新鲜（改了的时候直接更新缓存或作废） */
 const PROFILE_STALE_MS = 60_000;
+const FROZEN_BALANCE_POLL_MS = 30_000;
+const frozenProfilePollInterval = relayPollInterval(FROZEN_BALANCE_POLL_MS);
 
 export type ProfilePatch = (profile: Profile) => Profile;
 
@@ -205,7 +208,10 @@ export function useProfile(options?: { pollWhileFrozen?: boolean }) {
     staleTime: PROFILE_STALE_MS,
     retry: retryTransient,
     refetchInterval: pollWhileFrozen
-      ? (query) => ((query.state.data?.frozenBalance ?? 0) > 0 ? 30_000 : false)
+      ? (query) =>
+          (query.state.data?.frozenBalance ?? 0) > 0
+            ? frozenProfilePollInterval(query)
+            : false
       : undefined,
     refetchIntervalInBackground: pollWhileFrozen ? false : undefined,
   });

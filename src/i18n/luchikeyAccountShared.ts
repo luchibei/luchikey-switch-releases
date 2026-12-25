@@ -42,6 +42,7 @@ const zh: Messages = {
       statusSettled: "已抵扣",
       settledAt: "抵扣于 {{time}}",
       loadMore: "加载更多",
+      loadMoreFailed: "加载更多信用额度记录失败：{{reason}}",
       emptyEntries: "暂无自动信用额度抵扣记录",
     },
   },
@@ -72,6 +73,10 @@ const zh: Messages = {
     totpAlreadyEnabled: "两步验证已经开着了",
     totpNotEnabled: "站点没有开放两步验证",
     totpNotSetup: "两步验证还没有开启",
+    totpCacheUnavailable: "两步验证服务暂时不可用，请稍后再试",
+    totpVerifyError: "两步验证校验失败，请稍后重试",
+    identityUnbindLastMethod: "不能解绑唯一的登录方式，请先绑定其他方式",
+    emailBindingRequired: "请先绑定登录邮箱后再继续操作",
     emailVerifyNotEnabled: "站点没开邮件验证，请改用当前密码验证",
     passkeyDisabled: "站点没有开放通行密钥",
     passkeyNotFound: "找不到这个通行密钥，可能已经被删除了",
@@ -81,8 +86,14 @@ const zh: Messages = {
     registrationDisabled: "站点暂时不开放注册",
     emailAliasNotAllowed:
       "不能用带 + 后缀的邮箱或 Gmail 加点的写法注册，请用原来的邮箱",
+    emailDisposableNotAllowed: "不支持使用临时或一次性邮箱，请换用常用邮箱",
     emailDomainLimit: "这个邮箱域名注册的账号太多了，请换一个邮箱",
     registrationIpLimit: "这个网络已经注册过两个账号了，不能再注册",
+    registrationSubnetBlocked: "当前网络段已被限制注册，请更换网络或联系客服",
+    registrationSubnetLimit: "当前网络段注册账号已达上限，请稍后再试或更换网络",
+    verifyCodeSubnetLimit: "当前网络段获取验证码过于频繁，请稍后再试",
+    adminEmailCodeLoginDisabled:
+      "管理员账号不支持邮箱验证码登录，请使用密码登录",
     invitationRequired: "注册需要邀请码",
     invitationInvalid: "邀请码不对或已经用过了",
     invalidResetToken:
@@ -128,6 +139,7 @@ const zhTW: Messages = {
       statusSettled: "已抵扣",
       settledAt: "抵扣於 {{time}}",
       loadMore: "載入更多",
+      loadMoreFailed: "載入更多信用額度紀錄失敗：{{reason}}",
       emptyEntries: "暫無自動信用額度抵扣紀錄",
     },
   },
@@ -158,6 +170,10 @@ const zhTW: Messages = {
     totpAlreadyEnabled: "兩步驟驗證已經開著了",
     totpNotEnabled: "網站沒有開放兩步驟驗證",
     totpNotSetup: "兩步驟驗證還沒有開啟",
+    totpCacheUnavailable: "兩步驟驗證服務暫時不可用，請稍後再試",
+    totpVerifyError: "兩步驟驗證校驗失敗，請稍後重試",
+    identityUnbindLastMethod: "不能解除綁定唯一的登入方式，請先綁定其他方式",
+    emailBindingRequired: "請先綁定登入信箱後再繼續操作",
     emailVerifyNotEnabled: "網站沒開信箱驗證，請改用目前的密碼驗證",
     passkeyDisabled: "網站沒有開放通行密鑰",
     passkeyNotFound: "找不到這個通行密鑰，可能已經被刪除了",
@@ -167,8 +183,14 @@ const zhTW: Messages = {
     registrationDisabled: "網站暫時不開放註冊",
     emailAliasNotAllowed:
       "不能用帶 + 後綴的信箱或 Gmail 加點的寫法註冊，請用原來的信箱",
+    emailDisposableNotAllowed: "不支援使用臨時或一次性信箱，請改用常用信箱",
     emailDomainLimit: "這個信箱網域註冊的帳號太多了，請換一個信箱",
     registrationIpLimit: "這個網路已經註冊過兩個帳號了，不能再註冊",
+    registrationSubnetBlocked: "目前網段已被限制註冊，請更換網路或聯絡客服",
+    registrationSubnetLimit: "目前網段註冊帳號已達上限，請稍後再試或更換網路",
+    verifyCodeSubnetLimit: "目前網段取得驗證碼過於頻繁，請稍後再試",
+    adminEmailCodeLoginDisabled:
+      "管理員帳號不支援信箱驗證碼登入，請使用密碼登入",
     invitationRequired: "註冊需要邀請碼",
     invitationInvalid: "邀請碼不對或已經用過了",
     invalidResetToken:
@@ -215,6 +237,7 @@ const en: Messages = {
       statusSettled: "Settled",
       settledAt: "Settled {{time}}",
       loadMore: "Load more",
+      loadMoreFailed: "Failed to load more auto-credit records: {{reason}}",
       emptyEntries: "No auto-credit records yet",
     },
   },
@@ -249,6 +272,13 @@ const en: Messages = {
     totpAlreadyEnabled: "Two-step verification is already on",
     totpNotEnabled: "This site does not offer two-step verification",
     totpNotSetup: "Two-step verification is not on",
+    totpCacheUnavailable:
+      "Two-step verification is temporarily unavailable. Please try again later.",
+    totpVerifyError:
+      "Could not verify the two-step code. Please try again later.",
+    identityUnbindLastMethod:
+      "Cannot unlink your only sign-in method. Link another method first.",
+    emailBindingRequired: "Bind a sign-in email before continuing.",
     emailVerifyNotEnabled:
       "This site does not send email codes. Verify with your current password instead",
     passkeyDisabled: "This site does not offer passkeys",
@@ -259,10 +289,20 @@ const en: Messages = {
     registrationDisabled: "Sign-up is closed for now",
     emailAliasNotAllowed:
       "Addresses with a +tag, or dotted Gmail aliases, cannot sign up. Use the original address",
+    emailDisposableNotAllowed:
+      "Disposable or temporary email addresses are not allowed. Use a regular email address.",
     emailDomainLimit:
       "Too many accounts use this email domain. Use another email",
     registrationIpLimit:
       "This network has already signed up two accounts and cannot sign up more",
+    registrationSubnetBlocked:
+      "Sign-ups from this network range are blocked. Switch networks or contact support.",
+    registrationSubnetLimit:
+      "This network range has reached the sign-up limit. Try again later or switch networks.",
+    verifyCodeSubnetLimit:
+      "Too many verification code requests from this network range. Try again later.",
+    adminEmailCodeLoginDisabled:
+      "Admin accounts cannot sign in with email codes. Use your password instead.",
     invitationRequired: "An invitation code is required to sign up",
     invitationInvalid: "The invitation code is wrong or already used",
     invalidResetToken:

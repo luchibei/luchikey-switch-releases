@@ -514,6 +514,45 @@ describe("relayErrorMessage", () => {
       expect(msg, reason).toContain(fragment);
     }
   });
+
+  it("maps Round 9 #766 P2-8 and relayErrors reason codes across all 3 locales", () => {
+    const reasons = [
+      "EMAIL_DISPOSABLE_NOT_ALLOWED",
+      "ADMIN_EMAIL_CODE_LOGIN_DISABLED",
+      "REGISTRATION_SUBNET_BLOCKED",
+      "REGISTRATION_SUBNET_LIMIT",
+      "VERIFY_CODE_SUBNET_LIMIT",
+      "GUEST_ORDER_CLAIM_FAILED",
+      "EMAIL_NOT_VERIFIED",
+      "INVOICE_FEE_ORDER_PENDING",
+      "PAYMENT_REVIEW_CONFLICT",
+      "INVALID_RETURN_URL",
+      "INVALID_PAYMENT_TYPE",
+      "GROUP_TYPE_MISMATCH",
+      "RELEASE_CAPABILITY_PENDING",
+    ] as const;
+    for (const language of ["zh", "zh-TW", "en"] as const) {
+      i18n.addResourceBundle(
+        language,
+        "translation",
+        EDITION_MESSAGES[language],
+        true,
+        true,
+      );
+      const local = i18n.getFixedT(language) as TFunction;
+      const genericInvalid = local("luchikey.errors.invalidRequest");
+      for (const reason of reasons) {
+        const msg = relayErrorMessage(local, {
+          kind: "invalidRequest",
+          reason,
+          message: `raw-${reason}`,
+        });
+        expect(msg, `${language} ${reason}`).not.toContain(`raw-${reason}`);
+        expect(msg, `${language} ${reason}`).not.toMatch(/^luchikey\./);
+        expect(msg, `${language} ${reason}`).not.toBe(genericInvalid);
+      }
+    }
+  });
 });
 
 describe("error classes", () => {

@@ -12,10 +12,12 @@ const FROZEN_EPSILON = 0.000001;
  * - 小于 0.000001 视作 0；
  * - 冻结金额从 > 0 变小时自动失效一次 dashboard，更新会员卡可用余额。
  */
-export function useFrozenBalance(): number | null {
+export function useFrozenBalance({ poll = false }: { poll?: boolean } = {}):
+  | number
+  | null {
   const queryClient = useQueryClient();
   const { status } = useRelayAccount();
-  const profile = useProfile({ pollWhileFrozen: true });
+  const profile = useProfile({ pollWhileFrozen: poll });
   const data = profile.data;
   const userId = status?.user?.id;
 

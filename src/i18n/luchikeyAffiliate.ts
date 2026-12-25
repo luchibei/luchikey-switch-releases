@@ -24,7 +24,7 @@ const zh: Messages = {
     copyFailed: "没复制上，请手动选中后复制",
     // 链接放在最后一行：聊天软件认链接时不会把后面的字也算进去
     shareText:
-      "推荐你用 LuchiKey 中转站，Claude Code、Codex、Gemini CLI 都能直接用。用我的邀请链接注册，你充值后我能得到 {{rate}} 的返利，谢谢支持！\n{{link}}",
+      "推荐你用 LuchiKey 中转站，Claude Desktop、Claude Code、Codex、Gemini CLI 都能直接用。用我的邀请链接注册，你充值后我能得到 {{rate}} 的返利，谢谢支持！\n{{link}}",
     qrLabel: "邀请链接的二维码",
     qrHint: "手机扫码打开",
     noCode: "还没拿到邀请码，请稍后重试",
@@ -173,7 +173,7 @@ const zhTW: Messages = {
     shareCopied: "分享文案已複製，傳給朋友吧",
     copyFailed: "沒有複製成功，請手動選取後複製",
     shareText:
-      "推薦你用 LuchiKey 中轉站，Claude Code、Codex、Gemini CLI 都能直接用。用我的邀請連結註冊，你儲值後我能拿到 {{rate}} 的返利，謝謝支持！\n{{link}}",
+      "推薦你用 LuchiKey 中轉站，Claude Desktop、Claude Code、Codex、Gemini CLI 都能直接用。用我的邀請連結註冊，你儲值後我能拿到 {{rate}} 的返利，謝謝支持！\n{{link}}",
     qrLabel: "邀請連結的 QR 碼",
     qrHint: "用手機掃碼開啟",
     noCode: "還沒拿到邀請碼，請稍後再試",
@@ -320,7 +320,7 @@ const en: Messages = {
     shareCopied: "Share message copied. Send it to a friend",
     copyFailed: "Could not copy. Select the text and copy it yourself",
     shareText:
-      "Try the LuchiKey relay: Claude Code, Codex and Gemini CLI all work with one account. Sign up with my invite link and I get a {{rate}} rebate when you top up. Thanks!\n{{link}}",
+      "Try the LuchiKey relay: Claude Desktop, Claude Code, Codex and Gemini CLI all work with one account. Sign up with my invite link and I get a {{rate}} rebate when you top up. Thanks!\n{{link}}",
     qrLabel: "QR code of the invite link",
     qrHint: "Scan with your phone",
     noCode: "The invite code is not ready yet. Try again later",

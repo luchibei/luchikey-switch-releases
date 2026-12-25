@@ -253,6 +253,49 @@ const GROUPS_STALE_MS = 10 * 60_000;
 /** 签到状态一天才变一次（签到时直接用回应更新） */
 const CHECKIN_STALE_MS = 5 * 60_000;
 
+/**
+ * 与 `supportQueries.relayPollInterval` 等价的轮询退避函数（放在 `queries.ts` 避免循环依赖与
+ * 跨模块拉入工单/公告等 API）：遇到永久错误/鉴权失效立即停止，429 遵循 `retryAfter`。
+ */
+export function relayPollInterval(
+  baseMs: number,
+  isTerminal?: (error: unknown) => boolean,
+) {
+  return (query: { state: { error: unknown } }): number | false => {
+    const error = query.state.error;
+    if (isRelayError(error)) {
+      if (
+        error.status === 403 ||
+        error.status === 404 ||
+        error.kind === "forbidden" ||
+        error.kind === "notFound" ||
+        error.kind === "notSignedIn" ||
+        error.kind === "sessionExpired" ||
+        error.kind === "accountDisabled"
+      ) {
+        return false;
+      }
+      if (isTerminal?.(error)) {
+        return false;
+      }
+      if (error.status === 429 || error.kind === "rateLimited") {
+        const retryAfter = error.retryAfter;
+        const retryMs =
+          typeof retryAfter === "number" &&
+          Number.isFinite(retryAfter) &&
+          retryAfter > 0
+            ? retryAfter * 1000
+            : 60_000;
+        return Math.max(baseMs, retryMs);
+      }
+    } else if (isTerminal?.(error)) {
+      return false;
+    }
+    return baseMs;
+  };
+}
+const dashboardRefreshInterval = relayPollInterval(DASHBOARD_REFRESH_MS);
+
 export function useRelayStatus(enabled = true) {
   return useQuery({
     queryKey: relayQueryKeys.status,
@@ -283,7 +326,8 @@ export function useRelayDashboard({ poll = false }: PollOptions = {}) {
     queryFn: () => relayAccountApi.dashboard(),
     enabled: signedIn,
     staleTime: DASHBOARD_STALE_MS,
-    refetchInterval: poll ? DASHBOARD_REFRESH_MS : false,
+    refetchInterval: poll ? dashboardRefreshInterval : false,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: retryTransient,
     placeholderData: keepPreviousData,
@@ -298,7 +342,8 @@ export function useRelayUsageTrend({ poll = false }: PollOptions = {}) {
     queryFn: () => relayAccountApi.usageTrend(),
     enabled: signedIn,
     staleTime: DASHBOARD_STALE_MS,
-    refetchInterval: poll ? DASHBOARD_REFRESH_MS : false,
+    refetchInterval: poll ? dashboardRefreshInterval : false,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: retryTransient,
     placeholderData: keepPreviousData,

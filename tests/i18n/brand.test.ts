@@ -281,6 +281,12 @@ describe("editionTranslation", () => {
     expect(translation.settings.portableUpdateHintLinux).toContain(
       "portable.ini",
     );
+    expect(translation.mode.roleBindingsEmptyMembers).toContain(
+      "{{providers}}",
+    );
+    expect(translation.mode.roleBindingsConfigureModels).toBe(
+      "Configure models",
+    );
   });
 
   it("defines the same message keys in all three written languages", () => {
@@ -511,6 +517,49 @@ describe("editionTranslation", () => {
       "luchikey.affiliate.inviteeCapReached",
       "luchikey.tickets.errors.statusInvalid",
       "luchikey.lottery.invite.linkUnavailable",
+      "luchikey.setup.desktopNeedsRouting",
+      "mode.roleBindingsEmptyMembers",
+      "mode.roleBindingsConfigureModels",
+      "luchikey.keyTools.clipboardFallbackWarning",
+      "luchikey.keyTools.elsewhere.codexCatalogLabel",
+      "luchikey.keyTools.elsewhere.openDocsFailed",
+      "luchikey.wallet.catfk",
+      "luchikey.wallet.catfkHint",
+      "luchikey.shopOrders.claimGuest.trigger",
+      "luchikey.shopOrders.claimGuest.required",
+      "luchikey.shopOrders.claimGuest.success",
+      "luchikey.shopOrders.claimGuest.title",
+      "luchikey.shopOrders.claimGuest.description",
+      "luchikey.shopOrders.claimGuest.orderNoLabel",
+      "luchikey.shopOrders.claimGuest.orderNoPlaceholder",
+      "luchikey.shopOrders.claimGuest.emailLabel",
+      "luchikey.shopOrders.claimGuest.emailPlaceholder",
+      "luchikey.shopOrders.claimGuest.passwordLabel",
+      "luchikey.shopOrders.claimGuest.passwordPlaceholder",
+      "luchikey.shopOrders.claimGuest.submit",
+      "luchikey.shopOrders.paymentFee",
+      "luchikey.securityNudge.title",
+      "luchikey.securityNudge.body",
+      "luchikey.securityNudge.cta",
+      "luchikey.securityNudge.dismiss",
+      "luchikey.accountPage.autoCredit.loadMoreFailed",
+      "luchikey.accountErrors.totpCacheUnavailable",
+      "luchikey.accountErrors.totpVerifyError",
+      "luchikey.accountErrors.identityUnbindLastMethod",
+      "luchikey.accountErrors.emailBindingRequired",
+      "luchikey.accountErrors.emailDisposableNotAllowed",
+      "luchikey.accountErrors.adminEmailCodeLoginDisabled",
+      "luchikey.accountErrors.registrationSubnetBlocked",
+      "luchikey.accountErrors.registrationSubnetLimit",
+      "luchikey.accountErrors.verifyCodeSubnetLimit",
+      "luchikey.relayErrors.guestOrderClaimFailed",
+      "luchikey.relayErrors.emailNotVerified",
+      "luchikey.relayErrors.invoiceFeeOrderPending",
+      "luchikey.relayErrors.paymentReviewConflict",
+      "luchikey.relayErrors.invalidReturnUrl",
+      "luchikey.relayErrors.invalidPaymentType",
+      "luchikey.relayErrors.groupTypeMismatch",
+      "luchikey.relayErrors.releaseCapabilityPending",
     ];
     for (const lang of ["zh", "zh-TW", "en"] as const) {
       const flat = new Map(strings(EDITION_MESSAGES[lang]));

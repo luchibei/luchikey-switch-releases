@@ -10,6 +10,7 @@ import {
   PillButton,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import { isRelayError } from "@/lib/api/relayAccount";
 import { invoicesApi, type Invoice } from "@/lib/api/relayInvoices";
 import { settingsApi } from "@/lib/api/settings";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -22,10 +23,57 @@ import { invoiceQueryKeys } from "./invoiceQueries";
 import { InvoiceStatusPill } from "./InvoiceStatusPill";
 
 const POLL_INTERVAL_MS = 5_000;
+const MAX_WATCH_MS = 35 * 60_000;
+const MAX_POLL_BACKOFF_MS = 30_000;
+const MAX_RETRY_AFTER_MS = 300_000;
+const MIN_RETRY_AFTER_MS = POLL_INTERVAL_MS;
 const COUNTDOWN_TICK_MS = 1_000;
 const FIVE_MIN_MS = 5 * 60 * 1_000;
 const ONE_MIN_MS = 60 * 1_000;
 const PAY_LINK_REFRESH_AGE_MS = 2 * 60 * 1_000;
+
+function isTerminalInvoicePollError(error: unknown): boolean {
+  if (!isRelayError(error)) return false;
+  return (
+    error.status === 401 ||
+    error.status === 403 ||
+    error.status === 404 ||
+    error.kind === "notFound" ||
+    error.kind === "forbidden" ||
+    error.kind === "notSignedIn" ||
+    error.kind === "sessionExpired" ||
+    error.kind === "accountDisabled"
+  );
+}
+
+function computeInvoicePollDelay(
+  error: unknown,
+  failureCount: number,
+): number | null {
+  if (isTerminalInvoicePollError(error)) return null;
+  const expBackoff = Math.min(
+    MAX_POLL_BACKOFF_MS,
+    POLL_INTERVAL_MS * 2 ** Math.min(3, Math.max(1, failureCount)),
+  );
+  if (
+    isRelayError(error) &&
+    (error.status === 429 || error.kind === "rateLimited")
+  ) {
+    const retryAfter = error.retryAfter;
+    if (
+      typeof retryAfter === "number" &&
+      Number.isFinite(retryAfter) &&
+      retryAfter > 0
+    ) {
+      return Math.min(
+        MAX_RETRY_AFTER_MS,
+        Math.max(MIN_RETRY_AFTER_MS, retryAfter * 1000),
+      );
+    }
+    return Math.max(MIN_RETRY_AFTER_MS, expBackoff);
+  }
+  return expBackoff;
+}
 
 interface InvoiceFeePayDialogProps {
   invoice: Invoice | null;
@@ -63,6 +111,9 @@ export function InvoiceFeePayDialog({
   const autoPayFeeIdRef = useRef<number | null>(null);
   const payLinkFetchedAtRef = useRef<number>(Date.now());
   const forcePayFeeRefreshRef = useRef(false);
+  const inFlightReqRef = useRef<{ id: number; token: number } | null>(null);
+  const inFlightTokenRef = useRef(0);
+  const pollFailureCountRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -85,6 +136,7 @@ export function InvoiceFeePayDialog({
     autoPayFeeIdRef.current = null;
     payLinkFetchedAtRef.current = Date.now();
     forcePayFeeRefreshRef.current = false;
+    pollFailureCountRef.current = 0;
     setLoadingPayFee(false);
   }, [invoice]);
 
@@ -191,23 +243,51 @@ export function InvoiceFeePayDialog({
   ]);
 
   const checkStatus = useCallback(
-    async (manual = false) => {
+    async (manual = false): Promise<{ nextDelayMs: number | null }> => {
       const target = activeRef.current;
-      if (!target) return;
+      if (!target) return { nextDelayMs: null };
       const reqId = target.id;
+      if (inFlightReqRef.current?.id === reqId) {
+        return { nextDelayMs: POLL_INTERVAL_MS };
+      }
+      const token = ++inFlightTokenRef.current;
+      inFlightReqRef.current = { id: reqId, token };
       if (manual) {
         setChecking(true);
         setError(null);
       }
       try {
         const latest = await invoicesApi.get(reqId);
+        if (activeIdRef.current === reqId) {
+          pollFailureCountRef.current = 0;
+        }
         handleStatusUpdate(latest);
+        if (latest.status !== "awaiting_fee_payment") {
+          return { nextDelayMs: null };
+        }
+        return { nextDelayMs: POLL_INTERVAL_MS };
       } catch (err) {
-        if (manual && mountedRef.current && activeIdRef.current === reqId) {
+        if (activeIdRef.current !== reqId) {
+          return { nextDelayMs: null };
+        }
+        pollFailureCountRef.current += 1;
+        const nextDelayMs = computeInvoicePollDelay(
+          err,
+          pollFailureCountRef.current,
+        );
+        if (
+          (manual || nextDelayMs === null) &&
+          mountedRef.current &&
+          activeIdRef.current === reqId
+        ) {
           setError(relayErrorMessage(t, err));
           reportError(err);
         }
+        return { nextDelayMs };
       } finally {
+        if (inFlightReqRef.current?.token === token) {
+          inFlightReqRef.current = null;
+        }
         if (manual && mountedRef.current && activeIdRef.current === reqId) {
           setChecking(false);
         }
@@ -216,16 +296,67 @@ export function InvoiceFeePayDialog({
     [handleStatusUpdate, reportError, t],
   );
 
-  // 5 秒稳定轮询（不依赖 active 对象引用，避免每次轮询重建 interval）
+  // 链式 setTimeout 轮询：互斥防并发堆积、终态错误停止、429 遵循 retryAfter 退避、缺失 deadline 时启用 MAX_WATCH_MS 兜底
   useEffect(() => {
     if (!open || activeId === null || !awaitingFee || expired) {
       return;
     }
-    const timer = window.setInterval(() => {
-      void checkStatus(false);
-    }, POLL_INTERVAL_MS);
-    return () => window.clearInterval(timer);
-  }, [open, activeId, awaitingFee, expired, checkStatus]);
+    let activeLoop = true;
+    let timer: number | null = null;
+    const startedAt = Date.now();
+    const hasFiniteDeadline = Number.isFinite(deadline);
+
+    const schedule = (delayMs: number) => {
+      if (!activeLoop) return;
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        void tick();
+      }, delayMs);
+    };
+
+    const tick = async () => {
+      if (!activeLoop) return;
+      const nowBefore = Date.now();
+      if (
+        hasFiniteDeadline
+          ? nowBefore >= deadline
+          : nowBefore - startedAt >= MAX_WATCH_MS
+      ) {
+        if (
+          hasFiniteDeadline &&
+          mountedRef.current &&
+          activeIdRef.current === activeId
+        ) {
+          setExpiredByTimer(true);
+        }
+        return;
+      }
+      const { nextDelayMs } = await checkStatus(false);
+      if (!activeLoop || nextDelayMs === null) return;
+      const nowAfter = Date.now();
+      if (
+        hasFiniteDeadline
+          ? nowAfter >= deadline
+          : nowAfter - startedAt >= MAX_WATCH_MS
+      ) {
+        return;
+      }
+      const remainingCap = hasFiniteDeadline
+        ? Math.max(0, deadline - nowAfter)
+        : Math.max(0, MAX_WATCH_MS - (nowAfter - startedAt));
+      schedule(Math.min(nextDelayMs, remainingCap));
+    };
+
+    schedule(POLL_INTERVAL_MS);
+    return () => {
+      activeLoop = false;
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+  }, [open, activeId, awaitingFee, expired, deadline, checkStatus]);
 
   const openCheckout = async () => {
     const target = activeRef.current;

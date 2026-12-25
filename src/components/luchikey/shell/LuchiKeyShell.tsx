@@ -135,6 +135,7 @@ export function LuchiKeyShell({
           </a>
           <TitleStrip
             inSettings={inSettings}
+            isStatusPage={pane.view === "lkStatus"}
             onOpenSettings={() => pane.onSelectPage("settings")}
             onOpenAccount={() => pane.onSelectPage("lkAccount")}
             onOpenInvoices={() => pane.onSelectPage("lkInvoices")}

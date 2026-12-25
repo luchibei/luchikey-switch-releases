@@ -25,7 +25,7 @@ const zh: Messages = {
     signOut: "退出登录",
     signOutTitle: "退出 LuchiKey 账号？",
     signOutMessage:
-      "退出后这台电脑上不再保存登录。已经配置到 Claude Code、Codex、Gemini CLI 的 API Key 照常可用。",
+      "退出后这台电脑上不再保存登录。已经配置到 Claude Desktop、Claude Code、Codex、Gemini CLI 的 API Key 照常可用。",
     signedOut: "已退出登录",
     walletCard: "会员卡，可用余额 {{balance}}，打开钱包",
     // 和 Key 页（卡包里的一张张 Key 卡）同一个量词
@@ -303,7 +303,8 @@ const zh: Messages = {
     create: "新建 Key",
     refresh: "刷新",
     empty: "还没有 API Key",
-    emptyHint: "新建一把 Key，就能用于 Claude Code、Codex、Gemini CLI。",
+    emptyHint:
+      "新建一把 Key，就能用于 Claude Desktop、Claude Code、Codex、Gemini CLI。",
     loadFailed: "Key 列表没加载出来：{{error}}",
     groupsLoadFailed: "分组没加载出来，暂时不能新建 Key：{{error}}",
     group: "分组",
@@ -704,6 +705,8 @@ const zh: Messages = {
     subtitle: "余额、充值、兑换和订单",
     balance: "可用余额",
     recharge: "充值",
+    catfk: "卡网充值",
+    catfkHint: "前往控制台购买充值卡",
     rechargeHint: "在应用里扫码或转账付款，到账后余额自动刷新。",
     redeemTitle: "兑换码",
     redeemPlaceholder: "输入兑换码",
@@ -929,7 +932,7 @@ const zhTW: Messages = {
     signOut: "登出",
     signOutTitle: "登出 LuchiKey 帳號？",
     signOutMessage:
-      "登出後這台電腦上不再保存登入。已經設定到 Claude Code、Codex、Gemini CLI 的 API Key 照常可用。",
+      "登出後這台電腦上不再保存登入。已經設定到 Claude Desktop、Claude Code、Codex、Gemini CLI 的 API Key 照常可用。",
     signedOut: "已登出",
     walletCard: "會員卡，可用餘額 {{balance}}，開啟錢包",
     keysCount: "共 {{n}} 張",
@@ -1207,7 +1210,8 @@ const zhTW: Messages = {
     create: "建立 Key",
     refresh: "重新整理",
     empty: "還沒有 API Key",
-    emptyHint: "建立一把 Key，就能用於 Claude Code、Codex、Gemini CLI。",
+    emptyHint:
+      "建立一把 Key，就能用於 Claude Desktop、Claude Code、Codex、Gemini CLI。",
     loadFailed: "Key 清單沒有載入：{{error}}",
     groupsLoadFailed: "分組沒有載入，暫時無法建立 Key：{{error}}",
     group: "分組",
@@ -1606,6 +1610,8 @@ const zhTW: Messages = {
     subtitle: "餘額、儲值、兌換和訂單",
     balance: "可用餘額",
     recharge: "儲值",
+    catfk: "卡網儲值",
+    catfkHint: "前往控制台購買儲值卡",
     rechargeHint: "在應用程式裡掃碼或轉帳付款，入帳後餘額自動更新。",
     redeemTitle: "兌換碼",
     redeemPlaceholder: "輸入兌換碼",
@@ -1831,7 +1837,7 @@ const en: Messages = {
     signOut: "Sign out",
     signOutTitle: "Sign out of LuchiKey?",
     signOutMessage:
-      "This computer will no longer keep you signed in. API keys already set up in Claude Code, Codex and Gemini CLI keep working.",
+      "This computer will no longer keep you signed in. API keys already set up in Claude Desktop, Claude Code, Codex and Gemini CLI keep working.",
     signedOut: "Signed out",
     walletCard: "Member card, available balance {{balance}}. Open wallet",
     keysCount: "{{n}} in total",
@@ -2132,7 +2138,8 @@ const en: Messages = {
     create: "New key",
     refresh: "Refresh",
     empty: "No API keys yet",
-    emptyHint: "Create a key to use it in Claude Code, Codex and Gemini CLI.",
+    emptyHint:
+      "Create a key to use it in Claude Desktop, Claude Code, Codex and Gemini CLI.",
     loadFailed: "The key list did not load: {{error}}",
     groupsLoadFailed:
       "The groups did not load, so a new key cannot be created yet: {{error}}",
@@ -2570,6 +2577,8 @@ const en: Messages = {
     subtitle: "Balance, top-ups, codes and orders",
     balance: "Available balance",
     recharge: "Top up",
+    catfk: "Card top-up",
+    catfkHint: "Buy a top-up card in the console",
     rechargeHint:
       "Pay in the app by scanning or transferring; the balance refreshes when the money arrives.",
     redeemTitle: "Redeem code",

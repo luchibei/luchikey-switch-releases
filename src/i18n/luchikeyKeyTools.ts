@@ -7,6 +7,8 @@ type Messages = { [key: string]: string | Messages };
 const zh: Messages = {
   keyTools: {
     search: "搜索 Key",
+    clipboardFallbackWarning:
+      "已通过普通剪贴板复制（当前环境不支持受保护剪贴板，不会自动清除，且可能进入剪贴板历史；粘贴后请手动清空）",
     searchPlaceholder: "名称、Key 末几位或分组",
     clearSearch: "清除搜索",
     groupFilter: "分组",
@@ -167,9 +169,11 @@ const zh: Messages = {
       codexAstraToggle: "优先使用 gpt-6.3-astra",
       codexCatalogRemote: "远程模型目录",
       codexCatalogLocal: "本地模型目录文件",
+      codexCatalogLabel: "Codex 模型目录来源",
       downloadCatalog: "下载模型目录 JSON",
       catalogDownloaded: "已导出 Codex 模型目录 JSON",
       catalogDownloadFailed: "下载或复制失败，请稍后重试",
+      openDocsFailed: "无法打开文档链接，请稍后重试",
       clients: {
         claudeCode: "Claude Code",
         codex: "Codex",
@@ -231,7 +235,7 @@ const zh: Messages = {
       copyKey: "复制 Key",
       useElsewhere: "在其他软件中使用",
       noToolsHint:
-        "这把 Key 的分组不能用于 Claude Code、Codex、Gemini CLI，可以在其他软件里用。",
+        "这把 Key 的分组不能用于 Claude Desktop、Claude Code、Codex、Gemini CLI，可以在其他软件里用。",
       done: "完成",
       keyLabel: "API Key",
     },
@@ -500,6 +504,8 @@ const zhTW: Messages = {
     noMatchHint: "換個關鍵字，或清除篩選看全部 Key。",
     clearFilters: "清除篩選",
     noticeTitle: "Key 儲存在哪裡？",
+    clipboardFallbackWarning:
+      "已透過一般剪貼簿複製（目前環境不支援受保護剪貼簿，不會自動清除，且可能進入剪貼簿歷史；貼上後請手動清空）",
     lastUsed: "最近使用 {{time}}",
     neverUsed: "還沒用過",
     test: {
@@ -620,9 +626,11 @@ const zhTW: Messages = {
       codexAstraToggle: "優先使用 gpt-6.3-astra",
       codexCatalogRemote: "遠端模型目錄",
       codexCatalogLocal: "本機模型目錄檔案",
+      codexCatalogLabel: "Codex 模型目錄來源",
       downloadCatalog: "下載模型目錄 JSON",
       catalogDownloaded: "已匯出 Codex 模型目錄 JSON",
       catalogDownloadFailed: "下載或複製失敗，請稍後重試",
+      openDocsFailed: "無法開啟文件連結，請稍後重試",
       clients: {
         claudeCode: "Claude Code",
         codex: "Codex",
@@ -684,7 +692,7 @@ const zhTW: Messages = {
       copyKey: "複製 Key",
       useElsewhere: "在其他軟體中使用",
       noToolsHint:
-        "這把 Key 的分組不能用於 Claude Code、Codex、Gemini CLI，可以在其他軟體裡用。",
+        "這把 Key 的分組不能用於 Claude Desktop、Claude Code、Codex、Gemini CLI，可以在其他軟體裡用。",
       done: "完成",
       keyLabel: "API Key",
     },
@@ -953,6 +961,8 @@ const en: Messages = {
     noMatchHint: "Try another search, or clear the filters to see every key.",
     clearFilters: "Clear filters",
     noticeTitle: "Where are keys kept?",
+    clipboardFallbackWarning:
+      "Copied via the standard clipboard (protected clipboard is unavailable here; it will not auto-clear and may enter clipboard history—clear it after pasting).",
     lastUsed: "Last used {{time}}",
     neverUsed: "Never used",
     test: {
@@ -1079,9 +1089,11 @@ const en: Messages = {
       codexAstraToggle: "Prefer gpt-6.3-astra",
       codexCatalogRemote: "Remote catalog",
       codexCatalogLocal: "Local catalog file",
+      codexCatalogLabel: "Codex model catalog source",
       downloadCatalog: "Download catalog JSON",
       catalogDownloaded: "Codex catalog JSON exported",
       catalogDownloadFailed: "Download or copy failed, please retry later",
+      openDocsFailed: "Could not open the docs link. Please try again later.",
       clients: {
         claudeCode: "Claude Code",
         codex: "Codex",
@@ -1144,7 +1156,7 @@ const en: Messages = {
       copyKey: "Copy key",
       useElsewhere: "Use in other apps",
       noToolsHint:
-        "This key's group does not work with Claude Code, Codex or Gemini CLI, so use it in other apps.",
+        "This key's group does not work with Claude Desktop, Claude Code, Codex or Gemini CLI, so use it in other apps.",
       done: "Done",
       keyLabel: "API key",
     },

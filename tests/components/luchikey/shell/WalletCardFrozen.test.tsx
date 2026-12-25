@@ -7,7 +7,13 @@ import {
   it,
   vi,
 } from "vitest";
-import { act, render, screen, waitFor } from "@testing-library/react";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+} from "@testing-library/react";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
@@ -49,6 +55,7 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   }),
 }));
 
+import { useFrozenBalance } from "@/components/luchikey/account/useFrozenBalance";
 import { WalletCard } from "@/components/luchikey/shell/WalletCard";
 
 function makeProfile(id = 1, frozenBalance = 1.2) {
@@ -174,5 +181,57 @@ describe("WalletCardFrozen", () => {
       vi.advanceTimersByTime(60_000);
     });
     expect(profileApi.get).toHaveBeenCalledTimes(profileCallsAtZero);
+  });
+
+  it("does not poll profile by default in useFrozenBalance (single-owner poll)", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+      shouldAdvanceTime: true,
+    });
+    profileApi.get.mockResolvedValue(makeProfile(1, 2.5));
+    const client = createTestQueryClient();
+    const { result } = renderHook(() => useFrozenBalance(), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => expect(result.current).toBe(2.5));
+    const callsAfterMount = profileApi.get.mock.calls.length;
+    await act(async () => {
+      vi.advanceTimersByTime(90_000);
+    });
+    expect(profileApi.get).toHaveBeenCalledTimes(callsAfterMount);
+  });
+
+  it("stops polling profile when poll=true receives permanent 403 error", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+      shouldAdvanceTime: true,
+    });
+    profileApi.get
+      .mockResolvedValueOnce(makeProfile(1, 2.5))
+      .mockRejectedValueOnce({
+        kind: "forbidden",
+        status: 403,
+        message: "forbidden",
+      });
+    const client = createTestQueryClient();
+    renderHook(() => useFrozenBalance({ poll: true }), {
+      wrapper: ({ children }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+
+    await waitFor(() => expect(profileApi.get).toHaveBeenCalledTimes(1));
+    await act(async () => {
+      vi.advanceTimersByTime(30_000);
+    });
+    await waitFor(() => expect(profileApi.get).toHaveBeenCalledTimes(2));
+
+    await act(async () => {
+      vi.advanceTimersByTime(90_000);
+    });
+    expect(profileApi.get).toHaveBeenCalledTimes(2);
   });
 });

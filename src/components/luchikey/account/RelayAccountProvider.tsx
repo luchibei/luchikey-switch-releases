@@ -91,6 +91,7 @@ const ACCOUNT_LOCAL_STORAGE_KEYS = [
   "luchikey.hub.recent",
   "luchikey.keys.listPrefs.v1",
   "luchikey.prices.filters.v1",
+  "luchikey.prices.currency.v1",
   "luchikey.prices.favorites.v1",
 ] as const;
 /** 打开充值后盯余额多久、多久看一次（到账了提示一下） */

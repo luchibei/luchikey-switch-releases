@@ -530,4 +530,24 @@ describe("RegisterForm", () => {
     expect(captchaInput).toHaveValue("");
     await waitFor(() => expect(captchaInput).toHaveFocus());
   });
+
+  it("anchors EMAIL_DISPOSABLE_NOT_ALLOWED under the email field and focuses it", async () => {
+    const user = userEvent.setup();
+    relayAccountApi.register.mockRejectedValueOnce(
+      relayError("invalidRequest", "EMAIL_DISPOSABLE_NOT_ALLOWED", {
+        status: 400,
+      }),
+    );
+    await renderReady({ emailVerifyEnabled: false });
+    await fillBasics(user, "temp@mailinator.com");
+    await fillCaptcha(user);
+    await submit(user);
+
+    const emailInput = screen.getByLabelText("邮箱");
+    await waitFor(() => expect(emailInput).toHaveFocus());
+    expect(emailInput).toHaveAttribute("aria-invalid", "true");
+    expect(
+      screen.getByText("不支持使用临时或一次性邮箱，请换用常用邮箱"),
+    ).toBeInTheDocument();
+  });
 });

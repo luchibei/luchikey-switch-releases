@@ -219,9 +219,18 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
     let timer: ReturnType<typeof setTimeout> | null = null;
     let consecutiveErrors = 0;
 
+    const stopTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
     const schedule = (delayMs: number) => {
-      if (!active) return;
-      if (timer !== null) clearTimeout(timer);
+      if (!active || typeof document === "undefined" || !document.hidden) {
+        return;
+      }
+      stopTimer();
       timer = setTimeout(() => {
         timer = null;
         void pollHidden();
@@ -257,7 +266,6 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
       if (!active) return;
       if (typeof document === "undefined" || !document.hidden) {
         consecutiveErrors = 0;
-        schedule(TICKET_THREAD_POLL_MS);
         return;
       }
       const cached = queryClient.getQueryData<TicketSummary>(
@@ -331,10 +339,25 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
       }
     };
 
-    schedule(TICKET_THREAD_POLL_MS);
+    const handleVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        if (timer === null && !inFlightRef.current) {
+          schedule(TICKET_THREAD_POLL_MS);
+        }
+      } else {
+        consecutiveErrors = 0;
+        stopTimer();
+      }
+    };
+
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+    if (typeof document !== "undefined" && document.hidden) {
+      schedule(TICKET_THREAD_POLL_MS);
+    }
     return () => {
       active = false;
-      if (timer !== null) clearTimeout(timer);
+      stopTimer();
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
     };
   }, [
     signedIn,

@@ -44,10 +44,32 @@ const zh: Messages = {
     revealCode: "显示卡密",
     hideCode: "隐藏卡密",
     walletPaid: "钱包支付 {{amount}}",
+    paymentFee: "含支付渠道费 {{fee}}",
     refundedAmount: "已退 {{amount}}",
     hasRefundRecord: "有退款记录",
     openRedemptionFailed: "无法打开激活链接，请在浏览器中打开 {{url}}",
     viewInvoiceAria: "查看发票：{{status}}",
+    claimGuest: {
+      trigger: "认领游客订单",
+      required: "请填写完整的订单号、下单邮箱和查单密码",
+      success: "已认领订单 {{orderNo}}",
+      title: "认领游客订单",
+      description:
+        "输入在官方代充商店以游客身份下单时的订单号、邮箱和查单密码，将订单绑定到当前账号。查单密码仅用于本次校验，不会被保存。",
+      orderNoLabel: "商店订单号",
+      orderNoPlaceholder: "请输入订单号",
+      emailLabel: "下单邮箱",
+      emailPlaceholder: "请输入下单时填写的邮箱",
+      passwordLabel: "查单密码",
+      passwordPlaceholder: "请输入查单密码",
+      submit: "确认认领",
+    },
+  },
+  securityNudge: {
+    title: "建议开启两步验证",
+    body: "当前账户余额较高（{{balance}}），开启两步验证（2FA）可有效保护账户与余额安全。",
+    cta: "前往开启",
+    dismiss: "7 天内不再提醒",
   },
   billingLedger: {
     title: "账单明细",
@@ -226,6 +248,14 @@ const zh: Messages = {
     insufficientBalance: "账户余额不足，请充值后再试",
     modelNotAllowed: "当前分组或 API Key 不支持所选模型",
     autoCreditUnavailable: "信用额服务暂不可用，请稍后再试",
+    guestOrderClaimFailed: "认领游客订单失败，请核对订单号、邮箱和查单密码",
+    emailNotVerified: "请先完成邮箱验证后再继续操作",
+    invoiceFeeOrderPending: "已有待支付的开票服务费订单，请先完成或取消",
+    paymentReviewConflict: "该笔支付存在审核冲突，请刷新状态或联系客服处理",
+    invalidReturnUrl: "回调地址无效，请检查后重试",
+    invalidPaymentType: "不支持的支付类型，请重新选择",
+    groupTypeMismatch: "所选分组类型不匹配，请重新选择",
+    releaseCapabilityPending: "该功能正在灰度发布中，请稍后再试",
   },
 };
 
@@ -268,10 +298,32 @@ const zhTW: Messages = {
     revealCode: "顯示序號",
     hideCode: "隱藏序號",
     walletPaid: "錢包支付 {{amount}}",
+    paymentFee: "含支付管道費 {{fee}}",
     refundedAmount: "已退 {{amount}}",
     hasRefundRecord: "有退款紀錄",
     openRedemptionFailed: "無法開啟啟用連結，請在瀏覽器中開啟 {{url}}",
     viewInvoiceAria: "檢視發票：{{status}}",
+    claimGuest: {
+      trigger: "認領訪客訂單",
+      required: "請填寫完整的訂單編號、下單信箱和查單密碼",
+      success: "已認領訂單 {{orderNo}}",
+      title: "認領訪客訂單",
+      description:
+        "輸入在官方代儲商店以訪客身分下單時的訂單編號、信箱和查單密碼，將訂單綁定到目前帳號。查單密碼僅用於本次校驗，不會被儲存。",
+      orderNoLabel: "商店訂單編號",
+      orderNoPlaceholder: "請輸入訂單編號",
+      emailLabel: "下單信箱",
+      emailPlaceholder: "請輸入下單時填寫的信箱",
+      passwordLabel: "查單密碼",
+      passwordPlaceholder: "請輸入查單密碼",
+      submit: "確認認領",
+    },
+  },
+  securityNudge: {
+    title: "建議開啟兩步驟驗證",
+    body: "目前帳戶餘額較高（{{balance}}），開啟兩步驟驗證（2FA）可有效保護帳戶與餘額安全。",
+    cta: "前往開啟",
+    dismiss: "7 天內不再提醒",
   },
   billingLedger: {
     title: "帳單明細",
@@ -450,6 +502,14 @@ const zhTW: Messages = {
     insufficientBalance: "帳戶餘額不足，請儲值後再試",
     modelNotAllowed: "目前分組或 API Key 不支援所選模型",
     autoCreditUnavailable: "信用額服務暫不可用，請稍後再試",
+    guestOrderClaimFailed: "認領訪客訂單失敗，請核對訂單編號、信箱和查單密碼",
+    emailNotVerified: "請先完成信箱驗證後再繼續操作",
+    invoiceFeeOrderPending: "已有待支付的開票服務費訂單，請先完成或取消",
+    paymentReviewConflict: "該筆付款存在審核衝突，請重新整理狀態或聯絡客服處理",
+    invalidReturnUrl: "回呼位址無效，請檢查後重試",
+    invalidPaymentType: "不支援的付款類型，請重新選擇",
+    groupTypeMismatch: "所選分組類型不相符，請重新選擇",
+    releaseCapabilityPending: "該功能正在灰度發布中，請稍後再試",
   },
 };
 
@@ -493,11 +553,33 @@ const en: Messages = {
     revealCode: "Reveal code",
     hideCode: "Hide code",
     walletPaid: "Wallet paid {{amount}}",
+    paymentFee: "Includes payment fee {{fee}}",
     refundedAmount: "Refunded {{amount}}",
     hasRefundRecord: "Refund recorded",
     openRedemptionFailed:
       "Could not open activation link. Open {{url}} in your browser",
     viewInvoiceAria: "View invoice: {{status}}",
+    claimGuest: {
+      trigger: "Claim guest order",
+      required: "Enter the order number, checkout email, and lookup password",
+      success: "Claimed order {{orderNo}}",
+      title: "Claim guest order",
+      description:
+        "Enter the order number, email, and lookup password from your guest checkout on the official shop to link it to this account. The password is used only for verification and is never saved.",
+      orderNoLabel: "Shop order number",
+      orderNoPlaceholder: "Enter order number",
+      emailLabel: "Checkout email",
+      emailPlaceholder: "Enter the email used at checkout",
+      passwordLabel: "Lookup password",
+      passwordPlaceholder: "Enter lookup password",
+      submit: "Claim order",
+    },
+  },
+  securityNudge: {
+    title: "Enable two-step verification",
+    body: "Your account balance is relatively high ({{balance}}). Enabling two-step verification (2FA) helps protect your account and balance.",
+    cta: "Turn on",
+    dismiss: "Dismiss for 7 days",
   },
   billingLedger: {
     title: "Billing ledger",
@@ -724,6 +806,19 @@ const en: Messages = {
       "The selected model is not allowed for this group or API key.",
     autoCreditUnavailable:
       "Auto-credit service is temporarily unavailable. Please try again later.",
+    guestOrderClaimFailed:
+      "Could not claim the guest order. Check the order number, email, and lookup password.",
+    emailNotVerified: "Verify your email address before continuing.",
+    invoiceFeeOrderPending:
+      "You already have a pending invoice fee order. Complete or cancel it first.",
+    paymentReviewConflict:
+      "This payment has a review conflict. Refresh status or contact support.",
+    invalidReturnUrl: "Invalid return URL. Check it and try again.",
+    invalidPaymentType: "Unsupported payment type. Choose another option.",
+    groupTypeMismatch:
+      "The selected group type does not match. Please choose another group.",
+    releaseCapabilityPending:
+      "This feature is still rolling out. Please try again later.",
   },
 };
 

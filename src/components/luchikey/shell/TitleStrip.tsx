@@ -42,6 +42,8 @@ const NO_DRAG_STYLE: CSSProperties = isMac()
 interface TitleStripProps {
   /** 正在看设置：设置钮显示成藏青色 */
   inSettings: boolean;
+  /** 正在看服务状态页（状态页自带 60s 轮询，顶栏状态点不再重复轮询） */
+  isStatusPage?: boolean;
   onOpenSettings: () => void;
   /** 打开「账号与安全」页（账号菜单里的一项） */
   onOpenAccount?: () => void;
@@ -63,6 +65,7 @@ interface TitleStripProps {
  */
 export function TitleStrip({
   inSettings,
+  isStatusPage = false,
   onOpenSettings,
   onOpenAccount,
   onOpenInvoices,
@@ -140,7 +143,9 @@ export function TitleStrip({
         className="flex min-w-0 shrink items-center gap-1"
         style={NO_DRAG_STYLE}
       >
-        {onOpenStatus && <TitleStatusDot onOpenStatus={onOpenStatus} />}
+        {onOpenStatus && (
+          <TitleStatusDot onOpenStatus={onOpenStatus} poll={!isStatusPage} />
+        )}
         <MirrorOriginButton
           className={
             signedIn && !gatewayOffline

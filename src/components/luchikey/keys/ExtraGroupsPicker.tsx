@@ -2,6 +2,7 @@ import {
   useCallback,
   useContext,
   useId,
+  useMemo,
   useState,
   useSyncExternalStore,
 } from "react";
@@ -98,48 +99,74 @@ export function ExtraGroupsPicker({
   const [sortByRate, setSortByRate] = useState(false);
   const cachedMultiGroupEnabled = useCachedMultiGroupEnabled();
   const allowMultiGroup = multiGroupEnabled ?? cachedMultiGroupEnabled;
-  if (!allowMultiGroup && value.length === 0) {
-    return null;
-  }
+  const hidden = !allowMultiGroup && value.length === 0;
   // 列表没取到时什么都判断不了：只读，不把已有的分组说成停用
   const loaded = groups.length > 0;
-  const byId = new Map(groups.map((group) => [group.id, group]));
-  const options = groups.filter((group) => group.id !== primaryId);
-  const platforms: string[] = [];
-  const seenPlatforms = new Set<string>();
-  for (const g of options) {
-    const p = g.platform.trim().toLowerCase();
-    if (p && !seenPlatforms.has(p)) {
-      seenPlatforms.add(p);
-      platforms.push(p);
+  const byId = useMemo(
+    () =>
+      hidden
+        ? new Map<number, RelayGroup>()
+        : new Map(groups.map((group) => [group.id, group])),
+    [groups, hidden],
+  );
+  const options = useMemo(
+    () => (hidden ? [] : groups.filter((group) => group.id !== primaryId)),
+    [groups, primaryId, hidden],
+  );
+  const { platforms, seenPlatforms } = useMemo(() => {
+    const list: string[] = [];
+    const seen = new Set<string>();
+    if (!hidden) {
+      for (const g of options) {
+        const p = g.platform.trim().toLowerCase();
+        if (p && !seen.has(p)) {
+          seen.add(p);
+          list.push(p);
+        }
+      }
     }
-  }
+    return { platforms: list, seenPlatforms: seen };
+  }, [options, hidden]);
   const activePlatform =
     platformFilter === "all" || seenPlatforms.has(platformFilter)
       ? platformFilter
       : "all";
   const query = search.trim().toLowerCase();
-  const filtered = options.filter((group) => {
-    if (
-      activePlatform !== "all" &&
-      group.platform.trim().toLowerCase() !== activePlatform
-    ) {
-      return false;
-    }
-    if (!query) return true;
-    return [
-      groupSearchHaystack(group),
-      group.platform,
-      formatPlatformName(group.platform, t),
-    ].some((text) => text.toLowerCase().includes(query));
-  });
-  const shown = sortByRate
-    ? [...filtered].sort(
-        (a, b) =>
-          groupEffectiveRate(a, groupRates) - groupEffectiveRate(b, groupRates),
-      )
-    : filtered;
-  const selected = new Set(value);
+  const filtered = useMemo(() => {
+    if (hidden) return [];
+    return options.filter((group) => {
+      if (
+        activePlatform !== "all" &&
+        group.platform.trim().toLowerCase() !== activePlatform
+      ) {
+        return false;
+      }
+      if (!query) return true;
+      return [
+        groupSearchHaystack(group),
+        group.platform,
+        formatPlatformName(group.platform, t),
+      ].some((text) => text.toLowerCase().includes(query));
+    });
+  }, [options, activePlatform, query, t, hidden]);
+  const shown = useMemo(
+    () =>
+      !hidden && sortByRate
+        ? [...filtered].sort(
+            (a, b) =>
+              groupEffectiveRate(a, groupRates) -
+              groupEffectiveRate(b, groupRates),
+          )
+        : filtered,
+    [filtered, sortByRate, groupRates, hidden],
+  );
+  const selected = useMemo(
+    () => (hidden ? new Set<number>() : new Set(value)),
+    [value, hidden],
+  );
+  if (hidden) {
+    return null;
+  }
   const full = value.length + 1 >= MAX_KEY_GROUPS;
   const toggle = (id: number, checked: boolean) => {
     if (disabled) return;

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { RotateCw } from "lucide-react";
 import {
@@ -154,10 +154,13 @@ export function ErrorRequestList({
     };
   }, []);
   const errors = useUsageErrors(query, true);
-  const pages = errors.data?.pages ?? [];
+  const pages = errors.data?.pages;
   // 分页按偏移量：翻页之间有新记录时同一条会出现两次，按 id 去掉
-  const items = uniqueById(pages.flatMap((page) => page.items));
-  const total = pages[0]?.total ?? 0;
+  const items = useMemo(
+    () => uniqueById((pages ?? []).flatMap((page) => page.items)),
+    [pages],
+  );
+  const total = pages?.[0]?.total ?? 0;
 
   return (
     <div className="flex flex-col gap-3">

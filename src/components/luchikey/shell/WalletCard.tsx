@@ -139,7 +139,7 @@ export function WalletCard({ onOpenWallet }: WalletCardProps) {
   const cardAlert = cardAlertOf(useLowBalance(), useOnboardingProgress(), t);
   const stats = dashboard.data;
   const bonusNowMs = useBonusClock(stats);
-  const frozen = useFrozenBalance();
+  const frozen = useFrozenBalance({ poll: true });
   const subMeter = subscriptions.data
     ? primarySubscriptionMeter(subscriptions.data)
     : null;

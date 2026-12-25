@@ -67,6 +67,7 @@ const REASON_KEYS: Record<string, string> = {
   VERIFY_CODE_MAX_ATTEMPTS: "luchikey.accountErrors.verifyCodeMaxAttempts",
   VERIFY_CODE_REQUIRED: "luchikey.accountErrors.verifyCodeRequired",
   VERIFY_CODE_TOO_FREQUENT: "luchikey.accountErrors.verifyCodeTooFrequent",
+  VERIFY_CODE_SUBNET_LIMIT: "luchikey.accountErrors.verifyCodeSubnetLimit",
   NOTIFY_CODE_USER_RATE_LIMIT: "luchikey.accountErrors.notifyCodeUserLimit",
   TOO_MANY_NOTIFY_EMAILS: "luchikey.accountErrors.tooManyNotifyEmails",
   EMAIL_NOT_FOUND: "luchikey.accountErrors.emailNotFound",
@@ -88,8 +89,15 @@ const REASON_KEYS: Record<string, string> = {
   AVATAR_NOT_IMAGE: "luchikey.accountErrors.avatarNotImage",
   REGISTRATION_DISABLED: "luchikey.accountErrors.registrationDisabled",
   EMAIL_ALIAS_NOT_ALLOWED: "luchikey.accountErrors.emailAliasNotAllowed",
+  EMAIL_DISPOSABLE_NOT_ALLOWED:
+    "luchikey.accountErrors.emailDisposableNotAllowed",
   EMAIL_DOMAIN_REGISTRATION_LIMIT: "luchikey.accountErrors.emailDomainLimit",
   REGISTRATION_IP_LIMIT: "luchikey.accountErrors.registrationIpLimit",
+  REGISTRATION_SUBNET_BLOCKED:
+    "luchikey.accountErrors.registrationSubnetBlocked",
+  REGISTRATION_SUBNET_LIMIT: "luchikey.accountErrors.registrationSubnetLimit",
+  ADMIN_EMAIL_CODE_LOGIN_DISABLED:
+    "luchikey.accountErrors.adminEmailCodeLoginDisabled",
   INVITATION_CODE_REQUIRED: "luchikey.accountErrors.invitationRequired",
   INVITATION_CODE_INVALID: "luchikey.accountErrors.invitationInvalid",
   INVITATION_CODE_NOT_FOUND: "luchikey.accountErrors.invitationInvalid",

@@ -72,7 +72,7 @@ export function useToolRelayState(
   accountKeys: RelayApiKey[] | undefined,
   proxyRunningOverride?: boolean | null,
 ): ToolRelayState {
-  const { data, isLoading, dataUpdatedAt } = useProvidersQuery(appId);
+  const { data, isLoading } = useProvidersQuery(appId);
   const { data: appModeView } = useAppMode(appId);
   const ownProxyStatus = useQuery({
     queryKey: proxyKeys.status,
@@ -89,11 +89,12 @@ export function useToolRelayState(
   const providers = data?.providers ?? {};
   const mode = relayModeOf(appId, providers, data?.currentProviderId);
   const relayProvider = findRelayProvider(appId, providers);
-  // 切换供应商、换 Key、进出本地路由都会改写 config.toml：供应商列表每刷新一次就重读
+  // 切换供应商、换 Key、进出本地路由都会改写 config.toml（由 useRelayActions 与 codex-websocket-changed 事件负责失效）
   const { data: codexWebSocket } = useQuery({
-    queryKey: [...proxyKeys.codexWebSocket, appModeView?.mode, dataUpdatedAt],
+    queryKey: [...proxyKeys.codexWebSocket, appModeView?.mode ?? "direct"],
     queryFn: () => proxyApi.getCodexWebSocketState(),
     enabled: appId === "codex" && mode === "relay",
+    staleTime: 30_000,
     placeholderData: (previousData) => previousData,
   });
   // 后台核对网络后会自己开关 WebSocket，供应商列表不变

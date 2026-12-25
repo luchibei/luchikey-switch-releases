@@ -25,6 +25,7 @@ import {
   resolveBaseRate,
   type PriceDisplayCurrency,
 } from "@/lib/luchikey/modelPrice";
+import { groupPeakWindow } from "@/lib/luchikey/priceTiers";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../account/RelayAccountProvider";
@@ -158,23 +159,6 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     setExpandAllSignal((prev) => ({ seq: (prev?.seq ?? 0) + 1, expanded }));
   }, []);
   const [now, setNow] = useState<Date>(() => new Date());
-  useEffect(() => {
-    const tick = () => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      setNow(new Date());
-    };
-    const onVisibilityChange = () => {
-      if (typeof document !== "undefined" && !document.hidden) {
-        setNow(new Date());
-      }
-    };
-    const timer = window.setInterval(tick, 60_000);
-    document.addEventListener("visibilitychange", onVisibilityChange);
-    return () => {
-      window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibilityChange);
-    };
-  }, []);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
   const [keyScope, setKeyScope] = useState<{
@@ -309,6 +293,50 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
     () => pricingData?.groups ?? [],
     [pricingData?.groups],
   );
+  const hasPeakRateGroups = useMemo(
+    () =>
+      allGroups.some(
+        (g) =>
+          groupPeakWindow(g) !== null ||
+          g.models.some((m) => (m.timePricing?.periods.length ?? 0) > 0),
+      ),
+    [allGroups],
+  );
+  useEffect(() => {
+    if (!hasPeakRateGroups) return;
+    let timer: number | null = null;
+    const stop = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
+    };
+    const start = () => {
+      if (
+        timer !== null ||
+        (typeof document !== "undefined" && document.hidden)
+      ) {
+        return;
+      }
+      timer = window.setInterval(() => {
+        setNow(new Date());
+      }, 60_000);
+    };
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && document.hidden) {
+        stop();
+      } else {
+        setNow(new Date());
+        start();
+      }
+    };
+    start();
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      stop();
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
+  }, [hasPeakRateGroups]);
 
   const platforms = useMemo(() => {
     const set = new Set<string>();

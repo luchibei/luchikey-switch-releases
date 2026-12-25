@@ -54,6 +54,11 @@ export { BRAND_NAME, brandResources, brandText };
 const zh: Messages = {
   // 要露品牌名的地方（行文里的应用名在中文里是「本应用」，见 APP_NAME_IN_TEXT）
   app: { title: BRAND_NAME },
+  mode: {
+    roleBindingsEmptyMembers:
+      "{{providers}} 暂未发布任何模型，无法作为档位候选。请编辑该供应商卡片，拉取或配置模型列表后重试。",
+    roleBindingsConfigureModels: "前往配置模型",
+  },
   common: {
     expand: "展开",
     show: "显示",
@@ -284,6 +289,8 @@ const zh: Messages = {
       needApp: "请至少勾选一个工具",
       saved: "已保存：{{apps}}",
       savedPartialSwitchFailed: "配置已保存，但切换失败：{{error}}",
+      desktopNeedsRouting:
+        "Claude Desktop 当前卡片包含非 Claude 模型路由映射。请先在 Claude Desktop 开启「本地路由模式」，再应用此 Key。",
       switched: "已切到 LuchiKey 中转站：{{apps}}",
       failed: "{{app}} 配置失败：{{error}}",
     },
@@ -374,6 +381,11 @@ const zh: Messages = {
 
 const zhTW: Messages = {
   app: { title: BRAND_NAME },
+  mode: {
+    roleBindingsEmptyMembers:
+      "{{providers}} 暫未發布任何模型，無法作為檔位候選。請編輯該供應商卡片，拉取或設定模型清單後重試。",
+    roleBindingsConfigureModels: "前往設定模型",
+  },
   common: {
     expand: "展開",
     show: "顯示",
@@ -603,6 +615,8 @@ const zhTW: Messages = {
       needApp: "請至少勾選一個工具",
       saved: "已儲存：{{apps}}",
       savedPartialSwitchFailed: "設定已儲存，但切換失敗：{{error}}",
+      desktopNeedsRouting:
+        "Claude Desktop 目前卡片包含非 Claude 模型路由映射。請先在 Claude Desktop 開啟「本地路由模式」，再套用此 Key。",
       switched: "已切到 LuchiKey 中轉站：{{apps}}",
       failed: "{{app}} 設定失敗：{{error}}",
     },
@@ -787,8 +801,15 @@ const enNewFirstRunNotice: Messages = {
   dismissForSession: "Close for now",
 };
 
+const enNewMode: Messages = {
+  roleBindingsEmptyMembers:
+    "{{providers}} has no published models yet and cannot be used as a tier candidate. Edit the provider card to fetch or configure its model list, then try again.",
+  roleBindingsConfigureModels: "Configure models",
+};
+
 const en: Messages = {
   app: { title: BRAND_NAME },
+  mode: enNewMode,
   common: enNewCommon,
   deeplink: enNewDeeplink,
   sessionManager: enNewSessionManager,
@@ -947,6 +968,8 @@ const en: Messages = {
       needApp: "Pick at least one tool",
       saved: "Saved: {{apps}}",
       savedPartialSwitchFailed: "Config saved, but switching failed: {{error}}",
+      desktopNeedsRouting:
+        "The current Claude Desktop card includes non-Claude model routing mappings. Enable Local routing mode in Claude Desktop first, then apply this key.",
       switched: "Now using the LuchiKey relay: {{apps}}",
       failed: "{{app}} setup failed: {{error}}",
     },
@@ -1332,6 +1355,7 @@ export const NEW_KEYS_ONLY: Messages = {
   trayPanel: enNewTrayPanel,
   autoUpdate: enNewAutoUpdate,
   firstRunNotice: enNewFirstRunNotice,
+  mode: enNewMode,
   dbUpgrade: en.dbUpgrade,
   providerForm: en.providerForm,
   settings: enNewSettings,

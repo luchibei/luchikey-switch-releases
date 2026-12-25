@@ -415,6 +415,7 @@ describe("RelayAccountProvider and the lucky draw", () => {
     markShopVisit(Date.now());
     localStorage.setItem("luchikey.keys.listPrefs.v1", '{"density":"dense"}');
     localStorage.setItem("luchikey.prices.filters.v1", '{"platform":"openai"}');
+    localStorage.setItem("luchikey.prices.currency.v1", "CNY");
 
     await act(async () => {
       await context.signOut();
@@ -424,5 +425,6 @@ describe("RelayAccountProvider and the lucky draw", () => {
     expect(sessionStorage.getItem("luchikey-shop-visit")).toBeNull();
     expect(localStorage.getItem("luchikey.keys.listPrefs.v1")).toBeNull();
     expect(localStorage.getItem("luchikey.prices.filters.v1")).toBeNull();
+    expect(localStorage.getItem("luchikey.prices.currency.v1")).toBeNull();
   });
 });

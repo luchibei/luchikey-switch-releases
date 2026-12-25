@@ -25,9 +25,15 @@ const TONE_FOR_HEALTH: Record<UnifiedChannelHealth, StatusTone> = {
   unknown: "off",
 };
 
-export function TitleStatusDot({ onOpenStatus }: { onOpenStatus: () => void }) {
+export function TitleStatusDot({
+  onOpenStatus,
+  poll = true,
+}: {
+  onOpenStatus: () => void;
+  poll?: boolean;
+}) {
   const { t, i18n } = useTranslation();
-  const status = useChannelStatusOverview({ poll: true });
+  const status = useChannelStatusOverview({ poll });
 
   if (!status.monitorEnabled || !status.data) return null;
   const { overallHealth, downCount, degradedCount } = status.data;

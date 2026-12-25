@@ -1,5 +1,6 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  act,
   fireEvent,
   render,
   screen,
@@ -927,5 +928,148 @@ describe("InvoicesPage", () => {
         within(dialog).queryByLabelText(/发票抬头/),
       ).not.toBeInTheDocument(),
     );
+  });
+
+  it("prevents overlapping polls via in-flight mutex and stops on terminal 404 in InvoiceFeePayDialog", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+      shouldAdvanceTime: true,
+    });
+    try {
+      let resolveSlow!: (inv: Invoice) => void;
+      invoicesApi.get.mockImplementationOnce(
+        () =>
+          new Promise<Invoice>((resolve) => {
+            resolveSlow = resolve;
+          }),
+      );
+      const awaitingInvoice: Invoice = {
+        ...ISSUED_INVOICE,
+        id: 88,
+        invoiceNo: "INV-MUTEX",
+        status: "awaiting_fee_payment",
+        sourceType: "shop",
+        fee: 7,
+        feeRate: 7,
+        feePaymentMode: "direct",
+        feeExpiresAt: new Date(Date.now() + 10 * 60_000).toISOString(),
+        payUrl: "https://sub2api.luchi.cc/pay/fee/88",
+        qrCode: "https://qr.alipay.com/88",
+      };
+      render(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <InvoiceFeePayDialog
+            invoice={awaitingInvoice}
+            onClose={vi.fn()}
+            onPaid={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+
+      // Trigger first automatic poll at 5s (stays in-flight)
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      expect(invoicesApi.get).toHaveBeenCalledTimes(1);
+
+      // Advancing further while first call is pending must NOT fire another overlapping request
+      await act(async () => {
+        vi.advanceTimersByTime(15_000);
+      });
+      expect(invoicesApi.get).toHaveBeenCalledTimes(1);
+
+      // Finish first call, then return terminal 404 on next poll -> polling must stop
+      invoicesApi.get.mockRejectedValueOnce({
+        kind: "notFound",
+        status: 404,
+        message: "invoice not found",
+      });
+      await act(async () => {
+        resolveSlow(awaitingInvoice);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      await waitFor(() => expect(invoicesApi.get).toHaveBeenCalledTimes(2));
+
+      // No more polls after terminal 404
+      await act(async () => {
+        vi.advanceTimersByTime(60_000);
+      });
+      expect(invoicesApi.get).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("backs off on 429 retryAfter in InvoiceFeePayDialog", async () => {
+    vi.useFakeTimers({
+      toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"],
+      shouldAdvanceTime: true,
+    });
+    try {
+      invoicesApi.get
+        .mockRejectedValueOnce({
+          kind: "rateLimited",
+          status: 429,
+          retryAfter: 20,
+          message: "too many requests",
+        })
+        .mockResolvedValue({
+          ...ISSUED_INVOICE,
+          id: 89,
+          invoiceNo: "INV-429",
+          status: "awaiting_fee_payment",
+          sourceType: "shop",
+          fee: 7,
+          feeRate: 7,
+          feePaymentMode: "direct",
+          feeExpiresAt: null,
+          payUrl: "https://sub2api.luchi.cc/pay/fee/89",
+          qrCode: "https://qr.alipay.com/89",
+        });
+      const awaitingInvoice: Invoice = {
+        ...ISSUED_INVOICE,
+        id: 89,
+        invoiceNo: "INV-429",
+        status: "awaiting_fee_payment",
+        sourceType: "shop",
+        fee: 7,
+        feeRate: 7,
+        feePaymentMode: "direct",
+        feeExpiresAt: null,
+        payUrl: "https://sub2api.luchi.cc/pay/fee/89",
+        qrCode: "https://qr.alipay.com/89",
+      };
+      render(
+        <QueryClientProvider client={createTestQueryClient()}>
+          <InvoiceFeePayDialog
+            invoice={awaitingInvoice}
+            onClose={vi.fn()}
+            onPaid={vi.fn()}
+          />
+        </QueryClientProvider>,
+      );
+
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      await waitFor(() => expect(invoicesApi.get).toHaveBeenCalledTimes(1));
+
+      // Must wait 20s retryAfter before next poll (15s is too early)
+      await act(async () => {
+        vi.advanceTimersByTime(15_000);
+      });
+      expect(invoicesApi.get).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        vi.advanceTimersByTime(5_000);
+      });
+      await waitFor(() => expect(invoicesApi.get).toHaveBeenCalledTimes(2));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
