@@ -1,4 +1,4 @@
-import { memo, useMemo, useState } from "react";
+import { memo, useMemo, useRef, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Activity } from "lucide-react";
@@ -95,6 +95,7 @@ export const GroupPerformanceStrip = memo(function GroupPerformanceStrip({
 
   const [metric, setMetric] = useState<PerfMetricKey>("avgTtftMs");
   const [activeIdx, setActiveIdx] = useState<number>(-1);
+  const bucketBtnRefs = useRef<(HTMLButtonElement | null)[]>([]);
 
   const hasSuccess =
     summary?.successRate !== null &&
@@ -398,35 +399,46 @@ export const GroupPerformanceStrip = memo(function GroupPerformanceStrip({
               const selected = idx === resolvedActiveIdx;
               const label = `${time?.label ?? `#${idx + 1}`}: ${metricLabel(effectiveMetric)} ${formatMetricValue(effectiveMetric, bucket[effectiveMetric], noSampleText)}`;
               return (
-                <button
+                <div
                   key={idx}
-                  type="button"
                   role="listitem"
-                  aria-label={label}
-                  title={label}
-                  onMouseEnter={() => setActiveIdx(idx)}
-                  onFocus={() => setActiveIdx(idx)}
-                  onClick={() => setActiveIdx(idx)}
-                  onKeyDown={(e) => {
-                    if (e.key === "ArrowLeft" && idx > 0) {
-                      e.preventDefault();
-                      setActiveIdx(idx - 1);
-                    } else if (
-                      e.key === "ArrowRight" &&
-                      idx < buckets.length - 1
-                    ) {
-                      e.preventDefault();
-                      setActiveIdx(idx + 1);
-                    }
-                  }}
-                  className={cn(
-                    "min-w-0 flex-1 rounded-[3px] motion-safe:transition-opacity",
-                    heatBarClass(bucket.successRate),
-                    selected
-                      ? "opacity-100 ring-1 ring-[var(--lk-ink-1)]"
-                      : "opacity-80 hover:opacity-100",
-                  )}
-                />
+                  className="flex min-w-0 flex-1 items-stretch"
+                >
+                  <button
+                    ref={(el) => {
+                      bucketBtnRefs.current[idx] = el;
+                    }}
+                    type="button"
+                    aria-label={label}
+                    title={label}
+                    onMouseEnter={() => setActiveIdx(idx)}
+                    onFocus={() => setActiveIdx(idx)}
+                    onClick={() => setActiveIdx(idx)}
+                    onKeyDown={(e) => {
+                      if (e.key === "ArrowLeft" && idx > 0) {
+                        e.preventDefault();
+                        const target = idx - 1;
+                        setActiveIdx(target);
+                        bucketBtnRefs.current[target]?.focus();
+                      } else if (
+                        e.key === "ArrowRight" &&
+                        idx < buckets.length - 1
+                      ) {
+                        e.preventDefault();
+                        const target = idx + 1;
+                        setActiveIdx(target);
+                        bucketBtnRefs.current[target]?.focus();
+                      }
+                    }}
+                    className={cn(
+                      "min-w-0 flex-1 rounded-[3px] motion-safe:transition-opacity",
+                      heatBarClass(bucket.successRate),
+                      selected
+                        ? "opacity-100 ring-1 ring-[var(--lk-ink-1)]"
+                        : "opacity-80 hover:opacity-100",
+                    )}
+                  />
+                </div>
               );
             })}
           </div>

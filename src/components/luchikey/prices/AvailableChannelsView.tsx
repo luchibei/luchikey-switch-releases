@@ -20,6 +20,7 @@ import {
   type AvailableChannelPlatformSection,
   type AvailableChannelSupportedModel,
   type ModelPricingDetails,
+  type PricingCurrency,
   type RelayGroupRates,
 } from "@/lib/api/relayPricing";
 import { copyText } from "@/lib/clipboard";
@@ -28,9 +29,10 @@ import {
   groupSearchHaystack,
 } from "@/lib/luchikey/localizedGroupCopy";
 import {
-  formatModelAmount,
   formatMultiplier,
+  formatSiteAmount,
   isValidPeakWindow,
+  type PriceDisplayCurrency,
 } from "@/lib/luchikey/modelPrice";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
@@ -95,6 +97,7 @@ function isUnsupportedGatewayError(error: unknown): boolean {
 function formatModelPricingTip(
   pricing: ModelPricingDetails | null | undefined,
   t: (key: string, opts?: Record<string, unknown>) => string,
+  fmtAmount: (amount: number) => string,
 ): string | null {
   if (!pricing) return null;
   const parts: string[] = [];
@@ -104,7 +107,7 @@ function formatModelPricingTip(
   ) {
     parts.push(
       t("luchikey.pricing.perRequestPrice", {
-        price: formatModelAmount(pricing.perRequestPrice, "USD"),
+        price: fmtAmount(pricing.perRequestPrice),
       }),
     );
   } else if (
@@ -113,7 +116,7 @@ function formatModelPricingTip(
   ) {
     parts.push(
       t("luchikey.pricing.perImagePrice", {
-        price: formatModelAmount(pricing.perRequestPrice, "USD"),
+        price: fmtAmount(pricing.perRequestPrice),
       }),
     );
   } else if (
@@ -122,28 +125,28 @@ function formatModelPricingTip(
   ) {
     parts.push(
       t("luchikey.pricing.videoPrice", {
-        price: formatModelAmount(pricing.perRequestPrice, "USD"),
+        price: fmtAmount(pricing.perRequestPrice),
       }),
     );
   } else {
     if (pricing.inputPrice != null) {
       parts.push(
         t("luchikey.pricing.inputPerM", {
-          price: formatModelAmount(pricing.inputPrice * 1e6, "USD"),
+          price: fmtAmount(pricing.inputPrice * 1e6),
         }),
       );
     }
     if (pricing.outputPrice != null) {
       parts.push(
         t("luchikey.pricing.outputPerM", {
-          price: formatModelAmount(pricing.outputPrice * 1e6, "USD"),
+          price: fmtAmount(pricing.outputPrice * 1e6),
         }),
       );
     }
     if (pricing.cacheReadPrice != null) {
       parts.push(
         t("luchikey.pricing.cacheReadPerM", {
-          price: formatModelAmount(pricing.cacheReadPrice * 1e6, "USD"),
+          price: fmtAmount(pricing.cacheReadPrice * 1e6),
         }),
       );
     }
@@ -178,11 +181,22 @@ function sectionMatchesQuery(
 export function AvailableChannelsView({
   signedIn,
   onCreateKeyForGroup,
+  currencyMeta = null,
+  displayCurrency = "USD",
+  usdToCnyRate = 0,
 }: {
   signedIn: boolean;
   onCreateKeyForGroup?: (groupId: number) => void;
+  currencyMeta?: PricingCurrency | null;
+  displayCurrency?: PriceDisplayCurrency;
+  usdToCnyRate?: number;
 }) {
   const { t, i18n } = useTranslation();
+  const fmtAmount = useCallback(
+    (amount: number) =>
+      formatSiteAmount(amount, displayCurrency, usdToCnyRate, currencyMeta),
+    [displayCurrency, usdToCnyRate, currencyMeta],
+  );
   const searchId = useId();
   const [search, setSearch] = useState("");
   const [copiedModel, setCopiedModel] = useState<string | null>(null);
@@ -415,6 +429,7 @@ export function AvailableChannelsView({
               copiedModel={copiedModel}
               onCopyModel={handleCopyModel}
               onCreateKeyForGroup={signedIn ? handleCreateKey : undefined}
+              fmtAmount={fmtAmount}
             />
           ))}
         </div>
@@ -428,14 +443,16 @@ const ModelChipButton = memo(function ModelChipButton({
   pricing,
   copied,
   onCopy,
+  fmtAmount,
 }: {
   name: string;
   pricing?: ModelPricingDetails | null;
   copied: boolean;
   onCopy: (name: string) => void;
+  fmtAmount: (amount: number) => string;
 }) {
   const { t } = useTranslation();
-  const pricingTip = formatModelPricingTip(pricing, t);
+  const pricingTip = formatModelPricingTip(pricing, t, fmtAmount);
   const tipContent = pricingTip
     ? `${pricingTip} · ${t("luchikey.pricing.channels.copyModelHint")}`
     : t("luchikey.pricing.channels.copyModelHint");
@@ -472,6 +489,7 @@ const ChannelCard = memo(function ChannelCard({
   copiedModel,
   onCopyModel,
   onCreateKeyForGroup,
+  fmtAmount,
 }: {
   channel: AvailableChannel;
   index: number;
@@ -479,6 +497,7 @@ const ChannelCard = memo(function ChannelCard({
   copiedModel: string | null;
   onCopyModel: (name: string) => void;
   onCreateKeyForGroup?: (groupId: number) => void;
+  fmtAmount: (amount: number) => string;
 }) {
   const { t, i18n } = useTranslation();
   const sections = channel.platforms ?? [];
@@ -544,6 +563,7 @@ const ChannelCard = memo(function ChannelCard({
               copiedModel={copiedModel}
               onCopyModel={onCopyModel}
               onCreateKeyForGroup={onCreateKeyForGroup}
+              fmtAmount={fmtAmount}
             />
           ))}
         </div>
@@ -587,6 +607,7 @@ const ChannelCard = memo(function ChannelCard({
                   name={model}
                   copied={copiedModel === model}
                   onCopy={onCopyModel}
+                  fmtAmount={fmtAmount}
                 />
               ))}
               {hiddenCount > 0 && (
@@ -623,12 +644,14 @@ const ChannelPlatformBlock = memo(function ChannelPlatformBlock({
   copiedModel,
   onCopyModel,
   onCreateKeyForGroup,
+  fmtAmount,
 }: {
   section: AvailableChannelPlatformSection;
   groupRates?: RelayGroupRates;
   copiedModel: string | null;
   onCopyModel: (name: string) => void;
   onCreateKeyForGroup?: (groupId: number) => void;
+  fmtAmount: (amount: number) => string;
 }) {
   const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -756,6 +779,7 @@ const ChannelPlatformBlock = memo(function ChannelPlatformBlock({
               pricing={item.pricing}
               copied={copiedModel === item.name}
               onCopy={onCopyModel}
+              fmtAmount={fmtAmount}
             />
           ))}
           {hiddenCount > 0 && (

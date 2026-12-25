@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   useInfiniteQuery,
@@ -23,6 +23,10 @@ import { formatDateTime } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import {
   retryTransient,
   usePublicSettings,
@@ -118,6 +122,14 @@ export function AgentResellerSection() {
 
   const [drafts, setDrafts] = useState<Record<number, string>>({});
   const [savingGroupId, setSavingGroupId] = useState<number | null>(null);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (!groupsQuery.data) return;
@@ -153,7 +165,7 @@ export function AgentResellerSection() {
   };
 
   const handleSave = async (group: AgentGroupRate) => {
-    if (readOnly || savingGroupId !== null) return;
+    if (readOnly || inFlightRef.current || savingGroupId !== null) return;
     const raw =
       drafts[group.groupId] ?? formatAgentMultiplier(group.sellMultiplier);
     const validated = validateAgentSellMultiplier(
@@ -169,16 +181,15 @@ export function AgentResellerSection() {
       );
       return;
     }
+    const target = captureProfileTarget(queryClient);
+    inFlightRef.current = true;
     setSavingGroupId(group.groupId);
     try {
       const updated = await affiliateApi.agentUpdateRate(
         group.groupId,
         validated,
       );
-      setDrafts((prev) => ({
-        ...prev,
-        [group.groupId]: formatAgentMultiplier(updated.sellMultiplier),
-      }));
+      if (!isSameSessionTarget(queryClient, target)) return;
       queryClient.setQueryData<AgentGroupRate[]>(
         agentQueryKeys.groups,
         (current) =>
@@ -188,16 +199,26 @@ export function AgentResellerSection() {
               : row,
           ),
       );
+      if (mountedRef.current) {
+        setDrafts((prev) => ({
+          ...prev,
+          [group.groupId]: formatAgentMultiplier(updated.sellMultiplier),
+        }));
+      }
       toast.success(t("luchikey.affiliate.agent.saved"));
       void queryClient.invalidateQueries({ queryKey: agentQueryKeys.groups });
     } catch (error) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
       toast.error(
         t("luchikey.affiliate.agent.saveFailed", {
           error: relayErrorMessage(t, error),
         }),
       );
     } finally {
-      setSavingGroupId(null);
+      inFlightRef.current = false;
+      if (mountedRef.current) setSavingGroupId(null);
     }
   };
 

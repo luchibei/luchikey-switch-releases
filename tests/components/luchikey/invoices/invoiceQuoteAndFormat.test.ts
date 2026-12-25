@@ -4,6 +4,7 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 import { INVOICES_MESSAGES } from "@/i18n/luchikeyInvoices";
 import { PARITY_MESSAGES } from "@/i18n/luchikeyParity";
 import {
+  InvoiceConfigSchema,
   InvoiceLinkedExternalOrderSchema,
   calcInvoiceQuote,
   type InvoiceConfig,
@@ -11,6 +12,7 @@ import {
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import {
   formatFeeRefundNote,
+  invoiceBlockedReasonText,
   isInvoiceBusinessRefusal,
   isValidTaxNo,
   normalizeInvoiceTitle,
@@ -371,6 +373,45 @@ describe("invoice idempotency & error metadata interpolation", () => {
     });
     expect(parsed.orderNo).toBe("SHOP-99");
     expect(parsed.summary).toBe("GPT Plus 月卡");
+  });
+
+  it("parses shop_end_at on InvoiceConfigSchema and maps paid_at_after_cutoff plus missing blocked codes", () => {
+    const parsed = InvoiceConfigSchema.parse({
+      start_at: "2026-12-19T22:27:00+08:00",
+      shop_start_at: "2026-12-20T00:00:00+08:00",
+      shop_end_at: "2027-01-01T00:00:00+08:00",
+      entities: ["测试主体"],
+      types: ["normal"],
+      tax_options: [{ label: "普票", fee_rate: 0 }],
+      min_amount: 20,
+      items: ["技术服务费"],
+      cycle_text: "2–3 个工作日",
+      notice: "",
+    });
+    expect(parsed.shopEndAt).toBe("2027-01-01T00:00:00+08:00");
+
+    const withoutEnd = InvoiceConfigSchema.parse({
+      start_at: "2026-12-19T22:27:00+08:00",
+      shop_start_at: "2026-12-20T00:00:00+08:00",
+      entities: ["测试主体"],
+      types: ["normal"],
+      tax_options: [],
+      min_amount: 20,
+      items: [],
+      cycle_text: "",
+      notice: "",
+    });
+    expect(withoutEnd.shopEndAt).toBeUndefined();
+
+    expect(invoiceBlockedReasonText(t, "paid_at_after_cutoff")).toContain(
+      "截止日期",
+    );
+    expect(invoiceBlockedReasonText(t, "order_ownership")).toContain(
+      "当前账号",
+    );
+    expect(invoiceBlockedReasonText(t, "shop_user_disabled")).toContain("停用");
+    expect(invoiceBlockedReasonText(t, "invalid_order_no")).toContain("订单号");
+    expect(invoiceBlockedReasonText(t, "invalid_amount")).toContain("金额");
   });
 
   it("keeps zh, zh-TW, and en key sets identical in new i18n bundles", () => {

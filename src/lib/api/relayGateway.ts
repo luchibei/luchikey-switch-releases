@@ -131,6 +131,7 @@ export type RelayEndpoint =
   | "invoices.profiles.update"
   | "invoices.profiles.delete"
   | "shopBridge.orders"
+  | "shopBridge.claimGuestOrder"
   | "user.balanceEvents"
   | "user.autoCredit"
   | "pricing.performance"

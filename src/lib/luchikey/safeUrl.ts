@@ -22,6 +22,7 @@ const TRUSTED_PAY_HOSTS: ReadonlySet<string> = new Set([
   "pay.luchikey.com",
   "pay.luchikey.cn",
   "pay.luchikey.org",
+  "pay.luchikeyai.com",
   "go.luchikey.org",
 ]);
 

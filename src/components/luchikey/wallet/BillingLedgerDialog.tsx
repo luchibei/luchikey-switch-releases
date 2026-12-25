@@ -25,6 +25,7 @@ import {
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { retryTransient, useRelaySignedIn } from "../account/queries";
+import { maskRedeemCode } from "./redeemHistoryText";
 
 const PAGE_SIZE = 20;
 
@@ -316,7 +317,7 @@ function BalanceEventsPane() {
                     )}
                     {ev.code && (
                       <span className="lk-num truncate text-[12px] text-[var(--lk-ink-3)]">
-                        {ev.code}
+                        {maskRedeemCode(ev.code)}
                       </span>
                     )}
                   </div>

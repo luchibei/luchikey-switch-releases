@@ -1,10 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { CouponQuote, UserCoupon } from "@/lib/api/relayCoupons";
+import type { CheckoutInfo } from "@/lib/api/relayPayment";
 import {
   currencyDigits,
+  matchTier,
   normalizeCurrency,
   roundAmount,
 } from "@/lib/luchikey/payment";
+import { relayQueryKeys } from "../../account/queries";
 import { useCouponQuote, useUsableCoupons } from "../coupons/couponQueries";
 import { couponUnusable, sortByExpiry } from "../coupons/couponText";
 import type { CouponQuoteState } from "./CouponPicker";
@@ -32,26 +36,33 @@ export function estimateCouponBenefit(
   }
   if (tpl.kind === "bonus") {
     const raw = (amount * tpl.value) / 100;
-    const capped = tpl.maxDiscount > 0 ? Math.min(raw, tpl.maxDiscount) : raw;
-    return Math.max(0, capped);
+    return Math.max(0, raw);
   }
   return 0;
 }
 
-/** 挑选当前金额与币种下优惠最大的可用券（同值按更快到期优先） */
+/** 挑选当前金额与币种下净优惠最大的可用券（不可叠加券须扣减被放弃的阶梯/活动加赠，同值按更快到期优先） */
 export function findBestEligibleCoupon(
   coupons: readonly UserCoupon[],
   amount: number | null,
   currency: string,
+  options?: { forfeitedBonus?: number },
 ): UserCoupon | null {
   if (amount === null || !Number.isFinite(amount) || amount <= 0) return null;
+  const rawForfeited = options?.forfeitedBonus ?? 0;
+  const forfeited =
+    Number.isFinite(rawForfeited) && rawForfeited > 0 ? rawForfeited : 0;
   let best: UserCoupon | null = null;
-  let bestBenefit = -1;
+  let bestNet = 0;
   for (const coupon of coupons) {
     if (couponUnusable(coupon, amount, currency) !== null) continue;
     const benefit = estimateCouponBenefit(coupon, amount);
-    if (benefit > bestBenefit) {
-      bestBenefit = benefit;
+    const net = coupon.template.stackable ? benefit : benefit - forfeited;
+    if (!coupon.template.stackable && forfeited > 0 && net <= 1e-9) {
+      continue;
+    }
+    if (!best || net > bestNet + 1e-9) {
+      bestNet = net;
       best = coupon;
     }
   }
@@ -129,6 +140,8 @@ interface TopUpCouponInput {
   currency: string;
   /** 从券卡「去使用」打开时预选的券 */
   initialCoupon?: UserCoupon | null;
+  /** 当前金额命中的阶梯/活动加赠等值（支付币种）；未传时从 checkoutInfo 缓存自动计算 */
+  baselineBonus?: number;
 }
 
 /**
@@ -164,7 +177,9 @@ export function useTopUpCoupon({
   paymentSubtype,
   currency,
   initialCoupon = null,
+  baselineBonus,
 }: TopUpCouponInput): TopUpCoupon {
+  const queryClient = useQueryClient();
   const usable = useUsableCoupons(enabled);
   const initialId = initialCoupon?.id ?? null;
   const [selectedId, setSelectedId] = useState<number | null>(initialId);
@@ -217,9 +232,43 @@ export function useTopUpCoupon({
     },
   );
 
+  const checkoutInfo = queryClient.getQueryData<CheckoutInfo>(
+    relayQueryKeys.paymentCheckout,
+  );
+  const forfeitedBonus = useMemo(() => {
+    if (typeof baselineBonus === "number" && Number.isFinite(baselineBonus)) {
+      return Math.max(0, baselineBonus);
+    }
+    if (
+      !checkoutInfo ||
+      amount === null ||
+      !Number.isFinite(amount) ||
+      amount <= 0
+    ) {
+      return 0;
+    }
+    const tiers = checkoutInfo.campaign
+      ? [
+          {
+            minAmount: 0,
+            percent: Math.max(
+              0,
+              Math.round(checkoutInfo.campaign.rate * 10_000) / 100,
+            ),
+          },
+        ]
+      : checkoutInfo.bonusTiers;
+    const tier = matchTier(tiers, amount);
+    if (!tier || tier.percent <= 0) return 0;
+    return (amount * tier.percent) / 100;
+  }, [amount, baselineBonus, checkoutInfo]);
+
   const bestEligible = useMemo(
-    () => (enabled ? findBestEligibleCoupon(coupons, amount, currency) : null),
-    [enabled, coupons, amount, currency],
+    () =>
+      enabled
+        ? findBestEligibleCoupon(coupons, amount, currency, { forfeitedBonus })
+        : null,
+    [enabled, coupons, amount, currency, forfeitedBonus],
   );
   const nextUnlock = useMemo(
     () => (enabled ? findNextUnlockCoupon(coupons, amount, currency) : null),

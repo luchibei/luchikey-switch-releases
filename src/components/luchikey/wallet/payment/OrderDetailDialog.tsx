@@ -166,7 +166,9 @@ function OrderDetailBody({
   const invoiceInfo =
     invoiceStatusQuery.data?.items?.find((item) => item.id === orderId) ?? null;
   const canRefund =
-    mayRefund && (refundable.data ?? []).includes(order!.providerInstanceId!);
+    mayRefund &&
+    !invoiceInfo?.invoiceNo &&
+    (refundable.data ?? []).includes(order!.providerInstanceId!);
   return (
     <div className="flex max-h-[min(56vh,480px)] flex-col gap-3 overflow-y-auto px-7 py-2">
       {order ? (

@@ -1,7 +1,7 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { useInfiniteQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ArrowUpRight,
   Check,
@@ -10,19 +10,24 @@ import {
   EyeOff,
   FileText,
   Gift,
+  KeyRound,
   RefreshCw,
   Store,
 } from "lucide-react";
 import {
   ChipGroup,
+  DialogHeading,
+  FIELD_CLASS,
   FormErrorAlert,
   PillButton,
   StatusPill,
   useCopyFeedback,
   type StatusTone,
 } from "@/components/luchikey/kit";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { isRelayError } from "@/lib/api/relayAccount";
 import {
+  claimShopGuestOrder,
   fetchShopBridgeOrders,
   type ShopBridgeOrder,
 } from "@/lib/api/relayShopBridge";
@@ -31,8 +36,13 @@ import { formatDateTime } from "@/lib/luchikey/format";
 import { formatPayAmount } from "@/lib/luchikey/payment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { shopUrlFor } from "@/lib/luchikey/shopUrl";
+import { subscribeWindowFocus } from "@/lib/windowActivity";
 import { toast } from "@/lib/toast";
 import { useOptionalRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { useRelaySignedIn } from "../../account/queries";
 import {
   invoiceBlockedReasonText,
@@ -40,11 +50,13 @@ import {
   invoiceStatusTone,
 } from "../../invoices/invoiceFormat";
 import { openInvoicesPage } from "../../invoices/invoiceIntent";
+import { invoiceQueryKeys } from "../../invoices/invoiceQueries";
 import { openShop } from "../openShop";
 import { extractRedeemCode } from "../redeemCode";
 import { requestRedeemWithCode } from "../redeemIntent";
 
 const PAGE_SIZE = 20;
+const FOCUS_REFETCH_THROTTLE_MS = 15_000;
 
 interface FulfillmentEntry {
   raw: string;
@@ -170,6 +182,7 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
   const relayOrigin =
     relayAccount?.status?.effectiveOrigin ?? relayAccount?.status?.host;
   const [invoicableOnly, setInvoicableOnly] = useState(false);
+  const [claimOpen, setClaimOpen] = useState(false);
 
   const openGuestOrders = () => {
     const dark =
@@ -215,6 +228,20 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
     return out;
   }, [query.data?.pages]);
 
+  const lastFocusRefetchRef = useRef(0);
+  const refetchRef = useRef(query.refetch);
+  refetchRef.current = query.refetch;
+  useEffect(() => {
+    if (!signedIn) return;
+    lastFocusRefetchRef.current = Date.now();
+    return subscribeWindowFocus(() => {
+      const now = Date.now();
+      if (now - lastFocusRefetchRef.current < FOCUS_REFETCH_THROTTLE_MS) return;
+      lastFocusRefetchRef.current = now;
+      void refetchRef.current();
+    });
+  }, [signedIn]);
+
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -239,7 +266,17 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
             },
           ]}
         />
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <PillButton
+            size="sm"
+            variant="outline"
+            icon={KeyRound}
+            onClick={() => setClaimOpen(true)}
+          >
+            {t("luchikey.shopOrders.claimGuest.trigger", {
+              defaultValue: "认领游客订单",
+            })}
+          </PillButton>
           <PillButton
             size="sm"
             variant="ghost"
@@ -356,14 +393,26 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
           <p className="m-0 max-w-[380px] text-[12px] leading-[17px] text-[var(--lk-ink-3)]">
             {t("luchikey.walletMoney.shopExtra.guestOrdersHint")}
           </p>
-          <PillButton
-            size="sm"
-            variant="outline"
-            icon={ArrowUpRight}
-            onClick={openGuestOrders}
-          >
-            {t("luchikey.walletMoney.shopExtra.guestOrdersAction")}
-          </PillButton>
+          <div className="flex flex-wrap items-center justify-center gap-2">
+            <PillButton
+              size="sm"
+              variant="soft"
+              icon={KeyRound}
+              onClick={() => setClaimOpen(true)}
+            >
+              {t("luchikey.shopOrders.claimGuest.trigger", {
+                defaultValue: "认领游客订单",
+              })}
+            </PillButton>
+            <PillButton
+              size="sm"
+              variant="outline"
+              icon={ArrowUpRight}
+              onClick={openGuestOrders}
+            >
+              {t("luchikey.walletMoney.shopExtra.guestOrdersAction")}
+            </PillButton>
+          </div>
         </div>
       ) : (
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -412,7 +461,237 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
           {t("luchikey.shopOrders.more", { defaultValue: "加载更多商店订单" })}
         </PillButton>
       )}
+      <ClaimGuestOrderDialog open={claimOpen} onOpenChange={setClaimOpen} />
     </div>
+  );
+}
+
+function ClaimGuestOrderDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const { t } = useTranslation();
+  const queryClient = useQueryClient();
+  const relayAccount = useOptionalRelayAccount();
+  const orderNoId = useId();
+  const emailId = useId();
+  const passwordId = useId();
+  const [orderNo, setOrderNo] = useState("");
+  const [guestEmail, setGuestEmail] = useState("");
+  const [guestPassword, setGuestPassword] = useState("");
+  const [error, setError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const resetForm = () => {
+    setOrderNo("");
+    setGuestEmail("");
+    setGuestPassword("");
+    setError(null);
+  };
+
+  useEffect(() => {
+    if (!open) {
+      resetForm();
+    }
+  }, [open]);
+
+  const handleOpenChange = (next: boolean) => {
+    if (!next && inFlightRef.current) return;
+    if (!next) resetForm();
+    onOpenChange(next);
+  };
+
+  const handleSubmit = async () => {
+    if (inFlightRef.current || submitting) return;
+    const trimmedOrderNo = orderNo.trim();
+    const trimmedEmail = guestEmail.trim().toLowerCase();
+    const trimmedPassword = guestPassword.trim();
+    if (!trimmedOrderNo || !trimmedEmail || !trimmedPassword) {
+      setError(
+        t("luchikey.shopOrders.claimGuest.required", {
+          defaultValue: "请填写完整的订单号、下单邮箱和查单密码",
+        }),
+      );
+      return;
+    }
+    const target = captureProfileTarget(queryClient);
+    inFlightRef.current = true;
+    setSubmitting(true);
+    setError(null);
+    try {
+      await claimShopGuestOrder({
+        orderNo: trimmedOrderNo,
+        guestEmail: trimmedEmail,
+        guestPassword: trimmedPassword,
+      });
+      if (!isSameSessionTarget(queryClient, target)) return;
+      void queryClient.invalidateQueries({
+        queryKey: ["luchikey-relay", "shop-bridge", "orders"],
+      });
+      void queryClient.invalidateQueries({
+        queryKey: invoiceQueryKeys.shopOrdersAll,
+      });
+      toast.success(
+        t("luchikey.shopOrders.claimGuest.success", {
+          orderNo: trimmedOrderNo,
+          defaultValue: `已认领订单 ${trimmedOrderNo}`,
+        }),
+      );
+      if (mountedRef.current) {
+        resetForm();
+        onOpenChange(false);
+      }
+    } catch (err) {
+      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+        return;
+      }
+      setError(relayErrorMessage(t, err));
+      relayAccount?.reportError(err);
+    } finally {
+      inFlightRef.current = false;
+      if (mountedRef.current) setSubmitting(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={handleOpenChange}>
+      <DialogContent
+        className="max-w-[440px]"
+        data-testid="lk-claim-guest-order-dialog"
+      >
+        <DialogHeading
+          icon={KeyRound}
+          tone="blue"
+          title={t("luchikey.shopOrders.claimGuest.title", {
+            defaultValue: "认领游客订单",
+          })}
+          description={t("luchikey.shopOrders.claimGuest.description", {
+            defaultValue:
+              "输入在官方代充商店以游客身份下单时的订单号、邮箱和查单密码，将订单绑定到当前账号。查单密码仅用于本次校验，不会被保存。",
+          })}
+        />
+        <form
+          className="flex flex-col gap-3 px-7 py-2"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void handleSubmit();
+          }}
+        >
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor={orderNoId}
+              className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
+            >
+              {t("luchikey.shopOrders.claimGuest.orderNoLabel", {
+                defaultValue: "商店订单号",
+              })}
+            </label>
+            <input
+              id={orderNoId}
+              type="text"
+              autoComplete="off"
+              disabled={submitting}
+              value={orderNo}
+              onChange={(event) => {
+                setOrderNo(event.target.value);
+                if (error) setError(null);
+              }}
+              placeholder={t(
+                "luchikey.shopOrders.claimGuest.orderNoPlaceholder",
+                { defaultValue: "请输入订单号" },
+              )}
+              className={`${FIELD_CLASS} lk-num h-9 text-[13px]`}
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor={emailId}
+              className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
+            >
+              {t("luchikey.shopOrders.claimGuest.emailLabel", {
+                defaultValue: "下单邮箱",
+              })}
+            </label>
+            <input
+              id={emailId}
+              type="email"
+              autoComplete="off"
+              disabled={submitting}
+              value={guestEmail}
+              onChange={(event) => {
+                setGuestEmail(event.target.value);
+                if (error) setError(null);
+              }}
+              placeholder={t(
+                "luchikey.shopOrders.claimGuest.emailPlaceholder",
+                {
+                  defaultValue: "请输入下单时填写的邮箱",
+                },
+              )}
+              className={`${FIELD_CLASS} h-9 text-[13px]`}
+            />
+          </div>
+          <div className="flex flex-col gap-1">
+            <label
+              htmlFor={passwordId}
+              className="text-[12.5px] font-semibold text-[var(--lk-ink-2)]"
+            >
+              {t("luchikey.shopOrders.claimGuest.passwordLabel", {
+                defaultValue: "查单密码",
+              })}
+            </label>
+            <input
+              id={passwordId}
+              type="password"
+              autoComplete="off"
+              disabled={submitting}
+              value={guestPassword}
+              onChange={(event) => {
+                setGuestPassword(event.target.value);
+                if (error) setError(null);
+              }}
+              placeholder={t(
+                "luchikey.shopOrders.claimGuest.passwordPlaceholder",
+                { defaultValue: "请输入查单密码" },
+              )}
+              className={`${FIELD_CLASS} h-9 text-[13px]`}
+            />
+          </div>
+          {error && <FormErrorAlert>{error}</FormErrorAlert>}
+          <div className="flex flex-wrap items-center justify-end gap-2 border-t border-[var(--lk-line)] pt-4">
+            <PillButton
+              type="button"
+              variant="muted"
+              disabled={submitting}
+              onClick={() => handleOpenChange(false)}
+            >
+              {t("common.cancel", { defaultValue: "取消" })}
+            </PillButton>
+            <PillButton
+              type="submit"
+              loading={submitting}
+              disabled={submitting}
+            >
+              {t("luchikey.shopOrders.claimGuest.submit", {
+                defaultValue: "确认认领",
+              })}
+            </PillButton>
+          </div>
+        </form>
+      </DialogContent>
+    </Dialog>
   );
 }
 
@@ -545,6 +824,8 @@ function ShopOrderRow({
   const hasInvoiceAction =
     order.invoiceEligible || Boolean(order.invoiceNo || order.invoiceStatus);
   const showFooter = Boolean(blockedHint) || hasInvoiceAction;
+  const showPaymentFee =
+    Number.isFinite(order.paymentFeeAmount) && order.paymentFeeAmount > 0;
   const showWalletPaid =
     Number.isFinite(order.walletPaidAmount) && order.walletPaidAmount > 0;
   const showRefunded =
@@ -598,8 +879,20 @@ function ShopOrderRow({
               {formatDateTime(order.paidAt ?? order.createdAt, locale)}
             </span>
           </div>
-          {(showWalletPaid || showRefunded) && (
+          {(showPaymentFee || showWalletPaid || showRefunded) && (
             <div className="lk-num flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11.5px]">
+              {showPaymentFee && (
+                <span className="text-[var(--lk-ink-3)]">
+                  {t("luchikey.shopOrders.paymentFee", {
+                    fee: formatPayAmount(
+                      order.paymentFeeAmount,
+                      order.currency,
+                      locale,
+                    ),
+                    defaultValue: `含支付渠道费 ${formatPayAmount(order.paymentFeeAmount, order.currency, locale)}`,
+                  })}
+                </span>
+              )}
               {showWalletPaid && (
                 <span className="text-[var(--lk-ink-3)]">
                   {t("luchikey.shopOrders.walletPaid", {

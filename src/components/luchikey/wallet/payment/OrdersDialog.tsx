@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { CircleDollarSign, ListOrdered } from "lucide-react";
@@ -17,6 +17,7 @@ import {
   type PaymentOrder,
 } from "@/lib/api/relayPayment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { subscribeWindowFocus } from "@/lib/windowActivity";
 import {
   openInvoicesPage,
   type InvoiceDeepLink,
@@ -44,6 +45,7 @@ import { useOrderTicketOpener } from "./useOrderTicketOpener";
 import { useTopUpState } from "./useTopUpState";
 
 const PAGE_SIZE = 20;
+const FOCUS_REFETCH_THROTTLE_MS = 15_000;
 
 interface OrdersDialogProps {
   open: boolean;
@@ -208,6 +210,30 @@ function OrdersBody({
     return map;
   }, [invoiceStatusQuery.data?.items]);
 
+  const lastFocusRefetchRef = useRef(0);
+  const ordersRefetchRef = useRef(orders.refetch);
+  ordersRefetchRef.current = orders.refetch;
+  const refundableRefetchRef = useRef(refundable.refetch);
+  refundableRefetchRef.current = refundable.refetch;
+  const invoiceRefetchRef = useRef(invoiceStatusQuery.refetch);
+  invoiceRefetchRef.current = invoiceStatusQuery.refetch;
+  const completedCountRef = useRef(completedOrderIds.length);
+  completedCountRef.current = completedOrderIds.length;
+  useEffect(() => {
+    if (!signedIn || sourceTab !== "gateway") return;
+    lastFocusRefetchRef.current = Date.now();
+    return subscribeWindowFocus(() => {
+      const now = Date.now();
+      if (now - lastFocusRefetchRef.current < FOCUS_REFETCH_THROTTLE_MS) return;
+      lastFocusRefetchRef.current = now;
+      void ordersRefetchRef.current();
+      void refundableRefetchRef.current();
+      if (completedCountRef.current > 0) {
+        void invoiceRefetchRef.current();
+      }
+    });
+  }, [signedIn, sourceTab]);
+
   const handleOpenInvoices = useCallback(
     (payload?: InvoiceDeepLink) => {
       onClose();
@@ -347,11 +373,12 @@ function OrdersBody({
                   order={order}
                   invoiceInfo={invoiceByOrderId.get(order.id) ?? null}
                   onOpenInvoices={handleOpenInvoices}
-                  // 和网页控制台一样：只有「已完成」的余额充值、渠道允许自助退款时才能申请（invoice_fee 严禁直接退款）
+                  // 和网页控制台一样：只有「已完成」的余额充值、渠道允许自助退款且未开票时才能申请（invoice_fee 严禁直接退款）
                   canRefund={
                     order.orderType === "balance" &&
                     order.status.toUpperCase() === "COMPLETED" &&
                     order.providerInstanceId !== null &&
+                    !invoiceByOrderId.get(order.id)?.invoiceNo &&
                     (refundable.data ?? []).includes(order.providerInstanceId)
                   }
                   onResume={onResume}

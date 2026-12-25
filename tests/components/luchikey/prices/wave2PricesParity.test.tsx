@@ -297,4 +297,127 @@ describe("Model Plaza V2 & Available Channels parity (P0-2, P1-4, P1-5, P1-7, P1
     await user.click(createBtn);
     expect(onCreateKey).toHaveBeenCalledWith(42);
   });
+
+  it("GroupPerformanceStrip keeps native button role inside listitem wrappers and moves DOM focus on ArrowLeft/ArrowRight", async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_call" && args?.endpoint === "pricing.performance") {
+          return {
+            start: "2026-12-20T00:00:00Z",
+            bucket_seconds: 3600,
+            summary: {
+              success_rate: 99.6,
+              avg_ttft_ms: 480,
+              avg_latency_ms: 1900,
+              requests: 240,
+            },
+            buckets: [
+              {
+                start: "2026-12-20T00:00:00Z",
+                success_rate: 100,
+                avg_ttft_ms: 450,
+                avg_latency_ms: 1800,
+                requests: 120,
+              },
+              {
+                start: "2026-12-20T01:00:00Z",
+                success_rate: 99.2,
+                avg_ttft_ms: 510,
+                avg_latency_ms: 2000,
+                requests: 120,
+              },
+            ],
+          };
+        }
+        return null;
+      },
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <GroupPerformanceStrip groupId={9} platform="anthropic" enabled />
+      </QueryClientProvider>,
+    );
+
+    const list = await screen.findByRole("list");
+    const items = list.querySelectorAll('[role="listitem"]');
+    expect(items).toHaveLength(2);
+    const btn0 = items[0]!.querySelector("button")!;
+    const btn1 = items[1]!.querySelector("button")!;
+    expect(btn0).not.toHaveAttribute("role");
+    expect(btn1).not.toHaveAttribute("role");
+
+    btn0.focus();
+    expect(document.activeElement).toBe(btn0);
+    await user.keyboard("{ArrowRight}");
+    expect(document.activeElement).toBe(btn1);
+    await user.keyboard("{ArrowLeft}");
+    expect(document.activeElement).toBe(btn0);
+  });
+
+  it("AvailableChannelsView respects displayCurrency/usdToCnyRate/currencyMeta in model chip hover tooltip", async () => {
+    const user = userEvent.setup();
+    mockInvoke.mockImplementation(
+      async (cmd: string, args?: { endpoint?: string }) => {
+        if (cmd === "relay_call" && args?.endpoint === "groups.rates") {
+          return {};
+        }
+        if (cmd === "relay_call" && args?.endpoint === "channels.available") {
+          return [
+            {
+              id: 2,
+              name: "CNY Relay",
+              status: "active",
+              platforms: [
+                {
+                  platform: "openai",
+                  groups: [{ id: 10, name: "Standard", rate_multiplier: 1 }],
+                  supported_models: [
+                    {
+                      name: "gpt-test",
+                      pricing: {
+                        billing_mode: "token",
+                        input_price: 0.000001,
+                        output_price: 0.000002,
+                      },
+                    },
+                  ],
+                },
+              ],
+            },
+          ];
+        }
+        return null;
+      },
+    );
+
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <AvailableChannelsView
+          signedIn
+          displayCurrency="CNY"
+          usdToCnyRate={7.2}
+          currencyMeta={{
+            walletCurrency: "USD",
+            walletUnitValue: 1,
+            customerCurrency: "CNY",
+            officialCurrency: "USD",
+            officialPlatformCurrencies: {},
+            officialModelCurrencies: {},
+          }}
+        />
+      </QueryClientProvider>,
+    );
+
+    const chip = await screen.findByRole("button", { name: /gpt-test/ });
+    await user.hover(chip);
+    expect(await screen.findByRole("tooltip")).toHaveTextContent("¥7.20");
+  });
 });

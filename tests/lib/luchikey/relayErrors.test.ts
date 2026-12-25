@@ -450,6 +450,14 @@ describe("relayErrorMessage", () => {
       "INSUFFICIENT_BALANCE",
       "CLIENT_CLOSED_REQUEST",
       "CHECKIN_POLICY_INVALID",
+      "GUEST_ORDER_CLAIM_FAILED",
+      "EMAIL_NOT_VERIFIED",
+      "INVOICE_FEE_ORDER_PENDING",
+      "PAYMENT_REVIEW_CONFLICT",
+      "INVALID_RETURN_URL",
+      "INVALID_PAYMENT_TYPE",
+      "GROUP_TYPE_MISMATCH",
+      "RELEASE_CAPABILITY_PENDING",
     ];
 
     for (const language of ["zh", "zh-TW", "en"] as const) {
@@ -474,6 +482,18 @@ describe("relayErrorMessage", () => {
         expect(msg, `${language} ${reason}`).not.toBe(genericInvalid);
       }
     }
+  });
+
+  it("localizes paid_at_after_cutoff in INVOICE_ORDER_UNAVAILABLE metadata", () => {
+    const msg = relayErrorMessage(t, {
+      kind: "invalidRequest",
+      reason: "INVOICE_ORDER_UNAVAILABLE",
+      metadata: { order_no: "DJ-100", reason: "paid_at_after_cutoff" },
+      message: "paid_at_after_cutoff",
+    });
+    expect(msg).not.toContain("paid_at_after_cutoff");
+    expect(msg).toContain("DJ-100");
+    expect(msg).toContain("截止");
   });
 });
 

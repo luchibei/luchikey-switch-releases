@@ -153,7 +153,9 @@ describe("TopUp method fit", () => {
     renderTopUp();
 
     const dialog = await screen.findByTestId("lk-topup-dialog");
-    const input = await within(dialog).findByPlaceholderText("¥10 – ¥5,000");
+    const input = await within(dialog).findByRole("textbox", {
+      name: "金额（CNY）",
+    });
     await user.type(input, "1000");
 
     await waitFor(
@@ -172,7 +174,9 @@ describe("TopUp method fit", () => {
     renderTopUp();
 
     const dialog = await screen.findByTestId("lk-topup-dialog");
-    const input = await within(dialog).findByPlaceholderText("¥10 – ¥5,000");
+    const input = await within(dialog).findByRole("textbox", {
+      name: "金额（CNY）",
+    });
     await user.type(input, "3000");
 
     await waitFor(() =>
@@ -263,7 +267,9 @@ describe("TopUp method fit", () => {
     renderTopUp();
 
     const dialog = await screen.findByTestId("lk-topup-dialog");
-    const input = await within(dialog).findByPlaceholderText("¥10 – ¥5,000");
+    const input = await within(dialog).findByRole("textbox", {
+      name: "金额（CNY）",
+    });
     await user.type(input, "3000");
 
     await waitFor(() =>

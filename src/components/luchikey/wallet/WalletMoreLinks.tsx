@@ -11,6 +11,7 @@ import {
   ArrowUpRight,
   ChartColumn,
   ChevronRight,
+  CreditCard,
   Crown,
   FileText,
   LifeBuoy,
@@ -73,6 +74,7 @@ interface MoreLink {
     | "prices"
     | "affiliate"
     | "membership"
+    | "catfk"
     | "tickets";
   label: string;
   icon: KitIcon;
@@ -118,7 +120,9 @@ export function WalletMoreLinks({
   const couponsOn = useTopUpState() === "available";
   // 和下面「我的优惠券」的可用列表是同一个查询：不多发请求。设置读到之前先不问
   // （读到余额直充关着就不该问）
-  const settingsKnown = usePublicSettings().isSuccess;
+  const publicSettings = usePublicSettings();
+  const settingsKnown = publicSettings.isSuccess;
+  const catfkEnabled = publicSettings.data?.catfkEnabled === true;
   const usableCount =
     useCouponList("available", { enabled: couponsOn && settingsKnown }).data
       ?.pages[0]?.total ?? 0;
@@ -258,6 +262,19 @@ export function WalletMoreLinks({
       open: () =>
         openShop(t, i18n.language, status?.effectiveOrigin ?? status?.host),
     },
+    catfkEnabled
+      ? {
+          id: "catfk",
+          label: t("luchikey.wallet.catfk", { defaultValue: "卡网充值" }),
+          icon: CreditCard,
+          tone: "blue",
+          native: false,
+          hint: t("luchikey.wallet.catfkHint", {
+            defaultValue: "前往控制台购买充值卡",
+          }),
+          open: () => void openConsole("catfk"),
+        }
+      : null,
     support.enabled
       ? {
           id: "tickets",

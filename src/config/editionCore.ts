@@ -206,6 +206,7 @@ export function mapEditionUrlForHost(
       host === "pay.luchikey.com" ||
       host === "pay.luchikey.cn" ||
       host === "pay.luchikey.org" ||
+      host === "pay.luchikeyai.com" ||
       host === "go.luchikey.org";
     if (isPayMirror && parsed.protocol === "http:") {
       parsed.protocol = "https:";
@@ -254,6 +255,7 @@ export const RELAY_CONSOLE_PAGES = {
   usage: "/usage",
   checkin: "/checkin",
   membershipRecharge: "/membership-recharge",
+  catfk: "/catfk",
   subscriptions: "/subscriptions",
   channelStatus: "/monitor",
   pelicanShowcase: "/pelican-showcase",

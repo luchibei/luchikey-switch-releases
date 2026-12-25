@@ -1,5 +1,11 @@
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -136,6 +142,7 @@ const SHOP_ORDER: ShopBridgeOrder = {
   status: "COMPLETED",
   currency: "CNY",
   totalAmount: 100,
+  paymentFeeAmount: 0,
   onlinePaidAmount: 100,
   walletPaidAmount: 0,
   refundedAmount: 0,
@@ -229,6 +236,9 @@ beforeEach(() => {
     pages: 1,
   });
   invoicesApi.listProfiles.mockReset().mockResolvedValue([]);
+  invoicesApi.createProfile.mockReset();
+  invoicesApi.updateProfile.mockReset();
+  invoicesApi.deleteProfile.mockReset();
   invoicesApi.create.mockReset();
   fetchShopBridgeOrders.mockReset().mockResolvedValue({
     items: [SHOP_ORDER],
@@ -716,7 +726,9 @@ describe("InvoicesPage", () => {
     );
 
     const reopened = await screen.findByTestId("lk-invoice-profiles-dialog");
-    expect(within(reopened).queryByLabelText(/发票抬头/)).not.toBeInTheDocument();
+    expect(
+      within(reopened).queryByLabelText(/发票抬头/),
+    ).not.toBeInTheDocument();
   });
 
   it("drops stale InvoiceEditDialog completion after switching to another invoice", async () => {
@@ -778,5 +790,142 @@ describe("InvoicesPage", () => {
     expect(onUpdated).not.toHaveBeenCalled();
     expect(onClose).not.toHaveBeenCalled();
     expect(within(dialog).getByLabelText(/发票抬头/)).toHaveValue("乙公司");
+  });
+
+  it("renders shop_end_at cutoff notice (upcoming & ended) and paymentFeeAmount on shop tab", async () => {
+    const user = userEvent.setup();
+    const futureCutoff = "2099-01-01T00:00:00+08:00";
+    invoicesApi.summary.mockResolvedValueOnce({
+      ...SUMMARY,
+      config: { ...SUMMARY.config, shopEndAt: futureCutoff },
+    });
+    fetchShopBridgeOrders.mockResolvedValueOnce({
+      items: [
+        {
+          ...SHOP_ORDER,
+          paymentFeeAmount: 2.5,
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 20,
+      pages: 1,
+    });
+    const { unmount } = renderPage();
+    await user.click(await screen.findByRole("button", { name: "官方代充" }));
+    const upcomingBanner = await screen.findByTestId(
+      "lk-invoice-shop-end-at-banner",
+    );
+    expect(upcomingBanner).toHaveTextContent("不含");
+    expect(await screen.findByText(/含支付渠道费 ¥2\.50/)).toBeInTheDocument();
+    unmount();
+
+    const pastCutoff = "2020-01-01T00:00:00+08:00";
+    invoicesApi.summary.mockResolvedValueOnce({
+      ...SUMMARY,
+      config: { ...SUMMARY.config, shopEndAt: pastCutoff },
+    });
+    renderPage();
+    await user.click(await screen.findByRole("button", { name: "官方代充" }));
+    const endedBanner = await screen.findByTestId(
+      "lk-invoice-shop-end-at-banner",
+    );
+    expect(endedBanner).toHaveTextContent("已于");
+  });
+
+  it("shows emptySearch copy instead of empty list copy when invoice_no search returns no rows", async () => {
+    const user = userEvent.setup();
+    invoicesApi.list.mockImplementation(async (q?: { invoiceNo?: string }) =>
+      q?.invoiceNo
+        ? { items: [], total: 0, page: 1, pageSize: 20, pages: 1 }
+        : {
+            items: [ISSUED_INVOICE],
+            total: 1,
+            page: 1,
+            pageSize: 20,
+            pages: 1,
+          },
+    );
+    renderPage();
+    const searchInput = await screen.findByLabelText("按申请单号搜索");
+    await user.type(searchInput, "INV-NO-MATCH");
+    expect(
+      await screen.findByText("没有找到匹配的开票记录"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("暂无开票记录")).not.toBeInTheDocument();
+  });
+
+  it("refreshes invoice queries on window focus with 15s throttle", async () => {
+    renderPage();
+    await screen.findByText("INV202612200001ABCD");
+    const callsAfterMount = invoicesApi.list.mock.calls.length;
+
+    const nowSpy = vi.spyOn(Date, "now");
+    const base = 1_766_600_000_000;
+    nowSpy.mockReturnValue(base);
+    fireEvent(window, new Event("focus"));
+    await waitFor(() =>
+      expect(invoicesApi.list.mock.calls.length).toBeGreaterThan(
+        callsAfterMount,
+      ),
+    );
+    const callsAfterFirstFocus = invoicesApi.list.mock.calls.length;
+
+    // Second focus within 15s should be throttled
+    nowSpy.mockReturnValue(base + 5_000);
+    fireEvent(window, new Event("focus"));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(invoicesApi.list.mock.calls.length).toBe(callsAfterFirstFocus);
+
+    // Focus after 15s should trigger another refresh
+    nowSpy.mockReturnValue(base + 16_000);
+    fireEvent(window, new Event("focus"));
+    await waitFor(() =>
+      expect(invoicesApi.list.mock.calls.length).toBeGreaterThan(
+        callsAfterFirstFocus,
+      ),
+    );
+    nowSpy.mockRestore();
+  });
+
+  it("blocks synchronous duplicate submissions in InvoiceProfilesDialog create/update", async () => {
+    const user = userEvent.setup();
+    let resolveCreate!: (val: unknown) => void;
+    invoicesApi.createProfile.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolveCreate = resolve;
+        }),
+    );
+    const client = createTestQueryClient();
+    render(
+      <QueryClientProvider client={client}>
+        <InvoiceProfilesDialog open onOpenChange={() => undefined} />
+      </QueryClientProvider>,
+    );
+
+    const dialog = await screen.findByTestId("lk-invoice-profiles-dialog");
+    await user.click(within(dialog).getByRole("button", { name: "新增抬头" }));
+    const titleInput = within(dialog).getByLabelText(/发票抬头/);
+    await user.type(titleInput, "并发测试公司");
+
+    const form = titleInput.closest("form")!;
+    fireEvent.submit(form);
+    fireEvent.submit(form);
+    expect(invoicesApi.createProfile).toHaveBeenCalledTimes(1);
+
+    resolveCreate({
+      id: 1,
+      title: "并发测试公司",
+      taxNo: "",
+      isDefault: true,
+      createdAt: "2026-12-20T00:00:00Z",
+      updatedAt: "2026-12-20T00:00:00Z",
+    });
+    await waitFor(() =>
+      expect(
+        within(dialog).queryByLabelText(/发票抬头/),
+      ).not.toBeInTheDocument(),
+    );
   });
 });

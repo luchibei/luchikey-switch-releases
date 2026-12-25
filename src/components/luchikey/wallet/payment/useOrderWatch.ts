@@ -100,6 +100,17 @@ export function useOrderWatch(
   });
   const [watchTimedOut, setWatchTimedOut] = useState(false);
   const [watchGeneration, setWatchGeneration] = useState(0);
+  const [manualChecking, setManualChecking] = useState(false);
+  const verifyInFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const currentOrderIdRef = useRef<number | null>(orderId);
+  currentOrderIdRef.current = orderId;
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
   if (startedAtRef.current.orderId !== orderId) {
     startedAtRef.current = { orderId, at: Date.now() };
   }
@@ -157,22 +168,32 @@ export function useOrderWatch(
     }
     if (!pending) return;
     const target = captureProfileTarget(queryClient);
+    const activeOrderId = orderId;
     const timer = window.setInterval(() => {
+      if (verifyInFlightRef.current) return;
       if (verifies.current >= MAX_VERIFIES) {
         window.clearInterval(timer);
         return;
       }
       verifies.current += 1;
+      verifyInFlightRef.current = true;
       (consoleOrigin
         ? paymentApi.verify(outTradeNo, consoleOrigin)
         : paymentApi.verify(outTradeNo)
       )
         .then((order: PaymentOrder) => {
           if (!isSameSessionTarget(queryClient, target)) return;
-          queryClient.setQueryData(relayQueryKeys.paymentOrder(orderId), order);
+          if (currentOrderIdRef.current !== activeOrderId) return;
+          queryClient.setQueryData(
+            relayQueryKeys.paymentOrder(activeOrderId),
+            order,
+          );
         })
         // 查不到不要紧：轮询照常
-        .catch(() => undefined);
+        .catch(() => undefined)
+        .finally(() => {
+          verifyInFlightRef.current = false;
+        });
     }, VERIFY_MS);
     return () => window.clearInterval(timer);
   }, [
@@ -187,25 +208,39 @@ export function useOrderWatch(
 
   /** 「我付好了」：马上查一次（全渠道主动核验），并重置自动轮询计时 */
   const checkNow = async () => {
-    if (orderId === null) return;
-    startedAtRef.current = { orderId, at: Date.now() };
+    if (orderId === null || verifyInFlightRef.current) return;
+    const activeOrderId = orderId;
+    startedAtRef.current = { orderId: activeOrderId, at: Date.now() };
     setWatchTimedOut(false);
     setWatchGeneration((g) => g + 1);
-    if (outTradeNo && canVerifyWithProvider(paymentType)) {
-      const target = captureProfileTarget(queryClient);
-      try {
-        const order = await (consoleOrigin
-          ? paymentApi.verify(outTradeNo, consoleOrigin)
-          : paymentApi.verify(outTradeNo));
-        if (!isSameSessionTarget(queryClient, target)) return;
-        queryClient.setQueryData(relayQueryKeys.paymentOrder(orderId), order);
-        return;
-      } catch {
-        // 去渠道查失败就退回普通查询
+    verifyInFlightRef.current = true;
+    setManualChecking(true);
+    try {
+      if (outTradeNo && canVerifyWithProvider(paymentType)) {
+        const target = captureProfileTarget(queryClient);
+        try {
+          const order = await (consoleOrigin
+            ? paymentApi.verify(outTradeNo, consoleOrigin)
+            : paymentApi.verify(outTradeNo));
+          if (!isSameSessionTarget(queryClient, target)) return;
+          if (currentOrderIdRef.current !== activeOrderId) return;
+          queryClient.setQueryData(
+            relayQueryKeys.paymentOrder(activeOrderId),
+            order,
+          );
+          return;
+        } catch {
+          // 去渠道查失败就退回普通查询
+        }
+      }
+      const result = await query.refetch();
+      if (result.error) throw result.error;
+    } finally {
+      verifyInFlightRef.current = false;
+      if (mountedRef.current) {
+        setManualChecking(false);
       }
     }
-    const result = await query.refetch();
-    if (result.error) throw result.error;
   };
 
   const phase = query.data ? orderPhase(query.data.status) : "pending";
@@ -215,7 +250,7 @@ export function useOrderWatch(
     /** 已经加到余额里（付了还在入账时 false） */
     credited:
       phase === "paid" && !!query.data && !isCrediting(query.data.status),
-    checking: query.isFetching,
+    checking: manualChecking || query.isFetching,
     watchTimedOut,
     error: query.isError ? query.error : null,
     checkNow,

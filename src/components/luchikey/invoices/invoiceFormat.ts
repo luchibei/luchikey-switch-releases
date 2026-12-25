@@ -22,7 +22,9 @@ const NON_HEADER_BILLING_LINE_RE =
 
 /** 规范化税号：兼容全角字符、标签前缀、括号引号与短横空白，并转为大写 */
 export function normalizeTaxNo(raw: string): string {
-  const nfkc = String(raw ?? "").normalize("NFKC").trim();
+  const nfkc = String(raw ?? "")
+    .normalize("NFKC")
+    .trim();
   if (!nfkc) return "";
   const unwrapped = nfkc.replace(INVOICE_WRAPPER_RE, "").trim();
   const withoutLabel = unwrapped
@@ -49,7 +51,9 @@ export function normalizeInvoiceTitle(raw: string): string {
 export function parsePastedInvoiceHeader(
   raw: string,
 ): { title?: string; taxNo?: string } | null {
-  const text = String(raw ?? "").replace(/\r\n?/g, "\n").trim();
+  const text = String(raw ?? "")
+    .replace(/\r\n?/g, "\n")
+    .trim();
   if (!text) return null;
   const segments = text
     .split("\n")
@@ -166,11 +170,16 @@ const BLOCKED_DEFAULTS: Record<string, string> = {
   currency_unsupported: "仅支持人民币（CNY）订单开票",
   before_start: "订单支付时间早于自助开票起始日期",
   paid_at_before_cutoff: "订单支付时间早于自助开票起始日期",
+  paid_at_after_cutoff: "订单支付时间晚于官方代充自助开票截止日期",
   missing_paid_at: "缺少订单支付时间",
   has_refund: "订单存在退款记录，不可开票",
   refunded: "订单已退款，不可开票",
   order_not_found: "未找到该订单",
   child_order: "子订单请随主订单一起开票",
+  order_ownership: "该订单不属于当前账号",
+  shop_user_disabled: "官方代充商店账号已被停用，暂不可开票",
+  invalid_order_no: "订单号格式无效",
+  invalid_amount: "订单金额无效，不可开票",
 };
 
 export function invoiceBlockedReasonText(

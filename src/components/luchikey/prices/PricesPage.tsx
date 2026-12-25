@@ -163,8 +163,17 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
       if (typeof document !== "undefined" && document.hidden) return;
       setNow(new Date());
     };
+    const onVisibilityChange = () => {
+      if (typeof document !== "undefined" && !document.hidden) {
+        setNow(new Date());
+      }
+    };
     const timer = window.setInterval(tick, 60_000);
-    return () => window.clearInterval(timer);
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+    };
   }, []);
   const [search, setSearch] = useState("");
   const deferredSearch = useDeferredValue(search);
@@ -890,6 +899,9 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
             <AvailableChannelsView
               signedIn={signedIn}
               onCreateKeyForGroup={createKeyForGroup}
+              currencyMeta={pricingData?.currency ?? null}
+              displayCurrency={activeDisplayCurrency}
+              usdToCnyRate={usdToCnyRate}
             />
           ) : (
             <>

@@ -1,24 +1,49 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { useQueryClient } from "@tanstack/react-query";
 import { Crown, RotateCw, WifiOff } from "lucide-react";
 import { FormErrorAlert, PillButton } from "@/components/luchikey/kit";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { subscribeWindowFocus } from "@/lib/windowActivity";
 import { staleText } from "../../account/staleText";
-import { usePublicSettings } from "../../account/queries";
+import {
+  relayQueryKeys,
+  usePublicSettings,
+  useRelaySignedIn,
+} from "../../account/queries";
 import { useSubscriptions } from "../../account/subscriptionQueries";
 import { usePaymentCenter } from "../payment/PaymentCenter";
 import { SubscriptionCheckoutDialog } from "./SubscriptionCheckoutDialog";
 import { SubscriptionItem } from "./SubscriptionItem";
 
+const FOCUS_REFETCH_THROTTLE_MS = 15_000;
+
 export function SubscriptionSection() {
   const { t, i18n } = useTranslation();
+  const queryClient = useQueryClient();
+  const signedIn = useRelaySignedIn();
   const settings = usePublicSettings();
   const subs = useSubscriptions();
   const paymentCenter = usePaymentCenter();
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [targetGroupId, setTargetGroupId] = useState<number | null>(null);
+  const subscriptionEnabled = Boolean(settings.data?.subscriptionEnabled);
+  const lastFocusRefreshRef = useRef(0);
 
-  if (!settings.data?.subscriptionEnabled) return null;
+  useEffect(() => {
+    if (!signedIn || !subscriptionEnabled) return;
+    lastFocusRefreshRef.current = Date.now();
+    return subscribeWindowFocus(() => {
+      const now = Date.now();
+      if (now - lastFocusRefreshRef.current < FOCUS_REFETCH_THROTTLE_MS) return;
+      lastFocusRefreshRef.current = now;
+      void queryClient.invalidateQueries({
+        queryKey: relayQueryKeys.subscriptions,
+      });
+    });
+  }, [queryClient, signedIn, subscriptionEnabled]);
+
+  if (!subscriptionEnabled) return null;
 
   const list = subs.data ?? [];
   const paymentEnabled = settings.data?.paymentEnabled !== false;

@@ -590,7 +590,7 @@ export function SubscriptionCheckoutDialog({
                       : { min: 0, max: 0 };
                     const feeSuffix =
                       !isCardMethod(key) && rates.max > 0
-                        ? ` (${formatRate(rates.max)})`
+                        ? ` (${formatRate(rates.max)}%)`
                         : "";
                     return (
                       <PillButton

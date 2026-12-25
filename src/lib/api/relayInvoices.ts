@@ -63,6 +63,7 @@ export const InvoiceConfigSchema = z
   .object({
     start_at: str(),
     shop_start_at: str(),
+    shop_end_at: optionalStr(),
     entities: list(z.string()),
     types: list(z.string()),
     tax_options: list(InvoiceTaxOptionSchema),
@@ -74,6 +75,7 @@ export const InvoiceConfigSchema = z
   .transform((cfg) => ({
     startAt: cfg.start_at,
     shopStartAt: cfg.shop_start_at,
+    shopEndAt: cfg.shop_end_at ?? undefined,
     entities: cfg.entities.filter((e) => e.trim() !== ""),
     types: cfg.types.filter(
       (t): t is InvoiceType => t === "normal" || t === "special",
@@ -85,7 +87,12 @@ export const InvoiceConfigSchema = z
     notice: cfg.notice,
   }));
 
-export type InvoiceConfig = z.output<typeof InvoiceConfigSchema>;
+export type InvoiceConfig = Omit<
+  z.output<typeof InvoiceConfigSchema>,
+  "shopEndAt"
+> & {
+  shopEndAt?: string | null;
+};
 
 export const InvoiceSummarySchema = z
   .object({
@@ -101,7 +108,12 @@ export const InvoiceSummarySchema = z
     balance: summary.balance,
   }));
 
-export type InvoiceSummary = z.output<typeof InvoiceSummarySchema>;
+export type InvoiceSummary = Omit<
+  z.output<typeof InvoiceSummarySchema>,
+  "config"
+> & {
+  config: InvoiceConfig;
+};
 
 export const InvoiceOrderSchema = z
   .object({

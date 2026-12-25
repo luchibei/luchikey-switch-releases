@@ -526,6 +526,7 @@ const PublicSettingsSchema = z
     subscription_enabled: bool(),
     payment_enabled: bool(),
     payment_balance_disabled: bool(),
+    catfk_enabled: bool(),
     mcp_enabled: bool(),
     doc_url: str(),
     server_timezone: str(),
@@ -618,6 +619,8 @@ const PublicSettingsSchema = z
     /** 在线支付与余额直充关闭开关 */
     paymentEnabled: settings.payment_enabled,
     paymentBalanceDisabled: settings.payment_balance_disabled,
+    /** 卡网充值入口开关（仅当公开设置明确开启时展示） */
+    catfkEnabled: settings.catfk_enabled,
     /** MCP 接入与 OAuth 授权开关 */
     mcpEnabled: settings.mcp_enabled,
     /** 动态文档地址（前端须校 https:// 后使用，空时回退 EDITION.docsUrl） */

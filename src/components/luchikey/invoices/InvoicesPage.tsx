@@ -40,6 +40,7 @@ import { formatDateTime } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import type { GlobalPage } from "@/lib/navigation";
 import { toast } from "@/lib/toast";
+import { subscribeWindowFocus } from "@/lib/windowActivity";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { relayQueryKeys } from "../account/queries";
 import { useSupportCenter } from "../support/SupportCenter";
@@ -153,6 +154,7 @@ export function InvoicesPage({
   const mountedRef = useRef(true);
   const deepLinkReqIdRef = useRef(0);
   const cancellingRef = useRef(false);
+  const lastFocusRefreshRef = useRef(0);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -167,6 +169,7 @@ export function InvoicesPage({
     prevOwnerIdRef.current = ownerId;
     if (signedIn && !switched) return;
     deepLinkReqIdRef.current += 1;
+    lastFocusRefreshRef.current = 0;
     setGatewaySelection(new Map());
     setShopSelection(new Map());
     setProfilesOpen(false);
@@ -241,6 +244,17 @@ export function InvoicesPage({
     void queryClient.invalidateQueries({ queryKey: invoiceQueryKeys.all });
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.dashboard });
   }, [queryClient]);
+
+  // 窗口从外部浏览器回焦（含未最小化状态）时节流刷新开票列表与订单状态
+  useEffect(() => {
+    if (!signedIn) return;
+    return subscribeWindowFocus(() => {
+      const now = Date.now();
+      if (now - lastFocusRefreshRef.current < 15_000) return;
+      lastFocusRefreshRef.current = now;
+      void queryClient.invalidateQueries({ queryKey: invoiceQueryKeys.all });
+    });
+  }, [signedIn, queryClient]);
 
   const openPreCutoffTicket = useCallback(
     (orderLabel: string, amountText: string, paidAtText?: string | null) => {
@@ -635,6 +649,7 @@ export function InvoicesPage({
                   setInvoicePage(1);
                 }}
                 invoiceNoQuery={invoiceNoQuery}
+                debouncedInvoiceNo={debouncedInvoiceNo}
                 onInvoiceNoQueryChange={(next) => {
                   setInvoiceNoQuery(next);
                   if (!next.trim()) setInvoicePage(1);
@@ -659,6 +674,9 @@ export function InvoicesPage({
                   source === "shop"
                     ? (summary?.config.shopStartAt ?? "")
                     : (summary?.config.startAt ?? "")
+                }
+                endAt={
+                  source === "shop" ? (summary?.config.shopEndAt ?? "") : ""
                 }
                 enabled={Boolean(summary?.enabled)}
                 maxOrders={maxOrders}
@@ -845,6 +863,7 @@ function InvoiceListCard({
   statusFilter,
   onStatusFilterChange,
   invoiceNoQuery,
+  debouncedInvoiceNo,
   onInvoiceNoQueryChange,
   page,
   onPageChange,
@@ -861,6 +880,7 @@ function InvoiceListCard({
   statusFilter: InvoiceStatus | "";
   onStatusFilterChange: (next: InvoiceStatus | "") => void;
   invoiceNoQuery: string;
+  debouncedInvoiceNo: string;
   onInvoiceNoQueryChange: (next: string) => void;
   page: number;
   onPageChange: (page: number) => void;
@@ -967,13 +987,17 @@ function InvoiceListCard({
         </div>
       ) : items.length === 0 ? (
         <p className="m-0 py-6 text-center text-[13px] text-[var(--lk-ink-3)]">
-          {statusFilter
-            ? t("luchikey.invoices.list.emptyFiltered", {
-                defaultValue: "当前状态下暂无开票记录",
+          {debouncedInvoiceNo
+            ? t("luchikey.invoices.list.emptySearch", {
+                defaultValue: "没有找到匹配的开票记录",
               })
-            : t("luchikey.invoices.list.empty", {
-                defaultValue: "暂无开票记录",
-              })}
+            : statusFilter
+              ? t("luchikey.invoices.list.emptyFiltered", {
+                  defaultValue: "当前状态下暂无开票记录",
+                })
+              : t("luchikey.invoices.list.empty", {
+                  defaultValue: "暂无开票记录",
+                })}
         </p>
       ) : (
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
@@ -1152,6 +1176,7 @@ function InvoiceOrderPickerCard({
   locale,
   source,
   startAt,
+  endAt,
   enabled,
   maxOrders,
   gatewayState,
@@ -1176,6 +1201,7 @@ function InvoiceOrderPickerCard({
   locale: string;
   source: InvoiceSourceType;
   startAt: string;
+  endAt: string;
   enabled: boolean;
   maxOrders: number;
   gatewayState: "" | "eligible" | "invoiced";
@@ -1219,6 +1245,37 @@ function InvoiceOrderPickerCard({
       </span>
     </div>
   ) : null;
+  const trimmedEndAt = endAt.trim();
+  const endAtMs = trimmedEndAt ? Date.parse(trimmedEndAt) : Number.NaN;
+  const shopCutoffEnded = Number.isFinite(endAtMs) && Date.now() >= endAtMs;
+  const endAtBanner =
+    source === "shop" && trimmedEndAt ? (
+      <div
+        role="status"
+        data-testid="lk-invoice-shop-end-at-banner"
+        className="flex items-start gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3.5 py-2 text-[12px] leading-[18px] text-[var(--lk-status-warn-fg)]"
+      >
+        {shopCutoffEnded ? (
+          <TriangleAlert
+            aria-hidden="true"
+            className="mt-0.5 h-3.5 w-3.5 shrink-0"
+          />
+        ) : (
+          <Info aria-hidden="true" className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        )}
+        <span className="lk-num">
+          {shopCutoffEnded
+            ? t("luchikey.invoices.orders.shopEndAtEndedBanner", {
+                date: formatDateTime(trimmedEndAt, locale),
+                defaultValue: `官方代充订单自助开票已于 ${formatDateTime(trimmedEndAt, locale)} 截止，该时间及之后支付的订单不再支持自助开票。`,
+              })
+            : t("luchikey.invoices.orders.shopEndAtUpcomingBanner", {
+                date: formatDateTime(trimmedEndAt, locale),
+                defaultValue: `官方代充订单自助开票仅覆盖 ${formatDateTime(trimmedEndAt, locale)}（不含）之前支付完成的订单，届时后支付的订单暂不支持自助开票。`,
+              })}
+        </span>
+      </div>
+    ) : null;
 
   if (source === "gateway") {
     const items = gatewayQuery.data?.items ?? [];
@@ -1521,6 +1578,7 @@ function InvoiceOrderPickerCard({
       </div>
 
       {startAtBanner}
+      {endAtBanner}
 
       {shopQuery.isError ? (
         <div className="flex flex-col gap-2">
@@ -1563,6 +1621,7 @@ function InvoiceOrderPickerCard({
             const blockedText = order.invoiceEligible
               ? ""
               : invoiceBlockedReasonText(t, order.invoiceBlockedReason);
+            const paymentFeeAmount = order.paymentFeeAmount ?? 0;
 
             return (
               <li
@@ -1608,6 +1667,12 @@ function InvoiceOrderPickerCard({
                     {order.orderNo}
                     {order.paidAt
                       ? ` · ${formatDateTime(order.paidAt, locale)}`
+                      : ""}
+                    {paymentFeeAmount > 0
+                      ? ` · ${t("luchikey.invoices.orders.paymentFeeNote", {
+                          fee: formatCny(paymentFeeAmount, locale),
+                          defaultValue: `含支付渠道费 ${formatCny(paymentFeeAmount, locale)}`,
+                        })}`
                       : ""}
                     {order.invoiceNo ? ` · ${order.invoiceNo}` : ""}
                   </span>

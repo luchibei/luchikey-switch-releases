@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { paymentApi, type PaymentOrder } from "@/lib/api/relayPayment";
-import { orderPhase } from "@/lib/luchikey/payment";
+import { isCryptoMethod, orderPhase } from "@/lib/luchikey/payment";
 import { forgetPayment } from "@/lib/luchikey/paymentStore";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
@@ -12,6 +12,7 @@ import {
   isSameSessionTarget,
 } from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
+import { couponKeys } from "../coupons/couponQueries";
 import { refreshAfterOrderPaid } from "./orderRefresh";
 import { orderStatusLabel } from "./orderStatus";
 import { paymentErrorText } from "./paymentText";
@@ -109,6 +110,9 @@ export function useVerifyOrder(order: PaymentOrder) {
       const orderType = updated.orderType ?? order.orderType;
       if (updated.reviewRequired) {
         forgetPayment(order.id);
+        if (orderPhase(order.status) === "pending") {
+          void queryClient.invalidateQueries({ queryKey: couponKeys.all });
+        }
         if (mountedRef.current) {
           setInlineMessage(orderStatusLabel(t, updated));
           setShowSupport(true);
@@ -140,7 +144,13 @@ export function useVerifyOrder(order: PaymentOrder) {
         forgetPayment(order.id);
         refreshAfterOrderPaid(queryClient, order);
       } else if (orderPhase(updated.status) !== "pending") {
-        forgetPayment(order.id);
+        const nextPhase = orderPhase(updated.status);
+        if (!(nextPhase === "expired" && isCryptoMethod(order.paymentType))) {
+          forgetPayment(order.id);
+        }
+        if (orderPhase(order.status) === "pending") {
+          void queryClient.invalidateQueries({ queryKey: couponKeys.all });
+        }
         if (mountedRef.current) {
           setInlineMessage(orderStatusLabel(t, updated));
           setShowSupport(true);

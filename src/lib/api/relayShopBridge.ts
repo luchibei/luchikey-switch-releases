@@ -3,6 +3,7 @@ import {
   bool,
   list,
   num,
+  optionalNum,
   optionalStr,
   relayCall,
   str,
@@ -40,6 +41,7 @@ export const ShopBridgeOrderSchema = z
     status: str(),
     currency: str("CNY"),
     total_amount: num(),
+    payment_fee_amount: optionalNum(),
     online_paid_amount: num(),
     wallet_paid_amount: num(),
     refunded_amount: num(),
@@ -60,6 +62,7 @@ export const ShopBridgeOrderSchema = z
     status: o.status,
     currency: o.currency,
     totalAmount: o.total_amount,
+    paymentFeeAmount: o.payment_fee_amount ?? 0,
     onlinePaidAmount: o.online_paid_amount,
     walletPaidAmount: o.wallet_paid_amount,
     refundedAmount: o.refunded_amount,
@@ -113,6 +116,37 @@ export function fetchShopBridgeOrders(
       ...(input.invoicableOnly !== undefined
         ? { invoicable_only: input.invoicableOnly ? "true" : "false" }
         : {}),
+    },
+  });
+}
+
+export const ShopGuestClaimResultSchema = z
+  .object({
+    order_no: str(),
+    claimed: bool(true),
+  })
+  .transform((res) => ({
+    orderNo: res.order_no,
+    claimed: res.claimed,
+  }));
+
+export type ShopGuestClaimResult = z.output<typeof ShopGuestClaimResultSchema>;
+
+export interface ClaimShopGuestOrderInput {
+  orderNo: string;
+  guestEmail: string;
+  guestPassword: string;
+}
+
+/** 认领已支付的游客商店订单至当前登录账号（密码仅用于本次校验，不落盘、不持久化） */
+export function claimShopGuestOrder(
+  input: ClaimShopGuestOrderInput,
+): Promise<ShopGuestClaimResult> {
+  return relayCall("shopBridge.claimGuestOrder", ShopGuestClaimResultSchema, {
+    body: {
+      order_no: input.orderNo.trim(),
+      guest_email: input.guestEmail.trim().toLowerCase(),
+      guest_password: input.guestPassword.trim(),
     },
   });
 }

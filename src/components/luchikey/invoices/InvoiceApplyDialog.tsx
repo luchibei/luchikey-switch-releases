@@ -213,6 +213,7 @@ export function InvoiceApplyDialog({
   }>({});
 
   const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
   const defaultAppliedRef = useRef(false);
   const attemptRef = useRef<InvoiceSubmitAttempt | null>(null);
   const openSessionRef = useRef<{
@@ -428,7 +429,7 @@ export function InvoiceApplyDialog({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (submitting) return;
+    if (submittingRef.current || submitting) return;
 
     const trimmedItem = itemName.trim();
     const nextErrors: typeof fieldErrors = {};
@@ -524,6 +525,7 @@ export function InvoiceApplyDialog({
     attemptRef.current = attempt;
 
     const sessionTarget = captureProfileTarget(queryClient);
+    submittingRef.current = true;
     setSubmitting(true);
     setFormError(null);
     setPruneNotice(null);
@@ -717,6 +719,7 @@ export function InvoiceApplyDialog({
       }
       reportError(error);
     } finally {
+      submittingRef.current = false;
       if (mountedRef.current) setSubmitting(false);
     }
   };
@@ -962,9 +965,7 @@ export function InvoiceApplyDialog({
               )}
 
               {fieldErrors.orders && (
-                <FieldError id={ids.ordersErr}>
-                  {fieldErrors.orders}
-                </FieldError>
+                <FieldError id={ids.ordersErr}>{fieldErrors.orders}</FieldError>
               )}
 
               {belowMin && selectedOrders.length > 0 && (

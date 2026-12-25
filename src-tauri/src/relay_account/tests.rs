@@ -707,6 +707,37 @@ async fn redeem(
     }
 }
 
+async fn shop_bridge_claim_guest(
+    State(mock): State<Shared>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    let mut mock = mock.lock().unwrap();
+    if let Some(denied) = check_auth(&mut mock, &headers) {
+        return denied;
+    }
+    assert!(
+        headers.get("idempotency-key").is_none(),
+        "shopBridge.claimGuestOrder must not send Idempotency-Key"
+    );
+    mock.console_calls.push((
+        "POST /shop-bridge/orders/claim-guest".into(),
+        HashMap::new(),
+        body.clone(),
+    ));
+    if body["guest_password"] != "guest-pw-ok" {
+        return handler_error(
+            StatusCode::BAD_REQUEST,
+            "GUEST_ORDER_CLAIM_FAILED",
+            "订单号、下单邮箱或查单密码不正确，或该订单暂不符合认领条件",
+        );
+    }
+    ok(json!({
+        "order_no": body["order_no"],
+        "claimed": true,
+    }))
+}
+
 async fn studio_handoff(
     State(mock): State<Shared>,
     headers: HeaderMap,
@@ -953,6 +984,10 @@ async fn start_gateway() -> Gateway {
         .route("/api/v1/payment/orders/:id", get(get_order))
         .route("/api/v1/groups/available", get(groups))
         .route("/api/v1/redeem", post(redeem))
+        .route(
+            "/api/v1/shop-bridge/orders/claim-guest",
+            post(shop_bridge_claim_guest),
+        )
         .with_state(mock.clone());
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
@@ -2581,4 +2616,66 @@ async fn checkin_requests_attach_stable_device_id_across_logout_and_restart() {
             "checkin call #{idx} device id drifted across calls/logout/restart"
         );
     }
+}
+
+#[tokio::test]
+async fn shop_bridge_claim_guest_order_requires_auth_and_forwards_payload() {
+    let h = Harness::new().await;
+    let payload = json!({
+        "order_no": "DJ202612250001",
+        "guest_email": "guest@example.com",
+        "guest_password": "guest-pw-ok",
+    });
+
+    // 未登录时本地拒绝（Access::User），不打向网关
+    let signed_out_err = h
+        .account
+        .call(
+            "shopBridge.claimGuestOrder",
+            call_args(&[], &[], Some(payload.clone())),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(signed_out_err.kind, RelayErrorKind::NotSignedIn);
+    assert!(h.gateway.with(|m| m.console_calls.is_empty()));
+
+    // 登录后透传 { order_no, guest_email, guest_password } 并原样保留错误 reason
+    h.sign_in().await;
+    let claimed = h
+        .account
+        .call(
+            "shopBridge.claimGuestOrder",
+            call_args(&[], &[], Some(payload.clone())),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        claimed,
+        json!({ "order_no": "DJ202612250001", "claimed": true })
+    );
+
+    let failed = h
+        .account
+        .call(
+            "shopBridge.claimGuestOrder",
+            call_args(
+                &[],
+                &[],
+                Some(json!({
+                    "order_no": "DJ202612250001",
+                    "guest_email": "guest@example.com",
+                    "guest_password": "wrong-password",
+                })),
+            ),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(failed.kind, RelayErrorKind::InvalidRequest);
+    assert_eq!(failed.status, Some(400));
+    assert_eq!(failed.reason.as_deref(), Some("GUEST_ORDER_CLAIM_FAILED"));
+
+    let calls = h.gateway.with(|m| m.console_calls.clone());
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].0, "POST /shop-bridge/orders/claim-guest");
+    assert_eq!(calls[0].2, payload);
 }

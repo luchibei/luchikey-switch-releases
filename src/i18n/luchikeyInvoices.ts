@@ -46,6 +46,7 @@ const zh: Messages = {
       filterLabel: "按状态筛选",
       empty: "暂无开票记录",
       emptyFiltered: "当前状态下暂无开票记录",
+      emptySearch: "没有找到匹配的开票记录",
       mergedCount: "合并 {{count}} 笔订单",
       includeFeeBadge: "含手续费",
       feeTag: "手续费 {{fee}}",
@@ -105,6 +106,11 @@ const zh: Messages = {
         "该订单支付时间早于自助开票起始日期，请协助人工核实并开具发票。",
       startAtBanner:
         "仅支持 {{date}} 之后支付完成的订单自助开票；更早的历史订单可提交工单人工处理。",
+      shopEndAtUpcomingBanner:
+        "官方代充订单自助开票仅覆盖 {{date}}（不含）之前支付完成的订单，届时后支付的订单暂不支持自助开票。",
+      shopEndAtEndedBanner:
+        "官方代充订单自助开票已于 {{date}} 截止，该时间及之后支付的订单不再支持自助开票。",
+      paymentFeeNote: "含支付渠道费 {{fee}}",
     },
     blocked: {
       invoiced: "已开票或申请中",
@@ -117,6 +123,7 @@ const zh: Messages = {
       currency_unsupported: "仅支持人民币（CNY）订单开票",
       before_start: "订单支付时间早于自助开票起始日期",
       paid_at_before_cutoff: "订单支付时间早于自助开票起始日期",
+      paid_at_after_cutoff: "订单支付时间晚于官方代充自助开票截止日期",
       missing_paid_at: "缺少订单支付时间",
       has_refund: "订单存在退款记录，不可开票",
       refunded: "订单已退款，不可开票",
@@ -388,6 +395,7 @@ const zhTW: Messages = {
       filterLabel: "依狀態篩選",
       empty: "暫無開票紀錄",
       emptyFiltered: "目前狀態下暫無開票紀錄",
+      emptySearch: "找不到符合的開票紀錄",
       mergedCount: "合併 {{count}} 筆訂單",
       includeFeeBadge: "含手續費",
       feeTag: "手續費 {{fee}}",
@@ -447,6 +455,11 @@ const zhTW: Messages = {
         "該訂單付款時間早於自助開票起始日期，請協助人工核實並開立發票。",
       startAtBanner:
         "僅支援 {{date}} 之後付款完成的訂單自助開票；更早的歷史訂單可提交工單人工處理。",
+      shopEndAtUpcomingBanner:
+        "官方代儲訂單自助開票僅涵蓋 {{date}}（不含）之前付款完成的訂單，屆時後付款的訂單暫不支援自助開票。",
+      shopEndAtEndedBanner:
+        "官方代儲訂單自助開票已於 {{date}} 截止，該時間及之後付款的訂單不再支援自助開票。",
+      paymentFeeNote: "含支付通路費 {{fee}}",
     },
     blocked: {
       invoiced: "已開票或申請中",
@@ -459,6 +472,7 @@ const zhTW: Messages = {
       currency_unsupported: "僅支援人民幣（CNY）訂單開票",
       before_start: "訂單支付時間早於自助開票起始日期",
       paid_at_before_cutoff: "訂單支付時間早於自助開票起始日期",
+      paid_at_after_cutoff: "訂單支付時間晚於官方代儲自助開票截止日期",
       missing_paid_at: "缺少訂單支付時間",
       has_refund: "訂單存在退款紀錄，不可開票",
       refunded: "訂單已退款，不可開票",
@@ -732,6 +746,7 @@ const en: Messages = {
       filterLabel: "Filter by status",
       empty: "No invoices yet",
       emptyFiltered: "No invoices match this status",
+      emptySearch: "No matching invoices found",
       mergedCount: "{{count}} orders merged",
       includeFeeBadge: "Fee included",
       feeTag: "Fee {{fee}}",
@@ -793,6 +808,11 @@ const en: Messages = {
         "This order was paid before the self-service invoice cutoff date. Please help verify and issue an invoice manually.",
       startAtBanner:
         "Self-service invoicing covers orders paid on or after {{date}}. Submit a ticket for earlier orders.",
+      shopEndAtUpcomingBanner:
+        "Official shop self-service invoicing only covers orders paid before {{date}}. Orders paid on or after that time are not eligible.",
+      shopEndAtEndedBanner:
+        "Official shop self-service invoicing closed at {{date}}. Orders paid on or after that time are not eligible.",
+      paymentFeeNote: "Incl. payment fee {{fee}}",
     },
     blocked: {
       invoiced: "Already invoiced or pending",
@@ -805,6 +825,8 @@ const en: Messages = {
       currency_unsupported: "Only CNY orders are eligible",
       before_start: "Paid before self-service invoicing start date",
       paid_at_before_cutoff: "Paid before self-service invoicing start date",
+      paid_at_after_cutoff:
+        "Paid after official shop self-service invoicing cutoff date",
       missing_paid_at: "Missing payment timestamp",
       has_refund: "Order has refund records",
       refunded: "Order was refunded",

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -22,9 +22,15 @@ import {
   type PaymentOrder,
 } from "@/lib/api/relayPayment";
 import { settingsApi } from "@/lib/api/settings";
+import { orderPhase } from "@/lib/luchikey/payment";
 import { toast } from "@/lib/toast";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
+import { refreshAfterOrderPaid } from "./orderRefresh";
 import { QrCode } from "./QrCode";
 import { paymentErrorText } from "./paymentText";
 
@@ -241,37 +247,65 @@ export function BinanceClaimForm({
   const [receiptId, setReceiptId] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const inFlightRef = useRef(false);
+  const mountedRef = useRef(true);
+  const activeOrderIdRef = useRef(order.orderId);
+  activeOrderIdRef.current = order.orderId;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const submit = async () => {
-    if (submitting) return;
+    if (inFlightRef.current || submitting) return;
     const trimmed = receiptId.trim();
     if (!isValidBinanceOrderId(trimmed)) {
       setError(t("luchikey.walletMoney.uidPay.claimInvalid"));
       return;
     }
+    const targetOrderId = order.orderId;
+    const target = captureProfileTarget(queryClient);
+    inFlightRef.current = true;
     setError(null);
     setSubmitting(true);
     try {
       const updated = await paymentApi.binanceClaim(
-        order.orderId,
+        targetOrderId,
         trimmed,
         consoleOrigin,
       );
+      if (!isSameSessionTarget(queryClient, target)) return;
       queryClient.setQueryData(
-        relayQueryKeys.paymentOrder(order.orderId),
+        relayQueryKeys.paymentOrder(targetOrderId),
         updated,
       );
       void queryClient.invalidateQueries({
         queryKey: ["luchikey-relay", "payment-orders"],
       });
+      if (orderPhase(updated.status) === "paid") {
+        refreshAfterOrderPaid(queryClient, updated);
+      }
       toast.success(t("luchikey.walletMoney.uidPay.claimSuccess"));
-      setReceiptId("");
-      onClaimed?.(updated);
+      if (mountedRef.current && activeOrderIdRef.current === targetOrderId) {
+        setReceiptId("");
+        onClaimed?.(updated);
+      }
     } catch (err) {
+      if (
+        !mountedRef.current ||
+        !isSameSessionTarget(queryClient, target) ||
+        activeOrderIdRef.current !== targetOrderId
+      ) {
+        return;
+      }
       setError(paymentErrorText(t, err));
       reportError(err);
     } finally {
-      setSubmitting(false);
+      inFlightRef.current = false;
+      if (mountedRef.current) setSubmitting(false);
     }
   };
 

@@ -65,6 +65,8 @@ export function InvoiceProfilesDialog({
   const [deleting, setDeleting] = useState<InvoiceProfile | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
   const mountedRef = useRef(true);
+  const savingRef = useRef(false);
+  const busyRef = useRef(false);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -124,7 +126,7 @@ export function InvoiceProfilesDialog({
 
   const handleSave = async (event: FormEvent) => {
     event.preventDefault();
-    if (saving || editing === null) return;
+    if (savingRef.current || saving || editing === null) return;
     const trimmedTitle = normalizeInvoiceTitle(title);
     const normalizedTax = normalizeTaxNo(taxNo);
     const nextErrors: { title?: string; taxNo?: string } = {};
@@ -148,6 +150,7 @@ export function InvoiceProfilesDialog({
     }
 
     const sessionTarget = captureProfileTarget(queryClient);
+    savingRef.current = true;
     setSaving(true);
     setFormError(null);
     setFieldError({});
@@ -176,13 +179,15 @@ export function InvoiceProfilesDialog({
       if (mountedRef.current) setFormError(relayErrorMessage(t, error));
       reportError(error);
     } finally {
+      savingRef.current = false;
       if (mountedRef.current) setSaving(false);
     }
   };
 
   const handleSetDefault = async (profile: InvoiceProfile) => {
-    if (busyId !== null) return;
+    if (busyRef.current || busyId !== null) return;
     const sessionTarget = captureProfileTarget(queryClient);
+    busyRef.current = true;
     setBusyId(profile.id);
     setFormError(null);
     try {
@@ -204,13 +209,15 @@ export function InvoiceProfilesDialog({
       if (mountedRef.current) setFormError(relayErrorMessage(t, error));
       reportError(error);
     } finally {
+      busyRef.current = false;
       if (mountedRef.current) setBusyId(null);
     }
   };
 
   const handleDelete = async (profile: InvoiceProfile) => {
-    if (busyId !== null) return;
+    if (busyRef.current || busyId !== null) return;
     const sessionTarget = captureProfileTarget(queryClient);
+    busyRef.current = true;
     setBusyId(profile.id);
     setFormError(null);
     try {
@@ -237,6 +244,7 @@ export function InvoiceProfilesDialog({
       }
       reportError(error);
     } finally {
+      busyRef.current = false;
       if (mountedRef.current) setBusyId(null);
     }
   };

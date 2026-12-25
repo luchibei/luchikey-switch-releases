@@ -68,6 +68,7 @@ export function InvoiceEditDialog({
     itemName?: string;
   }>({});
   const mountedRef = useRef(true);
+  const savingRef = useRef(false);
   const activeInvoiceIdRef = useRef<number | null>(invoice?.id ?? null);
   activeInvoiceIdRef.current = invoice?.id ?? null;
 
@@ -115,7 +116,7 @@ export function InvoiceEditDialog({
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    if (!invoice || saving) return;
+    if (!invoice || savingRef.current || saving) return;
 
     const trimmedTitle = normalizeInvoiceTitle(title);
     const normalizedTax = normalizeTaxNo(taxNo);
@@ -159,6 +160,7 @@ export function InvoiceEditDialog({
 
     const targetInvoiceId = invoice.id;
     const sessionTarget = captureProfileTarget(queryClient);
+    savingRef.current = true;
     setSaving(true);
     setFormError(null);
     setFieldErrors({});
@@ -190,11 +192,15 @@ export function InvoiceEditDialog({
       onClose();
     } catch (error) {
       if (!isSameSessionTarget(queryClient, sessionTarget)) return;
-      if (mountedRef.current && activeInvoiceIdRef.current === targetInvoiceId) {
+      if (
+        mountedRef.current &&
+        activeInvoiceIdRef.current === targetInvoiceId
+      ) {
         setFormError(relayErrorMessage(t, error));
       }
       reportError(error);
     } finally {
+      savingRef.current = false;
       if (mountedRef.current) setSaving(false);
     }
   };
