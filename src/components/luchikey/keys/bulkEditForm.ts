@@ -77,7 +77,7 @@ export type BulkEditProblem =
 export function bulkUpdateFromForm(
   values: BulkEditFormValues,
   now = Date.now(),
-): { update: KeyUpdate } | { problem: BulkEditProblem } {
+): { update: KeyUpdate } | { problem: BulkEditProblem; model?: string } {
   const update: KeyUpdate = {};
   let hasAny = false;
 
@@ -172,6 +172,7 @@ export function bulkUpdateFromForm(
             : modelsErr.kind === "tooLong"
               ? "badAllowedModelLength"
               : "badAllowedModelChars",
+        ...(modelsErr.kind !== "tooMany" && { model: modelsErr.model }),
       };
     }
     update.allowedModels = normalized;

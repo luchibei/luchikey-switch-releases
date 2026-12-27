@@ -1,5 +1,6 @@
 import { useEffect, useRef } from "react";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 /**
  * 在 useEffect 中监听 Tauri 事件，自动管理异步注册和卸载清理。
@@ -27,7 +28,7 @@ export function useTauriEvent<P>(
           unlisten = off;
         }
       } catch (error) {
-        console.error(`Failed to subscribe ${eventName} event`, error);
+        reportFrontendError(`Failed to subscribe ${eventName} event`, error);
       }
     })();
 

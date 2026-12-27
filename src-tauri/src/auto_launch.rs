@@ -92,11 +92,11 @@ fn format_linux_auto_launch_path(path: &str) -> String {
 
 #[cfg(any(target_os = "macos", test))]
 fn unescape_plist_xml(raw: &str) -> String {
-    raw.replace("&amp;", "&")
-        .replace("&lt;", "<")
+    raw.replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
         .replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 /// 校验 macOS LaunchAgent `.plist` 的 `ProgramArguments` 是否已精确匹配目标可执行路径与参数。
@@ -420,5 +420,15 @@ mod tests {
             "/Users/alice/Applications/LuchiKey Switch.app/Contents/MacOS/luchikey-switch",
             "--autostart"
         ));
+    }
+
+    #[test]
+    fn unescape_plist_xml_does_not_double_unescape_amp_entities() {
+        assert_eq!(unescape_plist_xml("a&amp;lt;b"), "a&lt;b");
+        assert_eq!(unescape_plist_xml("a&amp;amp;b"), "a&amp;b");
+        assert_eq!(
+            unescape_plist_xml("&lt;tag&gt;&quot;&apos;&amp;"),
+            "<tag>\"'&"
+        );
     }
 }

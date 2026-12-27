@@ -258,7 +258,7 @@ $manifest = $raw | ConvertFrom-Json
 $version = [string]$manifest.version
 $url = [string]$manifest.url
 $expected = ([string]$manifest.sha512).ToLowerInvariant()
-if (($version -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]*$') -or ($expected -notmatch '^[0-9a-f]{128}$') -or ($url -notmatch '^https?://')) { throw 'Antigravity CLI update: invalid release manifest' }
+if (($version -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]*$') -or ($expected -notmatch '^[0-9a-f]{128}$') -or ($url -notmatch '^https://')) { throw 'Antigravity CLI update: invalid release manifest' }
 $staged = Join-Path $dir ("agy-" + $version + ".download")
 $verified = $false
 if (Test-Path -LiteralPath $staged) {
@@ -266,12 +266,26 @@ if (Test-Path -LiteralPath $staged) {
 }
 if (-not $verified) {
   Write-Output ("Downloading Antigravity CLI " + $version + "...")
+  $resume = $true
   for ($t = 1; $t -le 5; $t++) {
-    & $curl -fL -C - @a --progress-bar $url -o $staged
+    if ($resume) {
+      & $curl -fL -C - @a --progress-bar $url -o $staged
+    } else {
+      & $curl -fL @a --progress-bar $url -o $staged
+    }
     if ($LASTEXITCODE -eq 0) { break }
+    if ($resume -and ($LASTEXITCODE -eq 33 -or $t -eq 4)) {
+      Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+      $resume = $false
+    }
     if ($t -lt 5) { Start-Sleep -Seconds 2 }
   }
-  if ($LASTEXITCODE -ne 0) { throw "Antigravity CLI update: download failed (curl exit $LASTEXITCODE)" }
+  if ($LASTEXITCODE -ne 0) {
+    if ($LASTEXITCODE -eq 33) {
+      Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
+    }
+    throw "Antigravity CLI update: download failed (curl exit $LASTEXITCODE)"
+  }
   $actual = (Get-FileHash -LiteralPath $staged -Algorithm SHA512).Hash.ToLowerInvariant()
   if ($actual -ne $expected) {
     Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue
@@ -7108,7 +7122,11 @@ mod tests {
             assert!(script.contains(flag), "missing {flag}: {script}");
         }
         assert!(!script.contains("--retry"));
+        assert!(script.contains("'^https://'"));
+        assert!(!script.contains("'^https?://'"));
         assert!(script.contains("-fL -C - @a --progress-bar"));
+        assert!(script.contains("$LASTEXITCODE -eq 33"));
+        assert!(script.contains("-fL @a --progress-bar"));
         // 校验 SHA-512，先改名旧 exe 再移入，失败时改回
         assert!(script.contains("Get-FileHash -LiteralPath $staged -Algorithm SHA512"));
         assert!(script.contains("Move-Item -LiteralPath $bin -Destination $old"));

@@ -2301,6 +2301,7 @@ async fn startup_app(state: &AppState, app: &AppType) -> Result<(), String> {
     }
 
     if want_proxy {
+        let was_attached = mode.attached;
         let mode = ModeState {
             mode: Some(Mode::Proxy),
             ..mode
@@ -2309,7 +2310,6 @@ async fn startup_app(state: &AppState, app: &AppType) -> Result<(), String> {
         match enter_locked(state, app, op::ATTACH, None, None).await {
             Ok(()) => return Ok(()),
             Err(error) => {
-                log::error!("启动时接上 {} 的代理失败，退回直连: {error}", app.as_str());
                 let stack = app.spec().stack
                     && settled_stack(app)
                         .map(|stack| stack.enabled)
@@ -2321,7 +2321,22 @@ async fn startup_app(state: &AppState, app: &AppType) -> Result<(), String> {
                         stack,
                         error: error.clone(),
                     });
-                exit_locked(state, app, false)?;
+                if was_attached
+                    || current::mode_state(app).attached
+                    || state.proxy_service.is_running().await
+                {
+                    // 客户端仍指向未启动成功的本地代理（崩溃残留或旧版接管态），
+                    // 或代理本身已启动、失败源于供应商/账号配置失效：必须退回直连防失联并清理代理状态。
+                    log::error!("启动时接上 {} 的代理失败，退回直连: {error}", app.as_str());
+                    exit_locked(state, app, false)?;
+                } else {
+                    // 正常退出后客户端已处于分离直连态（attached == false），且本地代理未能启动
+                    // （如端口暂占等瞬时故障）：不永久覆盖 `mode = Direct`，保留原模式意图供前端重试或下次启动恢复。
+                    log::error!(
+                        "启动时接上 {} 的代理失败（客户端已分离，保留代理模式意图等待重试）: {error}",
+                        app.as_str()
+                    );
+                }
                 return Err(error);
             }
         }

@@ -6,6 +6,7 @@ import type { ToolVersion } from "@/components/apps/useToolManagement";
 import type { ToolInstallationReport } from "@/lib/api/settings";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
+const reportFrontendErrorMock = vi.hoisted(() => vi.fn());
 const api = vi.hoisted(() => ({
   getToolVersions: vi.fn(),
   listToolInstallations: vi.fn(),
@@ -13,6 +14,9 @@ const api = vi.hoisted(() => ({
   runToolLifecycleAction: vi.fn(),
 }));
 vi.mock("@/lib/api", () => ({ settingsApi: api }));
+vi.mock("@/lib/frontendLogger", () => ({
+  reportFrontendError: reportFrontendErrorMock,
+}));
 vi.mock("@/lib/toast", () => ({
   toast: { info: vi.fn(), warning: vi.fn(), success: vi.fn(), error: vi.fn() },
 }));
@@ -95,6 +99,7 @@ describe("tool detection recovery", () => {
     api.listToolInstallations.mockReset().mockResolvedValue([]);
     api.probeToolInstallations.mockReset().mockResolvedValue([]);
     api.runToolLifecycleAction.mockReset().mockResolvedValue(undefined);
+    reportFrontendErrorMock.mockReset();
   });
 
   afterEach(() => {
@@ -408,12 +413,12 @@ describe("tool detection recovery", () => {
     const view = await mountTools();
     await advance(2000);
     api.probeToolInstallations.mockRejectedValueOnce(new Error("scan failed"));
-    const log = vi.spyOn(console, "error").mockImplementation(() => {});
+    reportFrontendErrorMock.mockClear();
     await act(async () => view.result.current.handleDiagnoseAll());
     const report = installationReport();
     await act(async () => initialScan.resolve([report]));
     expect(view.result.current.installReports?.grok).toEqual(report);
-    expect(log).toHaveBeenCalled();
+    expect(reportFrontendErrorMock).toHaveBeenCalled();
   });
 
   it.each(["present", "scan failure"])(
@@ -426,7 +431,7 @@ describe("tool detection recovery", () => {
       api.listToolInstallations.mockResolvedValueOnce([report]);
       const view = await mountTools();
       api.getToolVersions.mockResolvedValueOnce([version("grok", false)]);
-      const log = vi.spyOn(console, "error").mockImplementation(() => {});
+      reportFrontendErrorMock.mockClear();
       if (result === "present") {
         api.listToolInstallations.mockResolvedValueOnce([report]);
       } else {
@@ -441,7 +446,9 @@ describe("tool detection recovery", () => {
       expect(view.result.current.installReports?.grok).toEqual(report);
       expect(api.listToolInstallations).toHaveBeenLastCalledWith(["grok"]);
       expect(view.result.current.loadingTools.grok).toBe(false);
-      if (result === "scan failure") expect(log).toHaveBeenCalled();
+      if (result === "scan failure") {
+        expect(reportFrontendErrorMock).toHaveBeenCalled();
+      }
     },
   );
 

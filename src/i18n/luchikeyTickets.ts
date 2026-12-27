@@ -154,6 +154,14 @@ const zh: Messages = {
       rechargeTooLowPlain: "累计充值未达到提交工单的要求",
       tooManyPending: "你已连续发送 {{max}} 条消息，请等待客服回复后再补充",
       tooManyPendingPlain: "你已连续发送多条消息，请等待客服回复后再补充",
+      attachmentNotFound: "未找到该附件或已过期",
+      attachmentTypeInvalid: "仅支持 PNG、JPEG、GIF 或 WebP 图片附件",
+      attachmentTooLarge: "图片附件超出大小限制",
+      attachmentTooMany: "单条消息附带的图片数量已达上限",
+      attachmentInvalid: "附件无效、已被使用或不属于当前账号",
+      attachmentBound: "已发送的附件无法移除",
+      attachmentQuota: "附件上传次数或容量已达上限",
+      attachmentUnavailable: "当前服务器暂不支持工单附件",
     },
     categoryLabels: {
       api: "API 使用问题",
@@ -330,6 +338,14 @@ const zhTW: Messages = {
       rechargeTooLowPlain: "累計儲值未達到提交工單的要求",
       tooManyPending: "你已連續傳送 {{max}} 則訊息，請等待客服回覆後再補充",
       tooManyPendingPlain: "你已連續傳送多則訊息，請等待客服回覆後再補充",
+      attachmentNotFound: "找不到該附件或已過期",
+      attachmentTypeInvalid: "僅支援 PNG、JPEG、GIF 或 WebP 圖片附件",
+      attachmentTooLarge: "圖片附件超出大小限制",
+      attachmentTooMany: "單則訊息夾帶的圖片數量已達上限",
+      attachmentInvalid: "附件無效、已被使用或不屬於目前帳號",
+      attachmentBound: "已傳送的附件無法移除",
+      attachmentQuota: "附件上傳次數或容量已達上限",
+      attachmentUnavailable: "目前伺服器暫不支援工單附件",
     },
     categoryLabels: {
       api: "API 使用問題",
@@ -518,6 +534,17 @@ const en: Messages = {
         "You have sent {{max}} messages in a row. Please wait for support to reply before adding more",
       tooManyPendingPlain:
         "You have sent too many consecutive messages. Please wait for support to reply",
+      attachmentNotFound: "Attachment not found or expired",
+      attachmentTypeInvalid:
+        "Only PNG, JPEG, GIF, or WebP image attachments are supported",
+      attachmentTooLarge: "Image attachment exceeds the size limit",
+      attachmentTooMany: "Too many images attached to this message",
+      attachmentInvalid:
+        "Attachment is missing, already used, or belongs to another account",
+      attachmentBound: "Sent attachments cannot be removed",
+      attachmentQuota: "Attachment upload quota reached",
+      attachmentUnavailable:
+        "Ticket attachments are unavailable on this server",
     },
     categoryLabels: {
       api: "API usage",

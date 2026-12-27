@@ -9,6 +9,7 @@ import {
 import { FormProvider, useForm } from "react-hook-form";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { toast } from "sonner";
+import * as frontendLogger from "@/lib/frontendLogger";
 import { renderWithQueryClient as render } from "../utils/testQueryClient";
 import { CodexFormFields } from "@/components/providers/forms/CodexFormFields";
 import {
@@ -167,7 +168,9 @@ const providerKinds: ProviderKind[] = ["copilot", "xai", "config"];
 describe("Codex model-fetch lifecycle", () => {
   beforeEach(() => {
     vi.resetAllMocks();
-    vi.spyOn(console, "warn").mockImplementation(() => {});
+    vi.spyOn(frontendLogger, "reportFrontendError").mockImplementation(
+      () => {},
+    );
   });
   afterEach(() => {
     vi.restoreAllMocks();
@@ -405,7 +408,7 @@ describe("Codex model-fetch lifecycle", () => {
       );
       expect(fetchButton()).toBeEnabled();
       expect(toast.success).not.toHaveBeenCalled();
-      expect(console.warn).toHaveBeenCalledWith(
+      expect(frontendLogger.reportFrontendError).toHaveBeenCalledWith(
         kind === "copilot"
           ? "[Copilot] Failed to fetch models:"
           : kind === "xai"

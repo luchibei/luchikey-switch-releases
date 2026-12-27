@@ -586,7 +586,41 @@ fn is_mcp_authorize_deeplink(url_str: &str) -> bool {
     })
 }
 
-/// Linux `.desktop` 深链接处理器自愈判定：仅当 `Exec=` 指向当前可执行文件且 `MimeType=`
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+fn parse_desktop_exec_first_token(cmd: &str) -> Option<String> {
+    let trimmed = cmd.trim_start();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = rest.chars();
+        let mut closed = false;
+        while let Some(c) = chars.next() {
+            match c {
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        out.push(next);
+                    }
+                }
+                '"' => {
+                    closed = true;
+                    break;
+                }
+                other => out.push(other),
+            }
+        }
+        if !closed || out.is_empty() {
+            return None;
+        }
+        Some(out)
+    } else {
+        let token = trimmed.split_whitespace().next()?;
+        (!token.is_empty()).then(|| token.to_string())
+    }
+}
+
+/// Linux `.desktop` 深链接处理器自愈判定：仅当 `Exec=` 首可执行路径精确匹配当前可执行文件且 `MimeType=`
 /// 已登记 [`crate::edition::ACCEPTED_DEEPLINK_SCHEMES`] 的全部 `x-scheme-handler/<scheme>` 时
 /// 才跳过重新注册；老版本升级缺少新协议（如 `x-scheme-handler/ccswitch`）时返回 `true`。
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
@@ -594,7 +628,8 @@ fn linux_desktop_entry_needs_registration(content: &str, expected_exec: &str) ->
     let has_matching_exec = content.lines().any(|line| {
         line.trim_start()
             .strip_prefix("Exec=")
-            .is_some_and(|cmd| cmd.contains(expected_exec))
+            .and_then(parse_desktop_exec_first_token)
+            .is_some_and(|token| token == expected_exec)
     });
     if !has_matching_exec {
         return true;
@@ -3610,6 +3645,40 @@ Exec=\"/opt/old/luchikey-switch\" %u
 MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch;
 ";
         assert!(linux_desktop_entry_needs_registration(stale_exec, exe));
+
+        // Exec= 前缀碰撞（如 -beta）或仅出现在参数中不算匹配 -> 必须重新注册
+        let beta_exec = "\
+[Desktop Entry]
+Exec=\"/usr/bin/luchikey-switch-beta\" %u
+MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch;
+";
+        assert!(linux_desktop_entry_needs_registration(beta_exec, exe));
+
+        let arg_only_exec = "\
+[Desktop Entry]
+Exec=/usr/bin/env APP=/usr/bin/luchikey-switch /usr/bin/other %u
+MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch;
+";
+        assert!(linux_desktop_entry_needs_registration(arg_only_exec, exe));
+
+        // 无引号精确匹配与带空格引号精确匹配均应通过
+        let unquoted_exec = "\
+[Desktop Entry]
+Exec=/usr/bin/luchikey-switch %u
+MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch;
+";
+        assert!(!linux_desktop_entry_needs_registration(unquoted_exec, exe));
+
+        let spaced_exe = "/home/alice/My Apps/luchikey-switch";
+        let spaced_entry = "\
+[Desktop Entry]
+Exec=\"/home/alice/My Apps/luchikey-switch\" %u
+MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch;
+";
+        assert!(!linux_desktop_entry_needs_registration(
+            spaced_entry,
+            spaced_exe
+        ));
 
         // 注释行或前缀碰撞不算已登记
         let prefix_and_comment = "\

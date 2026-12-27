@@ -45,6 +45,7 @@ const mocks = vi.hoisted(() => ({
   success: vi.fn(),
   warning: vi.fn(),
   error: vi.fn(),
+  reportFrontendError: vi.fn(),
   settings: {} as {
     visibleApps?: Record<string, boolean>;
     appOrder?: string[];
@@ -100,6 +101,9 @@ vi.mock("@dnd-kit/core", async () => {
 });
 vi.mock("sonner", () => ({ toast: mocks }));
 vi.mock("@/lib/clipboard", () => ({ copyText: mocks.copyText }));
+vi.mock("@/lib/frontendLogger", () => ({
+  reportFrontendError: mocks.reportFrontendError,
+}));
 
 export function deferred<T>() {
   let resolve!: (value: T) => void;

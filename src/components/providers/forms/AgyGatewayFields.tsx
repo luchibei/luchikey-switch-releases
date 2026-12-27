@@ -52,6 +52,7 @@ import {
   TokenLimitInput,
 } from "./shared";
 import { ReasoningLevelsPicker } from "./shared/ReasoningLevelsPicker";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 /** 没填地址的 Key 卡走 Google 自己的 Gemini API（同后端 `GOOGLE_GEMINI_API_URL`） */
 const GOOGLE_GEMINI_API_URL = "https://generativelanguage.googleapis.com";
@@ -410,7 +411,7 @@ export function AgyGatewayFields({
       })
       .catch((err) => {
         if (generation !== modelFetchGeneration.current) return;
-        console.warn("[ModelFetch] Failed:", err);
+        reportFrontendError("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => {

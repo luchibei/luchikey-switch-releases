@@ -48,6 +48,26 @@ interface EditionAboutSectionProps {
 // 版本号本地读取、不走网络；缓存一份只是为了重新进入页面时不闪一下加载态
 let appVersionCache: string | null = null;
 
+function sanitizeDisplayError(error: unknown): string {
+  const raw = extractErrorMessage(error) || String(error ?? "");
+  if (!raw) return "";
+  return raw
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]+/gi, "Bearer [REDACTED]")
+    .replace(/\bsk-[A-Za-z0-9_-]{8,}/g, "sk-[REDACTED]")
+    .replace(
+      /([?&](?:token|key|api_key|apikey|secret|password|access_token)=)[^&\s]+/gi,
+      "$1[REDACTED]",
+    )
+    .replace(/[A-Za-z]:\\(?:[^\\\s"':]+\\)+[^\\\s"']*/g, "[path]")
+    .replace(/\\\\[^\s"']+/g, "[path]")
+    .replace(
+      /\/(?:Users|home|var|tmp|opt|etc|Applications)\/[^\s"':]+/g,
+      "[path]",
+    )
+    .split(/\r?\n/)[0]
+    .slice(0, 200);
+}
+
 /** 仅接受公开设置中合法的 https:// 文档链接，其它协议或格式回退内置默认地址。 */
 export function safeDocUrl(raw?: string | null): string {
   const trimmed = raw?.trim();
@@ -201,7 +221,7 @@ export function EditionAboutSection({
           "[EditionAboutSection] Failed to open external URL",
           error,
         );
-        toast.error(extractErrorMessage(error) || String(error));
+        toast.error(sanitizeDisplayError(error));
       }),
     [],
   );
@@ -216,9 +236,13 @@ export function EditionAboutSection({
       await clearRelayConsoleLogin(t("luchikey.account.windowTitle"));
       toast.success(t("luchikey.account.signedOut"));
     } catch (error) {
+      reportFrontendError(
+        "[EditionAboutSection] Failed to clear console login",
+        error,
+      );
       toast.error(
         t("luchikey.account.signOutFailed", {
-          error: extractErrorMessage(error) || String(error),
+          error: sanitizeDisplayError(error),
         }),
       );
     } finally {
@@ -266,7 +290,7 @@ export function EditionAboutSection({
             error,
           );
           toast.error(t("settings.updateFailed"), {
-            description: extractErrorMessage(error) || undefined,
+            description: sanitizeDisplayError(error) || undefined,
             closeButton: true,
           });
         }
@@ -287,7 +311,7 @@ export function EditionAboutSection({
         }
       } catch (error) {
         reportFrontendError("[EditionAboutSection] Update failed", error);
-        const errText = extractErrorMessage(error) || String(error);
+        const errText = sanitizeDisplayError(error);
         setInstallError(errText);
         clearDownloadProgress?.();
         void refreshAutoUpdate?.();
@@ -310,7 +334,7 @@ export function EditionAboutSection({
     } catch (error) {
       reportFrontendError("[EditionAboutSection] Check update failed", error);
       toast.error(t("settings.checkUpdateFailed"), {
-        description: extractErrorMessage(error) || undefined,
+        description: sanitizeDisplayError(error) || undefined,
         closeButton: true,
         action: {
           label: t("settings.openDownloadPage"),
@@ -348,7 +372,7 @@ export function EditionAboutSection({
     } catch (error) {
       reportFrontendError("[EditionAboutSection] Recheck update failed", error);
       toast.error(t("settings.checkUpdateFailed"), {
-        description: extractErrorMessage(error) || undefined,
+        description: sanitizeDisplayError(error) || undefined,
         closeButton: true,
         action: {
           label: t("settings.openDownloadPage"),
@@ -565,7 +589,7 @@ export function EditionAboutSection({
                 installError
                   ? t("autoUpdate.installFailed")
                   : t("settings.checkUpdateFailed")
-              }: ${installError || updateError}`}
+              }: ${sanitizeDisplayError(installError || updateError)}`}
             </span>
             <div className="flex shrink-0 items-center gap-1.5">
               <Button

@@ -80,7 +80,7 @@ describe("TrayPanel backgrounds stay scoped to each platform", () => {
     (dark) => {
       const style = cardFor("macos", dark);
       expect(style.backgroundColor).toBe(
-        dark ? "rgba(28, 34, 54, 0.72)" : "rgba(243, 245, 251, 0.78)",
+        dark ? "rgba(28, 34, 54, 0.86)" : "rgba(243, 245, 251, 0.9)",
       );
       expect(style.boxShadow).toContain("0 6px 16px");
       expect(getComputedStyle(root).backgroundColor).toBe("rgba(0, 0, 0, 0)");

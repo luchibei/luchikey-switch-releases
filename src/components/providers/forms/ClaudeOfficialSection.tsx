@@ -1,5 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
+import { isImeComposing } from "@/utils/domUtils";
 import { useQuery } from "@tanstack/react-query";
 import { Loader2 } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -111,6 +112,7 @@ function ClaudePasteCode({ flowId }: { flowId: string }) {
           onChange={(event) => setValue(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Enter") {
+              if (isImeComposing(event.nativeEvent)) return;
               event.preventDefault();
               void submit();
             }

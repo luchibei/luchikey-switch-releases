@@ -374,7 +374,7 @@ export function AllowedModelsPicker({
           <div className="relative">
             <Search
               aria-hidden="true"
-              className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lk-ink-3)]"
+              className="pointer-events-none absolute start-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lk-ink-3)]"
             />
             <Input
               id={searchId}
@@ -397,7 +397,7 @@ export function AllowedModelsPicker({
               placeholder={t(
                 "luchikey.keyTools.allowedModels.searchPlaceholder",
               )}
-              className={cn(FIELD_CLASS, "h-8 pl-8 pr-8 text-[12.5px]")}
+              className={cn(FIELD_CLASS, "h-8 ps-8 pe-8 text-[12.5px]")}
             />
             {search && (
               <button

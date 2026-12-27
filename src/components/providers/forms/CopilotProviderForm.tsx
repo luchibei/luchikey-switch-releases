@@ -89,6 +89,7 @@ import {
 import { RequestHeadersEditor } from "./RequestHeadersEditor";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import type { ProviderFormProps } from "./ProviderForm";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 const PRESETS = [
   { id: COPILOT_OFFICIAL_PRESET_ID, preset: copilotOfficialPreset },
@@ -522,7 +523,7 @@ export function CopilotProviderForm({
       })
       .catch((err) => {
         if (generation !== fetchGeneration.current) return;
-        console.warn("[ModelFetch] Failed:", err);
+        reportFrontendError("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => {

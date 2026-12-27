@@ -7,6 +7,7 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import { isWindows } from "@/lib/platform";
 import { cn } from "@/lib/utils";
 import { HoverTip } from "@/components/ui/hover-tip";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 const BUTTON =
   "flex h-7 w-7 items-center justify-center rounded-control text-fg-2 transition-colors hover:bg-subtle hover:text-fg-1";
@@ -116,7 +117,7 @@ function useWindowMaximized() {
             if (active) setMaximized(value);
           } catch (error) {
             if (active) {
-              console.error(
+              reportFrontendError(
                 "[WindowControls] Failed to sync maximized state",
                 error,
               );
@@ -132,7 +133,10 @@ function useWindowMaximized() {
         }
         unlisten = off;
       } catch (error) {
-        console.error("[WindowControls] Failed to sync maximized state", error);
+        reportFrontendError(
+          "[WindowControls] Failed to sync maximized state",
+          error,
+        );
       }
     };
     void sync();
@@ -158,7 +162,7 @@ export function WindowControls() {
     try {
       await action();
     } catch (error) {
-      console.error("[WindowControls] Window control failed", error);
+      reportFrontendError("[WindowControls] Window control failed", error);
       toast.error(
         t("notifications.windowControlFailed", {
           defaultValue: "窗口控制失败：{{error}}",

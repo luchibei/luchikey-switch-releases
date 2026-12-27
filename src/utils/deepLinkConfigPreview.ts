@@ -1,3 +1,4 @@
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { parse as parseToml, stringify as stringifyToml } from "smol-toml";
 import { agyDefaultEffortLevels } from "@/config/agyPresetModels";
 import type { DeepLinkImportRequest } from "@/lib/api/deeplink";
@@ -168,7 +169,10 @@ export function parseDeepLinkConfigPreview(
     }
     return null;
   } catch (error) {
-    console.error("Failed to parse deep link config preview:", error);
+    reportFrontendError(
+      "Failed to parse deep link config preview",
+      error instanceof Error ? error.name : typeof error,
+    );
     return null;
   }
 }

@@ -65,6 +65,7 @@ import { useImportExport } from "@/hooks/useImportExport";
 import { useAppDisplayOrder } from "@/hooks/useAppDisplayOrder";
 import type { SettingsFormState } from "@/hooks/useSettings";
 import { isTextEditableTarget } from "@/utils/domUtils";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 const DEFAULT_APP_CONFIG: DirectoryAppId = DIRECTORY_APPS[0].app;
 
@@ -451,7 +452,7 @@ export function SettingsPage({
       }
       afterSave();
     } catch (error) {
-      console.error("[SettingsPage] Failed to save settings", error);
+      reportFrontendError("[SettingsPage] Failed to save settings", error);
     }
   }, [afterSave, saveSettings]);
 
@@ -471,7 +472,7 @@ export function SettingsPage({
     try {
       await settingsApi.restart();
     } catch (error) {
-      console.error("[SettingsPage] Failed to restart app", error);
+      reportFrontendError("[SettingsPage] Failed to restart app", error);
       toast.error(t("settings.restartFailed"));
     } finally {
       afterSave();
@@ -484,7 +485,7 @@ export function SettingsPage({
     try {
       await settingsApi.revealAppLogFile();
     } catch (error) {
-      console.error("[SettingsPage] Failed to reveal log file", error);
+      reportFrontendError("[SettingsPage] Failed to reveal log file", error);
       toast.error(
         t("settings.advanced.logConfig.openLogFailed", {
           error: extractErrorMessage(error),
@@ -505,7 +506,10 @@ export function SettingsPage({
         }),
       );
     } catch (error) {
-      console.error("[SettingsPage] Failed to export diagnostic bundle", error);
+      reportFrontendError(
+        "[SettingsPage] Failed to export diagnostic bundle",
+        error,
+      );
       toast.error(
         t("settings.advanced.logConfig.exportBundleFailed", {
           error: extractErrorMessage(error),
@@ -538,7 +542,10 @@ export function SettingsPage({
         await autoSaveSettings(updates);
         return true;
       } catch (error) {
-        console.error("[SettingsPage] Failed to autosave settings", error);
+        reportFrontendError(
+          "[SettingsPage] Failed to autosave settings",
+          error,
+        );
         updateSettings(previousValues);
         toast.error(
           t("settings.saveFailedGeneric", {

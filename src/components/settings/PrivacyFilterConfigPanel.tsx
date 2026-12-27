@@ -7,6 +7,7 @@ import {
   SettingsCard,
   SettingsSwitchRow,
 } from "@/components/settings/SettingsLayout";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 export function PrivacyFilterConfigPanel() {
   const { t } = useTranslation();
@@ -20,7 +21,9 @@ export function PrivacyFilterConfigPanel() {
     settingsApi
       .getPrivacyFilterConfig()
       .then(setConfig)
-      .catch((e) => console.error("Failed to load privacy filter config:", e))
+      .catch((e) =>
+        reportFrontendError("Failed to load privacy filter config:", e),
+      )
       .finally(() => setIsLoading(false));
   }, []);
 
@@ -30,7 +33,7 @@ export function PrivacyFilterConfigPanel() {
     try {
       await settingsApi.setPrivacyFilterConfig(newConfig);
     } catch (e) {
-      console.error("Failed to save privacy filter config:", e);
+      reportFrontendError("Failed to save privacy filter config:", e);
       toast.error(extractErrorMessage(e));
       setConfig(config);
     }

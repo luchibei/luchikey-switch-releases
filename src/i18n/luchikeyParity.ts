@@ -249,6 +249,11 @@ const zh: Messages = {
     modelNotAllowed: "当前分组或 API Key 不支持所选模型",
     autoCreditUnavailable: "信用额服务暂不可用，请稍后再试",
     guestOrderClaimFailed: "认领游客订单失败，请核对订单号、邮箱和查单密码",
+    guestOrderAlreadyOwned: "该游客订单已在当前账号名下，无需重复认领",
+    captchaMissing: "请输入图形验证码",
+    captchaExpired: "图形验证码已过期，请刷新后重新输入",
+    captchaMismatch: "图形验证码不正确，请重新输入",
+    agreementRequired: "请先阅读并勾选同意用户协议与隐私政策",
     emailNotVerified: "请先完成邮箱验证后再继续操作",
     invoiceFeeOrderPending: "已有待支付的开票服务费订单，请先完成或取消",
     paymentReviewConflict: "该笔支付存在审核冲突，请刷新状态或联系客服处理",
@@ -503,6 +508,11 @@ const zhTW: Messages = {
     modelNotAllowed: "目前分組或 API Key 不支援所選模型",
     autoCreditUnavailable: "信用額服務暫不可用，請稍後再試",
     guestOrderClaimFailed: "認領訪客訂單失敗，請核對訂單編號、信箱和查單密碼",
+    guestOrderAlreadyOwned: "該訪客訂單已在目前帳號名下，無需重複認領",
+    captchaMissing: "請輸入圖形驗證碼",
+    captchaExpired: "圖形驗證碼已過期，請重新整理後再試",
+    captchaMismatch: "圖形驗證碼不正確，請重新輸入",
+    agreementRequired: "請先閱讀並勾選同意使用者協議與隱私權政策",
     emailNotVerified: "請先完成信箱驗證後再繼續操作",
     invoiceFeeOrderPending: "已有待支付的開票服務費訂單，請先完成或取消",
     paymentReviewConflict: "該筆付款存在審核衝突，請重新整理狀態或聯絡客服處理",
@@ -808,6 +818,13 @@ const en: Messages = {
       "Auto-credit service is temporarily unavailable. Please try again later.",
     guestOrderClaimFailed:
       "Could not claim the guest order. Check the order number, email, and lookup password.",
+    guestOrderAlreadyOwned:
+      "This guest order is already linked to your account.",
+    captchaMissing: "Enter the verification code shown in the image.",
+    captchaExpired: "The verification code expired. Refresh and try again.",
+    captchaMismatch: "Incorrect verification code. Please try again.",
+    agreementRequired:
+      "Please read and accept the terms and privacy policy first.",
     emailNotVerified: "Verify your email address before continuing.",
     invoiceFeeOrderPending:
       "You already have a pending invoice fee order. Complete or cancel it first.",

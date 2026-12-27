@@ -29,6 +29,7 @@ import { isRelayError } from "@/lib/api/relayAccount";
 import {
   claimShopGuestOrder,
   fetchShopBridgeOrders,
+  normalizeGuestOrderNo,
   type ShopBridgeOrder,
 } from "@/lib/api/relayShopBridge";
 import { settingsApi } from "@/lib/api/settings";
@@ -516,10 +517,9 @@ function ClaimGuestOrderDialog({
 
   const handleSubmit = async () => {
     if (inFlightRef.current || submitting) return;
-    const trimmedOrderNo = orderNo.trim();
+    const trimmedOrderNo = normalizeGuestOrderNo(orderNo);
     const trimmedEmail = guestEmail.trim().toLowerCase();
-    const trimmedPassword = guestPassword.trim();
-    if (!trimmedOrderNo || !trimmedEmail || !trimmedPassword) {
+    if (!trimmedOrderNo || !trimmedEmail || !guestPassword) {
       setError(
         t("luchikey.shopOrders.claimGuest.required", {
           defaultValue: "请填写完整的订单号、下单邮箱和查单密码",
@@ -535,7 +535,7 @@ function ClaimGuestOrderDialog({
       await claimShopGuestOrder({
         orderNo: trimmedOrderNo,
         guestEmail: trimmedEmail,
-        guestPassword: trimmedPassword,
+        guestPassword,
       });
       if (!isSameSessionTarget(queryClient, target)) return;
       void queryClient.invalidateQueries({
@@ -729,7 +729,11 @@ function FulfillmentEntryRow({
             defaultValue: "发卡卡密",
           })}
         </span>
-        <code className="lk-num truncate text-[12.5px] font-bold text-[var(--lk-ink-1)]">
+        <code
+          className={`lk-num text-[12.5px] font-bold text-[var(--lk-ink-1)] ${
+            revealed ? "break-all whitespace-normal" : "truncate"
+          }`}
+        >
           {revealed ? entry.raw : "•••• •••• ••••"}
         </code>
       </div>

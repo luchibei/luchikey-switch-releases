@@ -41,6 +41,7 @@ import {
 import { XaiAccountQuota } from "@/components/settings/auth/AccountQuota";
 import { signedInDate } from "@/components/settings/auth/accountDetails";
 import { useAccountQuotaPlans } from "@/lib/query/accountPlans";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 interface XaiOAuthSectionProps {
   className?: string;
@@ -428,7 +429,7 @@ export const XaiOAuthSection: React.FC<XaiOAuthSectionProps> = ({
                 void settingsApi
                   .openExternal(deviceCode.verification_uri)
                   .catch((err: unknown) => {
-                    console.error(
+                    reportFrontendError(
                       "[XaiOAuthSection] Failed to open verification URI",
                       err,
                     );
@@ -441,7 +442,7 @@ export const XaiOAuthSection: React.FC<XaiOAuthSectionProps> = ({
                   void settingsApi
                     .openExternal(deviceCode.verification_uri)
                     .catch((err: unknown) => {
-                      console.error(
+                      reportFrontendError(
                         "[XaiOAuthSection] Failed to open verification URI",
                         err,
                       );

@@ -22,6 +22,8 @@ export interface MethodFitContext {
   globalFeeRate: number;
   globalMin?: number;
   globalMax?: number;
+  rechargeFeeWaiverMin?: number;
+  usdtRechargeFeeWaiverMin?: number;
 }
 
 /**
@@ -40,10 +42,13 @@ export function methodIssue(
   const quote = quoteTopUp({
     amount,
     method,
+    methodName: name,
     tiers: ctx.tiers,
     multiplier: ctx.multiplier,
     mode: ctx.mode,
     globalFeeRate: ctx.globalFeeRate,
+    rechargeFeeWaiverMin: ctx.rechargeFeeWaiverMin,
+    usdtRechargeFeeWaiverMin: ctx.usdtRechargeFeeWaiverMin,
   });
   const issue = amountProblem(amount, method, quote, {
     globalMin: ctx.globalMin,

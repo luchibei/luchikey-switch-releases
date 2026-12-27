@@ -2268,14 +2268,39 @@ async fn dial_candidates(
     handshake_timeout: Duration,
     egress: WsEgress<'_>,
 ) -> Result<DialedUpstreamWs, WsDialError> {
+    dial_candidates_with_total_budget(
+        candidates,
+        domain_failover,
+        outbound_headers,
+        handshake_timeout,
+        WS_MULTI_DOMAIN_TOTAL_BUDGET,
+        egress,
+    )
+    .await
+}
+
+async fn dial_candidates_with_total_budget(
+    candidates: &[WsDialCandidate],
+    domain_failover: Option<(
+        &WsLuchiKeyDomainHealth,
+        &str,
+        usize,
+        &DomainFailoverPlan<'_>,
+    )>,
+    outbound_headers: &HeaderMap,
+    handshake_timeout: Duration,
+    total_budget: Duration,
+    egress: WsEgress<'_>,
+) -> Result<DialedUpstreamWs, WsDialError> {
     let mut last_error: Option<WsDialError> = None;
     let mut unanswered_count = 0;
-    let deadline = domain_failover.map(|_| Instant::now() + WS_MULTI_DOMAIN_TOTAL_BUDGET);
+    let deadline = domain_failover.map(|_| Instant::now() + total_budget);
+    let min_unanswered_budget = handshake_timeout.min(WS_MULTI_DOMAIN_HANDSHAKE_BUDGET);
 
     for (idx, candidate) in candidates.iter().enumerate() {
         let has_next = idx + 1 < candidates.len();
         let mut attempt_timeout = if has_next {
-            handshake_timeout.min(WS_MULTI_DOMAIN_HANDSHAKE_BUDGET)
+            min_unanswered_budget
         } else {
             handshake_timeout
         };
@@ -2286,12 +2311,13 @@ async fn dial_candidates(
             }
             attempt_timeout = attempt_timeout.min(left);
         }
+        let budget_shrunk_below_threshold = attempt_timeout < min_unanswered_budget;
         match dial_single_candidate(candidate, outbound_headers, attempt_timeout, egress).await {
             Ok(dialed) => {
                 if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                     (domain_failover, candidate.domain_index)
                 {
-                    if idx > 0 || plan.probe_primary {
+                    if idx > 0 || plan.probe_primary || plan.pending_healthy_notify {
                         health.commit_healthy_at(
                             family_key,
                             configured_idx,
@@ -2307,7 +2333,7 @@ async fn dial_candidates(
                 if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                     (domain_failover, candidate.domain_index)
                 {
-                    if idx > 0 || plan.probe_primary {
+                    if idx > 0 || plan.probe_primary || plan.pending_healthy_notify {
                         health.commit_healthy_at(
                             family_key,
                             configured_idx,
@@ -2367,7 +2393,9 @@ async fn dial_candidates(
                 if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                     (domain_failover, candidate.domain_index)
                 {
-                    if sticky_healthy && (idx > 0 || plan.probe_primary) {
+                    if sticky_healthy
+                        && (idx > 0 || plan.probe_primary || plan.pending_healthy_notify)
+                    {
                         health.commit_healthy_at(
                             family_key,
                             configured_idx,
@@ -2403,10 +2431,13 @@ async fn dial_candidates(
                         );
                     }
                 }
-                if unanswered && domain_failover.is_some() {
+                if unanswered
+                    && domain_failover.is_some()
+                    && !(is_timeout && budget_shrunk_below_threshold)
+                {
                     unanswered_count += 1;
                 }
-                if unanswered_count >= WS_FILTERED_AFTER || (unanswered_count > 0 && !has_next) {
+                if unanswered_count >= WS_FILTERED_AFTER {
                     return Err(WsDialError::Filtered(message));
                 }
                 if has_next {
@@ -2430,9 +2461,9 @@ async fn dial_candidates(
         }
     }
 
-    if unanswered_count > 0 {
+    if unanswered_count >= WS_FILTERED_AFTER {
         return Err(WsDialError::Filtered(
-            "out of time after a mirror left the upgrade unanswered".to_string(),
+            "out of time after mirrors left the upgrade unanswered".to_string(),
         ));
     }
     Err(last_error.unwrap_or(WsDialError::Transport {
@@ -2567,8 +2598,9 @@ async fn dial_single_candidate(
             is_timeout: true,
             unanswered: connected.load(Ordering::Relaxed),
             message: format!(
-                "Upstream WS handshake timed out after {}s",
-                handshake_timeout.as_secs()
+                "Upstream WS handshake timed out after {}ms ({:.2}s)",
+                handshake_timeout.as_millis(),
+                handshake_timeout.as_secs_f32()
             ),
         })?
 }
@@ -2576,6 +2608,20 @@ async fn dial_single_candidate(
 // ============================================================================
 // Bidirectional Frame Relay + Per-Turn Usage Tracking
 // ============================================================================
+
+/// A failed WS turn is only treated as HTTP 200 when it actually carries billable tokens;
+/// an explicit all-zero `usage` payload on `response.failed` must stay HTTP 500.
+fn ws_turn_status_code(
+    is_failed: bool,
+    parsed_usage: Option<&super::usage::parser::TokenUsage>,
+) -> u16 {
+    if is_failed && !parsed_usage.is_some_and(super::usage::parser::TokenUsage::has_billable_tokens)
+    {
+        500
+    } else {
+        200
+    }
+}
 
 struct WsRelayContext {
     state: ProxyState,
@@ -3968,11 +4014,7 @@ impl WsTurnTracker {
                 });
                 let speed = super::usage::codex_pricing::stream_speed(&events, requested_speed);
                 let parsed_usage = stream_parser(&events);
-                let status_code = if is_failed && parsed_usage.is_none() {
-                    500
-                } else {
-                    200
-                };
+                let status_code = ws_turn_status_code(is_failed, parsed_usage.as_ref());
                 let usage = parsed_usage.unwrap_or_default();
                 let model = model_extractor(&events, &request_model);
                 let latency_ms = start_time.elapsed().as_millis() as u64;
@@ -5694,10 +5736,94 @@ mod tests {
                 ..
             })
         ));
+        // Fewer than WS_FILTERED_AFTER unanswered mirrors must NOT trip global WS filtering.
+        // Note: `dial_mirrors` uses `sub2api.luchikey.com` (domain index 4 -> 4 % 3 = 1),
+        // so ring order is `[1, 2, 0]`: index 0 is tried last.
         assert!(matches!(
             dial_mirrors([&silent, &closed, &closed]).await,
-            Err(WsDialError::Filtered(_))
+            Err(WsDialError::Transport {
+                is_timeout: true,
+                unanswered: true,
+                ..
+            })
         ));
+        assert!(matches!(
+            dial_mirrors([&closed, &closed, &silent]).await,
+            Err(WsDialError::Transport {
+                unanswered: false,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn ws_budget_shrunk_tail_timeout_is_excluded_from_filtered_count_and_logs_ms() {
+        let (silent_a, _) = spawn_silent_server().await;
+        let (silent_b, _) = spawn_silent_server().await;
+        let (silent_c, _) = spawn_silent_server().await;
+        let urls = [&silent_a, &silent_b, &silent_c];
+        let health = WsLuchiKeyDomainHealth::new();
+        let (family_key, configured_idx) = split_luchikey_gateway_host("sub2api.luchi.cc").unwrap();
+        let plan =
+            health.plan_order_at_len(&family_key, configured_idx, urls.len(), Instant::now());
+        let candidates: Vec<WsDialCandidate> = plan
+            .order
+            .iter()
+            .map(|domain_idx| {
+                let uri: Uri = urls[*domain_idx].parse().unwrap();
+                WsDialCandidate {
+                    host_header: host_header_for_uri(&uri),
+                    log_display: crate::redact_url_for_log(urls[*domain_idx]),
+                    uri,
+                    domain_index: Some(*domain_idx),
+                    offer_deflate: true,
+                }
+            })
+            .collect();
+
+        // Mirrors 0 and 1 each get the full 250ms budget (unanswered_count = 2), while mirror 2
+        // only gets ~150ms remaining (< 250ms threshold). Its timeout must NOT count as the 3rd
+        // unanswered mirror and must not trip `WsDialError::Filtered`.
+        let Err(err) = dial_candidates_with_total_budget(
+            &candidates,
+            Some((&health, &family_key, configured_idx, &plan)),
+            &HeaderMap::new(),
+            Duration::from_millis(250),
+            Duration::from_millis(650),
+            WsEgress::App,
+        )
+        .await
+        else {
+            panic!("expected dial failure");
+        };
+        match err {
+            WsDialError::Transport {
+                is_timeout: true,
+                message,
+                ..
+            } => {
+                assert!(
+                    message.contains("ms (") && !message.contains("after 0s"),
+                    "sub-second timeout should log ms/fractional seconds: {message}"
+                );
+            }
+            other => panic!("expected Transport timeout (not Filtered), got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn ws_turn_status_code_marks_failed_turn_with_all_zero_usage_as_500() {
+        let zero = crate::proxy::usage::parser::TokenUsage::default();
+        assert_eq!(ws_turn_status_code(true, None), 500);
+        assert_eq!(ws_turn_status_code(true, Some(&zero)), 500);
+
+        let billed = crate::proxy::usage::parser::TokenUsage {
+            input_tokens: 10,
+            ..Default::default()
+        };
+        assert_eq!(ws_turn_status_code(true, Some(&billed)), 200);
+        assert_eq!(ws_turn_status_code(false, None), 200);
+        assert_eq!(ws_turn_status_code(false, Some(&zero)), 200);
     }
 
     /// Windows takes about two seconds to report a refused connection, longer than the

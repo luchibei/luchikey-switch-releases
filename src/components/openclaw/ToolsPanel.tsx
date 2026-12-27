@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Plus, Trash2, Save, TriangleAlert } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -41,24 +41,25 @@ const ToolsPanel: React.FC = () => {
   const [syncedTools, setSyncedTools] = useState<OpenClawToolsConfig | null>(
     null,
   );
+  const hydratedRef = useRef(false);
 
   useEffect(() => {
-    if (toolsData) {
-      setConfig(toolsData);
-      setAllowList(
-        (toolsData.allow ?? []).map((value) => ({
-          id: crypto.randomUUID(),
-          value,
-        })),
-      );
-      setDenyList(
-        (toolsData.deny ?? []).map((value) => ({
-          id: crypto.randomUUID(),
-          value,
-        })),
-      );
-      setSyncedTools(toolsData);
-    }
+    if (!toolsData || hydratedRef.current) return;
+    hydratedRef.current = true;
+    setConfig(toolsData);
+    setAllowList(
+      (toolsData.allow ?? []).map((value) => ({
+        id: crypto.randomUUID(),
+        value,
+      })),
+    );
+    setDenyList(
+      (toolsData.deny ?? []).map((value) => ({
+        id: crypto.randomUUID(),
+        value,
+      })),
+    );
+    setSyncedTools(toolsData);
   }, [toolsData]);
 
   const isDirty = useMemo(() => {
@@ -108,6 +109,8 @@ const ToolsPanel: React.FC = () => {
       };
 
       await saveToolsMutation.mutateAsync(newConfig);
+      setConfig(newConfig);
+      setSyncedTools(newConfig);
       toast.success(t("openclaw.tools.saveSuccess"));
     } catch (error) {
       const detail = extractErrorMessage(error);

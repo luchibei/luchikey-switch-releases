@@ -588,7 +588,9 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
       await copyText(JSON.stringify({ mcpServers }, null, 2));
       toast.success(text, { closeButton: true });
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("common.error"), {
+        description: extractErrorMessage(error) || t("common.unknown"),
+      });
     }
   };
 
@@ -620,7 +622,9 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
       );
       toast.success(t("mcpPage.toast.deleted", { id }), { closeButton: true });
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("common.error"), {
+        description: extractErrorMessage(error) || t("common.unknown"),
+      });
     } finally {
       endWrite();
     }

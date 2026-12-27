@@ -32,16 +32,20 @@ const copyImage = async (url: string) => {
   let png = blob;
   if (blob.type !== "image/png") {
     const bitmap = await createImageBitmap(blob);
-    const canvas = document.createElement("canvas");
-    canvas.width = bitmap.width;
-    canvas.height = bitmap.height;
-    canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
-    png = await new Promise<Blob>((resolve, reject) =>
-      canvas.toBlob(
-        (result) => (result ? resolve(result) : reject(new Error("toBlob"))),
-        "image/png",
-      ),
-    );
+    try {
+      const canvas = document.createElement("canvas");
+      canvas.width = bitmap.width;
+      canvas.height = bitmap.height;
+      canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+      png = await new Promise<Blob>((resolve, reject) =>
+        canvas.toBlob(
+          (result) => (result ? resolve(result) : reject(new Error("toBlob"))),
+          "image/png",
+        ),
+      );
+    } finally {
+      bitmap.close();
+    }
   }
   await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
 };

@@ -89,7 +89,7 @@ impl GrokLinkProfile {
             name,
             table,
             model: non_empty_str(source.get("model")),
-            base_url: non_empty_str(source.get("base_url")),
+            base_url: raw_url_str(source.get("base_url")),
             api_key: non_empty_str(source.get("api_key")),
             declares_env_key: source.get("env_key").is_some(),
         })
@@ -190,6 +190,15 @@ fn selected_profile(doc: &DocumentMut) -> Result<(String, &dyn TableLike), AppEr
                 .to_string(),
         )),
     }
+}
+
+fn raw_url_str(item: Option<&Item>) -> Option<String> {
+    let raw = item.and_then(Item::as_str)?;
+    if raw.chars().any(char::is_control) {
+        return Some(raw.to_string());
+    }
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
 }
 
 fn non_empty_str(item: Option<&Item>) -> Option<String> {

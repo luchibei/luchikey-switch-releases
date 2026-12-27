@@ -17,6 +17,11 @@ import tr from "@/i18n/locales/tr.json";
 import zh from "@/i18n/locales/zh.json";
 import zhTW from "@/i18n/locales/zh-TW.json";
 
+const reportFrontendErrorMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/frontendLogger", () => ({
+  reportFrontendError: reportFrontendErrorMock,
+}));
+
 const useSettingsQueryMock = vi.fn();
 vi.mock("@/lib/query", () => ({
   useSettingsQuery: (...args: unknown[]) => useSettingsQueryMock(...args),
@@ -175,7 +180,7 @@ describe("B1 per-locale virtual brand split", () => {
 
     useSettingsQueryMock.mockReturnValue({ data: null, isLoading: false });
     (i18n as { language: string }).language = "zh";
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    reportFrontendErrorMock.mockClear();
     const changeSpy = vi
       .spyOn(i18n, "changeLanguage")
       .mockImplementation(async (lang?: string) => {
@@ -192,7 +197,7 @@ describe("B1 per-locale virtual brand split", () => {
         await Promise.resolve();
       });
 
-      expect(warnSpy).toHaveBeenCalled();
+      expect(reportFrontendErrorMock).toHaveBeenCalled();
       expect(changeSpy).not.toHaveBeenCalled();
       expect(i18n.language).toBe("zh");
 
@@ -206,7 +211,6 @@ describe("B1 per-locale virtual brand split", () => {
       expect(changeSpy).toHaveBeenCalledWith("zh-TW");
       expect(i18n.language).toBe("zh-TW");
     } finally {
-      warnSpy.mockRestore();
       changeSpy.mockRestore();
       registerLocaleLoader(prevLoader);
     }

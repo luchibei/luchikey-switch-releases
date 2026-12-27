@@ -31,6 +31,7 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import { cn } from "@/lib/utils";
 import { providerNeedsRouting } from "@/utils/providerCapabilities";
 import { isCopilotOfficialCard } from "@/config/copilotConfig";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 const STORAGE_KEY = "cc-switch:terminal:recent-dirs";
 const MAX_RECENT = 5;
@@ -319,7 +320,10 @@ export function OpenTerminalDialog({
       toast.success(t("provider.terminalOpened"));
       onClose();
     } catch (error) {
-      console.error("[OpenTerminalDialog] Failed to open terminal", error);
+      reportFrontendError(
+        "[OpenTerminalDialog] Failed to open terminal",
+        error,
+      );
       const message = extractErrorMessage(error);
       toast.error(
         t("provider.terminalOpenFailed") + (message ? `: ${message}` : ""),

@@ -155,11 +155,14 @@ fn is_self_identified_rejection(
 /// 流里还没有输出就到了的失败事件，它的 `error` 对象是不是自证验不了请求里的密文。是的话返回
 /// 当作 HTTP 400 的上游错误，交给 [`detect_opaque_state_rejection`] 走和 HTTP 报错一样的整流；
 /// 不是返回 `None`，流照常交给客户端。
-pub fn in_stream_rejection(error: &Value, request: &Value) -> Option<ProxyError> {
+///
+/// 无转换后 Responses 请求体时传 `None`（例如 Claude→Responses 2xx 校验），使
+/// `is_content_array_rejection` 与非流式路径一致地按 `request.is_none_or(...)` 生效。
+pub fn in_stream_rejection(error: &Value, request: Option<&Value>) -> Option<ProxyError> {
     let payload = json!({ "error": error });
     let body = payload.to_string();
     let messages = error_messages(&payload);
-    is_self_identified_rejection(&body, Some(&payload), &messages, Some(request))
+    is_self_identified_rejection(&body, Some(&payload), &messages, request)
         .then(|| ProxyError::upstream_http(400, Some(body.clone())))
 }
 
@@ -956,7 +959,7 @@ mod tests {
         let request = json!({ "input": [agent_message("gAAAA")] });
         let rejection = in_stream_rejection(
             &json!({ "code": "server_error", "message": ENCRYPTED_FUNCTION_OUTPUT_REJECTION }),
-            &request,
+            Some(&request),
         )
         .expect("rejection");
         assert_eq!(
@@ -965,14 +968,23 @@ mod tests {
         );
         assert!(in_stream_rejection(
             &json!({ "code": "invalid_encrypted_content", "message": "x" }),
-            &request
+            Some(&request)
         )
         .is_some());
         assert!(in_stream_rejection(
             &json!({ "code": "server_error", "message": "backend exploded" }),
-            &request
+            Some(&request)
         )
         .is_none());
+
+        // When no Responses request body is available (`None`), content-array rejection must match.
+        let content_array_err = json!({
+            "code": "array_above_max_length",
+            "message": "Invalid 'input[0].content': array too long. Expected an array with maximum length 0, but got an array with length 1 instead."
+        });
+        assert!(in_stream_rejection(&content_array_err, None).is_some());
+        // With a request that has no plaintext reasoning, `Some(&request)` still rejects false positives.
+        assert!(in_stream_rejection(&content_array_err, Some(&request)).is_none());
     }
 
     #[test]

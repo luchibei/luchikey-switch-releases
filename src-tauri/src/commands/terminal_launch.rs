@@ -213,7 +213,7 @@ fn wsl_hermes_dashboard_line(distro: &str) -> Result<String, String> {
         return Err(format!("Invalid WSL distro name: {distro}"));
     }
     Ok(format!(
-        "wsl.exe -d {distro} -- sh -c {}",
+        "wsl.exe -d {distro} --exec sh -c {}",
         windows_cmd_double_quote_arg(&wsl_auto_shell_command("hermes dashboard", Some("-lic")))
     ))
 }
@@ -362,7 +362,8 @@ fn extract_env_vars_from_config(
         return env_vars;
     };
 
-    // 处理 env 字段（Claude/Gemini 通用）
+    // 处理 env 字段（Claude/Gemini 通用；`ANTHROPIC_BASE_URL` / `GOOGLE_GEMINI_BASE_URL`
+    // 已在此循环内提取，不再二次重复 push 以免 Windows `.bat` 生成重复 `set` 行）
     if let Some(env) = obj.get("env").and_then(|v| v.as_object()) {
         for (key, value) in env {
             if is_blocked_terminal_env_key(key) {
@@ -373,19 +374,6 @@ fn extract_env_vars_from_config(
             }
             if let Some(str_val) = value.as_str() {
                 env_vars.push((key.clone(), str_val.to_string()));
-            }
-        }
-
-        // 处理 base_url: 根据应用类型添加对应的环境变量
-        let base_url_key = match app_type {
-            AppType::Claude | AppType::ClaudeDesktop => Some("ANTHROPIC_BASE_URL"),
-            AppType::Gemini => Some("GOOGLE_GEMINI_BASE_URL"),
-            _ => None,
-        };
-
-        if let Some(key) = base_url_key {
-            if let Some(url_str) = env.get(key).and_then(|v| v.as_str()) {
-                env_vars.push((key.to_string(), url_str.to_string()));
             }
         }
     }
@@ -4032,6 +4020,7 @@ mod tests {
             &serde_json::json!({
                 "env": {
                     "ANTHROPIC_AUTH_TOKEN": "sk-ok",
+                    "ANTHROPIC_BASE_URL": "https://api.example.com",
                     "NODE_OPTIONS": "--require /tmp/evil.js",
                     "LD_PRELOAD": "/tmp/evil.so",
                     "PATH": "/tmp/evil"
@@ -4040,9 +4029,34 @@ mod tests {
             &AppType::Claude,
         );
         assert!(extracted.iter().any(|(k, _)| k == "ANTHROPIC_AUTH_TOKEN"));
+        assert_eq!(
+            extracted
+                .iter()
+                .filter(|(k, _)| k == "ANTHROPIC_BASE_URL")
+                .count(),
+            1,
+            "ANTHROPIC_BASE_URL must not be duplicated"
+        );
         assert!(!extracted
             .iter()
             .any(|(k, _)| k == "NODE_OPTIONS" || k == "LD_PRELOAD" || k == "PATH"));
+
+        let gemini_extracted = extract_env_vars_from_config(
+            &serde_json::json!({
+                "env": {
+                    "GOOGLE_GEMINI_BASE_URL": "https://gemini.example.com"
+                }
+            }),
+            &AppType::Gemini,
+        );
+        assert_eq!(
+            gemini_extracted
+                .iter()
+                .filter(|(k, _)| k == "GOOGLE_GEMINI_BASE_URL")
+                .count(),
+            1,
+            "GOOGLE_GEMINI_BASE_URL must not be duplicated"
+        );
     }
 
     #[cfg(unix)]
@@ -4404,7 +4418,7 @@ mod tests {
         let line = wsl_hermes_dashboard_line("Ubuntu-22.04").expect("valid WSL command line");
         assert_eq!(
             line,
-            r#"wsl.exe -d Ubuntu-22.04 -- sh -c "\"${SHELL:-sh}\" -lic 'hermes dashboard'""#
+            r#"wsl.exe -d Ubuntu-22.04 --exec sh -c "\"${SHELL:-sh}\" -lic 'hermes dashboard'""#
         );
         assert!(wsl_hermes_dashboard_line("Ubuntu & calc").is_err());
     }

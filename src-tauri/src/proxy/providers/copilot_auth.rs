@@ -1089,10 +1089,18 @@ impl CopilotAuthManager {
             .fetch_copilot_token_with_github_token(&github_token, account_id, &domain)
             .await?;
         let token = refreshed.token.clone();
-        self.copilot_tokens
-            .write()
-            .await
-            .insert(account_id.to_string(), refreshed);
+        // 在 accounts 读锁下确认账号仍存在，再写缓存：与 remove_account/clear_auth（持
+        // accounts 写锁并清理缓存）互斥，杜绝并发删号/清空后将已撤销 token 写回缓存。
+        {
+            let accounts = self.accounts.read().await;
+            if !accounts.contains_key(account_id) {
+                return Err(CopilotAuthError::AccountNotFound(account_id.to_string()));
+            }
+            self.copilot_tokens
+                .write()
+                .await
+                .insert(account_id.to_string(), refreshed);
+        }
         Ok(token)
     }
 
@@ -3842,6 +3850,63 @@ mod tests {
         assert!(manager.pending_migration.read().await.is_none());
         assert!(manager.copilot_tokens.read().await.is_empty());
         assert!(!manager.storage_path.exists());
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn remove_account_during_token_refresh_does_not_resurrect_cached_token() {
+        let dir = tempdir().unwrap();
+        let refresh_started = Arc::new(Notify::new());
+        let release_refresh = Arc::new(Notify::new());
+        let deadline = Duration::from_secs(5);
+        let (base_url, _, server) = spawn_mock_github_server(
+            vec![],
+            Some((refresh_started.clone(), release_refresh.clone())),
+        )
+        .await;
+        let manager = Arc::new(CopilotAuthManager::with_test_github_api_base(
+            dir.path().to_path_buf(),
+            base_url,
+            deadline * 2,
+        ));
+        manager
+            .add_account_internal(
+                "gho_test_token".to_string(),
+                GitHubUser {
+                    id: 777,
+                    login: "octo-race".to_string(),
+                    avatar_url: None,
+                },
+                DEFAULT_GITHUB_DOMAIN.to_string(),
+                None,
+            )
+            .await
+            .unwrap();
+
+        let refresh_task = {
+            let manager = manager.clone();
+            tokio::spawn(async move { manager.get_valid_token_for_account("777").await })
+        };
+        tokio::time::timeout(deadline, refresh_started.notified())
+            .await
+            .expect("refresh request reached mock server");
+
+        manager.remove_account("777").await.unwrap();
+        release_refresh.notify_one();
+
+        let err = tokio::time::timeout(deadline, refresh_task)
+            .await
+            .expect("refresh finished")
+            .unwrap()
+            .unwrap_err();
+        assert!(
+            matches!(err, CopilotAuthError::AccountNotFound(ref id) if id == "777"),
+            "expected AccountNotFound, got {err:?}"
+        );
+        assert!(
+            manager.copilot_tokens.read().await.is_empty(),
+            "removed account must not have a resurrected token in cache"
+        );
         server.abort();
     }
 }

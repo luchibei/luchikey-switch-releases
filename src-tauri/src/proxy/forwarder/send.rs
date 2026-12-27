@@ -49,15 +49,18 @@ impl From<bytes::Bytes> for UpstreamBody {
 }
 
 fn is_shared_gzip_disabled_by_env() -> bool {
-    match std::env::var(SHARED_DISABLE_GZIP_ENV)
-        .ok()
-        .as_deref()
-        .map(str::trim)
-    {
-        Some("1") => true,
-        Some(v) if v.eq_ignore_ascii_case("true") => true,
-        _ => false,
-    }
+    static DISABLED: OnceLock<bool> = OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        match std::env::var(SHARED_DISABLE_GZIP_ENV)
+            .ok()
+            .as_deref()
+            .map(str::trim)
+        {
+            Some("1") => true,
+            Some(v) if v.eq_ignore_ascii_case("true") => true,
+            _ => false,
+        }
+    })
 }
 
 fn is_json_media_type(headers: &http::HeaderMap) -> bool {
@@ -165,6 +168,10 @@ struct DomainRouteState {
     epoch: u64,
     switched_at: Option<Instant>,
     primary_probe_inflight: bool,
+    /// Set when `prefer_next_mirror_at` tentatively steers away from a failing mirror without
+    /// yet having a verified healthy response from the new target. Cleared and broadcast to
+    /// `sub2api_listeners` only once a subsequent request succeeds on the target.
+    pending_healthy_notify: bool,
 }
 
 pub(crate) type LuchiKeySwitchListener = Arc<dyn Fn(&str) + Send + Sync>;
@@ -194,6 +201,7 @@ pub(crate) struct DomainFailoverPlan<'a> {
     pub(crate) order: Vec<usize>,
     pub(crate) start_epoch: u64,
     pub(crate) probe_primary: bool,
+    pub(crate) pending_healthy_notify: bool,
     _probe_guard: Option<DomainProbeGuard<'a>>,
 }
 
@@ -272,6 +280,7 @@ impl LuchiKeyDomainHealth {
                 order: ring_order(configured_idx, len),
                 start_epoch: 0,
                 probe_primary: false,
+                pending_healthy_notify: false,
                 _probe_guard: None,
             };
         };
@@ -300,6 +309,7 @@ impl LuchiKeyDomainHealth {
                 order,
                 start_epoch: state.epoch,
                 probe_primary: true,
+                pending_healthy_notify: state.pending_healthy_notify,
                 _probe_guard: Some(DomainProbeGuard {
                     health: self,
                     family_key: family_key.to_string(),
@@ -311,7 +321,71 @@ impl LuchiKeyDomainHealth {
             order: ring_order(active_idx, len),
             start_epoch: state.epoch,
             probe_primary: false,
+            pending_healthy_notify: state.pending_healthy_notify,
             _probe_guard: None,
+        }
+    }
+
+    /// Tentatively steer the next request to `next_idx` after a non-replay-safe mid-flight
+    /// failure (such as POST 504/520/524 or a dropped connection after request delivery).
+    ///
+    /// Respects any user-pinned mirror (`pinned_index`), stamps `switched_at` so primary is
+    /// re-probed after `LUCHIKEY_FAILOVER_TTL`, and intentionally does NOT notify global
+    /// `sub2api_listeners` until a subsequent request observes a verified healthy response.
+    pub(crate) fn prefer_next_mirror_at(
+        &self,
+        family_key: &str,
+        configured_idx: usize,
+        expected_epoch: u64,
+        next_idx: usize,
+        now: Instant,
+    ) {
+        let len = LUCHIKEY_DOMAIN_SUFFIXES.len();
+        let configured_idx = configured_idx % len;
+        let next_idx = next_idx % len;
+        let mut map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        if let Some(state) = map.get_mut(family_key) {
+            if state.epoch != expected_epoch || state.pinned_index.is_some() {
+                return;
+            }
+            if state.active_index != next_idx {
+                state.active_index = next_idx;
+                state.epoch = state.epoch.saturating_add(1);
+                state.switched_at = (next_idx != configured_idx).then_some(now);
+                state.pending_healthy_notify = family_key == "sub2api";
+            } else if next_idx != configured_idx && state.switched_at.is_none() {
+                state.switched_at = Some(now);
+            }
+        } else if next_idx != configured_idx {
+            if map.len() >= MAX_DOMAIN_HEALTH_ENTRIES {
+                if let Some(oldest_key) = map
+                    .iter()
+                    .filter(|(_, state)| state.pinned_index.is_none())
+                    .min_by_key(|(_, state)| state.switched_at.unwrap_or(now))
+                    .or_else(|| {
+                        map.iter()
+                            .min_by_key(|(_, state)| state.switched_at.unwrap_or(now))
+                    })
+                    .map(|(k, _)| k.clone())
+                {
+                    map.remove(&oldest_key);
+                }
+            }
+            map.insert(
+                family_key.to_string(),
+                DomainRouteState {
+                    active_index: next_idx,
+                    pinned_index: None,
+                    epoch: 1,
+                    switched_at: Some(now),
+                    primary_probe_inflight: false,
+                    pending_healthy_notify: family_key == "sub2api",
+                },
+            );
         }
     }
 
@@ -341,6 +415,7 @@ impl LuchiKeyDomainHealth {
                     .map(|idx| idx % len)
                     .unwrap_or(configured_idx);
                 let changed = state.active_index != chosen_idx;
+                let notify_pending = std::mem::take(&mut state.pending_healthy_notify);
                 if changed {
                     state.active_index = chosen_idx;
                     state.epoch = state.epoch.saturating_add(1);
@@ -350,7 +425,7 @@ impl LuchiKeyDomainHealth {
                 } else if state.switched_at.is_none() {
                     state.switched_at = Some(now);
                 }
-                (changed && family_key == "sub2api").then(|| {
+                ((changed || notify_pending) && family_key == "sub2api").then(|| {
                     format!(
                         "https://{}",
                         luchikey_gateway_host_for_domain(family_key, chosen_idx)
@@ -381,6 +456,7 @@ impl LuchiKeyDomainHealth {
                         epoch: 1,
                         switched_at: Some(now),
                         primary_probe_inflight: false,
+                        pending_healthy_notify: false,
                     },
                 );
                 (family_key == "sub2api").then(|| {
@@ -434,6 +510,7 @@ impl LuchiKeyDomainHealth {
                 state.epoch = state.epoch.saturating_add(1);
                 state.switched_at = None;
                 state.primary_probe_inflight = false;
+                state.pending_healthy_notify = false;
                 true
             } else {
                 false
@@ -491,12 +568,14 @@ impl LuchiKeyDomainHealth {
                 epoch: 0,
                 switched_at: None,
                 primary_probe_inflight: false,
+                pending_healthy_notify: false,
             });
             entry.active_index = normalized_idx;
             entry.pinned_index = Some(normalized_idx);
             entry.epoch = entry.epoch.saturating_add(1);
             entry.switched_at = None;
             entry.primary_probe_inflight = false;
+            entry.pending_healthy_notify = false;
             (prev, format!("https://{next_host}"))
         };
         if self.refresh_pools_on_switch {
@@ -578,8 +657,10 @@ impl LuchiKeyDomainHealth {
                     state.epoch = state.epoch.saturating_add(1);
                     state.switched_at = (winner_idx != configured_idx).then_some(now);
                     state.primary_probe_inflight = false;
+                    state.pending_healthy_notify = false;
                 } else if winner_idx == configured_idx {
                     state.switched_at = None;
+                    state.pending_healthy_notify = false;
                 }
                 let next_host = luchikey_gateway_host_for_domain(&family_key, winner_idx);
                 (changed, Some(prev), format!("https://{next_host}"))
@@ -605,6 +686,7 @@ impl LuchiKeyDomainHealth {
                         epoch: 1,
                         switched_at: Some(now),
                         primary_probe_inflight: false,
+                        pending_healthy_notify: false,
                     },
                 );
                 (true, None, format!("https://{next_host}"))
@@ -651,6 +733,7 @@ impl LuchiKeyDomainHealth {
                     state.epoch = state.epoch.saturating_add(1);
                     state.switched_at = Some(now);
                     state.primary_probe_inflight = false;
+                    state.pending_healthy_notify = false;
                     true
                 }
             } else if failed_idx == 0 {
@@ -662,6 +745,7 @@ impl LuchiKeyDomainHealth {
                         epoch: 1,
                         switched_at: Some(now),
                         primary_probe_inflight: false,
+                        pending_healthy_notify: false,
                     },
                 );
                 true
@@ -742,11 +826,13 @@ impl LuchiKeyDomainHealth {
                 epoch: 0,
                 switched_at: None,
                 primary_probe_inflight: false,
+                pending_healthy_notify: false,
             });
         entry.active_index = active_index % LUCHIKEY_DOMAIN_SUFFIXES.len();
         entry.epoch = entry.epoch.saturating_add(1);
         entry.switched_at = Instant::now().checked_sub(age);
         entry.primary_probe_inflight = false;
+        entry.pending_healthy_notify = false;
     }
 }
 
@@ -1662,7 +1748,7 @@ impl RequestForwarder {
                     if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                         (failover_ctx, candidate.domain_index)
                     {
-                        if (attempt_pos > 0 || plan.probe_primary)
+                        if (attempt_pos > 0 || plan.probe_primary || plan.pending_healthy_notify)
                             && is_luchikey_sticky_healthy_response(status, resp_headers)
                         {
                             health.commit_healthy_at(
@@ -1896,7 +1982,7 @@ fn prefer_next_mirror(
     if let (Some((health, family_key, configured_idx, plan)), Some(next_idx)) =
         (failover_ctx, next_domain_index)
     {
-        health.commit_healthy_at(
+        health.prefer_next_mirror_at(
             family_key,
             configured_idx,
             plan.start_epoch,
@@ -4514,5 +4600,75 @@ mod tests {
         assert_eq!(*seen_compressed.lock().unwrap(), vec![true]);
         assert!(!is_host_in_gzip_cooldown(test_host));
         server.abort();
+    }
+
+    #[test]
+    fn prefer_next_mirror_respects_pin_and_defers_listener_until_healthy_commit() {
+        let health = LuchiKeyDomainHealth::new();
+        let observed = Arc::new(Mutex::new(Vec::<String>::new()));
+        let observed_cb = Arc::clone(&observed);
+        health.register_sub2api_switch_listener(Arc::new(move |origin| {
+            observed_cb.lock().unwrap().push(origin.to_string());
+        }));
+
+        let t0 = Instant::now();
+        // 1. Pinned mirror must NOT be overridden or broadcast by tentative avoidance.
+        health.apply_preferred_origin(Some("https://sub2api.luchikey.com")); // idx 4
+        let pinned_plan = health.plan_order_at("sub2api", 0, t0);
+        health.prefer_next_mirror_at("sub2api", 0, pinned_plan.start_epoch, 1, t0);
+        drop(pinned_plan);
+        assert_eq!(health.active_index_for("sub2api"), Some(4));
+        assert!(observed.lock().unwrap().is_empty());
+
+        // 2. Unpinned mirror steers next request to idx 1, sets TTL timer, and does NOT notify
+        //    listeners until a verified healthy response commits it.
+        health.apply_preferred_origin(None);
+        let plan0 = health.plan_order_at("sub2api", 0, t0);
+        health.prefer_next_mirror_at("sub2api", 0, plan0.start_epoch, 1, t0);
+        drop(plan0);
+        assert_eq!(health.active_index_for("sub2api"), Some(1));
+        assert!(
+            observed.lock().unwrap().is_empty(),
+            "unprobed tentative mirror switch must not broadcast to global listeners"
+        );
+
+        // Primary must be scheduled for re-probe after LUCHIKEY_FAILOVER_TTL.
+        let expired_plan = health.plan_order_at(
+            "sub2api",
+            0,
+            t0 + LUCHIKEY_FAILOVER_TTL + Duration::from_secs(1),
+        );
+        assert!(expired_plan.probe_primary);
+        assert_eq!(expired_plan.order[0], 0);
+        drop(expired_plan);
+
+        // Once the steered mirror returns a verified healthy response, listeners ARE notified.
+        let plan1 = health.plan_order_at("sub2api", 0, t0 + Duration::from_secs(1));
+        assert!(plan1.pending_healthy_notify);
+        health.commit_healthy_at(
+            "sub2api",
+            0,
+            plan1.start_epoch,
+            1,
+            t0 + Duration::from_secs(1),
+        );
+        drop(plan1);
+        assert_eq!(
+            observed.lock().unwrap().as_slice(),
+            &["https://sub2api.luchi.cc".to_string()]
+        );
+
+        // Subsequent commits on the same already-verified mirror do not duplicate notifications.
+        let plan2 = health.plan_order_at("sub2api", 0, t0 + Duration::from_secs(2));
+        assert!(!plan2.pending_healthy_notify);
+        health.commit_healthy_at(
+            "sub2api",
+            0,
+            plan2.start_epoch,
+            1,
+            t0 + Duration::from_secs(2),
+        );
+        drop(plan2);
+        assert_eq!(observed.lock().unwrap().len(), 1);
     }
 }

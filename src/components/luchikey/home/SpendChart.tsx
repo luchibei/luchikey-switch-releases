@@ -157,7 +157,7 @@ function WeekBars({ week, locale }: { week: SpendWeek; locale: string }) {
             className="flex min-w-0 flex-1 flex-col items-center justify-end"
           >
             {day.isToday && (
-              <span className="lk-num mb-1 self-end whitespace-nowrap text-[11.5px] font-extrabold leading-[14px] text-[var(--lk-ink-1)]">
+              <span className="lk-num mb-1 whitespace-nowrap text-center text-[11.5px] font-extrabold leading-[14px] text-[var(--lk-ink-1)]">
                 {formatUsd(day.cost, locale)}
               </span>
             )}

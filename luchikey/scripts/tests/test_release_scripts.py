@@ -68,6 +68,20 @@ class VerifyMinisignVersionBindingTests(unittest.TestCase):
             ),
             "1.0.5-rc.1",
         )
+        self.assertEqual(
+            verify_mod.verify_trusted_comment_version(
+                "timestamp:1\tfile:LuchiKey-Switch_1.0.5_amd64.deb\tversion:1.0.5",
+                "1.0.5",
+            ),
+            "1.0.5",
+        )
+        self.assertEqual(
+            verify_mod.verify_trusted_comment_version(
+                "timestamp:1\tfile:LuchiKey-Switch_1.0.5-rc.1_amd64.deb",
+                "1.0.5-rc.1",
+            ),
+            "1.0.5-rc.1",
+        )
 
     def test_rejects_downgrade_missing_and_conflicting_versions(self) -> None:
         with self.assertRaises(ValueError):
@@ -134,7 +148,10 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             self.assertIn("darwin-aarch64", manifest["platforms"])
 
             ver_dir = out_dir / f"v{ver}"
-            sums_text = (ver_dir / "SHA256SUMS.txt").read_text(encoding="utf-8")
+            sums_bytes = (ver_dir / "SHA256SUMS.txt").read_bytes()
+            self.assertNotIn(b"\r", sums_bytes)
+            self.assertTrue(sums_bytes.endswith(b"\n"))
+            sums_text = sums_bytes.decode("utf-8")
             self.assertIn(dmg_arm.name, sums_text)
             self.assertIn(portable.name, sums_text)
 
@@ -263,6 +280,12 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
                 'https://static.luchikey.com/luchikey-switch/v1.0.38/LuchiKey-Switch_1.0.38_${a}.app.tar.gz',
                 cmd,
             )
+            self.assertIn(
+                'https://static.luchikey.com/luchikey-switch/v1.0.38/SHA256SUMS.txt',
+                cmd,
+            )
+            self.assertIn('{sub(/\\r$/,"")}', cmd)
+            self.assertIn('[ -n "$expected" ] && actual=$(shasum -a 256 "$f" | awk \'{print tolower($1)}\') && [ "$actual" = "$expected" ]', cmd)
             self.assertIn('{ xattr -cr "$d/LuchiKey Switch.app" 2>/dev/null || true; } && open "$d/LuchiKey Switch.app"', cmd)
             self.assertNotIn("com.apple.quarantine", cmd)
 
@@ -308,8 +331,69 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             self.assertIn('id="lk-footer-source"', rendered)
             self.assertIn('id="lk-mac-curl-code"', rendered)
             self.assertIn('id="lk-mac-curl-btn"', rendered)
+            import re as _re
+            code_match = _re.search(r'<code id="lk-mac-curl-code">(.*?)</code>', rendered, flags=_re.DOTALL)
+            btn_match = _re.search(r'<button type="button" id="lk-mac-curl-btn" class="copy-btn" data-copy="(.*?)"', rendered, flags=_re.DOTALL)
+            self.assertIsNotNone(code_match)
+            self.assertIsNotNone(btn_match)
+            assert code_match is not None and btn_match is not None
+            self.assertEqual(code_match.group(1), btn_match.group(1))
 
-    def test_manifest_defaults_to_luchikeyai_origin_and_packaging_guards(self) -> None:
+    def test_mac_curl_awk_strips_crlf_and_matches_prefixes(self) -> None:
+        import os
+        import re
+        import shutil
+        import subprocess
+
+        with tempfile.TemporaryDirectory() as tmp:
+            vdir = pathlib.Path(tmp)
+            tar_name = "LuchiKey-Switch_1.0.65_aarch64.app.tar.gz"
+            (vdir / tar_name).write_bytes(b"arm")
+            cmd = render_mod.resolve_mac_curl_install_cmd(
+                "1.0.65",
+                vdir,
+                {},
+                "https://static.luchikey.com/luchikey-switch/",
+            )
+            assert cmd is not None
+            m = re.search(r"awk -v t=\"([^\"]+)\" '([^']+)'", cmd)
+            self.assertIsNotNone(m, f"Expected awk SHA256SUMS extractor in: {cmd}")
+            assert m is not None
+            awk_target, awk_prog = m.group(1), m.group(2)
+            self.assertEqual(awk_target, tar_name)
+            self.assertIn(r'{sub(/\r$/,"")}', awk_prog)
+
+            candidates: list[str] = []
+            if os.name == "nt":
+                git_bin = shutil.which("git")
+                if git_bin:
+                    git_root = pathlib.Path(git_bin).resolve().parent.parent
+                    for rel in ("usr/bin/awk.exe", "bin/awk.exe"):
+                        p = git_root / rel
+                        if p.is_file():
+                            candidates.append(str(p))
+            awk_on_path = shutil.which("awk")
+            if awk_on_path and awk_on_path not in candidates:
+                candidates.append(awk_on_path)
+            if not candidates:
+                self.skipTest("No awk available on host")
+            awk_bin = candidates[0]
+            digest = "AB" * 32
+            for sample in (
+                f"{digest}  {tar_name}\r\n",
+                f"{digest}  {tar_name}\n",
+                f"{digest} *{tar_name}\r\n",
+                f"{digest}  ./{tar_name}\r\n",
+            ):
+                proc = subprocess.run(
+                    [awk_bin, "-v", f"t={awk_target}", awk_prog],
+                    input=sample.encode("ascii"),
+                    capture_output=True,
+                    check=True,
+                )
+                self.assertEqual(proc.stdout.decode("ascii").strip(), digest.lower())
+
+    def test_manifest_defaults_to_static_luchikey_origin_and_packaging_guards(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = pathlib.Path(tmp)
             win_dir = root / "win"
@@ -326,9 +410,12 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             manifest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
             self.assertTrue(
                 manifest["platforms"]["windows-x86_64"]["url"].startswith(
-                    "https://luchikeyai.com/luchikey-switch/v1.0.38/"
+                    "https://static.luchikey.com/luchikey-switch/v1.0.38/"
                 )
             )
+            sums_bytes = (out_dir / f"v{ver}" / "SHA256SUMS.txt").read_bytes()
+            self.assertNotIn(b"\r", sums_bytes)
+            self.assertIn(".deb.sig", manifest_mod.ALLOWED_RELEASE_SUFFIXES)
 
         repo_root = SCRIPTS_DIR.parent.parent
         # P1-7 / P2-4 / R10 P2-3: Linux portable script quotes Exec= paths with spaces and applies
@@ -347,6 +434,30 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
         self.assertNotIn("<RemoveRegistryValue Id=\"RemoveAutoLaunch\"", wxs)
         self.assertIn('Id="RemoveAutoLaunchOnUninstall"', wxs)
         self.assertIn('(REMOVE = "ALL") AND NOT UPGRADINGPRODUCTCODE', wxs)
+
+        # Canonical default URL and SSH keepalive guards in publish-static-release.ps1
+        publish_ps1 = (SCRIPTS_DIR / "publish-static-release.ps1").read_text(encoding="utf-8")
+        self.assertIn('[string]$PublicBaseUrl = "https://static.luchikey.com/luchikey-switch"', publish_ps1)
+        self.assertIn('"ServerAliveInterval=15"', publish_ps1)
+        self.assertIn('"ServerAliveCountMax=3"', publish_ps1)
+        self.assertIn('if ($DisableSshProxy)', publish_ps1)
+        self.assertIn("newline='\\n'", publish_ps1)
+
+        # Windows signing avoids plaintext /p password on signtool command line
+        sign_ps1 = (SCRIPTS_DIR / "sign-windows.ps1").read_text(encoding="utf-8")
+        self.assertNotIn('"/p"', sign_ps1)
+        self.assertIn('"/sha1"', sign_ps1)
+        self.assertIn("Import-PfxCertificate", sign_ps1)
+        self.assertIn("-DeleteKey", sign_ps1)
+
+        # Release workflow requires Linux packages and enforces non-empty .sig without || true swallowing
+        workflow_yml = (repo_root / ".github" / "workflows" / "luchikey-release.yml").read_text(encoding="utf-8")
+        self.assertIn("linux-x86_64,linux-x86_64-rpm,linux-x86_64-deb", workflow_yml)
+        self.assertIn('test -s "${dest_deb}.sig"', workflow_yml)
+        self.assertIn('test -s "${dest_rpm}.sig"', workflow_yml)
+        self.assertIn('test -s "${dest_appimg}.sig"', workflow_yml)
+        self.assertNotIn('find "$release/bundle/rpm" -maxdepth 1 -type f -name "*-${VERSION}-*.x86_64.rpm" | head -1 || true', workflow_yml)
+        self.assertNotIn('find "$release/bundle/appimage" -maxdepth 1 -type f -name "*.AppImage" | head -1 || true', workflow_yml)
 
     def test_linux_portable_desktop_exec_escaping_roundtrips_freedesktop_two_pass(self) -> None:
         import os
@@ -479,6 +590,10 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
 
             deb = linux_dir / f"LuchiKey-Switch_{ver}_amd64.deb"
             deb.write_bytes(b"deb-bytes")
+            (linux_dir / f"LuchiKey-Switch_{ver}_amd64.deb.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{deb.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
             tar_gz = linux_dir / f"LuchiKey-Switch_{ver}_linux-x64.tar.gz"
             tar_gz.write_bytes(b"linux-tar-bytes")
             appimage = linux_dir / f"LuchiKey-Switch_{ver}_amd64.AppImage"
@@ -497,17 +612,21 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
                 default_windows="nsis",
                 notes="Linux + Windows",
                 pub_date="2026-12-06T12:00:00Z",
-                required_platforms=["windows-x86_64", "linux-x86_64"],
+                required_platforms=["windows-x86_64", "linux-x86_64", "linux-x86_64-deb"],
             )
 
             ver_dir = out_dir / f"v{ver}"
             manifest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
             self.assertIn("linux-x86_64", manifest["platforms"])
             self.assertIn("linux-x86_64-appimage", manifest["platforms"])
+            self.assertIn("linux-x86_64-deb", manifest["platforms"])
 
             dl = json.loads((ver_dir / "downloads.json").read_text(encoding="utf-8"))
             self.assertEqual(dl["version"], ver)
-            ids = {item["id"] for item in dl["artifacts"]}
+            by_id = {item["id"]: item for item in dl["artifacts"]}
+            self.assertEqual(by_id["linux-x64-deb"]["updaterPlatform"], "linux-x86_64-deb")
+            self.assertEqual(by_id["linux-x64-deb"]["signatureFilename"], f"{deb.name}.sig")
+            ids = set(by_id.keys())
             self.assertEqual(
                 ids,
                 {
@@ -644,16 +763,44 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             manifest = json.loads((out_dir / "latest.json").read_text(encoding="utf-8"))
             self.assertEqual(
                 manifest["platforms"]["linux-x86_64-rpm"]["url"],
-                f"https://luchikeyai.com/luchikey-switch/v{ver}/{rpm.name}",
+                f"https://static.luchikey.com/luchikey-switch/v{ver}/{rpm.name}",
             )
             self.assertEqual(
                 manifest["platforms"]["linux-x86_64"]["url"],
-                f"https://luchikeyai.com/luchikey-switch/v{ver}/{appimage.name}",
+                f"https://static.luchikey.com/luchikey-switch/v{ver}/{appimage.name}",
             )
             dl = json.loads((out_dir / f"v{ver}" / "downloads.json").read_text(encoding="utf-8"))
             by_id = {item["id"]: item for item in dl["artifacts"]}
             self.assertEqual(by_id["linux-x64-rpm"]["updaterPlatform"], "linux-x86_64-rpm")
             self.assertEqual(by_id["linux-x64-rpm"]["signatureFilename"], f"{rpm.name}.sig")
+
+    def test_deb_without_sig_fails_fast(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            win_dir = root / "win"
+            linux_dir = root / "linux"
+            out_dir = root / "out"
+            win_dir.mkdir()
+            linux_dir.mkdir()
+
+            ver = "1.0.40"
+            exe = win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe"
+            exe.write_bytes(b"setup-binary")
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-setup.exe.sig").write_text(
+                make_fake_sig(f"timestamp:1\tfile:{exe.name}\tversion:{ver}"),
+                encoding="utf-8",
+            )
+            (win_dir / f"LuchiKey-Switch_{ver}_x64-portable.zip").write_bytes(b"portable-zip")
+            (linux_dir / f"LuchiKey-Switch_{ver}_amd64.deb").write_bytes(b"deb-bytes")
+
+            with self.assertRaises(SystemExit):
+                manifest_mod.build_bundle(
+                    version=ver,
+                    win_dir=win_dir,
+                    mac_dir=None,
+                    linux_dir=linux_dir,
+                    out_root=out_dir,
+                )
 
     def test_download_page_host_switcher_and_mac_curl_rewrite(self) -> None:
         import re
@@ -698,9 +845,9 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             )
             self.assertEqual(rc, 0)
             rendered = html_out.read_text(encoding="utf-8")
-            self.assertIn('rel="canonical" href="https://luchikeyai.com/luchikey-switch/"', rendered)
-            self.assertIn("更新来源：luchikeyai.com/luchikey-switch", rendered)
-            self.assertIn("应用内直连 luchikeyai.com 自动检测更新", rendered)
+            self.assertIn('rel="canonical" href="https://static.luchikey.com/luchikey-switch/"', rendered)
+            self.assertIn("更新来源：static.luchikey.com/luchikey-switch", rendered)
+            self.assertIn("应用内直连 static.luchikey.com 自动检测更新", rendered)
 
             m = re.search(r"<script>(.*?)</script>", rendered, flags=re.DOTALL)
             assert m is not None
@@ -717,7 +864,7 @@ const cases = [
   { host: "static.luchi.cc", origin: "https://static.luchi.cc", expectRelay: "https://sub2api.luchi.cc", expectMirror: "https://luchikeyai.com/luchikey-switch/", expectShown: true },
   { host: "static.luchikey.org", origin: "https://static.luchikey.org", expectRelay: "", expectMirror: "", expectShown: false },
 ];
-const initialCurl = 'curl -fSL "https://luchikeyai.com/luchikey-switch/v1.0.40/LuchiKey-Switch_1.0.40_aarch64.app.tar.gz" -o "$f"';
+const initialCurl = 'curl -fSL "https://static.luchikey.com/luchikey-switch/v1.0.40/LuchiKey-Switch_1.0.40_aarch64.app.tar.gz" -o "$f" && expected=$(curl -fsSL "https://static.luchikey.com/luchikey-switch/v1.0.40/SHA256SUMS.txt" | awk -v t="LuchiKey-Switch_1.0.40_aarch64.app.tar.gz" \'{sub(/\\r$/,"")} $2 == t\')';
 for (const c of cases) {
   const mkEl = (extra = {}) => ({
     attrs: Object.assign({}, extra.attrs || {}),
@@ -733,7 +880,7 @@ for (const c of cases) {
     "lk-mirror-link": mkEl({ hidden: true }),
     "lk-console-link": mkEl({ href: "https://luchikeyai.com" }),
     "lk-docs-link": mkEl({ href: "https://luchikeyai.com/api-docs" }),
-    "lk-footer-source": mkEl({ textContent: "更新来源：luchikeyai.com/luchikey-switch" }),
+    "lk-footer-source": mkEl({ textContent: "更新来源：static.luchikey.com/luchikey-switch" }),
     "lk-mac-curl-code": mkEl({ textContent: initialCurl }),
     "lk-mac-curl-btn": mkEl({ attrs: { "data-copy": initialCurl } }),
   };
@@ -748,7 +895,7 @@ for (const c of cases) {
     if (els["lk-console-link"].href !== c.expectRelay) throw new Error(`${c.host}: console ${els["lk-console-link"].href} != ${c.expectRelay}`);
     if (els["lk-docs-link"].href !== c.expectRelay + "/api-docs") throw new Error(`${c.host}: docs mismatch`);
     if (!els["lk-footer-source"].textContent.includes(c.host)) throw new Error(`${c.host}: footer missing host`);
-    const expectedCurl = initialCurl.replace("https://luchikeyai.com", c.origin);
+    const expectedCurl = initialCurl.replaceAll("https://static.luchikey.com", c.origin);
     if (els["lk-mac-curl-code"].textContent !== expectedCurl) throw new Error(`${c.host}: curl code not rewritten`);
     if (els["lk-mac-curl-btn"].getAttribute("data-copy") !== expectedCurl) throw new Error(`${c.host}: curl data-copy not rewritten`);
   } else {

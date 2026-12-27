@@ -35,6 +35,11 @@ function safeWriteLastSeenVersion(version: string): void {
   }
 }
 
+function hasAnotherOpenDialog(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.querySelector('[role="dialog"][data-state="open"]') !== null;
+}
+
 export function LuchiKeyWhatsNewDialog({
   deferred = false,
 }: {
@@ -70,6 +75,7 @@ export function LuchiKeyWhatsNewDialog({
         return;
       }
       if (decision.shouldShow && decision.entry) {
+        if (hasAnotherOpenDialog()) return;
         setEntry(decision.entry);
         setOpen(true);
       }
@@ -113,7 +119,7 @@ export function LuchiKeyWhatsNewDialog({
           </DialogDescription>
         </DialogHeader>
 
-        <ul className="space-y-3 py-1">
+        <ul className="min-h-0 flex-auto space-y-3 overflow-y-auto px-6 py-1">
           {entry.items.map((item) => (
             <li
               key={item.title.en}

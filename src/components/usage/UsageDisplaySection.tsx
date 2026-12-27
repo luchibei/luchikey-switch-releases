@@ -1,5 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { reportFrontendError } from "@/lib/frontendLogger";
+import { isImeComposing } from "@/utils/domUtils";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -327,7 +329,12 @@ export function UsageDisplaySection({
                   }}
                   onBlur={commitRate}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter") commitRate();
+                    if (
+                      event.key === "Enter" &&
+                      !isImeComposing(event.nativeEvent)
+                    ) {
+                      commitRate();
+                    }
                   }}
                 />
                 <span className="shrink-0">{currency}</span>
@@ -405,7 +412,7 @@ export function UsageDisplaySection({
                       void settingsApi
                         .openExternal(rateProvider.url)
                         .catch((error: unknown) => {
-                          console.error(
+                          reportFrontendError(
                             "[UsageDisplaySection] Failed to open rate attribution URL",
                             error,
                           );
@@ -420,7 +427,7 @@ export function UsageDisplaySection({
                         void settingsApi
                           .openExternal(rateProvider.url)
                           .catch((error: unknown) => {
-                            console.error(
+                            reportFrontendError(
                               "[UsageDisplaySection] Failed to open rate attribution URL",
                               error,
                             );

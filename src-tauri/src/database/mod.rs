@@ -62,13 +62,68 @@ use crate::error::AppError;
 use rusqlite::{hooks::Action, Connection};
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 // DAO 方法通过 impl Database 提供，无需额外导出
 
 /// 当前 Schema 版本号
 /// 每次修改表结构时递增，并在 schema.rs 中添加相应的迁移逻辑
 pub(crate) const SCHEMA_VERSION: i32 = 32;
+
+/// 迁移前自动备份失败的诊断记录，供日志排查与健康自检使用。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PreMigrationBackupFailure {
+    pub from_version: i32,
+    pub to_version: i32,
+    pub error: String,
+}
+
+fn pre_migration_backup_failures() -> &'static Mutex<Vec<PreMigrationBackupFailure>> {
+    static FAILURES: OnceLock<Mutex<Vec<PreMigrationBackupFailure>>> = OnceLock::new();
+    FAILURES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 读取最近记录的迁移前数据库备份失败诊断快照（不清空）。
+#[allow(dead_code)]
+pub fn pre_migration_backup_failures_snapshot() -> Vec<PreMigrationBackupFailure> {
+    pre_migration_backup_failures()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+#[cfg(unix)]
+pub(crate) fn restrict_file_permissions_0600(path: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    match std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => {
+            log::warn!("Failed to restrict permissions on {}: {e}", path.display());
+        }
+    }
+}
+
+#[cfg(unix)]
+fn restrict_db_sidecars_and_backups_0600(db_path: &std::path::Path) {
+    restrict_file_permissions_0600(db_path);
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut sidecar = db_path.as_os_str().to_owned();
+        sidecar.push(suffix);
+        restrict_file_permissions_0600(std::path::Path::new(&sidecar));
+    }
+    if let Some(backup_dir) = db_path.parent().map(|p| p.join("backups")) {
+        if let Ok(entries) = std::fs::read_dir(&backup_dir) {
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.extension().and_then(|ext| ext.to_str()) == Some("db") {
+                    restrict_file_permissions_0600(&path);
+                }
+            }
+        }
+    }
+}
 
 /// 数据库初始化结果：在单次打开连接内区分「可用」与「磁盘数据库版本过新」。
 pub enum DatabaseInitOutcome {
@@ -296,19 +351,9 @@ impl Database {
             });
         }
 
-        // 数据库包含供应商 API Key 与账号凭据，在 Unix 上始终收紧为仅属主可读写（0600）。
+        // 数据库包含供应商 API Key 与账号凭据，在 Unix 上始终收紧主库、WAL/SHM 与备份文件为仅属主可读写（0600）。
         #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            if let Err(e) =
-                std::fs::set_permissions(&db_path, std::fs::Permissions::from_mode(0o600))
-            {
-                log::warn!(
-                    "Failed to restrict permissions on {}: {e}",
-                    db_path.display()
-                );
-            }
-        }
+        restrict_db_sidecars_and_backups_0600(&db_path);
 
         // 启用外键约束
         conn.execute("PRAGMA foreign_keys = ON;", [])
@@ -320,6 +365,9 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         Self::configure_connection(&conn)?;
+        // WAL 模式下 `-wal`/`-shm` 可能在 configure_connection 之后才创建，再同步收紧一次权限。
+        #[cfg(unix)]
+        restrict_db_sidecars_and_backups_0600(&db_path);
         let read_cache = Arc::new(read_cache::ProxyReadCache {
             failover_reader: Some(Mutex::new(dao::failover::FailoverReader::open(&db_path)?)),
             ..Default::default()
@@ -347,7 +395,18 @@ impl Database {
                 stored_version
             );
             if let Err(e) = db.backup_database_file() {
-                log::warn!("Pre-migration backup failed, continuing migration: {e}");
+                let err_text = e.to_string();
+                log::error!(
+                    "Pre-migration backup failed (v{stored_version} → v{SCHEMA_VERSION}), continuing migration without backup snapshot: {err_text}"
+                );
+                pre_migration_backup_failures()
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .push(PreMigrationBackupFailure {
+                        from_version: stored_version,
+                        to_version: SCHEMA_VERSION,
+                        error: err_text,
+                    });
             }
         }
 

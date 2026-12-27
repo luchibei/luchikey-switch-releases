@@ -26,6 +26,7 @@ import { relayQueryKeys, useGatewaySettings } from "../account/queries";
 import { useCooldown } from "../account/useCooldown";
 import { useMirrorOriginSwitch } from "../shell/MirrorOriginMenu";
 import { affCodeFrom, emailProblem, suggestEmailTypo } from "./authRules";
+import { affCodeShaped } from "./inviteLink";
 import { AgreementLoadFailed } from "./AgreementField";
 import { AgreementGateField, useAgreementGate } from "./AgreementGate";
 import { BrowserAuthSection } from "./BrowserAuthSection";
@@ -134,7 +135,9 @@ export function LoginForm({
   } | null>(null);
   const [createInviteCode, setCreateInviteCode] = useState("");
   const [createAffCode, setCreateAffCode] = useState("");
+  const [createAffError, setCreateAffError] = useState<string | null>(null);
   const inviteInputRef = useRef<HTMLInputElement>(null);
+  const createAffInputRef = useRef<HTMLInputElement>(null);
   // kind：agreement 没勾协议、submit 没填好（本地就能说清）、request 网关拒绝或连不上
   // （只有这种在提示下面放「联系客服」）
   const [errorState, setErrorState] = useState<{
@@ -364,6 +367,12 @@ export function LoginForm({
     }
     const trimmedInvite = createInviteCode.trim();
     const trimmedAff = affCodeFrom(createAffCode).trim();
+    const bothCodes =
+      Boolean(gatewaySettings?.invitationCodeEnabled) &&
+      gatewaySettings?.lotteryAffiliateCompatEnabled === true;
+    const showCreateReferral =
+      Boolean(gatewaySettings?.affiliateEnabled) &&
+      (!gatewaySettings?.invitationCodeEnabled || bothCodes);
     if (
       confirmCreate &&
       gatewaySettings?.invitationCodeEnabled &&
@@ -376,6 +385,19 @@ export function LoginForm({
       inviteInputRef.current?.focus();
       return;
     }
+    if (
+      confirmCreate &&
+      showCreateReferral &&
+      trimmedAff &&
+      !affCodeShaped(trimmedAff)
+    ) {
+      const msg = t("luchikey.auth.register.affInvalid");
+      setCreateAffError(msg);
+      setErrorState({ message: msg, kind: "submit" });
+      createAffInputRef.current?.focus();
+      return;
+    }
+    setCreateAffError(null);
     inFlightRef.current = true;
     setSubmitting(true);
     setErrorState(null);
@@ -388,7 +410,9 @@ export function LoginForm({
         ...(confirmCreate && trimmedInvite
           ? { inviteCode: trimmedInvite }
           : {}),
-        ...(confirmCreate && trimmedAff ? { affCode: trimmedAff } : {}),
+        ...(confirmCreate && showCreateReferral && trimmedAff
+          ? { affCode: trimmedAff }
+          : {}),
         agreementAccepted: true,
       });
       if (!mountedRef.current) return;
@@ -534,6 +558,10 @@ export function LoginForm({
         onRestart={(message) => {
           setTwoFactorEmail(null);
           setPassword("");
+          setEmailCode("");
+          setCodeSentTo(null);
+          setCreateConfirm(null);
+          setCreateAffError(null);
           // 原来那张验证码已经用掉，回来会换一张新的
           setCaptchaAnswer("");
           setErrorState(message ? { message, kind: "request" } : null);
@@ -899,13 +927,21 @@ export function LoginForm({
                       />
                     </div>
                   )}
-                  {gatewaySettings?.affiliateEnabled && (
-                    <ReferralField
-                      value={createAffCode}
-                      onValueChange={setCreateAffCode}
-                      disabled={formBusy}
-                    />
-                  )}
+                  {gatewaySettings?.affiliateEnabled &&
+                    (!gatewaySettings?.invitationCodeEnabled ||
+                      gatewaySettings?.lotteryAffiliateCompatEnabled ===
+                        true) && (
+                      <ReferralField
+                        ref={createAffInputRef}
+                        value={createAffCode}
+                        onValueChange={(next) => {
+                          setCreateAffCode(next);
+                          if (createAffError) setCreateAffError(null);
+                        }}
+                        error={createAffError ?? undefined}
+                        disabled={formBusy}
+                      />
+                    )}
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
                     <PillButton
                       type="submit"

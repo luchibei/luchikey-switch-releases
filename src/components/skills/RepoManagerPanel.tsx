@@ -37,6 +37,7 @@ import {
   parseRepoUrl,
   repoWebUrl,
 } from "./repoUrl";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 interface RepoManagerPanelProps {
   repos: SkillRepo[];
@@ -189,7 +190,7 @@ export function RepoManagerPanel({
     try {
       await settingsApi.openExternal(repoWebUrl(repo));
     } catch (err) {
-      console.error("Failed to open URL:", err);
+      reportFrontendError("Failed to open URL:", err);
     }
   };
 

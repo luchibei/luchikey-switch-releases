@@ -1231,7 +1231,7 @@ describe("UnifiedSkillsPanel", () => {
       expect(m.toastError).toHaveBeenCalledWith(
         "common.error",
         expect.objectContaining({
-          description: "Error: refresh failed",
+          description: "refresh failed",
         }),
       ),
     );

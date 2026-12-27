@@ -169,6 +169,7 @@ describe("LoginForm email verification code login (#497 P1-2)", () => {
         externalCaptcha: false,
         invitationCodeEnabled: true,
         affiliateEnabled: true,
+        lotteryAffiliateCompatEnabled: true,
       }),
     );
     relayAccountApi.loginWithEmailCode

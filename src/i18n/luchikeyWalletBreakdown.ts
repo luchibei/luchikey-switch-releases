@@ -84,6 +84,8 @@ const zh: Messages = {
       clearSearch: "清除搜索",
       emptySearch: "没有匹配「{{keyword}}」的订单",
       refundCheckFailed: "退款资格加载失败，已完成订单暂无法发起退款。",
+      invoiceStatusCheckFailed:
+        "开票状态查询失败，为避免重复退款已暂缓退款按钮，请重试。",
       refundCheckRetry: "重试",
       openUidInConsole: "网页查看 UID",
     },
@@ -186,6 +188,8 @@ const zhTW: Messages = {
       clearSearch: "清除搜尋",
       emptySearch: "沒有符合「{{keyword}}」的訂單",
       refundCheckFailed: "退款資格載入失敗，已完成訂單暫無法發起退款。",
+      invoiceStatusCheckFailed:
+        "開票狀態查詢失敗，為避免重複退款已暫緩退款按鈕，請重試。",
       refundCheckRetry: "重試",
       openUidInConsole: "網頁檢視 UID",
     },
@@ -294,6 +298,8 @@ const en: Messages = {
       emptySearch: "No orders match “{{keyword}}”",
       refundCheckFailed:
         "Could not load refund eligibility. Self-service refund is temporarily hidden.",
+      invoiceStatusCheckFailed:
+        "Could not verify invoice status. Self-service refund is paused to prevent duplicate refunds; please retry.",
       refundCheckRetry: "Retry",
       openUidInConsole: "View UID on web",
     },

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { isImeComposing } from "@/utils/domUtils";
 import { toast } from "@/lib/toast";
 import { Pencil, RotateCcw, Check, X, Download, Trash2 } from "lucide-react";
 import {
@@ -384,6 +385,7 @@ export function BackupListSection({
                         value={editValue}
                         onChange={(e) => setEditValue(e.target.value)}
                         onKeyDown={(e) => {
+                          if (isImeComposing(e.nativeEvent)) return;
                           if (e.key === "Enter") handleConfirmRename();
                           if (e.key === "Escape") handleCancelRename();
                         }}

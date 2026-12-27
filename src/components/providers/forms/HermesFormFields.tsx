@@ -41,6 +41,7 @@ import { useCommittableRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
 import { hermesPresetModelSources } from "@/config/presetModelMetadata";
 import { fillHermesModel, metadataFilledAnything } from "./modelMetadataFill";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 interface HermesFormFieldsProps {
   baseUrl: string;
@@ -176,7 +177,7 @@ export function HermesFormFields({
         }
       })
       .catch((err) => {
-        console.warn("[ModelFetch] Failed:", err);
+        reportFrontendError("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => setIsFetchingModels(false));

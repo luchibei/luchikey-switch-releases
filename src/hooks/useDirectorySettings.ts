@@ -1,8 +1,15 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MutableRefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { homeDir } from "@tauri-apps/api/path";
 import { settingsApi } from "@/lib/api";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   DIRECTORY_APP,
@@ -84,7 +91,7 @@ function loadInitialDirectorySnapshot(): Promise<DirectoryLoadSnapshot> {
         DIRECTORY_APPS.map(({ app }) => settingsApi.getConfigDir(app)),
       ),
       getHomeDir().catch((error) => {
-        console.error(
+        reportFrontendError(
           "[useDirectorySettings] Failed to resolve home directory",
           error,
         );
@@ -108,7 +115,7 @@ const computeDefaultAppConfigDir = async (): Promise<string | undefined> => {
     const home = await getHomeDir();
     return joinHomePath(home, ".luchikey-switch");
   } catch (error) {
-    console.error(
+    reportFrontendError(
       "[useDirectorySettings] Failed to resolve default app config dir",
       error,
     );
@@ -128,7 +135,7 @@ const computeDefaultConfigDir = async (
       defaultFolderForApp(app, home, settings, language),
     );
   } catch (error) {
-    console.error(
+    reportFrontendError(
       "[useDirectorySettings] Failed to resolve default config dir",
       error,
     );
@@ -144,9 +151,11 @@ export interface UseDirectorySettingsProps {
 
 export interface UseDirectorySettingsResult {
   appConfigDir?: string;
+  appConfigDirRef: MutableRefObject<string | undefined>;
   resolvedDirs: ResolvedDirectories;
   isLoading: boolean;
   initialAppConfigDir?: string;
+  initialAppConfigDirRef: MutableRefObject<string | undefined>;
   /** 保存成功后把已保存的数据目录换成刚存的值 */
   commitAppConfigDir: (value: string | undefined) => void;
   updateDirectory: (app: DirectoryAppId, value?: string) => void;
@@ -182,6 +191,8 @@ export function useDirectorySettings({
   const [appConfigDir, setAppConfigDir] = useState<string | undefined>(
     undefined,
   );
+  const appConfigDirRef = useRef<string | undefined>(undefined);
+  appConfigDirRef.current = appConfigDir;
   const [resolvedDirs, setResolvedDirs] =
     useState<ResolvedDirectories>(emptyDirectories);
   const [isLoading, setIsLoading] = useState(enabled);
@@ -248,12 +259,13 @@ export function useDirectorySettings({
         });
         defaultsRef.current = defaults;
 
+        appConfigDirRef.current = normalizedOverride;
         setAppConfigDir(normalizedOverride);
         commitAppConfigDir(normalizedOverride);
 
         setResolvedDirs(resolved);
       } catch (error) {
-        console.error(
+        reportFrontendError(
           "[useDirectorySettings] Failed to load directory info",
           error,
         );
@@ -379,7 +391,7 @@ export function useDirectorySettings({
           );
         },
         (error) => {
-          console.error(
+          reportFrontendError(
             "[useDirectorySettings] Failed to resolve config dir",
             error,
           );
@@ -402,6 +414,7 @@ export function useDirectorySettings({
     (key: DirectoryKey, value?: string) => {
       const sanitized = sanitizeDir(value);
       if (key === "appConfig") {
+        appConfigDirRef.current = sanitized;
         setAppConfigDir(sanitized);
       } else {
         const field = directoryFieldForApp(
@@ -454,7 +467,10 @@ export function useDirectorySettings({
         if (!sanitized) return;
         updateDirectoryState(app, sanitized);
       } catch (error) {
-        console.error("[useDirectorySettings] Failed to pick directory", error);
+        reportFrontendError(
+          "[useDirectorySettings] Failed to pick directory",
+          error,
+        );
         toast.error(t("settings.selectDirFailed"), {
           description: extractErrorMessage(error) || undefined,
         });
@@ -471,7 +487,7 @@ export function useDirectorySettings({
       if (!sanitized) return;
       updateDirectoryState("appConfig", sanitized);
     } catch (error) {
-      console.error(
+      reportFrontendError(
         "[useDirectorySettings] Failed to pick app config directory",
         error,
       );
@@ -531,6 +547,7 @@ export function useDirectorySettings({
         directoryRevisionsRef.current[key] =
           (directoryRevisionsRef.current[key] ?? 0) + 1;
       }
+      appConfigDirRef.current = initialAppConfigDirRef.current;
       setAppConfigDir(initialAppConfigDirRef.current);
       const next = emptyDirectories();
       next.appConfig =
@@ -545,9 +562,11 @@ export function useDirectorySettings({
 
   return {
     appConfigDir,
+    appConfigDirRef,
     resolvedDirs,
     isLoading,
     initialAppConfigDir,
+    initialAppConfigDirRef,
     commitAppConfigDir,
     updateDirectory,
     updateAppConfigDir,

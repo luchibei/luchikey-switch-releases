@@ -1,5 +1,6 @@
 import React from "react";
 import { useTranslation } from "react-i18next";
+import { isImeComposing } from "@/utils/domUtils";
 import { Button } from "@/components/ui/button";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
@@ -363,7 +364,12 @@ export const CopilotAuthSection: React.FC<CopilotAuthSectionProps> = ({
                 }
               }}
               onKeyDown={(event) => {
-                if (event.key === "Enter") startLogin();
+                if (
+                  event.key === "Enter" &&
+                  !isImeComposing(event.nativeEvent)
+                ) {
+                  startLogin();
+                }
               }}
               className={
                 domainError

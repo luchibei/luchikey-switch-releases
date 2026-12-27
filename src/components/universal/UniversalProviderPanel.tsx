@@ -38,7 +38,7 @@ export function UniversalProviderPanel() {
       const data = await universalProvidersApi.getAll();
       setProviders(data);
     } catch (error) {
-      console.error("Failed to load universal providers:", error);
+      reportFrontendError("Failed to load universal providers", error);
       toast.error(
         t("universalProvider.loadError", {
           defaultValue: "加载统一供应商失败",
@@ -53,9 +53,9 @@ export function UniversalProviderPanel() {
     loadProviders();
   }, [loadProviders]);
 
-  // 添加/编辑供应商（弹窗提交后自己会关，编辑状态由 onClose 清）
+  // 添加/编辑供应商：返回是否保存成功，弹窗仅在成功时关闭
   const handleSave = useCallback(
-    async (provider: UniversalProvider) => {
+    async (provider: UniversalProvider): Promise<boolean> => {
       try {
         await universalProvidersApi.upsert(provider);
 
@@ -75,7 +75,7 @@ export function UniversalProviderPanel() {
               }),
             );
             loadProviders();
-            return;
+            return true;
           }
         }
 
@@ -89,31 +89,33 @@ export function UniversalProviderPanel() {
               }),
         );
         loadProviders();
+        return true;
       } catch (error) {
-        console.error("Failed to save universal provider:", error);
+        reportFrontendError("Failed to save universal provider", error);
         toast.error(
           t("universalProvider.saveError", {
             defaultValue: "保存统一供应商失败",
           }),
         );
+        return false;
       }
     },
     [editingProvider, loadProviders, t],
   );
 
-  // 保存并同步供应商（编辑弹窗提交后自己会关，编辑状态由 onClose 清）
+  // 保存并同步供应商：返回是否保存成功，弹窗仅在成功时关闭
   const handleSaveAndSync = useCallback(
-    async (provider: UniversalProvider) => {
+    async (provider: UniversalProvider): Promise<boolean> => {
       try {
         await universalProvidersApi.upsert(provider);
       } catch (error) {
-        console.error("Failed to save universal provider:", error);
+        reportFrontendError("Failed to save universal provider", error);
         toast.error(
           t("universalProvider.saveError", {
             defaultValue: "保存统一供应商失败",
           }),
         );
-        return;
+        return false;
       }
 
       // 改动已经存进去了：同步失败也要刷新列表，否则再编辑时表单还是旧值，一保存就盖回去
@@ -125,7 +127,7 @@ export function UniversalProviderPanel() {
           }),
         );
       } catch (error) {
-        console.error("Saved universal provider but sync failed:", error);
+        reportFrontendError("Saved universal provider but sync failed", error);
         toast.warning(
           t("universalProvider.savedButSyncFailed", {
             defaultValue: "统一供应商已保存，但同步失败",
@@ -133,6 +135,7 @@ export function UniversalProviderPanel() {
         );
       }
       loadProviders();
+      return true;
     },
     [loadProviders, t],
   );
@@ -148,7 +151,7 @@ export function UniversalProviderPanel() {
       );
       loadProviders();
     } catch (error) {
-      console.error("Failed to delete universal provider:", error);
+      reportFrontendError("Failed to delete universal provider", error);
       toast.error(
         t("universalProvider.deleteError", {
           defaultValue: "删除统一供应商失败",
@@ -169,7 +172,7 @@ export function UniversalProviderPanel() {
         t("universalProvider.synced", { defaultValue: "已同步到所有应用" }),
       );
     } catch (error) {
-      console.error("Failed to sync universal provider:", error);
+      reportFrontendError("Failed to sync universal provider", error);
       toast.error(
         t("universalProvider.syncError", {
           defaultValue: "同步统一供应商失败",
@@ -205,7 +208,7 @@ export function UniversalProviderPanel() {
       try {
         await universalProvidersApi.upsert(duplicated);
       } catch (error) {
-        console.error("Failed to duplicate universal provider:", error);
+        reportFrontendError("Failed to duplicate universal provider", error);
         toast.error(
           t("universalProvider.duplicateError", {
             defaultValue: "复制统一供应商失败",
@@ -223,7 +226,10 @@ export function UniversalProviderPanel() {
           }),
         );
       } catch (error) {
-        console.error("Duplicated universal provider but sync failed:", error);
+        reportFrontendError(
+          "Duplicated universal provider but sync failed",
+          error,
+        );
         toast.warning(
           t("universalProvider.duplicatedButSyncFailed", {
             defaultValue: "统一供应商已复制，但同步失败",

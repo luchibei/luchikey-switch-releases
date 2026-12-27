@@ -314,7 +314,9 @@ pub struct PromptRoot {
     pub hermes: PromptConfig,
 }
 
-use crate::config::{copy_file, get_app_config_dir, get_app_config_path, write_json_file};
+use crate::config::{
+    atomic_write_private, get_app_config_dir, get_app_config_path, write_json_file_private,
+};
 use crate::error::AppError;
 use crate::prompt_files::prompt_file_path;
 use crate::provider::ProviderManager;
@@ -862,15 +864,20 @@ impl MultiAppConfig {
     /// 保存配置到文件
     pub fn save(&self) -> Result<(), AppError> {
         let config_path = get_app_config_path();
-        // 先备份旧版（若存在）到 ~/.luchikey-switch/config.json.bak，再写入新内容
+        // 先备份旧版（若存在）到 ~/.luchikey-switch/config.json.bak（0600 私有权限），再写入新内容
         if config_path.exists() {
             let backup_path = get_app_config_dir().join("config.json.bak");
-            if let Err(e) = copy_file(&config_path, &backup_path) {
-                log::warn!("备份 config.json 到 .bak 失败: {e}");
+            match std::fs::read(&config_path) {
+                Ok(bytes) => {
+                    if let Err(e) = atomic_write_private(&backup_path, &bytes) {
+                        log::warn!("备份 config.json 到 .bak 失败: {e}");
+                    }
+                }
+                Err(e) => log::warn!("读取 config.json 准备备份到 .bak 失败: {e}"),
             }
         }
 
-        write_json_file(&config_path, self)?;
+        write_json_file_private(&config_path, self)?;
         Ok(())
     }
 

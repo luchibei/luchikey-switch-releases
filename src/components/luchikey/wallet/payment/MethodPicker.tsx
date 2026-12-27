@@ -5,6 +5,7 @@ import type { PayMethod } from "@/lib/api/relayPayment";
 import type { MethodIssue } from "@/lib/luchikey/methodFit";
 import {
   feeRange,
+  feeWaiverMinForMethod,
   formatPayAmount,
   formatRate,
   isCardMethod,
@@ -23,6 +24,9 @@ export function MethodPicker({
   methods,
   method,
   globalFeeRate = 0,
+  rechargeFeeWaiverMin = 0,
+  usdtRechargeFeeWaiverMin = 0,
+  amount = null,
   issues,
   disabled,
   onChange,
@@ -31,6 +35,9 @@ export function MethodPicker({
   methods: ReadonlyMap<string, PayMethod>;
   method: string | null;
   globalFeeRate?: number;
+  rechargeFeeWaiverMin?: number;
+  usdtRechargeFeeWaiverMin?: number;
+  amount?: number | null;
   issues?: ReadonlyMap<string, MethodIssue | null>;
   disabled: boolean;
   onChange: (method: string) => void;
@@ -67,6 +74,11 @@ export function MethodPicker({
             name={name}
             limits={methods.get(name)}
             globalFeeRate={globalFeeRate}
+            waiverMin={feeWaiverMinForMethod(name, {
+              rechargeFeeWaiverMin,
+              usdtRechargeFeeWaiverMin,
+            })}
+            amount={amount}
             issue={issues?.get(name) ?? null}
             checked={name === method}
             // 方向键在组里移动；Tab 只停在选中的一项（都没选时停在第一项）
@@ -84,6 +96,8 @@ function MethodOption({
   name,
   limits,
   globalFeeRate,
+  waiverMin,
+  amount,
   issue,
   checked,
   focusable,
@@ -93,6 +107,8 @@ function MethodOption({
   name: string;
   limits: PayMethod | undefined;
   globalFeeRate: number;
+  waiverMin: number;
+  amount: number | null;
   issue: MethodIssue | null;
   checked: boolean;
   focusable: boolean;
@@ -104,7 +120,15 @@ function MethodOption({
   const unavailable = limits?.available === false;
   const overLimit = issue?.kind === "tooLow" || issue?.kind === "tooHigh";
   const blocked = unavailable || overLimit;
-  const range = limits ? feeRange(limits, globalFeeRate) : { min: 0, max: 0 };
+  const rawRange = limits
+    ? feeRange(limits, globalFeeRate)
+    : { min: 0, max: 0 };
+  const feeWaived =
+    waiverMin > 0 &&
+    amount !== null &&
+    Number.isFinite(amount) &&
+    amount + 1e-9 >= waiverMin;
+  const range = feeWaived ? { min: 0, max: 0 } : rawRange;
   const subtitle = unavailable
     ? t("luchikey.pay.unavailable")
     : issue?.kind === "tooLow"

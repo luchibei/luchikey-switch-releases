@@ -9,6 +9,7 @@ export interface StatusFocusIntentPayload {
 const statusIntent = createPayloadIntent<StatusFocusIntentPayload>();
 
 export const requestStatusFocus = statusIntent.request;
+export const peekStatusFocusPayload = statusIntent.peek;
 export const takeStatusFocusPayload = statusIntent.take;
 export const clearStatusIntent = statusIntent.clear;
 export const subscribeStatusFocusRequest = statusIntent.subscribe;

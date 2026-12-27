@@ -407,7 +407,11 @@ fn redact_responses_input(r: &Redactor, input: &mut Value) -> usize {
                     Some("compaction" | "compaction_summary" | "context_compaction") => {
                         redact_own_compaction_summary(r, obj)
                     }
-                    Some("function_call_output" | "custom_tool_call_output") if r.tool_results => {
+                    Some(
+                        "function_call_output"
+                        | "custom_tool_call_output"
+                        | "local_shell_call_output",
+                    ) if r.tool_results => {
                         obj.get_mut("output").map_or(0, |o| redact_content(r, o))
                     }
                     // 工具搜索结果：结果文本跟随子开关，带出来的工具定义不碰

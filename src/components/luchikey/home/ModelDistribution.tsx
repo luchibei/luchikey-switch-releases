@@ -113,7 +113,11 @@ export function ModelDistribution() {
           ariaLabel={t("luchikey.usageCharts.models.rangeLabel")}
         />
       </div>
-      <div className="lk-panel flex flex-col gap-2.5 px-4 py-3">
+      <div
+        className={`lk-panel flex flex-col gap-2.5 px-4 py-3 ${
+          query.isPlaceholderData && query.isFetching ? "opacity-70" : ""
+        }`}
+      >
         {query.isError ? (
           <div className="flex flex-wrap items-center justify-between gap-2 text-[12.5px] text-[var(--lk-ink-2)]">
             <span className="min-w-0 flex-1">
@@ -176,7 +180,11 @@ export function ModelDistribution() {
                       <div
                         className="h-full rounded-full bg-[var(--lk-link)]"
                         style={{
-                          width: `${Math.max(2, Math.min(100, ratio * 100))}%`,
+                          width: `${
+                            ratio > 0
+                              ? Math.max(2, Math.min(100, ratio * 100))
+                              : 0
+                          }%`,
                         }}
                       />
                     </div>

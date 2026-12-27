@@ -519,8 +519,14 @@ export const relayAccountApi = {
   exportUsageCsv: (query: Record<string, string>): Promise<SavedFileResult> =>
     invoke("relay_export_usage_csv", { query }),
 
-  /** 一键免密登录官方代充商店（换票码仅经 Rust 和系统浏览器，不进 WebView） */
-  openShopSso: (theme?: string, lang?: string): Promise<void> =>
+  /** 一键免密登录官方代充商店（换票码仅经 Rust 和系统浏览器，不进 WebView）；新版返回降级信息 */
+  openShopSso: (
+    theme?: string,
+    lang?: string,
+  ): Promise<{
+    outcome: "signedIn" | "plain";
+    fallbackKind?: string | null;
+  } | void> =>
     invoke("relay_open_shop_sso", {
       theme: theme ?? null,
       lang: lang ?? null,
@@ -623,6 +629,12 @@ export function openSavedInvoiceFile(
   return relayAccountApi.openSavedInvoiceFile(path, reveal);
 }
 
-export function openShopSso(theme?: string, lang?: string): Promise<void> {
+export function openShopSso(
+  theme?: string,
+  lang?: string,
+): Promise<{
+  outcome: "signedIn" | "plain";
+  fallbackKind?: string | null;
+} | void> {
   return relayAccountApi.openShopSso(theme, lang);
 }

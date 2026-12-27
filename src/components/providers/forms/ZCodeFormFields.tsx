@@ -40,6 +40,7 @@ import { cn } from "@/lib/utils";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
 import { fillZCodeModel, metadataFilledAnything } from "./modelMetadataFill";
 import type { EndpointCandidate, ProviderCategory, ZCodeModel } from "@/types";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 interface ZCodeFormFieldsProps {
   // Provider Kind
@@ -158,7 +159,7 @@ export function ZCodeFormFields({
       })
       .catch((err) => {
         if (generation !== modelFetchGeneration.current) return;
-        console.warn("[ModelFetch] Failed:", err);
+        reportFrontendError("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => {

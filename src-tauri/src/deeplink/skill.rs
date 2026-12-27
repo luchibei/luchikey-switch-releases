@@ -113,6 +113,13 @@ pub async fn import_skill_from_deeplink(
     let enabled = request.enabled.unwrap_or(true);
     let repo_key = format!("{owner}/{name}");
 
+    // 保存前记录既有同主键仓库，安装失败时新建则删、既有则恢复原记录。
+    let previous_repo = state
+        .db
+        .get_skill_repos()?
+        .into_iter()
+        .find(|existing| existing.owner == owner && existing.name == name);
+
     // Save repository record
     let repo = SkillRepo {
         host: GITHUB_HOST.to_string(),
@@ -134,14 +141,28 @@ pub async fn import_skill_from_deeplink(
                 directory: directory.clone(),
                 readme_url: None,
                 repo_host: GITHUB_HOST.to_string(),
-                repo_owner: owner,
-                repo_name: name,
+                repo_owner: owner.clone(),
+                repo_name: name.clone(),
                 repo_branch: branch,
             };
-            let installed = skill_service
+            let installed = match skill_service
                 .install(&state.db, &discoverable, &target_app)
                 .await
-                .map_err(|e| AppError::Message(e.to_string()))?;
+            {
+                Ok(installed) => installed,
+                Err(install_err) => {
+                    let rollback_res = match previous_repo.as_ref() {
+                        Some(prev) => state.db.save_skill_repo(prev),
+                        None => state.db.delete_skill_repo(&owner, &name),
+                    };
+                    if let Err(rollback_err) = rollback_res {
+                        return Err(AppError::Message(format!(
+                            "安装技能失败: {install_err}; 回滚技能仓库记录失败: {rollback_err}"
+                        )));
+                    }
+                    return Err(AppError::Message(install_err.to_string()));
+                }
+            };
             log::info!(
                 "Successfully installed skill '{}' (dir '{}') from deep link for {:?}",
                 installed.id,

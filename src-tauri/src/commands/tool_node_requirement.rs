@@ -33,7 +33,7 @@ pub(super) async fn update_node_gap(
     let current = tokio::task::spawn_blocking(move || update_node_version(&owned))
         .await
         .ok()??;
-    node_gap_for_version(client, package, target, current).await
+    node_gap_for_version(client, package, target, current, None).await
 }
 
 pub(super) async fn selected_node_update_node_gap(
@@ -47,14 +47,16 @@ pub(super) async fn selected_node_update_node_gap(
         return None;
     }
     let tool = tool.to_string();
-    let (package, current) = tokio::task::spawn_blocking(move || {
+    let (package, current, npm_prefix) = tokio::task::spawn_blocking(move || {
+        let npm_prefix = npm_global_package(&tool, &launcher, &real, cfg!(target_os = "windows"))
+            .map(|(prefix, _)| prefix);
         let (package, bins) = node_managed_install_package_and_bins(&tool, &launcher, &real)?;
         let refs: Vec<&Path> = bins.iter().map(PathBuf::as_path).collect();
-        Some((package, node_version_near_dirs(&refs)?))
+        Some((package, node_version_near_dirs(&refs)?, npm_prefix))
     })
     .await
     .ok()??;
-    node_gap_for_version(client, package, target, current).await
+    node_gap_for_version(client, package, target, current, npm_prefix.as_deref()).await
 }
 
 fn node_gap_error(tool: &str, target: &str, gap: NodeRequirementGap) -> String {
@@ -118,8 +120,9 @@ async fn node_gap_for_version(
     package: &str,
     target: &str,
     current: String,
+    npm_prefix: Option<&Path>,
 ) -> Option<NodeRequirementGap> {
-    let required = fetch_engines_node(client, package, target).await?;
+    let required = fetch_engines_node(client, package, target, npm_prefix).await?;
     match node_range_satisfied(&required, &current) {
         Some(false) => Some(NodeRequirementGap { required, current }),
         _ => None,
@@ -383,27 +386,160 @@ fn node_version_near_dirs(bins: &[&Path]) -> Option<String> {
     VERSION_RE.find(&text).map(|m| m.as_str().to_string())
 }
 
-/// 读 `<package>@<version>` 的 `engines.node`。单个版本的元数据，不是整份 packument。
-async fn fetch_engines_node(
+const DEFAULT_NPM_REGISTRY: &str = "https://registry.npmjs.org";
+
+fn normalize_npm_registry_url(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_matches(|c| c == '"' || c == '\'').trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return None;
+    }
+    let parsed = url::Url::parse(trimmed).ok()?;
+    if !matches!(parsed.scheme(), "https" | "http")
+        || parsed.host_str().is_none()
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+    {
+        return None;
+    }
+    Some(trimmed.trim_end_matches('/').to_string())
+}
+
+fn npm_package_scope(package: &str) -> Option<&str> {
+    let (scope, _) = package.split_once('/')?;
+    scope.starts_with('@').then_some(scope)
+}
+
+fn parse_npmrc_registry(content: &str, scope: Option<&str>) -> Option<String> {
+    let scoped_key = scope.map(|s| format!("{s}:registry"));
+    let mut scoped_val: Option<String> = None;
+    let mut general_val: Option<String> = None;
+    for raw_line in content.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') || line.starts_with(';') {
+            continue;
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        if scoped_key
+            .as_deref()
+            .is_some_and(|expected| key.eq_ignore_ascii_case(expected))
+        {
+            if let Some(url) = normalize_npm_registry_url(value) {
+                scoped_val = Some(url);
+            }
+        } else if key.eq_ignore_ascii_case("registry") {
+            if let Some(url) = normalize_npm_registry_url(value) {
+                general_val = Some(url);
+            }
+        }
+    }
+    scoped_val.or(general_val)
+}
+
+fn candidate_npm_registries_from(
+    package: &str,
+    env_registry: Option<&str>,
+    user_npmrc: Option<&str>,
+    prefix_npmrc: Option<&str>,
+) -> Vec<String> {
+    let scope = npm_package_scope(package);
+    let mut registries = Vec::new();
+    let mut push_unique = |candidate: Option<String>| {
+        if let Some(url) = candidate {
+            if !registries
+                .iter()
+                .any(|existing: &String| existing.eq_ignore_ascii_case(&url))
+            {
+                registries.push(url);
+            }
+        }
+    };
+    push_unique(env_registry.and_then(normalize_npm_registry_url));
+    push_unique(user_npmrc.and_then(|text| parse_npmrc_registry(text, scope)));
+    push_unique(prefix_npmrc.and_then(|text| parse_npmrc_registry(text, scope)));
+    push_unique(Some(DEFAULT_NPM_REGISTRY.to_string()));
+    registries
+}
+
+fn resolve_candidate_npm_registries(package: &str, npm_prefix: Option<&Path>) -> Vec<String> {
+    let env_registry = std::env::var("npm_config_registry")
+        .or_else(|_| std::env::var("NPM_CONFIG_REGISTRY"))
+        .ok();
+    let user_npmrc_path = crate::config::get_home_dir().join(".npmrc");
+    let user_npmrc = std::fs::read_to_string(&user_npmrc_path).ok();
+    let prefix_npmrc = npm_prefix.and_then(|prefix| {
+        std::fs::read_to_string(prefix.join("etc").join("npmrc"))
+            .or_else(|_| std::fs::read_to_string(prefix.join(".npmrc")))
+            .ok()
+    });
+    candidate_npm_registries_from(
+        package,
+        env_registry.as_deref(),
+        user_npmrc.as_deref(),
+        prefix_npmrc.as_deref(),
+    )
+}
+
+/// 请求单个 registry；返回 `Some(Some(range))` 表示命中 `engines.node`，
+/// `Some(None)` 表示源站返回了合法 2xx 版本元数据且确实未声明 `engines.node`，
+/// `None` 表示请求失败或非 2xx，应继续回退下一个 registry。
+async fn fetch_engines_node_from_registry(
     client: &reqwest::Client,
+    registry: &str,
     package: &str,
     version: &str,
-) -> Option<String> {
+) -> Option<Option<String>> {
     let url = format!(
-        "https://registry.npmjs.org/{}/{version}",
+        "{}/{}/{version}",
+        registry.trim_end_matches('/'),
         package.replace('/', "%2f")
     );
-    let json = client
+    let resp = client
         .get(url)
         .timeout(LATEST_PROBE_TIMEOUT)
         .send()
         .await
-        .ok()?
-        .json::<serde_json::Value>()
-        .await
         .ok()?;
-    let range = json.get("engines")?.get("node")?.as_str()?.trim();
-    (!range.is_empty()).then(|| range.to_string())
+    if !resp.status().is_success() {
+        return None;
+    }
+    let json = resp.json::<serde_json::Value>().await.ok()?;
+    let range = json
+        .get("engines")
+        .and_then(|engines| engines.get("node"))
+        .and_then(|node| node.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    Some(range)
+}
+
+/// 读 `<package>@<version>` 的 `engines.node`。优先按用户 npmrc / prefix 配置的 registry 查询，
+/// 超时或缺失时再回退 `https://registry.npmjs.org`。
+async fn fetch_engines_node(
+    client: &reqwest::Client,
+    package: &str,
+    version: &str,
+    npm_prefix: Option<&Path>,
+) -> Option<String> {
+    let package_owned = package.to_string();
+    let prefix_owned = npm_prefix.map(Path::to_path_buf);
+    let registries = tokio::task::spawn_blocking(move || {
+        resolve_candidate_npm_registries(&package_owned, prefix_owned.as_deref())
+    })
+    .await
+    .unwrap_or_else(|_| vec![DEFAULT_NPM_REGISTRY.to_string()]);
+
+    for registry in registries {
+        if let Some(result) =
+            fetch_engines_node_from_registry(client, &registry, package, version).await
+        {
+            return result;
+        }
+    }
+    None
 }
 
 type Core = [u64; 3];
@@ -841,5 +977,51 @@ mod tests {
         // 一侧认不出、另一侧满足时仍算满足。
         assert_eq!(node_range_satisfied("lts/* || >=18", "20.0.0"), Some(true));
         assert_eq!(node_range_satisfied(">=20", "not-a-version"), None);
+    }
+
+    #[test]
+    fn npm_registry_candidates_prefer_user_and_prefix_npmrc_then_fallback() {
+        let user_npmrc = "\
+# comment
+registry = https://registry.npmmirror.com/
+@openai:registry = \"https://corp.example.com/npm/\"
+";
+        let prefix_npmrc = "registry=https://prefix.example.com/\n";
+
+        let scoped = candidate_npm_registries_from(
+            "@openai/codex",
+            None,
+            Some(user_npmrc),
+            Some(prefix_npmrc),
+        );
+        assert_eq!(
+            scoped,
+            vec![
+                "https://corp.example.com/npm".to_string(),
+                "https://prefix.example.com".to_string(),
+                "https://registry.npmjs.org".to_string(),
+            ]
+        );
+
+        let unscoped = candidate_npm_registries_from(
+            "openclaw",
+            Some("https://env.example.com/"),
+            Some(user_npmrc),
+            Some(prefix_npmrc),
+        );
+        assert_eq!(
+            unscoped,
+            vec![
+                "https://env.example.com".to_string(),
+                "https://registry.npmmirror.com".to_string(),
+                "https://prefix.example.com".to_string(),
+                "https://registry.npmjs.org".to_string(),
+            ]
+        );
+
+        // Missing or invalid npmrc still falls back to registry.npmjs.org without duplicates.
+        let fallback =
+            candidate_npm_registries_from("openclaw", None, Some("registry=ftp://bad"), None);
+        assert_eq!(fallback, vec!["https://registry.npmjs.org".to_string()]);
     }
 }

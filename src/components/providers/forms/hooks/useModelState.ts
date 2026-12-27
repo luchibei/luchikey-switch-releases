@@ -1,4 +1,5 @@
 import { useState, useCallback, useEffect, useRef } from "react";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 interface UseModelStateProps {
   settingsConfig: string;
@@ -249,7 +250,7 @@ export function useModelState({
         latestConfigRef.current = updatedConfig;
         onConfigChange(updatedConfig);
       } catch (err) {
-        console.error("Failed to update model config:", err);
+        reportFrontendError("Failed to update model config:", err);
       }
     },
     [getSettingsConfig, onConfigChange],

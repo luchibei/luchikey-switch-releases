@@ -164,13 +164,20 @@ function Segmented<T extends string>({
       role="tablist"
       aria-label={label}
       onKeyDown={(event) => {
-        if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
         if (options.length <= 1) return;
+        let nextIdx: number | null = null;
+        if (event.key === "Home") {
+          nextIdx = 0;
+        } else if (event.key === "End") {
+          nextIdx = options.length - 1;
+        } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+          const idx = options.findIndex((o) => o.value === value);
+          const delta = event.key === "ArrowRight" ? 1 : -1;
+          nextIdx =
+            (Math.max(0, idx) + delta + options.length) % options.length;
+        }
+        if (nextIdx === null) return;
         event.preventDefault();
-        const idx = options.findIndex((o) => o.value === value);
-        const delta = event.key === "ArrowRight" ? 1 : -1;
-        const nextIdx =
-          (Math.max(0, idx) + delta + options.length) % options.length;
         const nextOption = options[nextIdx];
         if (!nextOption) return;
         onChange(nextOption.value);
@@ -192,7 +199,7 @@ function Segmented<T extends string>({
             "flex-1 whitespace-nowrap rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             size === "sm" ? "px-2 py-0.5 text-[11px]" : "px-2 py-1 text-xs",
             option.value === value
-              ? "bg-white text-foreground shadow-sm dark:bg-white/[0.16]"
+              ? "bg-white text-foreground shadow-sm ring-1 ring-black/[0.08] dark:bg-white/[0.16] dark:ring-white/[0.14]"
               : "text-foreground/75 hover:text-foreground",
           )}
         >

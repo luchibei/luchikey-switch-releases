@@ -59,7 +59,7 @@ export function GroupSelector({
   groupRates,
   loading = false,
   disabled = false,
-  listMaxHeightClass = "max-h-[240px]",
+  listMaxHeightClass = "max-h-[min(240px,36vh)]",
 }: GroupSelectorProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -165,7 +165,7 @@ export function GroupSelector({
             <div className="relative">
               <Search
                 aria-hidden="true"
-                className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lk-ink-3)]"
+                className="pointer-events-none absolute start-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--lk-ink-3)]"
               />
               <Input
                 id={searchId}
@@ -184,7 +184,7 @@ export function GroupSelector({
                     setSearch("");
                   }
                 }}
-                className={cn(FIELD_CLASS, "h-9 pl-8 pr-10 text-[13px]")}
+                className={cn(FIELD_CLASS, "h-9 ps-8 pe-10 text-[13px]")}
               />
               {search && (
                 <button

@@ -71,6 +71,7 @@ export function useToolRelayState(
   appId: RelayAppId,
   accountKeys: RelayApiKey[] | undefined,
   proxyRunningOverride?: boolean | null,
+  listenWsChanged = true,
 ): ToolRelayState {
   const { data, isLoading } = useProvidersQuery(appId);
   const { data: appModeView } = useAppMode(appId);
@@ -100,7 +101,7 @@ export function useToolRelayState(
   // 后台核对网络后会自己开关 WebSocket，供应商列表不变
   const queryClient = useQueryClient();
   useTauriEvent("codex-websocket-changed", () => {
-    if (appId === "codex") {
+    if (listenWsChanged && appId === "codex") {
       void queryClient.invalidateQueries({
         queryKey: proxyKeys.codexWebSocket,
       });

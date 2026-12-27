@@ -109,7 +109,7 @@ pub async fn relay_set_preferred_origin(
             .advance_route_revision(&crate::app_config::AppType::Codex);
     }
 
-    account.status_result().await
+    Ok(account.status_result_or_origin_snapshot().await)
 }
 
 /// 登录前要勾选同意的协议（和网页版登录页同一份）
@@ -452,12 +452,11 @@ pub async fn relay_open_shop_sso(
     state: State<'_, RelayAccountState>,
     theme: Option<String>,
     lang: Option<String>,
-) -> Result<(), RelayError> {
+) -> Result<StudioOpenOutcome, RelayError> {
     state
         .account()?
         .open_shop_sso(&app, theme.as_deref(), lang.as_deref())
         .await
-        .map(|_| ())
 }
 
 /// 一键免密在用户默认系统浏览器中打开中转站网页控制台（用于 Passkey / WebAuthn 等需要系统浏览器的页面）。

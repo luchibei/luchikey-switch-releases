@@ -1358,7 +1358,7 @@ impl GatewayClient {
                 }));
         };
 
-        match finish_binary_body(response, max_bytes).await {
+        match finish_binary_body(response, max_bytes, true).await {
             Ok(bin) => {
                 commit_on_success(winner_idx);
                 Ok(bin)
@@ -1769,7 +1769,12 @@ impl GatewayClient {
         let response = self
             .send_binary_headers_once(origin, method, path, query, bearer, timeout)
             .await?;
-        finish_binary_body(response, max_bytes).await
+        finish_binary_body(
+            response,
+            max_bytes,
+            *method == Method::GET || *method == Method::HEAD,
+        )
+        .await
     }
 
     async fn send_once<T: DeserializeOwned>(
@@ -1811,13 +1816,15 @@ impl GatewayClient {
                 http_status: None,
             }
         })?;
+        let is_idempotent_read = matches!(request.method, Method::GET | Method::HEAD);
         let body =
             decompress_if_needed(content_encoding.as_deref(), raw_body, limit).map_err(|e| {
+                let is_corrupt = is_corrupt_compressed_error(&e);
                 SendOnceError {
                     err: e,
-                    is_failover: false,
+                    is_failover: is_corrupt && is_idempotent_read,
                     is_connect: false,
-                    http_status: Some(status),
+                    http_status: if is_corrupt { None } else { Some(status) },
                 }
             })?;
         decode(status, retry_after, &body).map_err(|e| {
@@ -1836,6 +1843,7 @@ impl GatewayClient {
 async fn finish_binary_body(
     response: reqwest::Response,
     max_bytes: usize,
+    is_idempotent_read: bool,
 ) -> Result<BinaryResponse, SendOnceError> {
     let status = response.status();
     let content_encoding = response
@@ -1862,11 +1870,12 @@ async fn finish_binary_body(
     })?;
     let bytes =
         decompress_if_needed(content_encoding.as_deref(), raw_body, max_bytes).map_err(|e| {
+            let is_corrupt = is_corrupt_compressed_error(&e);
             SendOnceError {
                 err: e,
-                is_failover: false,
+                is_failover: is_corrupt && is_idempotent_read,
                 is_connect: false,
-                http_status: Some(status),
+                http_status: if is_corrupt { None } else { Some(status) },
             }
         })?;
 
@@ -2110,12 +2119,20 @@ pub(super) async fn read_limited(
     Ok(body)
 }
 
+const CORRUPT_COMPRESSED_REASON: &str = "INVALID_COMPRESSED_RESPONSE";
+
+pub(super) fn is_corrupt_compressed_error(err: &RelayError) -> bool {
+    err.kind == RelayErrorKind::UnexpectedResponse
+        && err.reason.as_deref() == Some(CORRUPT_COMPRESSED_REASON)
+}
+
 fn read_decoder_limited<R: Read>(mut reader: R, max_bytes: usize) -> Result<Vec<u8>, RelayError> {
     let mut capped = (&mut reader).take((max_bytes as u64).saturating_add(1));
     let mut out = Vec::new();
     capped.read_to_end(&mut out).map_err(|_| {
-        RelayError::new(
+        RelayError::with_reason(
             RelayErrorKind::UnexpectedResponse,
+            CORRUPT_COMPRESSED_REASON,
             "invalid compressed response",
         )
     })?;
@@ -2480,6 +2497,19 @@ mod tests {
         assert!(gz_huge_bytes.len() < 512);
         let err = decompress_if_needed(Some("gzip"), gz_huge_bytes, 512).unwrap_err();
         assert_eq!(err.kind, RelayErrorKind::UnexpectedResponse);
+        assert!(
+            !is_corrupt_compressed_error(&err),
+            "oversized response must not be classified as corrupt compressed stream"
+        );
+
+        let corrupt_err =
+            decompress_if_needed(Some("gzip"), b"not-a-valid-gzip-stream".to_vec(), 512)
+                .unwrap_err();
+        assert_eq!(corrupt_err.kind, RelayErrorKind::UnexpectedResponse);
+        assert!(
+            is_corrupt_compressed_error(&corrupt_err),
+            "corrupt compressed stream must be failover-eligible on idempotent reads"
+        );
     }
 
     #[tokio::test]

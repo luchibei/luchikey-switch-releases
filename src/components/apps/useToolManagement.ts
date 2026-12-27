@@ -36,6 +36,7 @@ import {
   useToolUpdatesAvailable,
   type QoderTool,
 } from "./toolUpdatesStore";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 export { useToolUpdatesAvailable, type QoderTool };
 
@@ -451,7 +452,10 @@ function ensureToolProgressListener() {
     ({ payload }) => applyToolProgressEvent(payload),
   ).catch((error) => {
     toolProgressListener = null;
-    console.error("[useToolManagement] Failed to listen for progress", error);
+    reportFrontendError(
+      "[useToolManagement] Failed to listen for progress",
+      error,
+    );
   });
 }
 
@@ -562,7 +566,7 @@ async function refreshToolInstallations(names: string[]) {
     commitToolOverviews(reports, requestId);
     commitInstallReports(reports, requestId);
   } catch (error) {
-    console.error("[useToolManagement] Installation check failed", error);
+    reportFrontendError("[useToolManagement] Installation check failed", error);
   }
 }
 
@@ -643,7 +647,10 @@ function loadInstallReports(options?: { force?: boolean }): Promise<void> {
       commitInstallReports(reports, requestId);
       installReportsComplete = true;
     } catch (error) {
-      console.error("[useToolManagement] listToolInstallations failed", error);
+      reportFrontendError(
+        "[useToolManagement] listToolInstallations failed",
+        error,
+      );
     } finally {
       if (inflightInstallations === load) {
         inflightInstallations = null;
@@ -719,7 +726,7 @@ async function runBackgroundToolCheck(): Promise<void> {
           }
           await refreshToolInstallations(installationsToRefresh);
         } catch (error) {
-          console.error(
+          reportFrontendError(
             `[useToolManagement] Background update check failed for ${toolName}`,
             error,
           );
@@ -1042,7 +1049,10 @@ export function useToolManagement(
         // 返回刷新结果，调用方可据此判断版本是否真的探到（避免读 state 撞 stale closure）。
         return committed;
       } catch (error) {
-        console.error("[useToolManagement] Failed to refresh tools", error);
+        reportFrontendError(
+          "[useToolManagement] Failed to refresh tools",
+          error,
+        );
         return [];
       } finally {
         finishToolVersionRequests(toolNames, requestId);
@@ -1173,7 +1183,7 @@ export function useToolManagement(
             commitInstallReports(reports, requestId);
           })
           .catch((error) =>
-            console.error(
+            reportFrontendError(
               "[useToolManagement] getToolInstallationReports failed",
               error,
             ),
@@ -1308,7 +1318,7 @@ export function useToolManagement(
         });
         return true;
       } catch (error) {
-        console.error(
+        reportFrontendError(
           `[useToolManagement] Auto-diagnose failed for ${toolName}`,
           error,
         );
@@ -1326,7 +1336,10 @@ export function useToolManagement(
       const reports = await settingsApi
         .probeToolInstallations([...TOOL_NAMES])
         .catch((error) => {
-          console.error("[useToolManagement] Batch diagnosis failed", error);
+          reportFrontendError(
+            "[useToolManagement] Batch diagnosis failed",
+            error,
+          );
           return retryToolProbes(TOOL_NAMES);
         });
       const failed = missingToolReports(TOOL_NAMES, reports);
@@ -1372,7 +1385,7 @@ export function useToolManagement(
         );
       }
     } catch (error) {
-      console.error("[useToolManagement] Diagnose all failed", error);
+      reportFrontendError("[useToolManagement] Diagnose all failed", error);
       toast.error(t("settings.toolDiagnoseFailed"), {
         description: extractErrorMessage(error) || undefined,
         closeButton: true,
@@ -1908,7 +1921,7 @@ export function useToolManagement(
               });
               return;
             }
-            console.error(
+            reportFrontendError(
               `[useToolManagement] Failed to run tool action for ${toolName}`,
               error,
             );
@@ -2092,7 +2105,7 @@ export function useToolManagement(
             );
           }
         } catch (error) {
-          console.error(
+          reportFrontendError(
             "[useToolManagement] probeToolInstallations failed",
             error,
           );

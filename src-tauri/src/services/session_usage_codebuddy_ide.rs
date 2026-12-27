@@ -165,6 +165,15 @@ fn model_id(raw: &str) -> Option<String> {
     (!model.is_empty()).then(|| model.to_string())
 }
 
+/// Reject message IDs that could escape `conversation/messages/{id}.json`.
+fn is_safe_message_id(id: &str) -> bool {
+    !matches!(id, "" | ".")
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+}
+
 /// The model a request ran on: `extra.modelId` on its newest messages.
 fn message_model(conversation: &Path, request: &Value) -> Option<String> {
     request
@@ -175,6 +184,9 @@ fn message_model(conversation: &Path, request: &Value) -> Option<String> {
         .filter_map(Value::as_str)
         .take(MODEL_LOOKUP_MESSAGES)
         .find_map(|id| {
+            if !is_safe_message_id(id) {
+                return None;
+            }
             let bytes = fs::read(conversation.join("messages").join(format!("{id}.json"))).ok()?;
             let message: Value = serde_json::from_slice(&bytes).ok()?;
             model_id(message.pointer("/extra/modelId")?.as_str()?)
@@ -192,7 +204,12 @@ fn selected_model(workspace_index: &Value, conversation_id: &str, kind: &str) ->
     conversation
         .get("selectedModelId")
         .and_then(Value::as_str)
-        .or_else(|| conversation.pointer(&format!("/modelMap/{kind}"))?.as_str())
+        .or_else(|| {
+            conversation
+                .get("modelMap")
+                .and_then(|m| m.get(kind))
+                .and_then(Value::as_str)
+        })
         .and_then(model_id)
 }
 
@@ -503,5 +520,54 @@ mod tests {
             vec![request("r1", "complete", &[], usage(5, 0, 0, 1))],
         );
         assert_eq!(sync_root(&db, root.path()).unwrap().imported, 1);
+    }
+
+    #[test]
+    fn rejects_unsafe_message_ids_and_handles_special_model_map_kinds() {
+        let root = tempfile::tempdir().unwrap();
+        let conv = conversation(root.path(), "JetBrains", "c1");
+        // Write a JSON file OUTSIDE `messages/` that a traversal `../escape` would hit.
+        fs::write(
+            conv.join("escape.json"),
+            json!({"id": "escape", "extra": {"modelId": "leaked-model"}}).to_string(),
+        )
+        .unwrap();
+        write_message(&conv, "good_msg-1.v2", "safe-model");
+
+        for unsafe_id in [
+            "../escape",
+            "..\\escape",
+            "sub/msg",
+            "sub\\msg",
+            "",
+            "..",
+            ".",
+        ] {
+            assert!(
+                !is_safe_message_id(unsafe_id),
+                "should reject {unsafe_id:?}"
+            );
+        }
+        let traversal_req = json!({"messages": ["../escape"]});
+        assert_eq!(message_model(&conv, &traversal_req), None);
+        let safe_req = json!({"messages": ["../escape", "good_msg-1.v2"]});
+        assert_eq!(
+            message_model(&conv, &safe_req).as_deref(),
+            Some("safe-model")
+        );
+
+        // `kind` containing `/` and `~` must look up exact JSON key without pointer parsing.
+        let workspace_index = json!({
+            "conversations": [{
+                "id": "c1",
+                "modelMap": {
+                    "craft/v2~beta": "custom-local:glm-5.3"
+                }
+            }]
+        });
+        assert_eq!(
+            selected_model(&workspace_index, "c1", "craft/v2~beta").as_deref(),
+            Some("glm-5.3")
+        );
     }
 }

@@ -29,6 +29,7 @@ import {
   stackSubagentValue,
 } from "./StackSubagentFields";
 import { CodexPauseOfficialLoginSection } from "./CodexPauseOfficialLogin";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 // Radix Select 不收空值：代表「不写覆盖、用 Codex 的默认审批模型」。
 const CODEX_DEFAULT_REVIEWER = "__codex_default__";
@@ -67,7 +68,7 @@ export function StackSettingsSheet({
       const current = await settingsApi.get();
       await settingsApi.save({ ...current, ...patch });
     } catch (error) {
-      console.error("[StackSettingsSheet] Failed to save", error);
+      reportFrontendError("[StackSettingsSheet] Failed to save", error);
       toast.error(
         t("mode.stackSettings.saveFailed", {
           error: extractErrorMessage(error),

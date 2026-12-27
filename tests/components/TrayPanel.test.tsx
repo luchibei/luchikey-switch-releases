@@ -1186,7 +1186,7 @@ describe("TrayPanel compact quota presentation", () => {
     // 单行余额纵向居中内联展示，完整文案保留在 title
     const balance = await screen.findByText("4.20 CNY");
     expect(balance).toHaveAttribute("title", "余额 4.20 CNY");
-    expect(balance).toHaveClass("text-green-700");
+    expect(balance).toHaveClass("text-green-800");
 
     // 紧凑四列短标签 + 百分比 + ↻×2 内联徽章
     expect(screen.getByText("5h")).toHaveAttribute("title", "5 小时剩余 100%");
@@ -1432,7 +1432,7 @@ describe("TrayPanel compact quota presentation", () => {
     ).toHaveTextContent("-$1.50");
     const fill = await waitFor(() => {
       const el = container.querySelector<HTMLElement>(
-        '[data-testid="tray-luchikey-card"] .bg-amber-500',
+        '[data-testid="tray-luchikey-card"] .bg-amber-700',
       );
       expect(el).not.toBeNull();
       return el!;
@@ -1757,7 +1757,7 @@ describe("TrayPanel compact quota presentation", () => {
     const bar = screen.getByTestId("tray-luchikey-sub-bar");
     expect(track).toHaveAttribute("data-exhausted", "true");
     expect(track.className).toContain("bg-red-500/25");
-    expect(bar.className).toContain("bg-red-500");
+    expect(bar.className).toContain("bg-red-600");
     expect(bar).toHaveAttribute("data-exhausted", "true");
     // UX-11: 与用量页统一为 100% 满红条 + 明确耗尽文案
     expect(bar.style.width).toBe("100%");

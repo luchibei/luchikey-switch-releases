@@ -58,6 +58,14 @@ const REASON_KEYS = new Map<string, string>([
   ["SUPPORT_TICKET_NOT_FOUND", "notFound"],
   ["SUPPORT_TICKET_DISABLED", "disabled"],
   ["SUPPORT_TICKET_BANNED", "banned"],
+  ["SUPPORT_TICKET_ATTACHMENT_NOT_FOUND", "attachmentNotFound"],
+  ["SUPPORT_TICKET_ATTACHMENT_TYPE_INVALID", "attachmentTypeInvalid"],
+  ["SUPPORT_TICKET_ATTACHMENT_TOO_LARGE", "attachmentTooLarge"],
+  ["SUPPORT_TICKET_ATTACHMENT_TOO_MANY", "attachmentTooMany"],
+  ["SUPPORT_TICKET_ATTACHMENT_INVALID", "attachmentInvalid"],
+  ["SUPPORT_TICKET_ATTACHMENT_BOUND", "attachmentBound"],
+  ["SUPPORT_TICKET_ATTACHMENT_QUOTA", "attachmentQuota"],
+  ["SUPPORT_TICKET_ATTACHMENT_UNAVAILABLE", "attachmentUnavailable"],
 ]);
 
 /** 出这些错说明界面上的工单已经过时（被关了、满了、不见了）：要重新取这张工单 */

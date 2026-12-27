@@ -23,6 +23,7 @@ import {
   isBinanceMethod,
   isCardMethod,
   isUidTransferMethod,
+  matchTier,
   normalizeCurrency,
   orderMethods,
   quoteTopUp,
@@ -214,10 +215,13 @@ export function AmountForm(props: AmountFormProps) {
       ? quoteTopUp({
           amount,
           method: selected,
+          methodName: method,
           tiers,
           multiplier: info.multiplier,
           mode: effectiveMode,
           globalFeeRate: info.globalFeeRate,
+          rechargeFeeWaiverMin: info.rechargeFeeWaiverMin,
+          usdtRechargeFeeWaiverMin: info.usdtRechargeFeeWaiverMin,
         })
       : null;
   const problem =
@@ -232,12 +236,19 @@ export function AmountForm(props: AmountFormProps) {
           info.globalMax,
         )
       : null;
+  const baselineBonus = useMemo(() => {
+    if (!validAmount) return 0;
+    const tier = matchTier(tiers, amount);
+    if (!tier || tier.percent <= 0) return 0;
+    return (amount * tier.percent) / 100;
+  }, [tiers, validAmount, amount]);
   const coupon = useTopUpCoupon({
     enabled: !closed && !card && !uidTransfer,
     amount: validAmount ? amount : null,
     method: card || uidTransfer ? null : method,
     currency,
     initialCoupon,
+    baselineBonus,
   });
 
   const fitCtx = useMemo(
@@ -248,6 +259,8 @@ export function AmountForm(props: AmountFormProps) {
       globalFeeRate: info.globalFeeRate,
       globalMin: info.globalMin,
       globalMax: info.globalMax,
+      rechargeFeeWaiverMin: info.rechargeFeeWaiverMin,
+      usdtRechargeFeeWaiverMin: info.usdtRechargeFeeWaiverMin,
     }),
     [
       tiers,
@@ -256,6 +269,8 @@ export function AmountForm(props: AmountFormProps) {
       info.globalFeeRate,
       info.globalMin,
       info.globalMax,
+      info.rechargeFeeWaiverMin,
+      info.usdtRechargeFeeWaiverMin,
     ],
   );
   const issues = useMemo(() => {
@@ -490,6 +505,9 @@ export function AmountForm(props: AmountFormProps) {
               methods={methods}
               method={method}
               globalFeeRate={info.globalFeeRate}
+              rechargeFeeWaiverMin={info.rechargeFeeWaiverMin}
+              usdtRechargeFeeWaiverMin={info.usdtRechargeFeeWaiverMin}
+              amount={validAmount ? amount : null}
               issues={issues}
               disabled={creating}
               onChange={(next) => {

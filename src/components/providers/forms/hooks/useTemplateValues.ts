@@ -6,6 +6,7 @@ import type {
 import type { CodexProviderPreset } from "@/config/codexProviderPresets";
 import { applyTemplateValues } from "@/utils/providerConfigUtils";
 import { deepClone } from "@/utils/deepClone";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 type TemplatePath = Array<string | number>;
 type TemplateValueMap = Record<string, TemplateValueConfig>;
@@ -252,7 +253,7 @@ export function useTemplateValues({
           );
           onConfigChange(configString);
         } catch (err) {
-          console.error("更新模板值失败:", err);
+          reportFrontendError("更新模板值失败:", err);
         }
 
         return nextValues;

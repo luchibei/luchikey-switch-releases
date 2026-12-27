@@ -301,6 +301,7 @@ export function WebdavSyncSection({
     key: string;
     password: string;
     encryptionKey: string;
+    sourceConfig: WebDavSyncSettings | undefined;
   } | null>(null);
   const pendingS3SecretPreservationRef = useRef<{
     key: string;
@@ -429,9 +430,18 @@ export function WebdavSyncSection({
   useEffect(() => {
     if (!config) {
       awaitingClearedConfigRef.current = false;
+      if (pendingPasswordPreservationRef.current?.sourceConfig !== undefined) {
+        pendingPasswordPreservationRef.current = null;
+      }
       return;
     }
     if (dirty || awaitingClearedConfigRef.current) return;
+    if (
+      pendingPasswordPreservationRef.current &&
+      config === pendingPasswordPreservationRef.current.sourceConfig
+    ) {
+      return;
+    }
     setForm(() => {
       const nextBaseUrl = config.baseUrl ?? "";
       const nextUsername = config.username ?? "";
@@ -691,6 +701,7 @@ export function WebdavSyncSection({
             key: buildPasswordPreservationKey(settings),
             password: form.password,
             encryptionKey: form.encryptionKey,
+            sourceConfig: config,
           }
         : null;
     try {
@@ -737,6 +748,7 @@ export function WebdavSyncSection({
     }
   }, [
     buildSettings,
+    config,
     form.password,
     form.encryptionKey,
     passwordTouched,

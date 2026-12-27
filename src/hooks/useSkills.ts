@@ -28,6 +28,7 @@ import {
 import { readLocalCache, writeLocalCache } from "@/lib/localCache";
 import { subscribeWindowFocus } from "@/lib/windowActivity";
 import { runSequentialBulkAction } from "@/lib/utils/sequentialBulkAction";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 /**
  * 查询所有已安装的 Skills
@@ -563,7 +564,7 @@ export function useAddSkillRepo() {
         }
         return result;
       } catch (error) {
-        console.error("[useAddSkillRepo] discover repo failed", error);
+        reportFrontendError("[useAddSkillRepo] discover repo failed", error);
         return null;
       }
     },

@@ -19,6 +19,8 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { reportFrontendError } from "@/lib/frontendLogger";
+import { skillErrorReason } from "@/lib/errors/skillErrorParser";
 import { Button } from "@/components/ui/button";
 import { HelpTip } from "@/components/ui/help-tip";
 import { Notice, NoticeSlot } from "@/components/ui/notice";
@@ -638,7 +640,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
           if (result.backupPath) backupPath = result.backupPath;
         } catch (error) {
           toast.error(t("common.error"), {
-            description: `${skill?.name ?? id}: ${String(error)}`,
+            description: `${skill?.name ?? id}: ${skillErrorReason(extractErrorMessage(error), t)}`,
           });
         }
       }
@@ -680,7 +682,9 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       }
       return true;
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("common.error"), {
+        description: skillErrorReason(extractErrorMessage(error), t),
+      });
       return false;
     } finally {
       setConfirm(null);
@@ -703,7 +707,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         } catch (error) {
           const name = installedSkills.find((skill) => skill.id === id)?.name;
           toast.error(t("skills.updateFailed"), {
-            description: `${name ?? id}: ${String(error)}`,
+            description: `${name ?? id}: ${skillErrorReason(extractErrorMessage(error), t)}`,
           });
         }
         setUpdateProgress({ done: index + 1, total: ids.length });
@@ -754,7 +758,9 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         setConfirm({ kind: "updateAll" });
       }
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("common.error"), {
+        description: skillErrorReason(extractErrorMessage(error), t),
+      });
     } finally {
       checkUpdatesLockRef.current = false;
     }
@@ -792,7 +798,9 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         });
       }
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("common.error"), {
+        description: skillErrorReason(extractErrorMessage(error), t),
+      });
     } finally {
       checkUpdatesLockRef.current = false;
     }
@@ -819,7 +827,9 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       }
       setImportOpen(true);
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("common.error"), {
+        description: skillErrorReason(extractErrorMessage(error), t),
+      });
     } finally {
       endWrite();
     }
@@ -834,7 +844,9 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         closeButton: true,
       });
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("common.error"), {
+        description: skillErrorReason(extractErrorMessage(error), t),
+      });
     } finally {
       endWrite();
     }
@@ -914,7 +926,9 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       }
       reportEnableFailures(failures);
     } catch (error) {
-      toast.error(t("skills.installFailed"), { description: String(error) });
+      toast.error(t("skills.installFailed"), {
+        description: skillErrorReason(extractErrorMessage(error), t),
+      });
     } finally {
       endWrite();
     }
@@ -927,7 +941,9 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       await refetchSkillBackups({ throwOnError: true });
     } catch (error) {
       setRestoreOpen(false);
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("common.error"), {
+        description: skillErrorReason(extractErrorMessage(error), t),
+      });
     } finally {
       endWrite();
     }
@@ -950,7 +966,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       reportEnableFailures(failures);
     } catch (error) {
       toast.error(t("skills.restoreFromBackup.failed"), {
-        description: String(error),
+        description: skillErrorReason(extractErrorMessage(error), t),
       });
     } finally {
       endWrite();
@@ -979,7 +995,10 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
       } catch (error) {
         // A refresh failure must not turn a completed deletion into a false
         // "delete failed" report, or replace the original deletion error.
-        console.error("Failed to refresh Skill backups after deletion:", error);
+        reportFrontendError(
+          "Failed to refresh Skill backups after deletion",
+          error,
+        );
       }
 
       if (!deleteSucceeded) {
@@ -990,7 +1009,7 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
           setConfirm(null);
         }
         toast.error(t("skills.restoreFromBackup.deleteFailed"), {
-          description: String(deleteError),
+          description: skillErrorReason(extractErrorMessage(deleteError), t),
         });
       } else {
         setConfirm(null);
@@ -1031,7 +1050,9 @@ const UnifiedSkillsPanel: React.FC<UnifiedSkillsPanelProps> = ({
         closeButton: true,
       });
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("common.error"), {
+        description: skillErrorReason(extractErrorMessage(error), t),
+      });
     }
   };
 

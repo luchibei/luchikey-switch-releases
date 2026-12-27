@@ -17,6 +17,7 @@ import { useSettingsQuery } from "@/lib/query";
 import { markSeen } from "@/lib/version";
 import type { Settings } from "@/types";
 import { APP_IDS } from "@/config/appSpecs";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 const RELEASES_URL = "https://github.com/farion1231/cc-switch/releases";
 
@@ -89,7 +90,7 @@ export function NewLayoutDialog() {
       });
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
     } catch (error) {
-      console.error("Failed to save newLayoutNoticeConfirmed:", error);
+      reportFrontendError("Failed to save newLayoutNoticeConfirmed:", error);
     }
   };
 
@@ -100,7 +101,7 @@ export function NewLayoutDialog() {
         version ? `${RELEASES_URL}/tag/v${version}` : RELEASES_URL,
       );
     } catch (error) {
-      console.error("Failed to open release notes:", error);
+      reportFrontendError("Failed to open release notes:", error);
     }
     await handleAcknowledge();
   };

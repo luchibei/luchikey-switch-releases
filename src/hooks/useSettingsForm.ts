@@ -11,6 +11,7 @@ import {
 import { getRegisteredLocaleLoader } from "@/i18n/localeLoaderRegistry";
 import type { Settings } from "@/types";
 import { sanitizeDirectoryFields } from "@/config/directoryApps";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 export type SettingsFormState = Omit<Settings, "language"> & {
   language: Language;
@@ -113,7 +114,10 @@ export function useSettingsForm(): UseSettingsFormResult {
           }
         },
         (error) => {
-          console.warn("[i18n] Failed to preload locale before switch", error);
+          reportFrontendError(
+            "[i18n] Failed to preload locale before switch",
+            error,
+          );
         },
       );
     },

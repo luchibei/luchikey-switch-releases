@@ -197,4 +197,71 @@ describe("SearchableSelect", () => {
     vi.advanceTimersByTime(350);
     expect(onSearch).toHaveBeenCalledWith("");
   });
+
+  it("resets parent remote search when closing popover after non-empty query", async () => {
+    const user = userEvent.setup();
+    const onSearch = vi.fn();
+    const { unmount } = render(
+      <SearchableSelect
+        value={null}
+        onChange={vi.fn()}
+        options={[{ value: "1", label: "prod-key" }]}
+        allLabel="全部 Key"
+        searchPlaceholder="搜索 Key"
+        emptyLabel="没有匹配的结果"
+        ariaLabel="API Key"
+        remote
+        onSearch={onSearch}
+      />,
+    );
+
+    // 1. Escape after non-empty search calls onSearch("")
+    await user.click(screen.getByRole("combobox", { name: "API Key" }));
+    await user.type(screen.getByPlaceholderText("搜索 Key"), "prod");
+    onSearch.mockClear();
+    await user.keyboard("{Escape}");
+    expect(onSearch).toHaveBeenCalledWith("");
+    unmount();
+
+    // 2. Escape with empty search does not call onSearch
+    onSearch.mockClear();
+    const second = render(
+      <SearchableSelect
+        value={null}
+        onChange={vi.fn()}
+        options={[{ value: "1", label: "prod-key" }]}
+        allLabel="全部 Key"
+        searchPlaceholder="搜索 Key"
+        emptyLabel="没有匹配的结果"
+        ariaLabel="API Key"
+        remote
+        onSearch={onSearch}
+      />,
+    );
+    await user.click(screen.getByRole("combobox", { name: "API Key" }));
+    await user.keyboard("{Escape}");
+    expect(onSearch).not.toHaveBeenCalled();
+    second.unmount();
+
+    // 3. Selecting an option after non-empty search calls onSearch("")
+    onSearch.mockClear();
+    render(
+      <SearchableSelect
+        value={null}
+        onChange={vi.fn()}
+        options={[{ value: "1", label: "prod-key" }]}
+        allLabel="全部 Key"
+        searchPlaceholder="搜索 Key"
+        emptyLabel="没有匹配的结果"
+        ariaLabel="API Key"
+        remote
+        onSearch={onSearch}
+      />,
+    );
+    await user.click(screen.getByRole("combobox", { name: "API Key" }));
+    await user.type(screen.getByPlaceholderText("搜索 Key"), "prod");
+    onSearch.mockClear();
+    await user.click(screen.getByRole("option", { name: "prod-key" }));
+    expect(onSearch).toHaveBeenCalledWith("");
+  });
 });

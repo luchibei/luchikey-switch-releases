@@ -101,7 +101,9 @@ describe("CreateKeyDialog errors", () => {
     const quota = await within(dialog).findByLabelText(/额度上限/);
     const expiry = within(dialog).getByLabelText("有效期");
     expect(quota).toHaveAttribute("aria-invalid", "true");
-    expect(quota).toHaveAccessibleDescription("额度要填 0 或正数");
+    expect(quota).toHaveAccessibleDescription(
+      "额度要填 0 到 1,000,000 之间的数字",
+    );
     expect(expiry).toHaveAttribute("aria-invalid", "true");
     expect(expiry).toHaveAccessibleDescription("到期时间要晚于现在");
     await waitFor(() => expect(quota).toHaveFocus());

@@ -115,6 +115,7 @@ import {
   toClaudeReasoningEffortChoice,
   type ClaudeReasoningEffortChoice,
 } from "./ClaudeReasoningEffortField";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 export type ClaudeDesktopProviderFormValues = ProviderFormData & {
   presetId?: string;
@@ -852,7 +853,10 @@ export function ClaudeDesktopProviderForm({
       notifyFetchedModelCount(models.length);
     } catch (error) {
       if (managedModelsRequestRef.current !== requestId) return;
-      console.warn("[ClaudeDesktop] Failed to fetch managed models:", error);
+      reportFrontendError(
+        "[ClaudeDesktop] Failed to fetch managed models:",
+        error,
+      );
       if (activeProviderType === "github_copilot") {
         toast.error(
           t("copilot.loadModelsFailed", {

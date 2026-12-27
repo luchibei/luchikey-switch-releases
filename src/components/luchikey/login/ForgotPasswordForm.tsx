@@ -19,6 +19,7 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys } from "../account/queries";
 import { useCooldown } from "../account/useCooldown";
+import { useMirrorOriginSwitch } from "../shell/MirrorOriginMenu";
 import { useMountedRef } from "@/hooks/useMountedRef";
 import {
   BrowserAuthSection,
@@ -54,6 +55,8 @@ interface ForgotPasswordFormProps {
   /** 通过浏览器人机验证完成登录后回传会话 */
   onSignedIn?: (status: RelayAccountStatus) => void;
   onBusyChange?: (busy: boolean) => void;
+  onOpenProxy?: () => void;
+  onRetrySettings?: () => void;
 }
 
 /**
@@ -69,8 +72,15 @@ export function ForgotPasswordForm({
   settings,
   onSignedIn,
   onBusyChange,
+  onOpenProxy,
+  onRetrySettings,
 }: ForgotPasswordFormProps) {
   const { t } = useTranslation();
+  const {
+    preferredOrigin,
+    switching: mirrorSwitching,
+    selectMirror,
+  } = useMirrorOriginSwitch();
   const ids = { email: useId(), emailNote: useId(), captcha: useId() };
   const externalCaptcha = settings?.externalCaptcha === true;
   const [email, setEmail] = useState(initialEmail);
@@ -109,6 +119,7 @@ export function ForgotPasswordForm({
   const refreshCaptcha = () => {
     captchaExpiredWhileHiddenRef.current = false;
     setCaptchaAnswer("");
+    onRetrySettings?.();
     void refetchCaptcha();
   };
 
@@ -311,9 +322,42 @@ export function ForgotPasswordForm({
             </p>
           )}
           {captchaQuery.isError && (
-            <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-danger-fg)]">
-              {relayErrorMessage(t, captchaQuery.error)}
-            </p>
+            <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] leading-[17px] text-[var(--lk-danger-fg)]">
+              <span className="min-w-0 flex-1">
+                {relayErrorMessage(t, captchaQuery.error)}
+              </span>
+              {(preferredOrigin !== null || onOpenProxy) && (
+                <div className="flex shrink-0 flex-wrap items-center gap-1">
+                  {preferredOrigin !== null && (
+                    <PillButton
+                      type="button"
+                      variant="link"
+                      size="sm"
+                      className={cn(
+                        "h-auto px-2 py-0.5 text-[12px]",
+                        !onOpenProxy && "-me-2",
+                      )}
+                      loading={mirrorSwitching}
+                      disabled={mirrorSwitching}
+                      onClick={() => void selectMirror(null)}
+                    >
+                      {t("luchikey.login.switchMirrorAuto")}
+                    </PillButton>
+                  )}
+                  {onOpenProxy && (
+                    <PillButton
+                      type="button"
+                      variant="link"
+                      size="sm"
+                      className="-me-2 h-auto px-2 py-0.5 text-[12px]"
+                      onClick={onOpenProxy}
+                    >
+                      {t("luchikey.nav.checkProxy")}
+                    </PillButton>
+                  )}
+                </div>
+              )}
+            </div>
           )}
         </div>
       )}

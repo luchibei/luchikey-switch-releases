@@ -362,15 +362,18 @@ impl Drop for ReleaseSlotOnPanic {
 
 /// 多久看一次 Codex 退出没有。
 const CODEX_POLL_INTERVAL: Duration = Duration::from_secs(10);
-/// 最多等多久；等不到就留给下次启动或下次切换。
+/// Codex 明确在运行时最多等多久；等不到就留给下次启动或下次切换。
 const CODEX_WAIT_LIMIT: Duration = Duration::from_secs(12 * 60 * 60);
+/// 进程列表持续不可读（`Unknown`）时的短等待上限，避免静默空转 12 小时且明确输出告警。
+const CODEX_UNKNOWN_WAIT_LIMIT: Duration = Duration::from_secs(60);
 
 /// 把还留在别的组里的旧会话迁进当前组（[`migrate_stranded_codex_history`]），迁了东西就通知
 /// 前端。启动时、每次切换 Codex 以后、打开「统一会话历史」开关时调用。
 ///
 /// Codex 开着时不迁：它一直开着当前会话的文件往后追加，迁移要替换会话文件（写临时文件再
 /// 改名），替换以后它之后写的内容就丢了。这时在后台等它退出再迁（切换以后本来就要重启
-/// Codex 才生效）。看不出 Codex 有没有在运行时照上游的做法直接迁。
+/// Codex 才生效）。进程列表不可读（`Unknown`）时保守不盲迁，并在较短上限后记录告警放弃，
+/// 避免误报「Codex 一直在运行」或空转 12 小时。
 ///
 /// 上游只在启动时和打开「统一会话历史」开关时迁，不看 Codex 开没开。本版本这个开关默认就是
 /// 开的，新装之后第一次切换才让 live 选上 `custom`，那时候迁才有意义。会话目录大时要读几秒，
@@ -385,9 +388,10 @@ pub fn schedule_codex_history_migration(app: tauri::AppHandle) {
             let _release_on_panic = ReleaseSlotOnPanic;
             loop {
                 let outcome = run_when_codex_is_closed(
-                    running::codex_process_running,
+                    running::codex_process_state,
                     CODEX_POLL_INTERVAL,
                     CODEX_WAIT_LIMIT,
+                    CODEX_UNKNOWN_WAIT_LIMIT,
                     || {
                         with_migration_slot(MigrationSlot::begin_pass);
                         migrate_stranded_codex_history()
@@ -409,27 +413,52 @@ pub fn schedule_codex_history_migration(app: tauri::AppHandle) {
     }
 }
 
-/// 等到 Codex 没在运行（或看不出来）再跑 `migrate`；等到 `limit` 还在运行就放弃，返回 None。
+/// 等到明确探测到 Codex 未运行（`NotRunning`）再跑 `migrate`；
+/// - `Running`：最多等到 `limit` 后放弃；
+/// - `Unknown`（进程列表不可读）：保守不盲迁，单独按更短的 `unknown_limit` 超时告警并放弃。
 fn run_when_codex_is_closed<T>(
-    codex_running: impl Fn() -> Option<bool>,
+    codex_state: impl Fn() -> running::CodexProcessState,
     interval: Duration,
     limit: Duration,
+    unknown_limit: Duration,
     migrate: impl FnOnce() -> T,
 ) -> Option<T> {
     let started = Instant::now();
-    let mut announced = false;
-    while codex_running() == Some(true) {
-        if !announced {
-            log::info!("Codex 正在运行，等它退出后再把旧会话并入当前分组");
-            announced = true;
-        }
-        if started.elapsed() >= limit {
-            log::info!("Codex 一直在运行，这次不迁移会话分组，下次启动或切换时再试");
-            return None;
+    let mut unknown_since: Option<Instant> = None;
+    let mut announced_running = false;
+    let mut announced_unknown = false;
+    loop {
+        match codex_state() {
+            running::CodexProcessState::NotRunning => return Some(migrate()),
+            running::CodexProcessState::Running => {
+                unknown_since = None;
+                if !announced_running {
+                    log::info!("Codex 正在运行，等它退出后再把旧会话并入当前分组");
+                    announced_running = true;
+                }
+                if started.elapsed() >= limit {
+                    log::info!("Codex 一直在运行，这次不迁移会话分组，下次启动或切换时再试");
+                    return None;
+                }
+            }
+            running::CodexProcessState::Unknown => {
+                let since = *unknown_since.get_or_insert_with(Instant::now);
+                if !announced_unknown {
+                    log::warn!(
+                        "无法读取系统进程列表，暂不迁移 Codex 会话分组以免破坏可能运行中的会话"
+                    );
+                    announced_unknown = true;
+                }
+                if since.elapsed() >= unknown_limit || started.elapsed() >= limit {
+                    log::warn!(
+                        "持续无法读取系统进程列表，本次放弃自动迁移 Codex 会话分组，下次启动或切换时再试"
+                    );
+                    return None;
+                }
+            }
         }
         std::thread::sleep(interval);
     }
-    Some(migrate())
 }
 
 fn report_migration(app: &tauri::AppHandle, outcome: FollowUpOutcome) {
@@ -629,12 +658,32 @@ mod tests {
 
         // 一直开着：放弃，文件一个字节都不动
         let gave_up = run_when_codex_is_closed(
-            || Some(true),
+            || running::CodexProcessState::Running,
             Duration::from_millis(1),
             Duration::from_millis(20),
+            Duration::from_millis(5),
             migrate_stranded_codex_history,
         );
         assert!(gave_up.is_none());
+        assert_eq!(
+            fs::read_to_string(&session).expect("read session"),
+            session_meta_line("s1", "OpenAI")
+        );
+
+        // 进程列表持续不可读（Unknown）：保守不盲迁，且按更短的 unknown_limit 放弃
+        let unknown_started = Instant::now();
+        let unknown_gave_up = run_when_codex_is_closed(
+            || running::CodexProcessState::Unknown,
+            Duration::from_millis(1),
+            Duration::from_secs(60),
+            Duration::from_millis(15),
+            migrate_stranded_codex_history,
+        );
+        assert!(unknown_gave_up.is_none());
+        assert!(
+            unknown_started.elapsed() < Duration::from_secs(2),
+            "unknown process list must bail out at unknown_limit, not wait for limit"
+        );
         assert_eq!(
             fs::read_to_string(&session).expect("read session"),
             session_meta_line("s1", "OpenAI")
@@ -645,10 +694,15 @@ mod tests {
         let outcome = run_when_codex_is_closed(
             || {
                 checks.set(checks.get() + 1);
-                Some(checks.get() <= 2)
+                if checks.get() <= 2 {
+                    running::CodexProcessState::Running
+                } else {
+                    running::CodexProcessState::NotRunning
+                }
             },
             Duration::from_millis(1),
             Duration::from_secs(60),
+            Duration::from_millis(15),
             migrate_stranded_codex_history,
         )
         .expect("migrated once Codex closed");
@@ -657,15 +711,6 @@ mod tests {
         assert!(fs::read_to_string(&session)
             .expect("read session")
             .contains("\"model_provider\":\"custom\""));
-
-        // 看不出 Codex 有没有在运行：照上游的做法直接迁
-        let again = run_when_codex_is_closed(
-            || None,
-            Duration::from_millis(1),
-            Duration::from_millis(5),
-            migrate_stranded_codex_history,
-        );
-        assert_eq!(again, Some(FollowUpOutcome::default()));
     }
 
     #[test]

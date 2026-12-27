@@ -112,7 +112,9 @@ export function ContactChannelRow({
           {channel.description}
         </p>
       )}
-      {qrUrl && showQr && <QrImage id={qrId} src={qrUrl} name={name} />}
+      {qrUrl && showQr && (
+        <QrImage key={qrUrl} id={qrId} src={qrUrl} name={name} />
+      )}
     </li>
   );
 }

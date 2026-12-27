@@ -16,6 +16,7 @@ const { settingsApiMock, toastMock } = vi.hoisted(() => ({
   toastMock: {
     info: vi.fn(),
     success: vi.fn(),
+    warning: vi.fn(),
     error: vi.fn(),
   },
 }));
@@ -167,7 +168,7 @@ describe("localRoutingAutostart", () => {
     expect(toastMock.info).toHaveBeenCalledTimes(2);
   });
 
-  it("still toasts success when setAutoLaunch succeeds even if persisting settings fails", async () => {
+  it("toasts warning when setAutoLaunch succeeds but persisting settings fails", async () => {
     const qc = createTestQueryClient();
     settingsApiMock.get.mockResolvedValue({
       showInTray: true,
@@ -183,8 +184,9 @@ describe("localRoutingAutostart", () => {
     toastOpts.action.onClick();
 
     await vi.waitFor(() => {
-      expect(toastMock.success).toHaveBeenCalledTimes(1);
+      expect(toastMock.warning).toHaveBeenCalledTimes(1);
     });
+    expect(toastMock.success).not.toHaveBeenCalled();
     expect(toastMock.error).not.toHaveBeenCalled();
   });
 });

@@ -7,6 +7,7 @@ import React, {
 } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { Calendar, Trash2, Plus, Search, X, FolderOpen } from "lucide-react";
 import { AnimatePresence, m } from "framer-motion";
 import { Button } from "@/components/ui/button";
@@ -69,6 +70,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   const [searching, setSearching] = useState(false);
   const searchInputRef = useRef<HTMLInputElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const searchRequestRef = useRef(0);
 
   // Dark mode
   const [isDarkMode, setIsDarkMode] = useState(false);
@@ -94,20 +96,27 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   // Debounced search execution
   const executeSearch = useCallback(
     async (query: string) => {
-      if (!query.trim()) {
+      const trimmed = query.trim();
+      if (!trimmed) {
+        searchRequestRef.current += 1;
         setSearchResults([]);
         setSearching(false);
         return;
       }
+      const request = ++searchRequestRef.current;
       setSearching(true);
       try {
-        const results = await workspaceApi.searchDailyMemoryFiles(query.trim());
+        const results = await workspaceApi.searchDailyMemoryFiles(trimmed);
+        if (request !== searchRequestRef.current) return;
         setSearchResults(results);
       } catch (err) {
-        console.error("Failed to search daily memory files:", err);
+        if (request !== searchRequestRef.current) return;
+        reportFrontendError("Failed to search daily memory files", err);
         toast.error(t("workspace.dailyMemory.searchFailed"));
       } finally {
-        setSearching(false);
+        if (request === searchRequestRef.current) {
+          setSearching(false);
+        }
       }
     },
     [t],
@@ -117,8 +126,14 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   const handleSearchChange = useCallback(
     (value: string) => {
       setSearchTerm(value);
+      searchRequestRef.current += 1;
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
+      }
+      if (!value.trim()) {
+        setSearchResults([]);
+        setSearching(false);
+        return;
       }
       debounceTimerRef.current = setTimeout(() => {
         void executeSearch(value);
@@ -138,6 +153,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
 
   // Close search bar and clear state
   const closeSearch = useCallback(() => {
+    searchRequestRef.current += 1;
     setIsSearchOpen(false);
     setSearchTerm("");
     setSearchResults([]);
@@ -173,6 +189,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   // Clean up debounce timer on unmount
   useEffect(() => {
     return () => {
+      searchRequestRef.current += 1;
       if (debounceTimerRef.current) {
         clearTimeout(debounceTimerRef.current);
       }
@@ -186,7 +203,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
       const list = await workspaceApi.listDailyMemoryFiles();
       setFiles(list);
     } catch (err) {
-      console.error("Failed to load daily memory files:", err);
+      reportFrontendError("Failed to load daily memory files", err);
       toast.error(t("workspace.dailyMemory.loadFailed"));
     } finally {
       setLoadingList(false);
@@ -219,7 +236,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
         setEditingFile(filename);
       } catch (err) {
         if (request !== contentRequestRef.current) return;
-        console.error("Failed to read daily memory file:", err);
+        reportFrontendError("Failed to read daily memory file", err);
         toast.error(t("workspace.dailyMemory.loadFailed"));
       }
     },
@@ -252,7 +269,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
       setSavedContent(content);
       toast.success(t("workspace.saveSuccess"));
     } catch (err) {
-      console.error("Failed to save daily memory file:", err);
+      reportFrontendError("Failed to save daily memory file", err);
       toast.error(t("workspace.saveFailed"));
     } finally {
       setSaving(false);
@@ -280,7 +297,7 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
         void executeSearch(searchTerm);
       }
     } catch (err) {
-      console.error("Failed to delete daily memory file:", err);
+      reportFrontendError("Failed to delete daily memory file", err);
       toast.error(t("workspace.dailyMemory.deleteFailed"));
       setDeletingFile(null);
     }
@@ -309,6 +326,10 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   // Close panel entirely — clear search state
   const handleClose = useCallback(() => {
     contentRequestRef.current += 1;
+    searchRequestRef.current += 1;
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current);
+    }
     setEditingFile(null);
     setContent("");
     setSavedContent("");
@@ -422,7 +443,8 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
                       className="pl-8 pr-8 h-8 text-sm"
                     />
                     {searchTerm && (
-                      <button type="button"
+                      <button
+                        type="button"
                         onClick={() => handleSearchChange("")}
                         className="absolute right-2 top-1/2 -translate-y-1/2 text-fg-2 hover:text-fg-1 transition-colors"
                       >
@@ -460,7 +482,8 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
             ) : (
               <div className="space-y-2">
                 {searchResults.map((result) => (
-                  <button type="button"
+                  <button
+                    type="button"
                     key={result.filename}
                     onClick={() => openFile(result.filename)}
                     className="w-full flex items-start gap-3 p-4 rounded-xl border border-border bg-surface hover:bg-subtle transition-colors text-left group"
@@ -516,7 +539,8 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
           ) : (
             <div className="space-y-2">
               {files.map((file) => (
-                <button type="button"
+                <button
+                  type="button"
                   key={file.filename}
                   onClick={() => openFile(file.filename)}
                   className="w-full flex items-start gap-3 p-4 rounded-xl border border-border bg-surface hover:bg-subtle transition-colors text-left group"

@@ -23,6 +23,7 @@ ALLOWED_RELEASE_SUFFIXES = (
     ".app.tar.gz",
     ".app.tar.gz.sig",
     ".deb",
+    ".deb.sig",
     ".rpm",
     ".rpm.sig",
     ".appimage",
@@ -188,8 +189,8 @@ def classify_artifact(
             "size": size,
             "sha256": sha256,
             "recommended": True,
-            "updaterPlatform": None,
-            "signatureFilename": None,
+            "updaterPlatform": "linux-x86_64-deb" if "linux-x86_64-deb" in platforms else None,
+            "signatureFilename": sig_name if has_sig else None,
         }
     if lower.endswith(".appimage"):
         return {
@@ -247,7 +248,7 @@ def build_bundle(
     notes: str | None = None,
     pub_date: str | None = None,
     required_platforms: list[str] | None = None,
-    base_origin: str = "https://luchikeyai.com/luchikey-switch",
+    base_origin: str = "https://static.luchikey.com/luchikey-switch",
 ) -> None:
     base_url = f"{base_origin.rstrip('/')}/v{version}"
     ver_dir = out_root / f"v{version}"
@@ -315,6 +316,13 @@ def build_bundle(
             "url": f"{base_url}/{rpm_name}",
         }
 
+    deb_name = f"LuchiKey-Switch_{version}_amd64.deb"
+    if (ver_dir / deb_name).is_file():
+        platforms["linux-x86_64-deb"] = {
+            "signature": read_signature(ver_dir, deb_name),
+            "url": f"{base_url}/{deb_name}",
+        }
+
     for required in required_platforms or ["windows-x86_64"]:
         if required not in platforms:
             raise SystemExit(f"Required platform entry missing in latest.json: {required}")
@@ -363,7 +371,7 @@ def build_bundle(
         if item.is_file() and item.name != "SHA256SUMS.txt":
             digest = sha256_file(item, sha256_cache)
             sums.append(f"{digest}  {item.name}")
-    (ver_dir / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8")
+    (ver_dir / "SHA256SUMS.txt").write_text("\n".join(sums) + "\n", encoding="utf-8", newline="\n")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -389,8 +397,8 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument(
         "--base-origin",
-        default="https://luchikeyai.com/luchikey-switch",
-        help="Base static URL prefix for platform download URLs (default: https://luchikeyai.com/luchikey-switch)",
+        default="https://static.luchikey.com/luchikey-switch",
+        help="Base static URL prefix for platform download URLs (default: https://static.luchikey.com/luchikey-switch)",
     )
     args = parser.parse_args(argv)
 

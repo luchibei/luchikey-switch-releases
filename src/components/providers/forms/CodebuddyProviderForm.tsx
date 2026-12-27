@@ -55,6 +55,7 @@ import {
 } from "./modelMetadataFill";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import type { ProviderFormProps } from "./ProviderForm";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 const PRESET_ENTRIES = codebuddyProviderPresets.map((preset, index) => ({
   id: String(index),
@@ -272,7 +273,7 @@ export function CodebuddyProviderForm({
       })
       .catch((err) => {
         if (generation !== fetchGeneration.current) return;
-        console.warn("[ModelFetch] Failed:", err);
+        reportFrontendError("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => {

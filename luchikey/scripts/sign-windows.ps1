@@ -200,6 +200,8 @@ if ($VerifyOnly) {
 
 $tempPfxPath = $null
 $signingCert = $null
+$signingThumbprint = $null
+$importedThumbprints = @()
 $effectivePfxPath = $null
 $effectivePfxPassword = $PfxPassword
 $isSelfSigned = [bool]$SelfSignedTest
@@ -240,21 +242,51 @@ try {
     throw "No signing certificate provided. Pass -PfxPath, set WINDOWS_CERT_PFX_BASE64, or use -SelfSignedTest for local verification."
   }
 
+  if ($signTool -and -not $isSelfSigned) {
+    # 临时导入 CurrentUser\My 后按 /sha1 <thumbprint> 签名，避免 /p 明文口令出现在 signtool 命令行
+    $peekCert = Load-PfxCertificate -Path $effectivePfxPath -Password $effectivePfxPassword
+    try {
+      $signingThumbprint = $peekCert.Thumbprint
+    } finally {
+      $peekCert.Dispose()
+    }
+    $existingLeaf = Get-Item -LiteralPath "Cert:\CurrentUser\My\$signingThumbprint" -ErrorAction SilentlyContinue
+    if (-not $existingLeaf -or -not $existingLeaf.HasPrivateKey) {
+      $securePwd = [System.Security.SecureString]::new()
+      if (-not [string]::IsNullOrEmpty($effectivePfxPassword)) {
+        $securePwd = ConvertTo-SecureString -String $effectivePfxPassword -AsPlainText -Force
+      }
+      $existingThumbprints = @(Get-ChildItem -Path "Cert:\CurrentUser\My" | ForEach-Object { $_.Thumbprint })
+      $importedCerts = @(Import-PfxCertificate -FilePath $effectivePfxPath -CertStoreLocation "Cert:\CurrentUser\My" -Password $securePwd)
+      $importedThumbprints = @(
+        $importedCerts |
+          Where-Object { $existingThumbprints -notcontains $_.Thumbprint } |
+          ForEach-Object { $_.Thumbprint } |
+          Select-Object -Unique
+      )
+      $leafWithKey = $importedCerts | Where-Object { $_.Thumbprint -eq $signingThumbprint -and $_.HasPrivateKey } | Select-Object -First 1
+      if (-not $leafWithKey) {
+        $leafWithKey = $importedCerts | Where-Object { $_.HasPrivateKey } | Select-Object -First 1
+      }
+      if (-not $leafWithKey) {
+        throw "Imported PFX certificate does not expose a private key in Cert:\CurrentUser\My"
+      }
+      $signingThumbprint = $leafWithKey.Thumbprint
+    }
+  }
+
   foreach ($file in $resolvedFiles) {
     Write-Host "[sign-windows] Signing $file ..."
     if ($signTool -and -not $isSelfSigned) {
       $signedOk = $false
       $tsaCandidates = if ($tsaList.Count -gt 0) { $tsaList } else { @("") }
       foreach ($tsa in $tsaCandidates) {
-        $args = @("sign", "/fd", "SHA256", "/f", $effectivePfxPath)
-        if (-not [string]::IsNullOrEmpty($effectivePfxPassword)) {
-          $args += @("/p", $effectivePfxPassword)
-        }
+        $signArgs = @("sign", "/fd", "SHA256", "/s", "My", "/sha1", $signingThumbprint)
         if (-not [string]::IsNullOrWhiteSpace($tsa)) {
-          $args += @("/tr", $tsa, "/td", "SHA256")
+          $signArgs += @("/tr", $tsa, "/td", "SHA256")
         }
-        $args += $file
-        & $signTool @args
+        $signArgs += $file
+        & $signTool @signArgs
         if ($LASTEXITCODE -eq 0) {
           $signedOk = $true
           break
@@ -301,6 +333,15 @@ try {
     Show-SignatureStatus -FilePath $file -AllowUntrustedRoot:$isSelfSigned
   }
 } finally {
+  foreach ($tp in $importedThumbprints) {
+    $storeCertPath = "Cert:\CurrentUser\My\$tp"
+    if (Test-Path -LiteralPath $storeCertPath) {
+      Remove-Item -LiteralPath $storeCertPath -DeleteKey -Force -ErrorAction SilentlyContinue
+      if (Test-Path -LiteralPath $storeCertPath) {
+        Remove-Item -LiteralPath $storeCertPath -Force -ErrorAction SilentlyContinue
+      }
+    }
+  }
   if ($signingCert) {
     $signingCert.Dispose()
   }

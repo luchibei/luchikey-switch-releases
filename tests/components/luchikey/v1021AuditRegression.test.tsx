@@ -23,7 +23,9 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({ signedIn: true, status: { user: { id: 123 } } }),
 }));
 vi.mock("@/components/luchikey/account/queries", () => ({
-  useRelayKeys: () => ({ data: [{ id: 1 }] }),
+  useRelayKeys: () => ({
+    data: [{ id: 1, name: "my-key", status: "active" }],
+  }),
   useRelayDashboard: () => ({
     data: { availableBalance: 5, totalRequests: 0, todayRequests: 0 },
   }),

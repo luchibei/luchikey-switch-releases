@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { sessionsApi } from "@/lib/api/sessions";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import type { SessionContentHit, SessionIndexStatus } from "@/types";
 
@@ -63,9 +65,20 @@ export function useSessionContentSearch({
   listUpdatedAt,
   providerIds,
 }: UseSessionContentSearchOptions): UseSessionContentSearchResult {
+  const { t } = useTranslation();
   const queryClient = useQueryClient();
   const [status, setStatus] = useState<SessionIndexStatus | null>(null);
   const [debounced, setDebounced] = useState(() => query.trim());
+  const mountedRef = useRef(true);
+  const queryRef = useRef(query.trim());
+  queryRef.current = query.trim();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const next = query.trim();
@@ -93,9 +106,11 @@ export function useSessionContentSearch({
           "session-index-status",
           (event) => {
             setStatus(event.payload);
-            void queryClient.invalidateQueries({
-              queryKey: sessionContentKeys.all,
-            });
+            if (queryRef.current !== "") {
+              void queryClient.invalidateQueries({
+                queryKey: sessionContentKeys.all,
+              });
+            }
           },
         );
         if (disposed) {
@@ -104,7 +119,7 @@ export function useSessionContentSearch({
           unlisten = off;
         }
       } catch (err) {
-        console.error("Failed to listen session-index-status:", err);
+        reportFrontendError("Failed to listen session-index-status", err);
       }
     })();
 
@@ -124,7 +139,7 @@ export function useSessionContentSearch({
       .then((next) => {
         if (!cancelled) setStatus(next);
       })
-      .catch((error) => console.warn("同步会话正文索引失败", error));
+      .catch((error) => reportFrontendError("同步会话正文索引失败", error));
     return () => {
       cancelled = true;
     };
@@ -165,7 +180,7 @@ export function useSessionContentSearch({
     settled && search.isError
       ? // 提不出原因时也要给一段非空文本：界面按真值判断失败，
         // 空串会静默退回「没有会话包含该词」
-        extractErrorMessage(search.error) || "Unknown search error"
+        extractErrorMessage(search.error) || t("common.unknown")
       : null;
 
   return {
@@ -182,8 +197,10 @@ export function useSessionContentSearch({
       void search.refetch();
       sessionsApi
         .syncContentIndex()
-        .then(setStatus)
-        .catch((error) => console.warn("同步会话正文索引失败", error));
+        .then((next) => {
+          if (mountedRef.current) setStatus(next);
+        })
+        .catch((error) => reportFrontendError("同步会话正文索引失败", error));
     },
   };
 }

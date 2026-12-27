@@ -12,8 +12,9 @@ use serde_json::Value;
 
 use super::api::check_key_id;
 use super::client::{
-    decompress_if_needed, read_limited, resolve_direct_no_redirect_client_async,
-    resolve_no_redirect_client_async, transport_error, ApiRequest, GatewayClient, USER_AGENT,
+    decompress_if_needed, is_corrupt_compressed_error, read_limited,
+    resolve_direct_no_redirect_client_async, resolve_no_redirect_client_async, transport_error,
+    ApiRequest, GatewayClient, USER_AGENT,
 };
 use super::error::{RelayError, RelayErrorKind};
 use super::types::{KeyTestErrorKind, KeyTestResult, RelayApiKey};
@@ -55,16 +56,13 @@ fn check_bearer(key: &str) -> Result<(), RelayError> {
     }
 }
 
-/// OpenAI 格式的模型列表（`{object: "list", data: [...]}`）：返回总数量以及安全裁剪去重后的模型 ID 列表。
+/// OpenAI 格式的模型列表（`{object: "list", data: [...]}`）：返回过滤去重后的有效模型总数以及安全裁剪后的模型 ID 列表。
 fn extract_models(body: Option<&Value>, key: &str) -> Option<(usize, Vec<String>)> {
     let list = body?.get("data")?.as_array()?;
-    let total = list.len();
-    let mut seen = std::collections::HashSet::with_capacity(total.min(MAX_DISCOVERED_MODELS));
-    let mut models = Vec::with_capacity(total.min(MAX_DISCOVERED_MODELS));
+    let mut seen = std::collections::HashSet::with_capacity(list.len().min(MAX_DISCOVERED_MODELS));
+    let mut models = Vec::with_capacity(list.len().min(MAX_DISCOVERED_MODELS));
+    let mut valid_count = 0usize;
     for item in list {
-        if models.len() >= MAX_DISCOVERED_MODELS {
-            break;
-        }
         let Some(id) = item.get("id").and_then(Value::as_str).map(str::trim) else {
             continue;
         };
@@ -76,10 +74,13 @@ fn extract_models(body: Option<&Value>, key: &str) -> Option<(usize, Vec<String>
             continue;
         }
         if seen.insert(id.to_ascii_lowercase()) {
-            models.push(id.to_string());
+            valid_count += 1;
+            if models.len() < MAX_DISCOVERED_MODELS {
+                models.push(id.to_string());
+            }
         }
     }
-    Some((total, models))
+    Some((valid_count, models))
 }
 
 /// 错误回应里的原因码（`reason`、`code` 或 `error.code`）。只留像代码的短串，并且绝不把 Key 带出去。
@@ -319,7 +320,14 @@ impl GatewayClient {
         };
         let body = match decompress_if_needed(encoding.as_deref(), raw, MAX_PROBE_BYTES) {
             Ok(body) => body,
-            Err(e) => return ProbeOriginOutcome::LocalErr(e, elapsed_ms(started)),
+            Err(e) => {
+                let latency_ms = elapsed_ms(started);
+                return if is_corrupt_compressed_error(&e) {
+                    ProbeOriginOutcome::TransportErr(e, latency_ms)
+                } else {
+                    ProbeOriginOutcome::LocalErr(e, latency_ms)
+                };
+            }
         };
         let latency_ms = elapsed_ms(started);
         if is_failover_models_http(status, is_gateway_answer, content_type.as_deref(), &body) {
@@ -493,7 +501,7 @@ mod tests {
         );
         assert!(result.ok);
         assert_eq!(result.status, Some(200));
-        assert_eq!(result.model_count, Some(3));
+        assert_eq!(result.model_count, Some(2));
         assert_eq!(result.models, Some(vec!["a".to_string(), "b".to_string()]));
         assert_eq!(result.error_kind, None);
         // 空列表也是通的（分组里暂时没有模型）
@@ -512,14 +520,23 @@ mod tests {
         data.insert(2, json!({"id": "bad\nctrl"}));
         data.insert(3, json!({"id": "x".repeat(MAX_DISCOVERED_MODEL_BYTES + 1)}));
         data.insert(4, json!({"id": format!("prefix-{KEY}-suffix")}));
+        data.push(json!({"id": "MODEL-000"}));
         let result = judged(200, json!({"object": "list", "data": data}));
         assert!(result.ok);
-        assert_eq!(result.model_count, Some(225));
+        assert_eq!(result.model_count, Some(220));
         let models = result.models.expect("models returned");
         assert_eq!(models.len(), MAX_DISCOVERED_MODELS);
         assert_eq!(models[0], "model-000");
         assert_eq!(models[MAX_DISCOVERED_MODELS - 1], "model-199");
         assert!(!models.iter().any(|m| m.contains(KEY)));
+
+        let only_invalid = judged(
+            200,
+            json!({"object": "list", "data": [{"id": ""}, {"id": "   "}]}),
+        );
+        assert!(only_invalid.ok);
+        assert_eq!(only_invalid.model_count, Some(0));
+        assert_eq!(only_invalid.models, Some(vec![]));
     }
 
     #[test]
@@ -796,5 +813,63 @@ mod tests {
         edge_task.abort();
         healthy_task.abort();
         bh_task.abort();
+    }
+
+    #[tokio::test]
+    async fn probe_key_rotates_on_corrupt_gzip_stream_from_primary() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let corrupt = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let corrupt_port = corrupt.local_addr().unwrap().port();
+        let corrupt_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = corrupt.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf).await;
+                    let garbage = b"not-valid-gzip-bytes";
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        garbage.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                    let _ = stream.write_all(garbage).await;
+                });
+            }
+        });
+
+        let healthy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let healthy_port = healthy.local_addr().unwrap().port();
+        let healthy_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = healthy.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    let _ = stream.read(&mut buf).await;
+                    let body = r#"{"object":"list","data":[{"id":"gpt-5"}]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let client = GatewayClient::new_with_fallback(
+            &format!("http://127.0.0.1:{corrupt_port}"),
+            &format!("http://127.0.0.1:{healthy_port}"),
+        )
+        .unwrap()
+        .with_hedge_delay_for_test(Duration::from_secs(5));
+        let res = client.probe_key(KEY).await.unwrap();
+        assert!(res.ok);
+        assert_eq!(res.model_count, Some(1));
+        assert_eq!(
+            client.effective_origin(),
+            format!("http://127.0.0.1:{healthy_port}")
+        );
+
+        corrupt_task.abort();
+        healthy_task.abort();
     }
 }

@@ -7,6 +7,7 @@ import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { Switch } from "@/components/ui/switch";
 import { HelpTip } from "@/components/ui/help-tip";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 /**
  * 「暂停使用官方登录」的状态和开关动作。设置页不放它：它只在路由 / 聚合模式下生效，用户在
@@ -35,7 +36,7 @@ export function useCodexPauseOfficialLogin() {
         ),
       );
     } catch (error) {
-      console.error("[CodexPauseOfficialLogin] Failed to save", error);
+      reportFrontendError("[CodexPauseOfficialLogin] Failed to save", error);
       toast.error(
         t("settings.codexPauseOfficialLogin.saveFailed", {
           error: extractErrorMessage(error),

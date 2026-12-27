@@ -172,6 +172,8 @@ const CheckoutSchema = z
     balance_disabled: bool(),
     balance_recharge_multiplier: num(1),
     recharge_fee_rate: num(),
+    recharge_fee_waiver_min: num(0),
+    usdt_recharge_fee_waiver_min: num(0),
     recharge_bonus_tiers: list(TierSchema),
     recharge_bonus_notice: optionalStr(),
     recharge_bonus_mode: optionalStr(),
@@ -192,6 +194,8 @@ const CheckoutSchema = z
     /** 每 1 元（支付币种）到账多少美元 */
     multiplier: info.balance_recharge_multiplier,
     globalFeeRate: info.recharge_fee_rate,
+    rechargeFeeWaiverMin: Math.max(0, info.recharge_fee_waiver_min),
+    usdtRechargeFeeWaiverMin: Math.max(0, info.usdt_recharge_fee_waiver_min),
     bonusTiers: info.recharge_bonus_tiers,
     bonusMode: (info.recharge_bonus_mode?.trim()
       ? info.recharge_bonus_mode.trim().toLowerCase() === "discount"
@@ -213,10 +217,15 @@ const CheckoutSchema = z
 
 export type CheckoutInfo = Omit<
   z.output<typeof CheckoutSchema>,
-  "bonusMode" | "helpImage"
+  | "bonusMode"
+  | "helpImage"
+  | "rechargeFeeWaiverMin"
+  | "usdtRechargeFeeWaiverMin"
 > & {
   bonusMode?: BonusMode | null;
   helpImage?: HelpImage | null;
+  rechargeFeeWaiverMin?: number;
+  usdtRechargeFeeWaiverMin?: number;
 };
 
 /** `checkout-info` 没给优惠模式时，从 `config` 取兜底 */

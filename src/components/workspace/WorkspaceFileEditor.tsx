@@ -5,6 +5,7 @@ import { Button } from "@/components/ui/button";
 import MarkdownEditor from "@/components/MarkdownEditor";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { workspaceApi } from "@/lib/api/workspace";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 interface WorkspaceFileEditorProps {
   filename: string;
@@ -54,7 +55,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
       })
       .catch((err) => {
         if (cancelled) return;
-        console.error("Failed to read workspace file:", err);
+        reportFrontendError("Failed to read workspace file:", err);
         toast.error(t("workspace.loadFailed"));
         onCloseRef.current();
       });
@@ -70,7 +71,7 @@ const WorkspaceFileEditor: React.FC<WorkspaceFileEditorProps> = ({
       setSavedContent(content);
       toast.success(t("workspace.saveSuccess"));
     } catch (err) {
-      console.error("Failed to save workspace file:", err);
+      reportFrontendError("Failed to save workspace file:", err);
       toast.error(t("workspace.saveFailed"));
     } finally {
       setSaving(false);

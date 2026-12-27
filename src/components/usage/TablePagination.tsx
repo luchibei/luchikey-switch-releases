@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { isImeComposing } from "@/utils/domUtils";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import { HoverTip } from "@/components/ui/hover-tip";
 import {
@@ -119,6 +120,7 @@ export function TablePagination({
           onFocus={(event) => event.target.select()}
           onBlur={commitPageDraft}
           onKeyDown={(event) => {
+            if (isImeComposing(event.nativeEvent)) return;
             if (event.key === "Enter") commitPageDraft();
             if (event.key === "Escape") setPageDraft(null);
           }}

@@ -10,6 +10,7 @@ import {
   type SettingsSection,
 } from "@/lib/navigation";
 import { APP_IDS } from "@/config/appSpecs";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 /** 托盘让主界面去的地方（后端 `tray::TrayNavigation`）。 */
 export interface TrayNavigation {
@@ -73,7 +74,7 @@ export function useTrayNavigation(
         const navigation = parseTrayNavigation(raw);
         if (navigation && !disposed) handlerRef.current(navigation);
       } catch (error) {
-        console.error("Failed to take tray navigation", error);
+        reportFrontendError("Failed to take tray navigation", error);
       }
     };
 
@@ -86,7 +87,7 @@ export function useTrayNavigation(
         }
         unlisten = off;
       } catch (error) {
-        console.error("Failed to subscribe tray-navigate event", error);
+        reportFrontendError("Failed to subscribe tray-navigate event", error);
       }
       await take();
     })();
@@ -107,7 +108,7 @@ export function useTrayAppPageSeen(app: AppId | null): void {
     if (!app) return;
     const report = () => {
       invoke("tray_app_page_seen", { appType: app }).catch((error) =>
-        console.error("Failed to report app page to tray", error),
+        reportFrontendError("Failed to report app page to tray", error),
       );
     };
     report();

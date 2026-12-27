@@ -9,6 +9,7 @@ import {
   type OptimizerConfig,
 } from "@/lib/api/settings";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 export function RectifierConfigPanel() {
   const { t } = useTranslation();
@@ -39,10 +40,16 @@ export function RectifierConfigPanel() {
     ])
       .then((results) => {
         if (results[0].status === "rejected") {
-          console.error("Failed to load rectifier config:", results[0].reason);
+          reportFrontendError(
+            "Failed to load rectifier config:",
+            results[0].reason,
+          );
         }
         if (results[1].status === "rejected") {
-          console.error("Failed to load optimizer config:", results[1].reason);
+          reportFrontendError(
+            "Failed to load optimizer config:",
+            results[1].reason,
+          );
         }
       })
       .finally(() => {
@@ -59,7 +66,7 @@ export function RectifierConfigPanel() {
     try {
       await settingsApi.setRectifierConfig(newConfig);
     } catch (e) {
-      console.error("Failed to save rectifier config:", e);
+      reportFrontendError("Failed to save rectifier config:", e);
       toast.error(extractErrorMessage(e));
       setConfig(config);
     }
@@ -71,7 +78,7 @@ export function RectifierConfigPanel() {
     try {
       await settingsApi.setOptimizerConfig(newConfig);
     } catch (e) {
-      console.error("Failed to save optimizer config:", e);
+      reportFrontendError("Failed to save optimizer config:", e);
       toast.error(extractErrorMessage(e));
       setOptimizerConfig(optimizerConfig);
     }

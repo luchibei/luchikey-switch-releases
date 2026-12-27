@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Save } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -16,12 +16,15 @@ const EnvPanel: React.FC = () => {
   const [editorValue, setEditorValue] = useState("{}");
   const [initialValue, setInitialValue] = useState("{}");
   const [isDarkMode, setIsDarkMode] = useState(false);
+  const hydratedRef = useRef(false);
 
   useEffect(() => {
+    if (envData === undefined || hydratedRef.current) return;
     const nextValue =
       envData && Object.keys(envData).length > 0
         ? JSON.stringify(envData, null, 2)
         : "{}";
+    hydratedRef.current = true;
     setEditorValue(nextValue);
     setInitialValue(nextValue);
   }, [envData]);
@@ -47,6 +50,10 @@ const EnvPanel: React.FC = () => {
     try {
       const env = parseOpenClawEnvEditorValue(editorValue);
       await saveEnvMutation.mutateAsync(env);
+      const savedValue =
+        Object.keys(env).length > 0 ? JSON.stringify(env, null, 2) : "{}";
+      setEditorValue(savedValue);
+      setInitialValue(savedValue);
       toast.success(t("openclaw.env.saveSuccess"));
     } catch (error) {
       const detail = extractErrorMessage(error);

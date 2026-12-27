@@ -70,6 +70,7 @@ export const CodebuddyAccountSection: React.FC<
     defaultAccountId,
   );
   const { switchToAccount, switching } = useCodebuddyAccountSwitch();
+  const lastTargetRef = React.useRef<string | undefined>(undefined);
   const [removeTarget, setRemoveTarget] =
     React.useState<ManagedAccountRemoveTarget | null>(null);
   // 账号表变了（终端登录收录、删除）或 CodeBuddy 换了号时凭据文件的状态也跟着变
@@ -220,7 +221,10 @@ export const CodebuddyAccountSection: React.FC<
         defaultValue:
           "还没有 CodeBuddy 账号。点「添加账号」登录，或收录 CodeBuddy 当前登录的号。",
       })}
-      onAdd={() => login.requestLogin()}
+      onAdd={() => {
+        lastTargetRef.current = undefined;
+        login.requestLogin();
+      }}
       defaultLabel={t("authCenter.codebuddy.current", {
         defaultValue: "CodeBuddy 在用",
       })}
@@ -237,7 +241,10 @@ export const CodebuddyAccountSection: React.FC<
       settingDefault={switching}
       canReauth
       // 在终端里用同一个号重新登录，收录时替换旧副本
-      onReauth={(accountId) => login.requestLogin(accountId)}
+      onReauth={(accountId) => {
+        lastTargetRef.current = accountId;
+        login.requestLogin(accountId);
+      }}
       onRemove={(accountId, login) =>
         setRemoveTarget({ kind: "one", accountId, login })
       }
@@ -251,7 +258,7 @@ export const CodebuddyAccountSection: React.FC<
         completedLogin: login.auth.lastCompletedLogin,
         onCancel: () => void login.cancel(),
         cancelLabel: login.cancelLabel,
-        onRetry: () => login.requestLogin(),
+        onRetry: () => login.requestLogin(lastTargetRef.current),
         pendingNote: login.pendingNote,
         reopenLabel: t("authCenter.codebuddy.reopenTerminal", {
           defaultValue: "重新打开终端",

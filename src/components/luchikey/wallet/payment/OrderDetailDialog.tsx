@@ -22,6 +22,7 @@ import {
   useRelaySignedIn,
 } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { isOrderLockedByInvoice } from "../../invoices/invoiceFormat";
 import { openInvoicesPage } from "../../invoices/invoiceIntent";
 import { useGatewayOrderInvoiceStatus } from "../../invoices/invoiceQueries";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
@@ -167,7 +168,8 @@ function OrderDetailBody({
     invoiceStatusQuery.data?.items?.find((item) => item.id === orderId) ?? null;
   const canRefund =
     mayRefund &&
-    !invoiceInfo?.invoiceNo &&
+    invoiceStatusQuery.isSuccess &&
+    !isOrderLockedByInvoice(invoiceInfo) &&
     (refundable.data ?? []).includes(order!.providerInstanceId!);
   return (
     <div className="flex max-h-[min(56vh,480px)] flex-col gap-3 overflow-y-auto px-7 py-2">

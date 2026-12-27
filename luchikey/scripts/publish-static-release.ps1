@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-LuchiKey Switch 静态更新源与下载页一键发布脚本（基于 luchikeyai.com）。
+LuchiKey Switch 静态更新源与下载页一键发布脚本（基于 static.luchikey.com）。
 
 .DESCRIPTION
 1. 本地预检：校验版本号与远端路径合法性、v<Version>/SHA256SUMS.txt（严格单段文件名）、latest.json
@@ -32,9 +32,11 @@ param(
 
   [string]$RemoteRoot = "/var/www/static.luchikey.com/luchikey-switch",
 
-  [string]$PublicBaseUrl = "https://luchikeyai.com/luchikey-switch",
+  [string]$PublicBaseUrl = "https://static.luchikey.com/luchikey-switch",
 
   [string]$CnPublicBaseUrl = "",
+
+  [switch]$DisableSshProxy,
 
   [switch]$AllowOverwritePublishedVersion,
 
@@ -103,7 +105,16 @@ $tempRoot = Join-Path ([System.IO.Path]::GetTempPath()) ("luchikey-publish-${Ver
 $stageDir = Join-Path $tempRoot "stage"
 $verifyTmp = Join-Path $tempRoot "verify"
 $tarPath = Join-Path $tempRoot "bundle.tgz"
-$sshCommon = @("-o", "BatchMode=yes", "-o", "ProxyCommand=none", "-o", "ConnectTimeout=15")
+# 默认保留 SSH config / active VPN (tun0) 或代理设置；仅在代理异常需直连回退时传 -DisableSshProxy。
+$sshCommon = @(
+  "-o", "BatchMode=yes",
+  "-o", "ConnectTimeout=15",
+  "-o", "ServerAliveInterval=15",
+  "-o", "ServerAliveCountMax=3"
+)
+if ($DisableSshProxy) {
+  $sshCommon += @("-o", "ProxyCommand=none")
+}
 $baseTrimmed = $PublicBaseUrl.TrimEnd('/')
 $localHashes = @{}
 $logoHash = $null
@@ -337,7 +348,7 @@ if notes_text and downloads_path.is_file():
                 new_lines.append(line)
         if not replaced:
             new_lines.append(f'{dl_sha}  downloads.json')
-        sums_path.write_text('\n'.join(new_lines) + '\n', encoding='utf-8')
+        sums_path.write_text('\n'.join(new_lines) + '\n', encoding='utf-8', newline='\n')
 "@ $stageManifestPath $stageDownloadsPath $stageSumsPath $baseTrimmed $Version $notesResolvedForStage
     if ($LASTEXITCODE -ne 0) { throw "Failed preparing staged latest.json / downloads.json" }
     if (Test-Path -LiteralPath $stageDownloadsPath -PathType Leaf) {
@@ -478,7 +489,7 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
     for ($try = 1; $try -le 8; $try++) {
       & ssh -n @sshCommon $RemoteHost "touch '$remoteTar'"
       if ($LASTEXITCODE -eq 0) {
-        & sftp -q @sshCommon -o ServerAliveInterval=15 -o ServerAliveCountMax=4 -b $uploadBatch $RemoteHost
+        & sftp -q @sshCommon -b $uploadBatch $RemoteHost
         if ($LASTEXITCODE -eq 0) { break }
       }
       if ($try -eq 8) { throw "Bundle upload failed $try times, last exit $LASTEXITCODE" }

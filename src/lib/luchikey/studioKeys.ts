@@ -14,8 +14,10 @@ const EXACT_STUDIO_KEYS = new Set([
 const STUDIO_KEY_PREFIXES = ["xinghui-", "luchikey-system-"] as const;
 
 /** 判断是否由在线工作台（生图/对话）自动创建并维护的 Key */
-export function isStudioManagedKey(key: Pick<RelayApiKey, "name">): boolean {
-  const name = key.name.trim();
+export function isStudioManagedKey(
+  key: Partial<Pick<RelayApiKey, "name">>,
+): boolean {
+  const name = (key.name ?? "").trim();
   const lower = name.toLowerCase();
   if (EXACT_STUDIO_KEYS.has(lower) || EXACT_STUDIO_KEYS.has(name)) {
     return true;

@@ -244,6 +244,7 @@ where
         read_bounded_prefix_with_timeout(response, max_bytes, timeout).await;
 
     let decoded_for_check = if truncated_or_incomplete {
+        let has_content_encoding = get_content_encoding(&headers).is_some();
         let decoded_prefix =
             match get_content_encoding(&headers) {
                 Some(encoding) if !body.is_empty() => {
@@ -268,6 +269,9 @@ where
         crate::proxy::response_processor::strip_entity_headers_for_rebuilt_body(&mut headers);
         if let Some(plain) = decoded_prefix {
             body = Bytes::from(plain);
+        } else if has_content_encoding {
+            // Never strip `content-encoding` while forwarding raw compressed/undecodable bytes.
+            body = Bytes::new();
         }
         None
     } else {
@@ -429,7 +433,9 @@ mod tests {
         assert!(!body.is_empty());
         assert!(body.starts_with(b"err-line-000000-payload-data\n"));
 
-        // Case 2: stalled stream timeout after partial chunk -> keeps prefix & strips stale headers.
+        // Case 2: stalled gzip stream whose partial compressed prefix cannot be decoded ->
+        // strips stale entity headers and clears body instead of forwarding raw compressed bytes
+        // as plaintext.
         let mut stalled_headers = http::HeaderMap::new();
         stalled_headers.insert(
             http::header::CONTENT_ENCODING,
@@ -440,7 +446,7 @@ mod tests {
             http::HeaderValue::from_static("9999"),
         );
         let stalled_stream = async_stream::stream! {
-            yield Ok::<Bytes, std::io::Error>(Bytes::from_static(b"partial-error"));
+            yield Ok::<Bytes, std::io::Error>(Bytes::from_static(&[0x1f, 0x8b, 0x08, 0x00, 0xde, 0xad]));
             futures::future::pending::<()>().await;
         };
         let stalled = ProxyResponse::streamed(
@@ -460,6 +466,39 @@ mod tests {
             .headers()
             .get(http::header::CONTENT_ENCODING)
             .is_none());
+        assert!(buffered
+            .headers()
+            .get(http::header::CONTENT_LENGTH)
+            .is_none());
+        let body = buffered.bytes_with_limit(64 * 1024).await.unwrap();
+        assert!(
+            body.is_empty(),
+            "undecodable compressed prefix must not be forwarded as plaintext"
+        );
+
+        // Case 3: stalled uncompressed stream timeout -> keeps plaintext prefix & strips stale length.
+        let mut plain_stalled_headers = http::HeaderMap::new();
+        plain_stalled_headers.insert(
+            http::header::CONTENT_LENGTH,
+            http::HeaderValue::from_static("9999"),
+        );
+        let plain_stalled_stream = async_stream::stream! {
+            yield Ok::<Bytes, std::io::Error>(Bytes::from_static(b"partial-error"));
+            futures::future::pending::<()>().await;
+        };
+        let plain_stalled = ProxyResponse::streamed(
+            http::StatusCode::BAD_REQUEST,
+            plain_stalled_headers,
+            plain_stalled_stream,
+        );
+        let (buffered, rejected) = buffer_400_for_rejection_check(
+            plain_stalled,
+            64 * 1024,
+            Duration::from_millis(30),
+            is_compression_rejection,
+        )
+        .await;
+        assert!(!rejected);
         assert!(buffered
             .headers()
             .get(http::header::CONTENT_LENGTH)

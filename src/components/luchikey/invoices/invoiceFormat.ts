@@ -9,6 +9,33 @@ import { formatPayAmount } from "@/lib/luchikey/payment";
 
 export const TAX_NO_REGEX = /^[0-9A-Z]{15,20}$/;
 
+const ACTIVE_INVOICE_LOCK_STATUSES: ReadonlySet<string> = new Set([
+  "awaiting_fee_payment",
+  "pending",
+  "processing",
+  "issued",
+]);
+
+/** 判断订单是否已开票或存在在途开票申请（此时禁止自助退款） */
+export function isOrderLockedByInvoice(
+  info:
+    | {
+        invoiceId?: number | null;
+        invoiceNo?: string | null;
+        invoiceStatus?: string | null;
+      }
+    | null
+    | undefined,
+): boolean {
+  if (!info) return false;
+  if (typeof info.invoiceId === "number" && info.invoiceId > 0) return true;
+  if (typeof info.invoiceNo === "string" && info.invoiceNo.trim().length > 0) {
+    return true;
+  }
+  const status = info.invoiceStatus?.trim().toLowerCase() ?? "";
+  return status !== "" && ACTIVE_INVOICE_LOCK_STATUSES.has(status);
+}
+
 const INVOICE_WRAPPER_RE =
   /^[`"'\u201c\u201d\u2018\u2019【】\[\]()（）]+|[`"'\u201c\u201d\u2018\u2019【】\[\]()（）]+$/g;
 const TAX_NO_LABEL_RE =

@@ -86,11 +86,28 @@ pub async fn set_global_proxy_url(
 }
 
 fn persist_and_apply_global_proxy(db: &Database, stored: Option<&str>) -> Result<(), String> {
+    persist_and_apply_global_proxy_with(db, stored, http_client::apply_proxy)
+}
+
+fn persist_and_apply_global_proxy_with(
+    db: &Database,
+    stored: Option<&str>,
+    apply_fn: impl FnOnce(Option<&str>) -> Result<(), String>,
+) -> Result<(), String> {
     let _update = PROXY_UPDATE
         .lock()
         .map_err(|_| "Failed to lock global proxy update".to_string())?;
+    let prev = db.get_global_proxy_url().map_err(|e| e.to_string())?;
     db.set_global_proxy_url(stored).map_err(|e| e.to_string())?;
-    http_client::apply_proxy(stored)
+    if let Err(err) = apply_fn(stored) {
+        if let Err(rollback_err) = db.set_global_proxy_url(prev.as_deref()) {
+            log::error!(
+                "[GlobalProxy] Failed to roll back global proxy URL after apply_proxy error: {rollback_err}"
+            );
+        }
+        return Err(err);
+    }
+    Ok(())
 }
 
 /// 启动阶段在 `PROXY_UPDATE` 锁保护下从数据库初始化全局 HTTP 客户端。
@@ -624,5 +641,24 @@ mod tests {
         );
 
         apply_proxy(previous.as_deref()).expect("restore proxy");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn persist_and_apply_rolls_back_db_when_apply_proxy_fails() {
+        let db = Database::memory().expect("memory db");
+        db.set_global_proxy_url(Some("http://127.0.0.1:7890"))
+            .expect("seed previous proxy");
+
+        let err = persist_and_apply_global_proxy_with(&db, Some("http://127.0.0.1:8888"), |_| {
+            Err("simulated runtime client rebuild failure".to_string())
+        })
+        .expect_err("apply failure must surface");
+        assert!(err.contains("simulated runtime client rebuild failure"));
+        assert_eq!(
+            db.get_global_proxy_url().expect("read db").as_deref(),
+            Some("http://127.0.0.1:7890"),
+            "DB must be rolled back to previous proxy on apply_proxy failure"
+        );
     }
 }

@@ -53,12 +53,18 @@ export function extractCryptoTxHash(
     }
   }
 
-  const net = String(network ?? "").trim().toLowerCase();
+  const net = String(network ?? "")
+    .trim()
+    .toLowerCase();
   const bare = candidate.replace(/^0x/i, "");
   if (/tron|trc20/.test(net)) {
     return bare;
   }
-  if (/erc20|ethereum|\beth\b|bsc|bep20|base|polygon|arbitrum|optimism|xlayer|plasma/.test(net)) {
+  if (
+    /erc20|ethereum|\beth\b|bsc|bep20|base|polygon|arbitrum|optimism|xlayer|plasma/.test(
+      net,
+    )
+  ) {
     return `0x${bare}`;
   }
   return candidate;
@@ -126,12 +132,20 @@ export function CryptoHashForm({
   const [now, setNow] = useState(() => Date.now());
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const orderIdRef = useRef(order.orderId);
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
     };
   }, []);
+  useEffect(() => {
+    if (orderIdRef.current === order.orderId) return;
+    orderIdRef.current = order.orderId;
+    setBlocked(false);
+    setError(null);
+    setResult(null);
+  }, [order.orderId]);
 
   const cooldown =
     cooldownUntil > now ? Math.ceil((cooldownUntil - now) / 1000) : 0;
@@ -198,11 +212,11 @@ export function CryptoHashForm({
         setCooldownUntil(current + Math.ceil(outcome.retryAfter) * 1000);
       }
       if (outcome.accepted) {
-        setBlocked(!outcome.canSubmit && !outcome.retryAfter);
+        setBlocked(!outcome.canSubmit);
         setResult(outcome.message || t("luchikey.pay.hashSubmitted"));
         onCheckNow();
       } else {
-        setBlocked(!outcome.canSubmit && !outcome.retryAfter);
+        setBlocked(!outcome.canSubmit);
         setError(
           outcome.message || t("luchikey.pay.reason.TRANSACTION_HASH_REJECTED"),
         );
@@ -246,17 +260,19 @@ export function CryptoHashForm({
           onPaste={(event) => {
             const pasted = event.clipboardData?.getData("text") ?? "";
             const extracted = extractCryptoTxHash(pasted, order.cryptoNetwork);
-            if (extracted && extracted !== pasted && TX_HASH_PATTERN.test(extracted)) {
+            if (
+              extracted &&
+              extracted !== pasted &&
+              TX_HASH_PATTERN.test(extracted)
+            ) {
               event.preventDefault();
               setHash(extracted);
               setError(null);
-              setBlocked(false);
             }
           }}
           onChange={(event) => {
             setHash(event.target.value);
             setError(null);
-            setBlocked(false);
           }}
         />
         <PillButton

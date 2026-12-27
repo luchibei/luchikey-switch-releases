@@ -119,12 +119,36 @@ impl SkillService {
 
             Self::preflight_install_destination(&skill_dir, &install_name, current_app)?;
 
-            // 复制到 SSOT
+            // 复制到 SSOT（既有残留目录先移至备份，复制或入库同步失败时清理新建 dest 并恢复备份）
             let dest = ssot_dir.join(&install_name);
-            if dest.exists() {
-                let _ = fs::remove_dir_all(&dest);
+            let stale_backup = if dest.exists() || Self::is_symlink(&dest) {
+                let nonce = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos();
+                let seg = Self::sanitize_backup_segment(&install_name);
+                let bak = ssot_dir.join(format!(".{seg}.zipbak-{}-{nonce}", std::process::id()));
+                if bak.exists() || Self::is_symlink(&bak) {
+                    let _ = Self::remove_path(&bak);
+                }
+                fs::rename(&dest, &bak).with_context(|| {
+                    format!(
+                        "备份已有 SSOT Skill 目录失败: {} -> {}",
+                        dest.display(),
+                        bak.display()
+                    )
+                })?;
+                Some(bak)
+            } else {
+                None
+            };
+            if let Err(err) = Self::copy_dir_recursive(&skill_dir, &dest) {
+                let _ = Self::remove_path(&dest);
+                if let Some(bak) = stale_backup.as_ref() {
+                    let _ = fs::rename(bak, &dest);
+                }
+                return Err(err);
             }
-            Self::copy_dir_recursive(&skill_dir, &dest)?;
 
             // 计算内容哈希
             let content_hash = Self::compute_dir_hash(&dest).ok();
@@ -146,7 +170,16 @@ impl SkillService {
                 updated_at: 0,
             };
 
-            Self::persist_and_sync_new_skill(db, &skill, current_app)?;
+            if let Err(err) = Self::persist_and_sync_new_skill(db, &skill, current_app) {
+                let _ = Self::remove_path(&dest);
+                if let Some(bak) = stale_backup.as_ref() {
+                    let _ = fs::rename(bak, &dest);
+                }
+                return Err(err);
+            }
+            if let Some(bak) = stale_backup.as_ref() {
+                let _ = Self::remove_path(bak);
+            }
 
             log::info!(
                 "Skill {} installed from ZIP, enabled for {:?}",

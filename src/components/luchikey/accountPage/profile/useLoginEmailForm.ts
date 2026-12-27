@@ -187,12 +187,17 @@ export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
     setServer((previous) => ({ ...previous, [field]: null, form: null }));
   };
 
+  const lastSendTargetRef = useRef<ReturnType<
+    typeof captureProfileTarget
+  > | null>(null);
+
   /** 给新邮箱发验证码：成功后光标去验证码框；出错由 `sendFailed` 说 */
   const sendCode = async (): Promise<number> => {
     const targetEmail = emailRef.current.trim();
     const sessionTarget = queryClient
       ? captureProfileTarget(queryClient)
       : null;
+    lastSendTargetRef.current = sessionTarget;
     setServer((previous) => ({ ...previous, email: null, code: null }));
     await emailBindingApi.sendCode(targetEmail);
     if (
@@ -210,6 +215,15 @@ export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
 
   /** 邮箱本身的问题（被占用、不允许……）写在邮箱下面，其余（太频繁、断网）写在验证码下面 */
   const sendFailed = (error: unknown) => {
+    const sessionTarget = lastSendTargetRef.current;
+    if (
+      !mountedRef.current ||
+      (queryClient &&
+        sessionTarget &&
+        !isSameSessionTarget(queryClient, sessionTarget))
+    ) {
+      return;
+    }
     reportError(error);
     const field = bindEmailErrorField(error) === "email" ? "email" : "code";
     setServer((previous) => ({

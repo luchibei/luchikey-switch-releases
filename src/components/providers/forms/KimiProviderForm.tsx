@@ -84,6 +84,7 @@ import { RequestHeadersEditor } from "./RequestHeadersEditor";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import type { ProviderFormProps } from "./ProviderForm";
 import { normalizeProviderKey } from "./helpers/providerKey";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 // 新加的行先用这个窗口占位（max_context_size 必填），选中模型后换成查到的值。
 const PLACEHOLDER_CONTEXT_SIZE = 262144;
@@ -293,7 +294,7 @@ export function KimiProviderForm({
         })
         .catch((err) => {
           if (generation !== modelFetchGeneration.current) return;
-          console.warn("[KimiOAuth] Failed to fetch models:", err);
+          reportFrontendError("[KimiOAuth] Failed to fetch models:", err);
           showFetchModelsError(err, t);
         })
         .finally(() => {
@@ -338,7 +339,7 @@ export function KimiProviderForm({
       })
       .catch((err) => {
         if (generation !== modelFetchGeneration.current) return;
-        console.warn("[ModelFetch] Failed:", err);
+        reportFrontendError("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => {

@@ -26,15 +26,18 @@ export function useToggleKeyStatus(onDone: () => void) {
     };
   }, []);
 
-  const toggle = async (key: RelayApiKey) => {
+  const setStatus = async (
+    key: RelayApiKey,
+    nextStatus: "active" | "inactive",
+  ) => {
     if (busyRef.current || busyId !== null) return;
     busyRef.current = true;
-    const activate = key.status !== "active";
+    const activate = nextStatus === "active";
     setBusyId(key.id);
     const target = captureProfileTarget(queryClient);
     try {
       await keyEditApi.update(key.id, {
-        status: activate ? "active" : "inactive",
+        status: nextStatus,
       });
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
@@ -61,5 +64,9 @@ export function useToggleKeyStatus(onDone: () => void) {
     }
   };
 
-  return { busyId, toggle };
+  const toggle = async (key: RelayApiKey) => {
+    await setStatus(key, key.status !== "active" ? "active" : "inactive");
+  };
+
+  return { busyId, toggle, setStatus };
 }

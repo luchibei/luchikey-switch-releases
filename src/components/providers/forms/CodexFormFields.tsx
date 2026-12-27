@@ -124,6 +124,7 @@ import type {
 } from "@/types";
 import type { ManagedAuthProvider } from "@/lib/api";
 import type { AppId } from "@/lib/api";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 interface EndpointCandidate {
   url: string;
@@ -739,7 +740,7 @@ export function CodexFormFields({
         })
         .catch((err) => {
           if (seq !== fetchModelsSeqRef.current) return;
-          console.warn(errorLogMessage, err);
+          reportFrontendError(errorLogMessage, err);
           showFetchModelsError(err, t);
         })
         .finally(() => setIsFetchingModels(false));

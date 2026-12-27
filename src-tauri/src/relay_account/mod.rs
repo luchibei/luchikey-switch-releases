@@ -25,8 +25,8 @@ mod tests;
 #[cfg(test)]
 mod tests_parity;
 
-use std::sync::atomic::{AtomicU64, Ordering};
-use tokio::sync::{Mutex, OnceCell};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use tokio::sync::{watch, Mutex, OnceCell};
 
 pub use auth::{LoginInput, LoginOutcome, LoginWithCodeInput, LoginWithCodeOutcome, LogoutOutcome};
 pub(crate) use browser_auth::deliver_browser_auth_deeplink;
@@ -57,6 +57,8 @@ pub struct RelayAccount {
     store: SessionStore,
     state: Mutex<SessionState>,
     refresh_gate: Mutex<()>,
+    refresh_abort_tx: watch::Sender<u64>,
+    logout_in_progress: AtomicUsize,
     store_gate: Mutex<()>,
     checkin_device_id: OnceCell<String>,
     console_clear_requested: AtomicU64,
@@ -174,11 +176,14 @@ impl RelayAccount {
     }
 
     fn new(client: GatewayClient, store: SessionStore) -> Self {
+        let (refresh_abort_tx, _rx) = watch::channel(0u64);
         Self {
             client,
             store,
             state: Mutex::new(SessionState::default()),
             refresh_gate: Mutex::new(()),
+            refresh_abort_tx,
+            logout_in_progress: AtomicUsize::new(0),
             store_gate: Mutex::new(()),
             checkin_device_id: OnceCell::new(),
             console_clear_requested: AtomicU64::new(0),

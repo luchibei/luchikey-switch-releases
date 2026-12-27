@@ -50,7 +50,9 @@ import type { TourAnchor } from "@/components/OnboardingTour";
 import ccswitchLogo from "@/assets/icons/luchikey-logo.png";
 import { APP_DISPLAY_NAME, AppGlyph } from "./AppGlyph";
 
-const NO_DRAG = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
+const NO_DRAG: React.CSSProperties = isMac()
+  ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties)
+  : {};
 
 type IconComponent = ComponentType<{ className?: string }>;
 

@@ -107,7 +107,7 @@ export function KeyTestResultLine({
 
   const Icon = running
     ? LoaderCircle
-    : ok && !zeroModels
+    : ok && !zeroModels && !zeroBalance
       ? CircleCheck
       : CircleAlert;
 
@@ -120,7 +120,7 @@ export function KeyTestResultLine({
         "flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-[14px] px-3 py-2 text-[12.5px] leading-[18px]",
         running
           ? "bg-[var(--lk-fill)] text-[var(--lk-ink-2)]"
-          : ok && !zeroModels
+          : ok && !zeroModels && !zeroBalance
             ? "bg-[var(--lk-status-ok-bg)] text-[var(--lk-status-ok-fg)]"
             : "bg-[var(--lk-status-warn-bg)] text-[var(--lk-status-warn-fg)]",
         className,
@@ -155,7 +155,7 @@ export function KeyTestResultLine({
           </p>
         )}
         {zeroBalance && (
-          <p className="m-0 mt-0.5 text-[12px] font-medium text-[var(--lk-status-warn-fg)]">
+          <p className="m-0 mt-0.5 text-[12px] font-medium">
             {t("luchikey.keyTools.test.zeroBalanceHint")}
           </p>
         )}

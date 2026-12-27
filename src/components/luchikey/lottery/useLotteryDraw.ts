@@ -4,6 +4,7 @@ import { useQueryClient, type QueryClient } from "@tanstack/react-query";
 import { lotteryApi, type LotteryDraw } from "@/lib/api/relayLottery";
 import {
   dropPendingDraw,
+  dropPendingDrawKeys,
   markPendingDrawConfirmed,
   markPendingDrawSent,
   readPendingDrawBatch,
@@ -125,14 +126,20 @@ export function useLotteryDraw() {
       remainingUnsent = 0,
       newlyCompleted = outcome.completed.length,
       hasSentOrConfirmed = outcome.completed.length > 0,
+      replayedSentKeys: readonly string[] = [],
     ) => {
       const { completed, total, error, errorClass } = outcome;
       const needsRetry =
         errorClass === "keep" ||
         (errorClass === "signedOut" && (replay || hasSentOrConfirmed));
       if (errorClass !== null && !needsRetry) {
-        // 明确失败（或首发第一项就没登录）：剩下的键作废；已确认的结果照样显示
-        dropPendingDraw(owner, poolId);
+        if (replay && replayedSentKeys.length > 0) {
+          // 重放遇确定性失败：仅剔除本次重放且未确认的 sent 键，保留已确认结果与未发送项
+          dropPendingDrawKeys(owner, poolId, replayedSentKeys);
+        } else {
+          // 首发明确失败（或没有保留项）：剩下的键作废；已确认的结果照样显示
+          dropPendingDraw(owner, poolId);
+        }
       }
       if (
         (newlyCompleted > 0 && errorClass !== "signedOut") ||
@@ -151,7 +158,10 @@ export function useLotteryDraw() {
         toast.error(t("luchikey.lottery.drawFailed", { error: message }));
         setFailure({ poolId, message, retryable: needsRetry, partial });
       }
-      if (newlyCompleted === 0 || errorClass === "signedOut") return;
+      const shouldShowResults =
+        errorClass !== "signedOut" &&
+        (newlyCompleted > 0 || (replay && !needsRetry && completed.length > 0));
+      if (!shouldShowResults) return;
       const hasRemainingUnsent = errorClass === null && remainingUnsent > 0;
       const notice = partial
         ? t("luchikey.lottery.batchPartial", partial)
@@ -170,6 +180,7 @@ export function useLotteryDraw() {
           errorClass === null && !hasRemainingUnsent
             ? { userId: owner, poolId }
             : null,
+        animate: newlyCompleted > 0,
       });
     },
     [queryClient, reportError, t],
@@ -301,6 +312,7 @@ export function useLotteryDraw() {
           completed: [...alreadyConfirmed, ...outcome.completed],
           total: batch.items.length,
         };
+        const unresolvedSentKeys = sentKeys.slice(outcome.completed.length);
         finish(
           userId,
           poolId,
@@ -309,6 +321,7 @@ export function useLotteryDraw() {
           unsentCount,
           outcome.completed.length,
           true,
+          unresolvedSentKeys,
         );
       } finally {
         inFlightRef.current = false;

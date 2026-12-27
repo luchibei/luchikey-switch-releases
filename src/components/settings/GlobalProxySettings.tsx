@@ -6,6 +6,7 @@
 
 import { useState, useEffect, useMemo } from "react";
 import { useTranslation } from "react-i18next";
+import { isImeComposing } from "@/utils/domUtils";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
@@ -147,7 +148,12 @@ export function GlobalProxySettings() {
   };
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === "Enter" && dirty && !setMutation.isPending) {
+    if (
+      e.key === "Enter" &&
+      !isImeComposing(e.nativeEvent) &&
+      dirty &&
+      !setMutation.isPending
+    ) {
       handleSave();
     }
   };

@@ -4,16 +4,35 @@
 //! 再改名），替换以后 Codex 手里的句柄指向的是被换掉的旧文件，之后追加的内容就丢了。
 //! 所以只在 Codex 没有运行时迁移（见 `relay::schedule_codex_history_migration`）。
 
-/// Codex 有没有在运行：命令行、桌面版和编辑器插件的 app-server 都算。
-/// 读不了进程列表时保守视为正在运行（`Some(true)`），避免在未知状态下迁移损坏 rollout。
-pub(crate) fn codex_process_running() -> Option<bool> {
-    codex_process_running_from(running_process_names())
+/// Codex 进程运行状态：显式区分「明确在运行」「明确未运行」与「进程列表不可读（未知）」。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CodexProcessState {
+    Running,
+    NotRunning,
+    Unknown,
 }
 
-fn codex_process_running_from(names: Option<Vec<String>>) -> Option<bool> {
+/// 探测 Codex 进程运行状态：命令行、桌面版和编辑器插件的 app-server 都算。
+/// 读不了进程列表时返回 [`CodexProcessState::Unknown`]，由调用方按保守策略处理并记录专门告警。
+pub(crate) fn codex_process_state() -> CodexProcessState {
+    codex_process_state_from(running_process_names())
+}
+
+/// 兼容旧调用方（`Option<bool>`）：未知状态保守折算为 `Some(true)`，避免盲迁破坏 rollout。
+pub(crate) fn codex_process_running() -> Option<bool> {
+    match codex_process_state() {
+        CodexProcessState::Running | CodexProcessState::Unknown => Some(true),
+        CodexProcessState::NotRunning => Some(false),
+    }
+}
+
+fn codex_process_state_from(names: Option<Vec<String>>) -> CodexProcessState {
     match names {
-        Some(names) => Some(names.iter().any(|name| is_codex_process_name(name))),
-        None => Some(true),
+        Some(names) if names.iter().any(|name| is_codex_process_name(name)) => {
+            CodexProcessState::Running
+        }
+        Some(_) => CodexProcessState::NotRunning,
+        None => CodexProcessState::Unknown,
     }
 }
 
@@ -192,20 +211,21 @@ mod tests {
     fn lists_processes_on_this_platform() {
         let names = running_process_names().expect("process list is readable");
         assert!(!names.is_empty());
-        // 能读到进程列表时一定能给出答案（测试进程自己就在列表里）
+        // 能读到进程列表时不会返回 Unknown（测试进程自己就在列表里）
+        assert_ne!(codex_process_state(), CodexProcessState::Unknown);
         assert!(codex_process_running().is_some());
     }
 
     #[test]
-    fn unreadable_process_list_conservatively_treats_codex_as_running() {
-        assert_eq!(codex_process_running_from(None), Some(true));
+    fn unreadable_process_list_returns_unknown_distinct_from_running() {
+        assert_eq!(codex_process_state_from(None), CodexProcessState::Unknown);
         assert_eq!(
-            codex_process_running_from(Some(vec!["node.exe".to_string()])),
-            Some(false)
+            codex_process_state_from(Some(vec!["node.exe".to_string()])),
+            CodexProcessState::NotRunning
         );
         assert_eq!(
-            codex_process_running_from(Some(vec!["codex.exe".to_string()])),
-            Some(true)
+            codex_process_state_from(Some(vec!["codex.exe".to_string()])),
+            CodexProcessState::Running
         );
     }
 }

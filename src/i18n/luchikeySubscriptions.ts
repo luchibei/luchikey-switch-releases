@@ -88,6 +88,8 @@ const zh: Messages = {
       noMethods: "当前暂无可用的支付方式",
       checkoutLoadFailed: "读取可购买套餐失败：{{error}}",
       loadFailed: "读取订阅失败：{{error}}",
+      fxUnavailable:
+        "当前支付方式（{{methodCurrency}}）与套餐币种（{{planCurrency}}）不一致且汇率不可用，请更换支付方式或稍后重试。",
     },
   },
 };
@@ -179,6 +181,8 @@ const zhTW: Messages = {
       noMethods: "目前暫無可用的付款方式",
       checkoutLoadFailed: "讀取可購買方案失敗：{{error}}",
       loadFailed: "讀取訂閱失敗：{{error}}",
+      fxUnavailable:
+        "目前付款方式（{{methodCurrency}}）與方案幣別（{{planCurrency}}）不一致且匯率不可用，請更換付款方式或稍後重試。",
     },
   },
 };
@@ -277,6 +281,8 @@ const en: Messages = {
       noMethods: "No payment methods available right now",
       checkoutLoadFailed: "Failed to load subscription plans: {{error}}",
       loadFailed: "Failed to load subscriptions: {{error}}",
+      fxUnavailable:
+        "Exchange rate unavailable for {{planCurrency}} → {{methodCurrency}}. Choose another payment method or try again later.",
     },
   },
 };

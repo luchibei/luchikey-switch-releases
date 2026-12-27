@@ -196,6 +196,40 @@ fn json_looks_like_error_payload(bytes: &[u8]) -> bool {
     contains_subslice(bytes, b"response.failed")
         || has_json_field_prefix(bytes, b"\"type\"", b"\"error\"")
         || has_json_field_prefix(bytes, b"\"error\"", b"{")
+        || has_json_field_prefix(bytes, b"\"error\"", b"\"")
+}
+
+/// 脱敏流错误日志中的嵌入式 URL（userinfo/query/fragment）与常见凭据片段，并限制日志长度。
+fn sanitize_stream_error_for_log(raw: &str) -> String {
+    static RE_URL: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r#"(?i)(?:https?|wss?)://[^\s\)\]"',;<>]+"#).unwrap()
+    });
+    static RE_INLINE_SECRET: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)(\bauthorization\s*[:=]\s*(?:(?:bearer|basic|token)\s+)?|\bbearer\s+|\b(?:api[_-]?key|access[_-]?token|secret|token|password|passwd|key)\s*[:=]\s*['"]?)([^\s'",;&\)]+)"#,
+        )
+        .unwrap()
+    });
+    static RE_TOKEN_PREFIX: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"\b(?:sk-(?:proj-|ant-)?[A-Za-z0-9_-]{12,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|xox[baprs]-[0-9A-Za-z-]{10,}|eyJ[A-Za-z0-9_-]{8,}\.eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,})\b"#,
+        )
+        .unwrap()
+    });
+
+    let redacted_urls = RE_URL.replace_all(raw, |caps: &regex::Captures<'_>| {
+        crate::redact_url_for_log(caps.get(0).map_or("", |m| m.as_str()))
+    });
+    let redacted_pairs = RE_INLINE_SECRET.replace_all(&redacted_urls, "${1}[REDACTED]");
+    let redacted_tokens = RE_TOKEN_PREFIX.replace_all(&redacted_pairs, "[REDACTED]");
+
+    const MAX_LOG_CHARS: usize = 512;
+    if redacted_tokens.chars().count() <= MAX_LOG_CHARS {
+        redacted_tokens.into_owned()
+    } else {
+        let prefix: String = redacted_tokens.chars().take(MAX_LOG_CHARS).collect();
+        format!("{}…(truncated)", prefix.trim_end())
+    }
 }
 
 /// 快速检查原始 SSE chunk 是否可能包含低频 `event: error` / `response.failed` / 顶层 `{"error":{...}}` 事件。
@@ -468,9 +502,12 @@ fn sanitize_sse_error_chunk(bytes: Bytes) -> Bytes {
             if looks_like_error_json {
                 if let Ok(val @ Value::Object(_)) = serde_json::from_str::<Value>(trimmed) {
                     let event_type = val.get("type").and_then(Value::as_str);
+                    let has_error_field = val.get("error").is_some_and(|error| {
+                        error.is_object() || error.as_str().is_some_and(|s| !s.trim().is_empty())
+                    });
                     let is_error_object = in_error_event
                         || matches!(event_type, Some("error" | "response.failed"))
-                        || (event_type.is_none() && val.get("error").is_some_and(Value::is_object));
+                        || (event_type.is_none() && has_error_field);
                     if is_error_object {
                         let sanitized = super::error::sanitize_upstream_stream_error_json(val);
                         if let Ok(serialized) = serde_json::to_string(&sanitized) {
@@ -2264,8 +2301,9 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                     }
                 }
                 Some(Err(e)) => {
-                    log::error!("[{tag}] 流错误: {e}");
-                    yield Err(std::io::Error::other(e.to_string()));
+                    let sanitized = sanitize_stream_error_for_log(&e.to_string());
+                    log::error!("[{tag}] 流错误: {sanitized}");
+                    yield Err(std::io::Error::other(sanitized));
                     break;
                 }
                 None => {
@@ -4746,6 +4784,60 @@ mod tests {
             n_first.expect("normal chunk").as_ptr(),
             ptr_before,
             "normal streaming delta must stay zero-copy"
+        );
+    }
+
+    #[test]
+    fn sse_error_sanitizer_redacts_string_error_payloads_and_skips_empty_or_null() {
+        // String-typed `"error": "..."` without `event: error` must be detected and sanitized.
+        let string_error = Bytes::from_static(
+            b"data: {\"error\":\"new-api \xe4\xbd\x99\xe9\xa2\x9d\xe4\xb8\x8d\xe8\xb6\xb3 https://relay.example.com\"}\n\n",
+        );
+        assert!(may_contain_sse_error_event(&string_error));
+        let mut sanitizer = SseErrorSanitizer::new(MAX_PENDING_ERROR_SANITIZE_BYTES);
+        let [first, second] = sanitizer.push(string_error);
+        assert!(second.is_none());
+        let out = String::from_utf8(first.unwrap().to_vec()).unwrap();
+        assert!(
+            out.contains("Upstream service temporarily unavailable"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("new-api") && !out.contains("relay.example.com"),
+            "{out}"
+        );
+
+        // Empty string `"error": ""` and `"error": null` must NOT be rewritten as errors.
+        let empty_err = Bytes::from_static(b"data: {\"error\":\"\"}\n\n");
+        let sanitized_empty = sanitize_sse_error_chunk(empty_err.clone());
+        assert_eq!(sanitized_empty, empty_err);
+
+        let null_err = Bytes::from_static(b"data: {\"error\":null}\n\n");
+        assert!(!may_contain_sse_error_event(&null_err));
+    }
+
+    #[test]
+    fn sanitize_stream_error_for_log_redacts_urls_and_secrets() {
+        let raw = "error decoding response body for url (https://alice:topsecret@upstream.example.com/v1/messages?api_key=sk-proj-secret1234567890): Authorization: Bearer sk-proj-abc1234567890xyz";
+        let sanitized = sanitize_stream_error_for_log(raw);
+        assert!(
+            sanitized.contains("https://upstream.example.com/v1/messages"),
+            "{sanitized}"
+        );
+        assert!(!sanitized.contains("topsecret"), "{sanitized}");
+        assert!(
+            !sanitized.contains("sk-proj-secret1234567890"),
+            "{sanitized}"
+        );
+        assert!(
+            !sanitized.contains("sk-proj-abc1234567890xyz"),
+            "{sanitized}"
+        );
+        assert!(sanitized.contains("[REDACTED]"), "{sanitized}");
+
+        assert_eq!(
+            sanitize_stream_error_for_log("connection reset by peer"),
+            "connection reset by peer"
         );
     }
 }

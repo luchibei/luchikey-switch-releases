@@ -611,6 +611,8 @@ pub struct NetworkSelfCheckReport {
     pub loopback_conflict: Option<String>,
     pub system_proxy_detected: Option<String>,
     pub preferred_origin: Option<String>,
+    #[serde(default)]
+    pub fastest_origin: Option<String>,
     pub ws_probe_ok: Option<bool>,
     pub ws_probe_latency_ms: Option<u64>,
     pub ws_probe_error: Option<String>,
@@ -807,7 +809,7 @@ async fn execute_network_self_check(app: &AppHandle, state: &AppState) -> Networ
         .map(|o| o.origin.clone());
     let preferred_origin = relay_origin
         .filter(|orig| origins.iter().any(|o| o.origin == *orig && o.ok))
-        .or(fastest_ok);
+        .or_else(|| fastest_ok.clone());
 
     let summary = build_network_self_check_summary(
         &origins,
@@ -829,6 +831,7 @@ async fn execute_network_self_check(app: &AppHandle, state: &AppState) -> Networ
         loopback_conflict: loopback.loopback_conflict,
         system_proxy_detected,
         preferred_origin,
+        fastest_origin: fastest_ok,
         ws_probe_ok,
         ws_probe_latency_ms,
         ws_probe_error,
@@ -998,6 +1001,7 @@ mod diagnostic_bundle_tests {
             loopback_conflict: None,
             system_proxy_detected: Some("http://127.0.0.1:7890".to_string()),
             preferred_origin: Some("https://sub2api.luchi.cc".to_string()),
+            fastest_origin: Some("https://sub2api.luchi.cc".to_string()),
             ws_probe_ok: Some(true),
             ws_probe_latency_ms: Some(42),
             ws_probe_error: None,
@@ -1022,6 +1026,7 @@ mod diagnostic_bundle_tests {
             "loopbackConflict",
             "systemProxyDetected",
             "preferredOrigin",
+            "fastestOrigin",
             "wsProbeOk",
             "wsProbeLatencyMs",
             "wsProbeError",

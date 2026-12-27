@@ -42,6 +42,10 @@ import type { GlobalPage } from "@/lib/navigation";
 import { toast } from "@/lib/toast";
 import { subscribeWindowFocus } from "@/lib/windowActivity";
 import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 import { useSupportCenter } from "../support/SupportCenter";
 import { methodLabel } from "../wallet/payment/paymentText";
@@ -438,10 +442,12 @@ export function InvoicesPage({
 
   const handleConfirmCancel = async (invoice: Invoice) => {
     if (cancellingRef.current || cancellingId !== null) return;
+    const sessionTarget = captureProfileTarget(queryClient);
     cancellingRef.current = true;
     setCancellingId(invoice.id);
     try {
       await invoicesApi.cancel(invoice.id);
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       toast.success(
         t("luchikey.invoices.list.cancelledToast", {
           defaultValue: "开票申请已取消",
@@ -455,6 +461,7 @@ export function InvoicesPage({
       }
       refreshAll();
     } catch (error) {
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       if (mountedRef.current) setCancelTarget(null);
       toast.error(relayErrorMessage(t, error));
       reportError(error);

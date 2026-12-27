@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Loader2 } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { Button } from "@/components/ui/button";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
@@ -256,11 +257,11 @@ export function AddProviderDialog({
   }, [authSettingsTarget, closeDialog, step]);
 
   const handleUniversalProviderSave = useCallback(
-    async (provider: UniversalProvider) => {
+    async (provider: UniversalProvider): Promise<boolean> => {
       try {
         await universalProvidersApi.upsert(provider);
       } catch (error) {
-        console.error(
+        reportFrontendError(
           "[AddProviderDialog] Failed to save universal provider",
           error,
         );
@@ -269,7 +270,7 @@ export function AddProviderDialog({
             defaultValue: "统一供应商添加失败",
           }),
         );
-        return;
+        return false;
       }
 
       try {
@@ -280,7 +281,7 @@ export function AddProviderDialog({
           }),
         );
       } catch (error) {
-        console.error(
+        reportFrontendError(
           "[AddProviderDialog] Provider saved but sync failed",
           error,
         );
@@ -296,6 +297,7 @@ export function AddProviderDialog({
         setSelectedUniversalPreset(null);
         onOpenChange(false);
       }
+      return true;
     },
     [t, onOpenChange, formSessionToken],
   );

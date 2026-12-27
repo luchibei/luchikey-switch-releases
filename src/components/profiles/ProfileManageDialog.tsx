@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { isImeComposing } from "@/utils/domUtils";
 import { Check, Pencil, Trash2, X } from "lucide-react";
 import {
   Dialog,
@@ -109,6 +110,7 @@ export function ProfileManageDialog({
                       className="h-7 flex-1"
                       autoFocus
                       onKeyDown={(e) => {
+                        if (isImeComposing(e.nativeEvent)) return;
                         if (e.key === "Enter") saveRename();
                         if (e.key === "Escape") cancelRename();
                       }}

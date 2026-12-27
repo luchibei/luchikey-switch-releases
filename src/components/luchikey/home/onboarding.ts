@@ -1,6 +1,8 @@
 import { useQueries } from "@tanstack/react-query";
 import { RELAY_APPS } from "@/config/edition";
+import { isKeyExpiredByTime } from "@/lib/luchikey/keyTools";
 import { findRelayProvider } from "@/lib/luchikey/relay";
+import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
 import { providersQueryOptions } from "@/lib/query";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayDashboard, useRelayKeys } from "../account/queries";
@@ -72,7 +74,12 @@ export function useOnboardingProgress(): OnboardingProgress | null {
   }
   const stats = dashboard.data;
   const hasBalance = stats.availableBalance > 0;
-  const hasKey = keys.data.length > 0;
+  const hasKey = keys.data.some(
+    (key) =>
+      !isStudioManagedKey(key) &&
+      key.status === "active" &&
+      !isKeyExpiredByTime(key),
+  );
   const hasRequests = (stats.totalRequests ?? 0) > 0 || stats.todayRequests > 0;
   const needed = !hasKey || !toolConfigured || !hasRequests;
   const seasoned = hasKey && hasRequests;

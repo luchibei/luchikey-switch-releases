@@ -67,10 +67,10 @@ jobs:
           fi
           if [[ "${{ inputs.include_macos_x64 }}" == "true" || "${GITHUB_REF:-}" == refs/tags/v* ]]; then
             targets='["aarch64-apple-darwin","x86_64-apple-darwin"]'
-            req='windows-x86_64,windows-x86_64-msi,windows-x86_64-nsis,darwin-aarch64,darwin-x86_64'
+            req='windows-x86_64,windows-x86_64-msi,windows-x86_64-nsis,darwin-aarch64,darwin-x86_64,linux-x86_64,linux-x86_64-rpm,linux-x86_64-deb'
           else
             targets='["aarch64-apple-darwin"]'
-            req='windows-x86_64,windows-x86_64-msi,windows-x86_64-nsis,darwin-aarch64'
+            req='windows-x86_64,windows-x86_64-msi,windows-x86_64-nsis,darwin-aarch64,linux-x86_64,linux-x86_64-rpm,linux-x86_64-deb'
           fi
           echo "version=$conf_version" >> "$GITHUB_OUTPUT"
           echo "macos_targets=$targets" >> "$GITHUB_OUTPUT"
@@ -541,27 +541,31 @@ jobs:
           out_dir="release-artifacts/linux"
           mkdir -p "$out_dir"
 
-          deb=$(find "$release/bundle/deb" -maxdepth 1 -type f -name "*_${VERSION}_amd64.deb" | head -1)
-          test -s "$deb"
-          cp -v "$deb" "$out_dir/LuchiKey-Switch_${VERSION}_amd64.deb"
-
-          rpm_pkg=$(find "$release/bundle/rpm" -maxdepth 1 -type f -name "*-${VERSION}-*.x86_64.rpm" | head -1 || true)
-          if [ -n "$rpm_pkg" ]; then
-            dest_rpm="$out_dir/LuchiKey-Switch_${VERSION}_x86_64.rpm"
-            cp -v "$rpm_pkg" "$dest_rpm"
-            if [ "$HAS_SIGNING_KEY" = "true" ]; then
-              pnpm tauri signer sign --app-version "$VERSION" "$dest_rpm"
-              test -s "${dest_rpm}.sig" || { echo "❌ Missing or empty .rpm.sig: ${dest_rpm}.sig" >&2; exit 1; }
-            fi
+          deb=$(find "$release/bundle/deb" -maxdepth 1 -type f -name "*_${VERSION}_amd64.deb" -print -quit)
+          test -s "$deb" || { echo "❌ Missing or empty .deb under $release/bundle/deb" >&2; exit 1; }
+          dest_deb="$out_dir/LuchiKey-Switch_${VERSION}_amd64.deb"
+          cp -v "$deb" "$dest_deb"
+          if [ "$HAS_SIGNING_KEY" = "true" ]; then
+            pnpm tauri signer sign --app-version "$VERSION" "$dest_deb"
+            test -s "${dest_deb}.sig" || { echo "❌ Missing or empty .deb.sig: ${dest_deb}.sig" >&2; exit 1; }
           fi
 
-          appimg=$(find "$release/bundle/appimage" -maxdepth 1 -type f -name "*.AppImage" | head -1 || true)
-          if [ -n "$appimg" ]; then
-            dest_appimg="$out_dir/LuchiKey-Switch_${VERSION}_amd64.AppImage"
-            cp -v "$appimg" "$dest_appimg"
-            if [ "$HAS_SIGNING_KEY" = "true" ]; then
-              pnpm tauri signer sign --app-version "$VERSION" "$dest_appimg"
-            fi
+          rpm_pkg=$(find "$release/bundle/rpm" -maxdepth 1 -type f -name "*-${VERSION}-*.x86_64.rpm" -print -quit)
+          test -s "$rpm_pkg" || { echo "❌ Missing or empty .rpm under $release/bundle/rpm" >&2; exit 1; }
+          dest_rpm="$out_dir/LuchiKey-Switch_${VERSION}_x86_64.rpm"
+          cp -v "$rpm_pkg" "$dest_rpm"
+          if [ "$HAS_SIGNING_KEY" = "true" ]; then
+            pnpm tauri signer sign --app-version "$VERSION" "$dest_rpm"
+            test -s "${dest_rpm}.sig" || { echo "❌ Missing or empty .rpm.sig: ${dest_rpm}.sig" >&2; exit 1; }
+          fi
+
+          appimg=$(find "$release/bundle/appimage" -maxdepth 1 -type f -name "*.AppImage" -print -quit)
+          test -s "$appimg" || { echo "❌ Missing or empty .AppImage under $release/bundle/appimage" >&2; exit 1; }
+          dest_appimg="$out_dir/LuchiKey-Switch_${VERSION}_amd64.AppImage"
+          cp -v "$appimg" "$dest_appimg"
+          if [ "$HAS_SIGNING_KEY" = "true" ]; then
+            pnpm tauri signer sign --app-version "$VERSION" "$dest_appimg"
+            test -s "${dest_appimg}.sig" || { echo "❌ Missing or empty .AppImage.sig: ${dest_appimg}.sig" >&2; exit 1; }
           fi
 
           tar_root="LuchiKey-Switch_${VERSION}_linux-x64"

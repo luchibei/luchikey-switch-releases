@@ -140,9 +140,9 @@ function SignedInAnnouncementTicker({ userId }: { userId: number }) {
     return () => window.clearInterval(timer);
   }, [items.length, paused, detailId]);
 
-  if (!current) return null;
+  if (!current && detailId === null) return null;
 
-  const summary = tickerSummary(current);
+  const summary = current ? tickerSummary(current) : "";
   const ids = items.map((item) => item.id);
 
   const openNotice = (id: number) => {
@@ -154,6 +154,7 @@ function SignedInAnnouncementTicker({ userId }: { userId: number }) {
   };
 
   const dismissCurrent = () => {
+    if (!current) return;
     const next = new Set(dismissed);
     next.add(current.id);
     writeDismissedIds(userId, next);
@@ -170,71 +171,73 @@ function SignedInAnnouncementTicker({ userId }: { userId: number }) {
 
   return (
     <>
-      <div
-        role="region"
-        aria-label={t("luchikey.notices.tickerLabel")}
-        data-testid="lk-announcement-ticker"
-        onMouseEnter={() => setPaused(true)}
-        onMouseLeave={() => setPaused(false)}
-        onFocus={() => setPaused(true)}
-        onBlur={(event) => {
-          if (
-            !event.currentTarget.contains(event.relatedTarget as Node | null)
-          ) {
-            setPaused(false);
-          }
-        }}
-        className="flex min-w-0 items-center gap-1.5 rounded-[14px] border border-[color:var(--lk-line)] bg-[var(--lk-badge-blue-bg)] px-2.5 py-1.5 text-[12.5px] leading-[18px] text-[var(--lk-ink-1)]"
-      >
-        <button
-          ref={triggerRef}
-          type="button"
-          onClick={() => openNotice(current.id)}
-          title={current.title || t("luchikey.notices.untitled")}
-          className="group flex min-w-0 flex-1 items-center gap-2 rounded-[10px] text-start outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
+      {current && (
+        <div
+          role="region"
+          aria-label={t("luchikey.notices.tickerLabel")}
+          data-testid="lk-announcement-ticker"
+          onMouseEnter={() => setPaused(true)}
+          onMouseLeave={() => setPaused(false)}
+          onFocus={() => setPaused(true)}
+          onBlur={(event) => {
+            if (
+              !event.currentTarget.contains(event.relatedTarget as Node | null)
+            ) {
+              setPaused(false);
+            }
+          }}
+          className="flex min-w-0 items-center gap-1.5 rounded-[14px] border border-[color:var(--lk-line)] bg-[var(--lk-badge-blue-bg)] px-2.5 py-1.5 text-[12.5px] leading-[18px] text-[var(--lk-ink-1)]"
         >
-          <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-[var(--lk-badge-blue-fg)] px-2 text-[11px] font-bold leading-none text-[var(--lk-page)]">
-            <Megaphone className="h-3 w-3 shrink-0" aria-hidden="true" />
-            <span>{t("luchikey.notices.tickerBadge")}</span>
-          </span>
-          <span className="min-w-0 flex-1 truncate">
-            <strong className="font-bold text-[var(--lk-ink-1)] group-hover:text-[var(--lk-link)]">
-              {current.title || t("luchikey.notices.untitled")}
-            </strong>
-            {summary && (
-              <span className="ms-2 border-s border-[color:var(--lk-line)] ps-2 text-[var(--lk-ink-2)]">
-                {summary}
-              </span>
-            )}
-          </span>
-        </button>
+          <button
+            ref={triggerRef}
+            type="button"
+            onClick={() => openNotice(current.id)}
+            title={current.title || t("luchikey.notices.untitled")}
+            className="group flex min-w-0 flex-1 items-center gap-2 rounded-[10px] text-start outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
+          >
+            <span className="inline-flex h-5 shrink-0 items-center gap-1 rounded-full bg-[var(--lk-badge-blue-fg)] px-2 text-[11px] font-bold leading-none text-[var(--lk-page)]">
+              <Megaphone className="h-3 w-3 shrink-0" aria-hidden="true" />
+              <span>{t("luchikey.notices.tickerBadge")}</span>
+            </span>
+            <span className="min-w-0 flex-1 truncate">
+              <strong className="font-bold text-[var(--lk-ink-1)] group-hover:text-[var(--lk-link)]">
+                {current.title || t("luchikey.notices.untitled")}
+              </strong>
+              {summary && (
+                <span className="ms-2 border-s border-[color:var(--lk-line)] ps-2 text-[var(--lk-ink-2)]">
+                  {summary}
+                </span>
+              )}
+            </span>
+          </button>
 
-        {items.length > 1 && (
+          {items.length > 1 && (
+            <button
+              type="button"
+              aria-label={t("luchikey.notices.tickerNext")}
+              onClick={stepNext}
+              className="lk-num inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[11px] font-semibold text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
+            >
+              <span>
+                {t("luchikey.notices.tickerCounter", {
+                  current: safeIndex + 1,
+                  total: items.length,
+                })}
+              </span>
+              <ChevronRight className="h-3 w-3" aria-hidden="true" />
+            </button>
+          )}
+
           <button
             type="button"
-            aria-label={t("luchikey.notices.tickerNext")}
-            onClick={stepNext}
-            className="lk-num inline-flex h-6 shrink-0 items-center gap-0.5 rounded-full px-1.5 text-[11px] font-semibold text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
+            aria-label={t("luchikey.notices.tickerDismiss")}
+            onClick={dismissCurrent}
+            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
           >
-            <span>
-              {t("luchikey.notices.tickerCounter", {
-                current: safeIndex + 1,
-                total: items.length,
-              })}
-            </span>
-            <ChevronRight className="h-3 w-3" aria-hidden="true" />
+            <X className="h-3.5 w-3.5" aria-hidden="true" />
           </button>
-        )}
-
-        <button
-          type="button"
-          aria-label={t("luchikey.notices.tickerDismiss")}
-          onClick={dismissCurrent}
-          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[var(--lk-ink-3)] motion-safe:transition-colors hover:bg-[var(--lk-fill)] hover:text-[var(--lk-ink-1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]"
-        >
-          <X className="h-3.5 w-3.5" aria-hidden="true" />
-        </button>
-      </div>
+        </div>
+      )}
 
       <Dialog
         open={detailId !== null}

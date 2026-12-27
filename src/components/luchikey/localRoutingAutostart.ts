@@ -142,6 +142,17 @@ export async function maybePromptAutostartForLocalRouting(
                 "[localRoutingAutostart] Failed to persist launchOnStartup after enabling autostart",
                 persistError,
               );
+              await queryClient
+                .invalidateQueries({ queryKey: ["settings"] })
+                .catch(() => undefined);
+              toast.warning(
+                t("luchikey.localRoutingNotice.autostartPersistFailed", {
+                  defaultValue:
+                    "系统开机自启已开启，但应用偏好保存失败，请稍后在设置中确认。",
+                }),
+                { closeButton: true },
+              );
+              return;
             } finally {
               enabling = false;
             }

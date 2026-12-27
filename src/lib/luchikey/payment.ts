@@ -286,16 +286,41 @@ export interface TopUpQuote extends BonusQuote {
   fee: { min: number; max: number };
   total: { min: number; max: number };
   feeRate: { min: number; max: number };
+  /** 是否命中余额充值免手续费门槛 */
+  feeWaived?: boolean;
+  /** 当前支付方式适用的免手续费门槛（0 表示未开启） */
+  feeWaiverMin?: number;
+}
+
+/** 当前支付方式适用的余额充值免手续费门槛（与后端 `PaymentConfig.waivesRechargeFee` 对齐） */
+export function feeWaiverMinForMethod(
+  methodName: string | null | undefined,
+  waivers?: {
+    rechargeFeeWaiverMin?: number;
+    usdtRechargeFeeWaiverMin?: number;
+  },
+): number {
+  if (!waivers) return 0;
+  const name = methodName ? visibleMethod(methodName).toLowerCase() : "";
+  const isUsdtOrUid =
+    (name !== "" && isUidTransferMethod(name)) || /^usdt[_.]/.test(name);
+  const raw = isUsdtOrUid
+    ? waivers.usdtRechargeFeeWaiverMin
+    : waivers.rechargeFeeWaiverMin;
+  return typeof raw === "number" && Number.isFinite(raw) && raw > 0 ? raw : 0;
 }
 
 /** 选好金额和付款方式后的完整预览 */
 export function quoteTopUp(input: {
   amount: number;
   method: PayMethodLimits;
+  methodName?: string | null;
   tiers: readonly BonusTier[];
   multiplier: number;
   mode: BonusMode;
   globalFeeRate: number;
+  rechargeFeeWaiverMin?: number;
+  usdtRechargeFeeWaiverMin?: number;
 }): TopUpQuote {
   const currency = normalizeCurrency(input.method.currency);
   const digits = currencyDigits(currency);
@@ -304,7 +329,18 @@ export function quoteTopUp(input: {
     mode: input.mode,
     digits,
   });
-  const rates = feeRange(input.method, input.globalFeeRate);
+  const feeWaiverMin = feeWaiverMinForMethod(input.methodName, {
+    rechargeFeeWaiverMin: input.rechargeFeeWaiverMin,
+    usdtRechargeFeeWaiverMin: input.usdtRechargeFeeWaiverMin,
+  });
+  // 免手续费门槛按客户输入的原始充值金额判断（折前/券前/加赠前）
+  const feeWaived =
+    feeWaiverMin > 0 &&
+    Number.isFinite(input.amount) &&
+    input.amount + AMOUNT_EPSILON >= feeWaiverMin;
+  const rates = feeWaived
+    ? { min: 0, max: 0 }
+    : feeRange(input.method, input.globalFeeRate);
   const low = quotePaymentFee(bonus.payBase, rates.min, digits);
   const high = quotePaymentFee(bonus.payBase, rates.max, digits);
   return {
@@ -317,6 +353,8 @@ export function quoteTopUp(input: {
     fee: { min: low.fee, max: high.fee },
     total: { min: low.total, max: high.total },
     feeRate: rates,
+    feeWaived,
+    feeWaiverMin,
   };
 }
 

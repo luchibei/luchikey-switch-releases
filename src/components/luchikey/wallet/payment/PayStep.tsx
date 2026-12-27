@@ -521,6 +521,16 @@ export function PayStep({
           {timedOut ? (
             <div className="flex w-full flex-col gap-3">
               <FormErrorAlert>{t("luchikey.pay.qrExpired")}</FormErrorAlert>
+              {canTopUpAgain && (
+                <PillButton
+                  variant="soft"
+                  icon={RotateCcw}
+                  className="self-center"
+                  onClick={onRestart}
+                >
+                  {t("luchikey.pay.again")}
+                </PillButton>
+              )}
               {kind === "crypto" && (
                 <CryptoHashForm
                   order={order}

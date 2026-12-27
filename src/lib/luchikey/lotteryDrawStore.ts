@@ -82,7 +82,7 @@ export function isValidDrawKeys(keys: unknown): keys is readonly string[] {
 }
 
 function isValidItems(items: unknown): items is readonly PendingDrawItem[] {
-  if (!Array.isArray(items) || !BATCH_SIZES.includes(items.length)) {
+  if (!Array.isArray(items) || items.length < 1 || items.length > 5) {
     return false;
   }
   const keys: string[] = [];
@@ -279,6 +279,33 @@ export function markPendingDrawConfirmed(
   });
   if (!changed) return;
   if (writeAll(next)) notify();
+}
+
+/** 只移除指定键（如重放时网关明确拒绝的 `sent` 键），保留同批 `confirmed` 与 `unsent` 项 */
+export function dropPendingDrawKeys(
+  userId: number,
+  poolId: number,
+  keysToRemove: readonly string[],
+): void {
+  if (keysToRemove.length === 0) return;
+  const removeSet = new Set(keysToRemove);
+  const all = readAll();
+  let changed = false;
+  const next: PendingDrawBatch[] = [];
+  for (const entry of all) {
+    if (!sameSlot(entry, userId, poolId)) {
+      next.push(entry);
+      continue;
+    }
+    const remaining = entry.items.filter((item) => !removeSet.has(item.key));
+    if (remaining.length !== entry.items.length) changed = true;
+    if (remaining.length > 0) {
+      next.push({ ...entry, items: remaining });
+    }
+  }
+  if (!changed) return;
+  writeAll(next);
+  notify();
 }
 
 /** 这一批的结果都确认了（显示出来了，或网关明确拒绝了，或用户放弃剩余未抽项）：删掉 */

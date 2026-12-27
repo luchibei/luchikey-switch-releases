@@ -207,6 +207,10 @@ const zh: Messages = {
       validationTaxRequired: "专用发票必须填写纳税人识别号",
       validationNoOrders: "请至少选择一笔订单",
       validationEntity: "请选择开票主体",
+      saveProfileFailed:
+        "开票申请已提交，但保存为常用抬头失败，请稍后手动添加。",
+      pickerTruncated:
+        "当前仅展示前 {{shown}} 笔可开票订单（共 {{total}} 笔），如需选择更多订单请返回列表分页勾选。",
     },
     feePay: {
       title: "支付开票手续费",
@@ -556,6 +560,10 @@ const zhTW: Messages = {
       validationTaxRequired: "專用發票必須填寫納稅人識別號",
       validationNoOrders: "請至少選擇一筆訂單",
       validationEntity: "請選擇開票主體",
+      saveProfileFailed:
+        "開票申請已提交，但儲存為常用抬頭失敗，請稍後手動新增。",
+      pickerTruncated:
+        "目前僅展示前 {{shown}} 筆可開票訂單（共 {{total}} 筆），如需選擇更多訂單請返回列表分頁勾選。",
     },
     feePay: {
       title: "支付開票手續費",
@@ -914,6 +922,10 @@ const en: Messages = {
       validationTaxRequired: "Tax ID is required for special VAT invoices",
       validationNoOrders: "Please select at least one order",
       validationEntity: "Please select an issuing entity",
+      saveProfileFailed:
+        "Invoice request submitted, but saving this header as a preset failed. You can add it manually later.",
+      pickerTruncated:
+        "Showing the first {{shown}} of {{total}} eligible orders. Return to the paginated list to select more.",
     },
     feePay: {
       title: "Pay invoice service fee",

@@ -4,12 +4,15 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { describe, expect, it, vi, beforeEach, afterAll } from "vitest";
 import type { Provider } from "@/types";
 import { useDragSort } from "@/hooks/useDragSort";
+import * as frontendLogger from "@/lib/frontendLogger";
 import i18n from "i18next";
 
 const updateSortOrderMock = vi.fn();
 const toastSuccessMock = vi.fn();
 const toastErrorMock = vi.fn();
-const consoleErrorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+const consoleErrorSpy = vi
+  .spyOn(frontendLogger, "reportFrontendError")
+  .mockImplementation(() => {});
 
 vi.mock("sonner", () => ({
   toast: {

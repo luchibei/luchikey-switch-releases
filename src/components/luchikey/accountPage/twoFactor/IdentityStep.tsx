@@ -189,16 +189,17 @@ export function IdentityStep({
     }
   };
 
-  const sendCode = async () => {
+  const sendCode = async (): Promise<number | void> => {
     setFailure(null);
     const target = captureProfileTarget(queryClient);
-    await totpApi.sendCode();
+    const countdown = await totpApi.sendCode();
     if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
       return;
     }
     setSent(true);
     // 发出去了：光标放进输入框，收到邮件直接输
     fieldRef.current?.focus();
+    return countdown;
   };
 
   const sendFailed = (error: unknown) => fail(error);
@@ -304,7 +305,7 @@ function EmailCodeField({
 }: FieldProps & {
   email: string;
   sent: boolean;
-  onSend: () => Promise<void>;
+  onSend: () => Promise<number | void>;
   onSendError: (error: unknown) => void;
 }) {
   const { t } = useTranslation();

@@ -138,15 +138,36 @@ export interface ClaimShopGuestOrderInput {
   guestPassword: string;
 }
 
-/** 认领已支付的游客商店订单至当前登录账号（密码仅用于本次校验，不落盘、不持久化） */
+const GUEST_ORDER_PREFIX_RE =
+  /^(?:(?:充值(?:订?单)?编?号|充值(?:訂?單)?編?號|订单编?号|訂單編?號|单号|單號|order(?:\s*(?:no\.?|number|id))?)\s*[:：]?\s*#?\s*|#\s*)/i;
+const GUEST_ORDER_WRAPPER_RE =
+  /^[`"'\u201c\u201d\u2018\u2019【】\[\]（）()]+|[`"'\u201c\u201d\u2018\u2019【】\[\]（）()]+$/g;
+const GUEST_ORDER_TOKEN_RE =
+  /^([A-Za-z0-9][A-Za-z0-9_-]{2,})[\s,，。；;'"”’】)\]]*$/;
+
+/** 归一化游客订单号粘贴文本（去不可见空白、常见前缀与外围标点） */
+export function normalizeGuestOrderNo(raw: string): string {
+  const text = String(raw ?? "")
+    .replace(/[\u00a0\u200b-\u200d\ufeff\u3000]/g, " ")
+    .trim();
+  if (!text) return "";
+  const stripped = text
+    .replace(GUEST_ORDER_PREFIX_RE, "")
+    .replace(GUEST_ORDER_WRAPPER_RE, "")
+    .trim();
+  const matched = GUEST_ORDER_TOKEN_RE.exec(stripped);
+  return matched?.[1] ?? (stripped || text);
+}
+
+/** 认领已支付的游客商店订单至当前登录账号（密码仅用于本次校验，不落盘、不持久化，且保留原值不 trim） */
 export function claimShopGuestOrder(
   input: ClaimShopGuestOrderInput,
 ): Promise<ShopGuestClaimResult> {
   return relayCall("shopBridge.claimGuestOrder", ShopGuestClaimResultSchema, {
     body: {
-      order_no: input.orderNo.trim(),
+      order_no: normalizeGuestOrderNo(input.orderNo),
       guest_email: input.guestEmail.trim().toLowerCase(),
-      guest_password: input.guestPassword.trim(),
+      guest_password: input.guestPassword,
     },
   });
 }

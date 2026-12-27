@@ -139,7 +139,7 @@ pub(super) fn opaque_state_stream_start(block: &str, request: &Value) -> StreamS
         "response.failed" | "error" => {
             let response = value.get("response").unwrap_or(&value);
             let error = response.get("error").unwrap_or(response);
-            match crate::proxy::opaque_state_rectifier::in_stream_rejection(error, request) {
+            match crate::proxy::opaque_state_rectifier::in_stream_rejection(error, Some(request)) {
                 Some(rejection) => StreamStart::Rejected(rejection),
                 None => StreamStart::Commit,
             }
@@ -170,7 +170,7 @@ pub(super) fn inspect_responses_json_document(buffer: &str) -> Option<Result<(),
 /// （#9424）。这种失败改成上游 400，回到重试循环和 HTTP 报错一样做密文整流；
 /// 其余失败当上游 502，可以换下一家。
 pub(super) fn opaque_rejection_before_output(error: &Value) -> Option<ProxyError> {
-    crate::proxy::opaque_state_rectifier::in_stream_rejection(error, &Value::Null)
+    crate::proxy::opaque_state_rectifier::in_stream_rejection(error, None)
 }
 
 pub(super) fn responses_envelope_opaque_rejection(body: &[u8]) -> Option<ProxyError> {
@@ -890,6 +890,25 @@ mod tests {
         assert!(matches!(
             opaque_state_stream_start(failed, &req),
             StreamStart::Rejected(ProxyError::UpstreamError { status: 400, .. })
+        ));
+
+        // 2xx Responses `response.failed` / JSON failure with content-array rejection must
+        // map to HTTP 400 (rectifiable) rather than HTTP 502 when no request body is passed.
+        let content_array_err = json!({
+            "code": "array_above_max_length",
+            "message": "Invalid 'input[1].content': array too long. Expected an array with maximum length 0, but got an array with length 1 instead."
+        });
+        assert!(matches!(
+            opaque_rejection_before_output(&content_array_err),
+            Some(ProxyError::UpstreamError { status: 400, .. })
+        ));
+        let failed_sse = format!(
+            "event: response.failed\ndata: {}",
+            json!({"type": "response.failed", "response": {"status": "failed", "error": content_array_err}})
+        );
+        assert!(matches!(
+            inspect_responses_start_event(&failed_sse),
+            Some(Err(ProxyError::UpstreamError { status: 400, .. }))
         ));
     }
 

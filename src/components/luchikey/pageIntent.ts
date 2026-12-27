@@ -38,6 +38,8 @@ export function createPageIntent(now: () => number = Date.now): PageIntent {
 export interface PayloadIntent<T> {
   /** 发出请求：记下内容，并通知开着的页面（新请求替换还没读的旧请求） */
   request(payload: T): void;
+  /** 读取但不消费：几秒内发出的返回内容，过期或没有返回 undefined（过期时清掉） */
+  peek(): T | undefined;
   /** 页面读取请求：几秒内发出的返回内容，过期或没有返回 undefined；读过就清掉 */
   take(): T | undefined;
   /** 退出或换账号时清掉还没消费的请求 */
@@ -57,6 +59,15 @@ export function createPayloadIntent<T>(
     request(payload) {
       pending = { payload, requestedAt: now() };
       listeners.forEach((listener) => listener());
+    },
+    peek() {
+      const current = pending;
+      if (current === null) return undefined;
+      if (now() - current.requestedAt > INTENT_TTL_MS) {
+        pending = null;
+        return undefined;
+      }
+      return current.payload;
     },
     take() {
       const current = pending;

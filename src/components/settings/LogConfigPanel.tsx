@@ -13,6 +13,7 @@ import {
 } from "@/components/ui/select";
 import { settingsApi, type LogConfig } from "@/lib/api/settings";
 import { extractErrorMessage } from "@/utils/errorUtils";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 const LOG_LEVELS = ["error", "warn", "info", "debug", "trace"] as const;
 
@@ -28,7 +29,7 @@ export function LogConfigPanel() {
     settingsApi
       .getLogConfig()
       .then(setConfig)
-      .catch((e) => console.error("Failed to load log config:", e))
+      .catch((e) => reportFrontendError("Failed to load log config:", e))
       .finally(() => setIsLoading(false));
   }, []);
 
@@ -38,7 +39,7 @@ export function LogConfigPanel() {
     try {
       await settingsApi.setLogConfig(newConfig);
     } catch (e) {
-      console.error("Failed to save log config:", e);
+      reportFrontendError("Failed to save log config:", e);
       toast.error(extractErrorMessage(e));
       setConfig(config);
     }

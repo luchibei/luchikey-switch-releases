@@ -14,6 +14,7 @@ import type { Provider } from "@/types";
 import { providersApi, type AppId } from "@/lib/api";
 import { appHas } from "@/config/appSpecs";
 import { getLocaleFromLanguage } from "@/components/usage/format";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 /**
  * 供应商卡片的显示顺序：有 sortIndex 的按它排在前面，其余按创建时间、再按名称。
@@ -141,7 +142,10 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
         try {
           await providersApi.updateTrayMenu();
         } catch (trayError) {
-          console.error("Failed to update tray menu after sort", trayError);
+          reportFrontendError(
+            "Failed to update tray menu after sort",
+            trayError,
+          );
           // 托盘菜单更新失败不影响排序成功
         }
 
@@ -152,7 +156,7 @@ export function useDragSort(providers: Record<string, Provider>, appId: AppId) {
           { closeButton: true },
         );
       } catch (error) {
-        console.error("Failed to update provider sort order", error);
+        reportFrontendError("Failed to update provider sort order", error);
         // 排序可能已经存下、只是聚合名单没发布成：按库里的顺序重画，再拖一次会重试发布。
         void queryClient.invalidateQueries({ queryKey: ["providers", appId] });
         toast.error(

@@ -16,6 +16,8 @@ export interface NetworkSelfCheckReport {
   loopbackConflict: string | null;
   systemProxyDetected: string | null;
   preferredOrigin: string | null;
+  /** 实测延迟最低的可达镜像（后端新版可选字段，与 preferredOrigin 区分） */
+  fastestOrigin?: string | null;
   wsProbeOk: boolean | null;
   wsProbeLatencyMs: number | null;
   wsProbeError: string | null;

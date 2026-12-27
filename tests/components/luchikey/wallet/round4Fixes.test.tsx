@@ -346,7 +346,7 @@ describe("relayShopBridge payment_fee_amount & claimShopGuestOrder (#822 P1-1, P
     expect(noFee.paymentFeeAmount).toBe(0);
   });
 
-  it("trims and lowercases guest claim payload for shopBridge.claimGuestOrder", async () => {
+  it("trims orderNo, lowercases email, and preserves guestPassword verbatim for shopBridge.claimGuestOrder", async () => {
     relayCallMock.mockImplementation(
       (_endpoint: string, schema: { parse: (v: unknown) => unknown }) =>
         Promise.resolve(schema.parse({ order_no: "DJ-9", claimed: true })),
@@ -364,7 +364,7 @@ describe("relayShopBridge payment_fee_amount & claimShopGuestOrder (#822 P1-1, P
         body: {
           order_no: "DJ-9",
           guest_email: "guest@example.com",
-          guest_password: "secret123",
+          guest_password: "  secret123  ",
         },
       },
     );

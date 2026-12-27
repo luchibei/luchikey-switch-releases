@@ -136,7 +136,7 @@ pub async fn handle_models(
     headers: axum::http::HeaderMap,
 ) -> Result<axum::response::Response, ProxyError> {
     if is_claude_model_discovery(&uri, &headers) {
-        return Ok(Json(claude_model_discovery(&state)).into_response());
+        return Ok(Json(claude_model_discovery(&state).await).into_response());
     }
     let config_dir = crate::codex_config::get_codex_config_dir();
     let active_catalog_path = match crate::codex_config::read_codex_config_text() {
@@ -207,11 +207,15 @@ fn is_claude_model_discovery(uri: &axum::http::Uri, headers: &axum::http::Header
 
 /// Claude Code 的 Stack 模型列表（Anthropic 形状）。只读数据库和 `live-state.json`，不做网络
 /// 请求：客户端只等 3 秒。不在代理模式、名单为空时返回空列表。
-fn claude_model_discovery(state: &ProxyState) -> Value {
-    let models = crate::mode::stack::claude_published_now(&state.db).unwrap_or_else(|error| {
-        log::warn!("[Claude] 读取 Stack 模型失败，返回空列表: {error}");
-        Vec::new()
-    });
+async fn claude_model_discovery(state: &ProxyState) -> Value {
+    let models = state
+        .db
+        .run_blocking(crate::mode::stack::claude_published_now)
+        .await
+        .unwrap_or_else(|error| {
+            log::warn!("[Claude] 读取 Stack 模型失败，返回空列表: {error}");
+            Vec::new()
+        });
     let data: Vec<Value> = models
         .into_iter()
         .map(|model| {
@@ -237,7 +241,7 @@ fn claude_model_discovery(state: &ProxyState) -> Value {
 /// 不解码。普通模型名不读任何状态，路由请求的路径不变。
 ///
 /// `Err` 是在进入路由之前就拒绝的请求，直接返回给客户端（装箱：`Response` 太大）。
-fn resolve_stack_target(
+async fn resolve_stack_target(
     state: &ProxyState,
     app_type: &AppType,
     body: &mut Value,
@@ -251,13 +255,20 @@ fn resolve_stack_target(
         return Ok(None);
     }
     let model = model.to_string();
-    let resolved = stack::resolve(
-        &state.db,
-        &crate::live::engine::DeviceStore::for_device(),
-        app_type,
-        &model,
-    )
-    .map_err(|error| Box::new(ProxyError::DatabaseError(error.to_string()).into_response()))?;
+    let app_type_owned = app_type.clone();
+    let model_for_resolve = model.clone();
+    let resolved = state
+        .db
+        .run_blocking(move |db| {
+            stack::resolve(
+                db,
+                &crate::live::engine::DeviceStore::for_device(),
+                &app_type_owned,
+                &model_for_resolve,
+            )
+        })
+        .await
+        .map_err(|error| Box::new(ProxyError::DatabaseError(error.to_string()).into_response()))?;
     match resolved {
         Resolved::Plain => Ok(None),
         Resolved::Hit(target) => {
@@ -313,7 +324,7 @@ pub async fn handle_claude_desktop_messages(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ProxyError> {
-    validate_claude_desktop_gateway_auth(&state, request.headers())?;
+    validate_claude_desktop_gateway_auth(&state, request.headers()).await?;
     handle_messages_for_app(
         state,
         request,
@@ -329,7 +340,7 @@ pub async fn handle_claude_desktop_models(
     State(state): State<ProxyState>,
     headers: axum::http::HeaderMap,
 ) -> Result<Json<Value>, ProxyError> {
-    validate_claude_desktop_gateway_auth(&state, &headers)?;
+    validate_claude_desktop_gateway_auth(&state, &headers).await?;
     let providers = state
         .provider_router
         .select_providers(&AppType::ClaudeDesktop)
@@ -339,10 +350,14 @@ pub async fn handle_claude_desktop_models(
     let mut response = crate::claude_desktop_config::model_list_response(provider)
         .map_err(|e| ProxyError::ConfigError(e.to_string()))?;
     // 聚合的模型 Desktop 只从 profile 里拿，这里补上是为了带上说明，两边也一致
-    let stacked = crate::mode::stack::desktop_published_now(&state.db).unwrap_or_else(|error| {
-        log::warn!("[Claude Desktop] 读取聚合模型失败，只返回路由那家的: {error}");
-        Vec::new()
-    });
+    let stacked = state
+        .db
+        .run_blocking(crate::mode::stack::desktop_published_now)
+        .await
+        .unwrap_or_else(|error| {
+            log::warn!("[Claude Desktop] 读取聚合模型失败，只返回路由那家的: {error}");
+            Vec::new()
+        });
     if let Some(data) = response.get_mut("data").and_then(Value::as_array_mut) {
         data.extend(stacked.into_iter().map(|model| {
             let mut item = json!({
@@ -386,7 +401,7 @@ async fn handle_messages_for_app(
     let body_bytes = read_request_body_limited(body, MAX_REQUEST_BODY_BYTES).await?;
     let body_bytes = decode_request_body(tag, &mut headers, body_bytes).await?;
     let (mut body, body_bytes) = parse_request_json_body(body_bytes).await?;
-    let stack = match resolve_stack_target(&state, &app_type, &mut body) {
+    let stack = match resolve_stack_target(&state, &app_type, &mut body).await {
         Ok(stack) => stack,
         Err(rejected) => return Ok(*rejected),
     };
@@ -518,13 +533,41 @@ fn claude_response_needs_transform(
     )
 }
 
-fn validate_claude_desktop_gateway_auth(
+const CLAUDE_DESKTOP_GATEWAY_TOKEN_SETTING_KEY: &str = "claude_desktop_gateway_token";
+
+async fn validate_claude_desktop_gateway_auth(
     state: &ProxyState,
     headers: &axum::http::HeaderMap,
 ) -> Result<(), ProxyError> {
-    validate_claude_desktop_gateway_auth_for_db(state.db.as_ref(), headers)
+    if let Some(Some(cached)) = state
+        .db
+        .read_cache
+        .settings
+        .get(CLAUDE_DESKTOP_GATEWAY_TOKEN_SETTING_KEY)
+    {
+        let trimmed = cached.trim();
+        if !trimmed.is_empty() {
+            return validate_claude_desktop_gateway_token(headers, trimmed);
+        }
+    }
+
+    let expected = state
+        .db
+        .run_blocking(|db| {
+            db.read_cache
+                .settings
+                .get_or_load(CLAUDE_DESKTOP_GATEWAY_TOKEN_SETTING_KEY, || {
+                    crate::claude_desktop_config::get_or_create_gateway_token(db).map(Some)
+                })
+                .map(|opt| opt.unwrap_or_default())
+        })
+        .await
+        .map_err(|e| ProxyError::AuthError(e.to_string()))?;
+
+    validate_claude_desktop_gateway_token(headers, expected.trim())
 }
 
+#[cfg(test)]
 fn validate_claude_desktop_gateway_auth_for_db(
     db: &crate::database::Database,
     headers: &axum::http::HeaderMap,
@@ -562,13 +605,18 @@ fn extract_gateway_token(headers: &axum::http::HeaderMap) -> Option<String> {
     // Prefer `Authorization` if present (more specific).
     if let Some(value) = headers.get(axum::http::header::AUTHORIZATION) {
         if let Ok(s) = value.to_str() {
-            // Accept either "Bearer " or "bearer " prefix; if neither is
-            // present, treat the whole value as the token (lenient parsing).
-            let token = s
-                .strip_prefix("Bearer ")
-                .or_else(|| s.strip_prefix("bearer "))
-                .unwrap_or(s)
-                .trim();
+            // RFC 7235 Section 2.1: auth-scheme matching is case-insensitive
+            // ("Bearer", "bearer", "BEARER", ...); if absent, keep lenient
+            // bare-token parsing.
+            let trimmed = s.trim();
+            let token = if trimmed.len() >= 7
+                && trimmed.as_bytes()[..6].eq_ignore_ascii_case(b"bearer")
+                && trimmed.as_bytes()[6].is_ascii_whitespace()
+            {
+                trimmed[7..].trim()
+            } else {
+                trimmed
+            };
             return Some(token.to_string());
         }
     }
@@ -706,8 +754,19 @@ async fn handle_claude_transform(
     api_format: &str,
     connection_guard: Option<ActiveConnectionGuard>,
 ) -> Result<axum::response::Response, ProxyError> {
-    let (response, mut terminal_hook) = response.take_success_terminal_hook();
     let status = response.status();
+    if !status.is_success() {
+        return process_response(
+            response,
+            ctx,
+            state,
+            &CLAUDE_PARSER_CONFIG,
+            is_stream,
+            connection_guard,
+        )
+        .await;
+    }
+    let (response, mut terminal_hook) = response.take_success_terminal_hook();
     let is_codex_oauth = ProviderKind::declared(&ctx.provider) == Some(ProviderKind::CodexOAuth);
     // Claude 的模型验证要求非流式 JSON，并直接读取 usage.input_tokens。
     // Chat/Responses 上游即使强制返回 SSE，也必须聚合后再交给非流客户端。
@@ -866,18 +925,22 @@ async fn handle_claude_transform(
             force_response_model,
         );
 
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            "Content-Type",
-            axum::http::HeaderValue::from_static("text/event-stream"),
-        );
-        headers.insert(
-            "Cache-Control",
-            axum::http::HeaderValue::from_static("no-cache"),
-        );
-
         let body = axum::body::Body::from_stream(logged_stream);
-        return Ok((headers, body).into_response());
+        return axum::response::Response::builder()
+            .status(status)
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("text/event-stream"),
+            )
+            .header(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-cache"),
+            )
+            .body(body)
+            .map_err(|e| {
+                log::error!("[{}] 构建 Claude 转换流式响应失败: {e}", ctx.tag);
+                ProxyError::Internal(format!("Failed to build streaming response: {e}"))
+            });
     }
 
     // 非流式响应转换 (OpenAI/Responses → Anthropic)
@@ -1211,7 +1274,7 @@ pub async fn handle_chat_completions(
     let body_bytes = read_request_body_limited(req_body, MAX_REQUEST_BODY_BYTES).await?;
     let body_bytes = decode_codex_request_body(&mut headers, body_bytes).await?;
     let (mut body, body_bytes) = parse_request_json_body(body_bytes).await?;
-    let stack = match resolve_stack_target(&state, &AppType::Codex, &mut body) {
+    let stack = match resolve_stack_target(&state, &AppType::Codex, &mut body).await {
         Ok(stack) => stack,
         Err(rejected) => return Ok(*rejected),
     };
@@ -1373,7 +1436,7 @@ async fn handle_responses_for_app(
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let forwarded = match resolve_stack_target(&state, &app_type, &mut body) {
+    let forwarded = match resolve_stack_target(&state, &app_type, &mut body).await {
         // 上一轮的聚合模型解不出来（成员被移除、删除，或已经退出聚合）：这次压缩哪儿也
         // 发不出去，同样改发给新模型；不是这种请求、或改投不成，照旧报「模型不存在」。
         // 读不出路由状态（500）不算：那时也不知道该改发给谁。
@@ -1667,7 +1730,9 @@ async fn reroute_preturn_switch_compaction(
     let (mut body, _) = parse_request_json_body(replay.bytes).await.ok()?;
     body["model"] = Value::String(selected.clone());
     // 新模型是聚合成员就解到那一家，普通模型名走默认那家；解不出来（成员已移除）就不改投。
-    let stack = resolve_stack_target(state, &app_type, &mut body).ok()?;
+    let stack = resolve_stack_target(state, &app_type, &mut body)
+        .await
+        .ok()?;
     let mut ctx = RequestContext::new(
         state,
         &body,
@@ -1892,7 +1957,7 @@ async fn handle_codex_standalone_passthrough(
     let (mut body, body_bytes) = parse_request_json_body(body_bytes).await?;
 
     let stack = if canonical_endpoint == "/alpha/search" {
-        match resolve_stack_target(&state, &AppType::Codex, &mut body) {
+        match resolve_stack_target(&state, &AppType::Codex, &mut body).await {
             Ok(stack) => stack,
             Err(rejected) => return Ok(*rejected),
         }
@@ -2139,12 +2204,8 @@ async fn handle_codex_xai_native_responses_rewrite(
             hook().await;
         }
     }
-    let preserve_codex_quota = ctx
-        .provider
-        .meta
-        .as_ref()
-        .and_then(|m| m.provider_type.as_deref())
-        == Some("codex_oauth");
+    let preserve_codex_quota =
+        ProviderKind::declared(&ctx.provider) == Some(ProviderKind::CodexOAuth);
     prepare_downstream_response_headers(&mut response_headers, preserve_codex_quota);
 
     // Apply protocol-preserving compatibility rewrites when the body parses as
@@ -2362,18 +2423,22 @@ async fn handle_codex_chat_to_responses_transform(
             terminal_hook,
         );
 
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(
-            "Content-Type",
-            axum::http::HeaderValue::from_static("text/event-stream"),
-        );
-        headers.insert(
-            "Cache-Control",
-            axum::http::HeaderValue::from_static("no-cache"),
-        );
-
         let body = axum::body::Body::from_stream(logged_stream);
-        return Ok((headers, body).into_response());
+        return axum::response::Response::builder()
+            .status(status)
+            .header(
+                axum::http::header::CONTENT_TYPE,
+                axum::http::HeaderValue::from_static("text/event-stream"),
+            )
+            .header(
+                axum::http::header::CACHE_CONTROL,
+                axum::http::HeaderValue::from_static("no-cache"),
+            )
+            .body(body)
+            .map_err(|e| {
+                log::error!("[{}] 构建 Codex 转换流式响应失败: {e}", ctx.tag);
+                ProxyError::Internal(format!("Failed to build streaming response: {e}"))
+            });
     }
 
     let _connection_guard = connection_guard;
@@ -3042,18 +3107,22 @@ fn build_codex_converted_sse_response(
         terminal_hook,
     );
 
-    let mut headers = axum::http::HeaderMap::new();
-    headers.insert(
-        "Content-Type",
-        axum::http::HeaderValue::from_static("text/event-stream"),
-    );
-    headers.insert(
-        "Cache-Control",
-        axum::http::HeaderValue::from_static("no-cache"),
-    );
-
     let body = axum::body::Body::from_stream(logged_stream);
-    Ok((headers, body).into_response())
+    axum::response::Response::builder()
+        .status(status)
+        .header(
+            axum::http::header::CONTENT_TYPE,
+            axum::http::HeaderValue::from_static("text/event-stream"),
+        )
+        .header(
+            axum::http::header::CACHE_CONTROL,
+            axum::http::HeaderValue::from_static("no-cache"),
+        )
+        .body(body)
+        .map_err(|e| {
+            log::error!("[{}] 构建 Codex 转换流式响应失败: {e}", ctx.tag);
+            ProxyError::Internal(format!("Failed to build streaming response: {e}"))
+        })
 }
 
 /// 把上游 Chat Completions 的错误响应转换为 Responses API 错误形状。
@@ -3519,7 +3588,7 @@ pub async fn handle_agy(
         .unwrap_or(uri.path())
         .to_string();
     // 聚合模型：先换成成员的上游模型名（可能还带着变体的 `@effort-<档位>`），下面再处理变体。
-    let stack = match resolve_agy_stack_target(&state, &mut path, &mut body) {
+    let stack = match resolve_agy_stack_target(&state, &mut path, &mut body).await {
         Ok(stack) => stack,
         Err(rejected) => return Ok(*rejected),
     };
@@ -3586,7 +3655,7 @@ pub async fn handle_agy(
                 && agy_project::openai_uses_discovery(&ctx.provider.settings_config)))
     {
         // 聚合模式下其余成员的模型接在后面。路由那家没限定模型时，先照常取上游的列表再接。
-        let stack_models = agy_stack_model_entries(&state);
+        let stack_models = agy_stack_model_entries(&state).await;
         if genai {
             if let Some(mut list) = agy_project::genai_model_list(&ctx.provider.settings_config) {
                 append_genai_models(&mut list, &stack_models);
@@ -3656,7 +3725,7 @@ pub async fn handle_agy(
 /// Antigravity 的聚合模型（`mode::stack`）：请求带 `ccs-<key>--<模型>` 时查出成员，把路径
 /// （genai）或请求体的 `model`（openai）换成上游名。解不出来按客户端的协议直接返回错误，
 /// 不回落到默认路由。普通模型名不读任何状态。
-fn resolve_agy_stack_target(
+async fn resolve_agy_stack_target(
     state: &ProxyState,
     path: &mut String,
     body: &mut Value,
@@ -3670,13 +3739,19 @@ fn resolve_agy_stack_target(
     if matches!(stack::decode(&AppType::Agy, &model), Decoded::Plain) {
         return Ok(None);
     }
-    let resolved = stack::resolve(
-        &state.db,
-        &crate::live::engine::DeviceStore::for_device(),
-        &AppType::Agy,
-        &model,
-    )
-    .map_err(|error| Box::new(ProxyError::DatabaseError(error.to_string()).into_response()))?;
+    let model_for_resolve = model.clone();
+    let resolved = state
+        .db
+        .run_blocking(move |db| {
+            stack::resolve(
+                db,
+                &crate::live::engine::DeviceStore::for_device(),
+                &AppType::Agy,
+                &model_for_resolve,
+            )
+        })
+        .await
+        .map_err(|error| Box::new(ProxyError::DatabaseError(error.to_string()).into_response()))?;
     match resolved {
         Resolved::Plain => Ok(None),
         Resolved::Hit(target) => {
@@ -3700,11 +3775,15 @@ fn resolve_agy_stack_target(
 }
 
 /// 聚合模式下其余成员的模型，保留契约条目，等拿到上游列表后再按协议转换。
-fn agy_stack_model_entries(state: &ProxyState) -> Vec<Value> {
-    crate::mode::stack::agy_published_now(&state.db).unwrap_or_else(|error| {
-        log::warn!("[agy] 读取聚合模型失败，只返回默认供应商的: {error}");
-        Vec::new()
-    })
+async fn agy_stack_model_entries(state: &ProxyState) -> Vec<Value> {
+    state
+        .db
+        .run_blocking(crate::mode::stack::agy_published_now)
+        .await
+        .unwrap_or_else(|error| {
+            log::warn!("[agy] 读取聚合模型失败，只返回默认供应商的: {error}");
+            Vec::new()
+        })
 }
 
 fn append_genai_models(list: &mut Value, entries: &[Value]) {
@@ -3714,7 +3793,8 @@ fn append_genai_models(list: &mut Value, entries: &[Value]) {
 }
 
 /// 聚合模式下向默认那家取模型列表的总时限。agy 1.5.25 总共只等 15 秒，留出余量把成员的模型
-/// 返回给它。
+/// 返回给它。genai 双路（`/v1beta/models` + `/v1/models`）各自持有独立子预算（5s + 5s），
+/// 防止主路挂死饿死回退路。
 const AGY_MODEL_LIST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// 路由那家没限定模型、聚合模式又有成员时：向上游取模型列表，把成员的模型接在后面。
@@ -3729,15 +3809,45 @@ async fn agy_upstream_model_list_with(
     extensions: http::Extensions,
     stack_models: Vec<Value>,
 ) -> Result<axum::response::Response, ProxyError> {
+    agy_upstream_model_list_with_timeout(
+        state,
+        ctx,
+        endpoint,
+        headers,
+        extensions,
+        stack_models,
+        AGY_MODEL_LIST_TIMEOUT,
+    )
+    .await
+}
+
+async fn agy_upstream_model_list_with_timeout(
+    state: &ProxyState,
+    ctx: RequestContext,
+    endpoint: &str,
+    headers: axum::http::HeaderMap,
+    extensions: http::Extensions,
+    stack_models: Vec<Value>,
+    total_timeout: std::time::Duration,
+) -> Result<axum::response::Response, ProxyError> {
     let genai = endpoint.starts_with("/v1beta/");
-    let fetch = async {
-        for endpoint in std::iter::once(endpoint).chain(genai.then_some("/v1/models")) {
+    let endpoints: Vec<&str> = std::iter::once(endpoint)
+        .chain(genai.then_some("/v1/models"))
+        .collect();
+    let per_endpoint_timeout = if endpoints.len() > 1 {
+        total_timeout / endpoints.len() as u32
+    } else {
+        total_timeout
+    };
+    let mut fetched = None;
+    for candidate_endpoint in endpoints {
+        let attempt = async {
             let result = ctx
                 .create_forwarder(state)
                 .forward_with_retry(
                     &AppType::Agy,
                     http::Method::GET,
-                    endpoint,
+                    candidate_endpoint,
                     super::forwarder::ForwardBody::from_parsed(Value::Null, Bytes::new()),
                     headers.clone(),
                     extensions.clone(),
@@ -3746,7 +3856,7 @@ async fn agy_upstream_model_list_with(
                 .await;
             let decoded = match result {
                 Ok(result) => {
-                    read_decoded_body(result.response, ctx.tag, std::time::Duration::ZERO).await
+                    read_decoded_body(result.response, ctx.tag, per_endpoint_timeout).await
                 }
                 Err(err) => {
                     log_forward_error(state, &ctx, false, &err.error).await;
@@ -3765,26 +3875,36 @@ async fn agy_upstream_model_list_with(
                     }
                     log::warn!(
                         "[agy] {} 返回的不是模型列表",
-                        crate::redact_url_for_log(endpoint)
+                        crate::redact_url_for_log(candidate_endpoint)
                     );
                 }
                 Err(error) => log::warn!("[agy] 取默认供应商的模型列表失败: {error}"),
             }
-        }
-        None
-    };
-    let mut list = tokio::time::timeout(AGY_MODEL_LIST_TIMEOUT, fetch)
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| {
-            log::warn!("[agy] 默认供应商的模型列表取不到，只返回聚合成员的模型");
-            if genai {
-                json!({ "models": [] })
-            } else {
-                json!({ "object": "list", "data": [] })
+            None
+        };
+        match tokio::time::timeout(per_endpoint_timeout, attempt).await {
+            Ok(Some(list)) => {
+                fetched = Some(list);
+                break;
             }
-        });
+            Ok(None) => {}
+            Err(_) => {
+                log::warn!(
+                    "[agy] 取默认供应商模型列表 {} 超时 ({}s)",
+                    crate::redact_url_for_log(candidate_endpoint),
+                    per_endpoint_timeout.as_secs()
+                );
+            }
+        }
+    }
+    let mut list = fetched.unwrap_or_else(|| {
+        log::warn!("[agy] 默认供应商的模型列表取不到，只返回聚合成员的模型");
+        if genai {
+            json!({ "models": [] })
+        } else {
+            json!({ "object": "list", "data": [] })
+        }
+    });
     if genai {
         append_genai_models(&mut list, &stack_models);
     } else {
@@ -4472,6 +4592,39 @@ fn merge_tool_call_delta(
 // 使用量记录（保留用于 Claude 转换逻辑）
 // ============================================================================
 
+const MAX_LOGGED_ERROR_MESSAGE_CHARS: usize = 512;
+
+fn truncate_logged_error_message(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        return text.to_string();
+    }
+    let truncated = text
+        .chars()
+        .take(max_chars)
+        .collect::<String>()
+        .trim_end()
+        .to_string();
+    format!("{truncated}…(truncated)")
+}
+
+/// 清洗并截断准备写入 `RequestLog.error_message` 的错误文本，防止上游供应商信息、HTML 页或
+/// 非官方 URL 原文落库。
+fn sanitize_logged_error_message(error: &ProxyError) -> String {
+    let sanitized = match error {
+        ProxyError::UpstreamError { status, body, .. } => {
+            let detail = body
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(super::error::sanitize_client_error_message)
+                .unwrap_or_else(|| "上游未返回错误内容".to_string());
+            format!("上游错误 ({status}): {detail}")
+        }
+        _ => super::error::sanitize_client_error_message(&get_error_message(error)),
+    };
+    truncate_logged_error_message(&sanitized, MAX_LOGGED_ERROR_MESSAGE_CHARS)
+}
+
 async fn log_forward_error(
     state: &ProxyState,
     ctx: &RequestContext,
@@ -4481,7 +4634,7 @@ async fn log_forward_error(
     use super::usage::logger::UsageLogger;
 
     let status_code = map_proxy_error_to_status(error);
-    let error_message = get_error_message(error);
+    let error_message = sanitize_logged_error_message(error);
     let request_id = uuid::Uuid::new_v4().to_string();
 
     // #7818：错误行的写入同样要拿 Database 的阻塞锁并做磁盘 IO，
@@ -4704,20 +4857,195 @@ mod tests {
     #[test]
     fn claude_desktop_gateway_auth_preserves_bearer_case_and_whitespace_behavior() {
         for value in [
+            format!("Bearer {TEST_GATEWAY_TOKEN}"),
             format!("bearer {TEST_GATEWAY_TOKEN}"),
-            format!("Bearer   {TEST_GATEWAY_TOKEN}  "),
+            format!("BEARER {TEST_GATEWAY_TOKEN}"),
+            format!("BeArEr   {TEST_GATEWAY_TOKEN}  "),
+            format!("  Bearer\t{TEST_GATEWAY_TOKEN}"),
         ] {
-            assert!(validate_claude_desktop_gateway_token(
-                &authorization_headers(&value),
-                TEST_GATEWAY_TOKEN
-            )
-            .is_ok());
+            assert!(
+                validate_claude_desktop_gateway_token(
+                    &authorization_headers(&value),
+                    TEST_GATEWAY_TOKEN
+                )
+                .is_ok(),
+                "RFC 7235 case-insensitive Bearer should be accepted: {value:?}"
+            );
         }
 
-        assert_gateway_auth_rejected(validate_claude_desktop_gateway_token(
-            &authorization_headers(&format!("BEARER {TEST_GATEWAY_TOKEN}")),
-            TEST_GATEWAY_TOKEN,
-        ));
+        for rejected in [
+            format!("Basic {TEST_GATEWAY_TOKEN}"),
+            format!("Bearer{TEST_GATEWAY_TOKEN}"),
+        ] {
+            assert_gateway_auth_rejected(validate_claude_desktop_gateway_token(
+                &authorization_headers(&rejected),
+                TEST_GATEWAY_TOKEN,
+            ));
+        }
+    }
+
+    #[test]
+    fn sanitize_logged_error_message_redacts_supplier_leaks_and_truncates() {
+        let leaked_json = ProxyError::upstream_http(
+            502,
+            Some(
+                r#"{"channel":"ch-9","error":{"type":"insufficient_quota","message":"new-api 余额不足 https://relay.example.com"}}"#
+                    .to_string(),
+            ),
+        );
+        let msg = super::sanitize_logged_error_message(&leaked_json);
+        assert!(msg.starts_with("上游错误 (502): "), "{msg}");
+        assert!(
+            msg.contains("Upstream service temporarily unavailable"),
+            "{msg}"
+        );
+        assert!(
+            !msg.contains("new-api") && !msg.contains("relay.example.com") && !msg.contains("ch-9"),
+            "{msg}"
+        );
+
+        let leaked_forward = ProxyError::ForwardFailed(
+            "connect error to https://secret-upstream.example/v1/messages".to_string(),
+        );
+        let msg = super::sanitize_logged_error_message(&leaked_forward);
+        assert_eq!(msg, "Upstream service temporarily unavailable");
+
+        let huge_timeout = ProxyError::Timeout("x".repeat(2000));
+        let msg = super::sanitize_logged_error_message(&huge_timeout);
+        assert!(msg.ends_with("…(truncated)"), "{msg}");
+        assert!(msg.chars().count() <= super::MAX_LOGGED_ERROR_MESSAGE_CHARS + 16);
+    }
+
+    #[tokio::test]
+    async fn handle_claude_transform_guards_non_success_and_preserves_streaming_status() {
+        use crate::app_config::AppType;
+        use crate::mode::stack::StackTarget;
+        use crate::provider::Provider;
+        use crate::proxy::{
+            handler_context::RequestContext, hyper_client::ProxyResponse, server::ProxyState,
+        };
+        use serde_json::json;
+
+        let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
+        state.config.write().await.enable_logging = false;
+        let request = json!({
+            "model": "test-model",
+            "stream": true,
+            "messages": [{"role": "user", "content": "Hi"}]
+        });
+        let ctx = RequestContext::new(
+            &state,
+            &request,
+            &HeaderMap::new(),
+            AppType::Claude,
+            "Claude",
+            "claude",
+            Some(StackTarget {
+                provider: Provider::with_id("t".into(), "T".into(), json!({}), None),
+                upstream_model: "test-model".into(),
+                original_model: "test-model".into(),
+            }),
+        )
+        .await
+        .unwrap();
+
+        // Non-2xx status must pass through `process_response` preserving error status (not rewritten to 200).
+        let err_resp = ProxyResponse::buffered(
+            StatusCode::BAD_GATEWAY,
+            HeaderMap::new(),
+            Bytes::from_static(br#"{"error":{"message":"upstream bad gateway"}}"#),
+        );
+        let out = super::handle_claude_transform(
+            err_resp,
+            &ctx,
+            &state,
+            super::ClaudeResponseContext::default(),
+            true,
+            "openai_chat",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.status(), StatusCode::BAD_GATEWAY);
+
+        // Non-200 2xx status (e.g. 202 Accepted) must be preserved on streaming transformed response.
+        let mut sse_headers = HeaderMap::new();
+        sse_headers.insert(
+            "content-type",
+            HeaderValue::from_static("text/event-stream"),
+        );
+        let accepted = ProxyResponse::buffered(
+            StatusCode::ACCEPTED,
+            sse_headers,
+            Bytes::from_static(b"data: [DONE]\n\n"),
+        );
+        let out = super::handle_claude_transform(
+            accepted,
+            &ctx,
+            &state,
+            super::ClaudeResponseContext::default(),
+            true,
+            "openai_chat",
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(out.status(), StatusCode::ACCEPTED);
+
+        // `build_codex_converted_sse_response` must also preserve non-200 status.
+        let empty_stream = futures::stream::empty::<Result<Bytes, std::io::Error>>();
+        let codex_out = super::build_codex_converted_sse_response(
+            empty_stream,
+            &ctx,
+            &state,
+            StatusCode::CREATED,
+            None,
+            None,
+            super::CodexStreamTiming::Anthropic,
+        )
+        .unwrap();
+        assert_eq!(codex_out.status(), StatusCode::CREATED);
+    }
+
+    #[tokio::test]
+    async fn claude_desktop_gateway_auth_caches_token_and_invalidates_on_settings_update() {
+        use crate::proxy::server::ProxyState;
+
+        let db = Arc::new(Database::memory().unwrap());
+        db.set_setting("claude_desktop_gateway_token", TEST_GATEWAY_TOKEN)
+            .unwrap();
+        let state = ProxyState::for_test(db.clone());
+
+        assert!(super::validate_claude_desktop_gateway_auth(
+            &state,
+            &authorization_headers(&format!("BEARER {TEST_GATEWAY_TOKEN}"))
+        )
+        .await
+        .is_ok());
+        assert_eq!(
+            db.read_cache
+                .settings
+                .get("claude_desktop_gateway_token")
+                .flatten()
+                .as_deref(),
+            Some(TEST_GATEWAY_TOKEN)
+        );
+
+        let rotated = "ccs-rotated-gateway-token-999";
+        db.set_setting("claude_desktop_gateway_token", rotated)
+            .unwrap();
+        assert!(super::validate_claude_desktop_gateway_auth(
+            &state,
+            &authorization_headers(&format!("Bearer {TEST_GATEWAY_TOKEN}"))
+        )
+        .await
+        .is_err());
+        assert!(super::validate_claude_desktop_gateway_auth(
+            &state,
+            &authorization_headers(&format!("Bearer {rotated}"))
+        )
+        .await
+        .is_ok());
     }
 
     #[tokio::test]
@@ -7601,6 +7929,15 @@ mod agy_model_list_tests {
 
     /// 取一次列表（成员只有 `ccs-b--m`），返回响应和上游收到的请求。
     async fn discover(endpoint: &str, v1beta: Answer, v1: Answer) -> (Value, Vec<String>) {
+        discover_with_timeout(endpoint, v1beta, v1, AGY_MODEL_LIST_TIMEOUT).await
+    }
+
+    async fn discover_with_timeout(
+        endpoint: &str,
+        v1beta: Answer,
+        v1: Answer,
+        total_timeout: std::time::Duration,
+    ) -> (Value, Vec<String>) {
         let _ = rustls::crypto::ring::default_provider().install_default();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let log = seen.clone();
@@ -7650,13 +7987,14 @@ mod agy_model_list_tests {
         )
         .await
         .unwrap();
-        let response = agy_upstream_model_list_with(
+        let response = agy_upstream_model_list_with_timeout(
             &state,
             ctx,
             endpoint,
             headers,
             http::Extensions::new(),
             vec![json!({"modelId": "ccs-b--m"})],
+            total_timeout,
         )
         .await
         .unwrap();
@@ -7776,6 +8114,32 @@ mod agy_model_list_tests {
         let (body, _) = discover(V1, Answer::Hang, Answer::Hang).await;
         assert_eq!(body["data"][0]["id"], "ccs-b--m");
         assert!(started.elapsed() < std::time::Duration::from_secs(15));
+    }
+
+    #[tokio::test]
+    async fn hanging_v1beta_still_falls_back_to_v1_models_within_independent_sub_budget() {
+        let total_budget = std::time::Duration::from_millis(600);
+        let started = std::time::Instant::now();
+        let (body, seen) = discover_with_timeout(
+            V1BETA,
+            Answer::Hang,
+            Answer::Plain(200, OPENAI),
+            total_budget,
+        )
+        .await;
+        let names: Vec<String> = body["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|model| model["name"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(names, ["models/gemini-a", "models/ccs-b--m"]);
+        assert_eq!(seen, [V1BETA, "/v1/models"]);
+        assert!(
+            started.elapsed() < total_budget,
+            "fallback /v1/models must run in its own sub-budget after /v1beta/models hangs, took {:?}",
+            started.elapsed()
+        );
     }
 }
 

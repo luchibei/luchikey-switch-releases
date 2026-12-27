@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
+import { isImeComposing } from "@/utils/domUtils";
 import { ImeSafeInput } from "@/components/ui/ime-safe-input";
 import type { FormIssue } from "../helpers/formIssues";
 import { FieldError, fieldErrorProps } from "./FieldError";
@@ -73,7 +74,9 @@ export function ModelIdInput({
         }}
         onKeyDown={(event) => {
           // 回车会直接提交表单，这时改好的 ID 还没交上去
-          if (event.key !== "Enter" || event.nativeEvent.isComposing) return;
+          if (event.key !== "Enter" || isImeComposing(event.nativeEvent)) {
+            return;
+          }
           event.preventDefault();
           event.currentTarget.blur();
         }}

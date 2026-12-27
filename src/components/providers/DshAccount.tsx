@@ -172,27 +172,42 @@ function useDshLogin(onSignedIn: () => void) {
   const [error, setError] = useState<string | null>(null);
   const flowRef = useRef<DshLoginStart | null>(null);
   flowRef.current = flow;
+  const generationRef = useRef(0);
+  const mountedRef = useRef(true);
 
   const start = useCallback(async () => {
+    const generation = ++generationRef.current;
     setError(null);
     setStarting(true);
     try {
       const next = await dshApi.loginStart();
+      if (!mountedRef.current || generation !== generationRef.current) {
+        void dshApi.loginCancel(next.flowId).catch(() => {});
+        return;
+      }
+      flowRef.current = next;
       setFlow(next);
       void deliverLoginLink(next.authUrl, t);
     } catch (e) {
+      if (!mountedRef.current || generation !== generationRef.current) return;
+      flowRef.current = null;
       setFlow(null);
       setError(extractErrorMessage(e) || t("dsh.account.signInFailed"));
     } finally {
-      setStarting(false);
+      if (mountedRef.current && generation === generationRef.current) {
+        setStarting(false);
+      }
     }
   }, [t]);
 
   const cancel = useCallback(() => {
+    generationRef.current += 1;
     const current = flowRef.current;
+    flowRef.current = null;
     if (current) void dshApi.loginCancel(current.flowId).catch(() => {});
     setFlow(null);
     setError(null);
+    setStarting(false);
   }, []);
 
   useEffect(() => {
@@ -202,25 +217,30 @@ function useDshLogin(onSignedIn: () => void) {
         .loginPoll(flow.flowId)
         .then((done) => {
           if (!done || flowRef.current?.flowId !== flow.flowId) return;
+          flowRef.current = null;
           setFlow(null);
           toast.success(t("dsh.account.signedIn"));
           onSignedIn();
         })
-        .catch((e) =>
-          setError(extractErrorMessage(e) || t("dsh.account.signInFailed")),
-        );
+        .catch((e) => {
+          if (flowRef.current?.flowId !== flow.flowId) return;
+          setError(extractErrorMessage(e) || t("dsh.account.signInFailed"));
+        });
     }, POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [flow, error, onSignedIn, t]);
 
   // 离开页面时撤下还在等的登录，本机回调端口随之关闭
-  useEffect(
-    () => () => {
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      generationRef.current += 1;
       const current = flowRef.current;
+      flowRef.current = null;
       if (current) void dshApi.loginCancel(current.flowId).catch(() => {});
-    },
-    [],
-  );
+    };
+  }, []);
 
   return {
     start,

@@ -22,6 +22,7 @@ import type {
   ManagedAuthStatus,
   ManagedAuthDeviceCodeResponse,
 } from "@/lib/api";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 type PollingState = "idle" | "polling" | "success" | "error";
 type LoginRequest = {
@@ -355,7 +356,7 @@ export function useManagedAuth(
       await queryClient.invalidateQueries({ queryKey });
     },
     onError: async (e) => {
-      console.error("[ManagedAuth] Failed to logout:", e);
+      reportFrontendError("[ManagedAuth] Failed to logout:", e);
       setError(e instanceof Error ? e.message : String(e));
       await refetchStatus();
     },
@@ -398,7 +399,7 @@ export function useManagedAuth(
       await queryClient.invalidateQueries({ queryKey });
     },
     onError: async (e) => {
-      console.error("[ManagedAuth] Failed to remove account:", e);
+      reportFrontendError("[ManagedAuth] Failed to remove account:", e);
       setError(e instanceof Error ? e.message : String(e));
       // Account removal can succeed before provider unbinding fails.
       if (authProvider === "codex_oauth") await refetchStatus();
@@ -434,7 +435,7 @@ export function useManagedAuth(
       await queryClient.invalidateQueries({ queryKey });
     },
     onError: (e) => {
-      console.error("[ManagedAuth] Failed to set default account:", e);
+      reportFrontendError("[ManagedAuth] Failed to set default account:", e);
       setError(e instanceof Error ? e.message : String(e));
       if (authProvider === "agy_oauth") {
         toast.error(e instanceof Error ? e.message : String(e));

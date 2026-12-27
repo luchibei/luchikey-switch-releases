@@ -22,7 +22,10 @@ import {
 } from "@/components/ui/select";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { useProxyStack, useSetProxyStackRoleBindings } from "@/lib/query/proxy";
-import type { ProvidersQueryData } from "@/lib/query/queries";
+import {
+  useProvidersQuery,
+  type ProvidersQueryData,
+} from "@/lib/query/queries";
 import {
   STACK_ROLES,
   type StackRole,
@@ -78,6 +81,7 @@ export function ClaudeStackSettingsSheet({
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const { data: stack, isPending: loading } = useProxyStack("claude", open);
+  const { data: providersData } = useProvidersQuery("claude");
   const setRoleBindings = useSetProxyStackRoleBindings();
 
   const emptyMembers = useMemo(
@@ -89,12 +93,14 @@ export function ClaudeStackSettingsSheet({
   );
   const emptyMemberNames = useMemo(() => {
     const providers =
+      providersData?.providers ??
       queryClient.getQueryData<ProvidersQueryData>(["providers", "claude"])
-        ?.providers ?? {};
+        ?.providers ??
+      {};
     return emptyMembers.map(
       (member) => providers[member.providerId]?.name ?? member.providerId,
     );
-  }, [emptyMembers, queryClient]);
+  }, [emptyMembers, providersData?.providers, queryClient]);
 
   const candidates = useMemo(
     () => stack?.roleCandidates ?? [],

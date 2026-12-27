@@ -37,6 +37,7 @@ import { useCommittableRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
 import { openclawPresetModelSources } from "@/config/presetModelMetadata";
 import { fillOpenClawModel, metadataFilledAnything } from "./modelMetadataFill";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 interface OpenClawFormFieldsProps {
   // Base URL
@@ -161,7 +162,7 @@ export function OpenClawFormFields({
         }
       })
       .catch((err) => {
-        console.warn("[ModelFetch] Failed:", err);
+        reportFrontendError("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => setIsFetchingModels(false));
@@ -314,7 +315,13 @@ export function OpenClawFormFields({
             })}
           </p>
         </div>
-        <Switch checked={userAgent} onCheckedChange={onUserAgentChange} />
+        <Switch
+          checked={userAgent}
+          onCheckedChange={onUserAgentChange}
+          aria-label={t("openclaw.userAgent", {
+            defaultValue: "发送 User-Agent",
+          })}
+        />
       </div>
 
       {/* Models Editor */}

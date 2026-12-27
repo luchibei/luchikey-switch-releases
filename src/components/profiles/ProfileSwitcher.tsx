@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { isImeComposing } from "@/utils/domUtils";
 import {
   Check,
   ChevronsUpDown,
@@ -230,7 +231,9 @@ export function ProfileSwitcher({ activeApp }: ProfileSwitcherProps) {
               placeholder={t("profiles.namePlaceholder")}
               autoFocus
               onKeyDown={(e) => {
-                if (e.key === "Enter") handleCreate();
+                if (e.key === "Enter" && !isImeComposing(e.nativeEvent)) {
+                  handleCreate();
+                }
               }}
             />
           </div>

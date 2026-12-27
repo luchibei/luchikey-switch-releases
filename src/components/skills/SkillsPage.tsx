@@ -11,6 +11,7 @@ import {
   X,
 } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { extractErrorMessage } from "@/utils/errorUtils";
 import { settingsApi } from "@/lib/api";
 import { Button } from "@/components/ui/button";
 import { HelpTip } from "@/components/ui/help-tip";
@@ -105,7 +106,9 @@ export function useSkillRepoActions() {
         closeButton: true,
       });
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("common.error"), {
+        description: skillErrorReason(extractErrorMessage(error), t),
+      });
     }
   };
 
@@ -114,7 +117,9 @@ export function useSkillRepoActions() {
     try {
       await addRepoMutation.mutateAsync({ ...repo, enabled });
     } catch (error) {
-      toast.error(t("common.error"), { description: String(error) });
+      toast.error(t("common.error"), {
+        description: skillErrorReason(extractErrorMessage(error), t),
+      });
     }
   };
 

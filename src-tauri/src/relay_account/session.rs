@@ -29,6 +29,8 @@ const MAX_TOKEN_TTL_SECS: u64 = 365 * 24 * 60 * 60;
 const REFRESH_FAILURE_REUSE: Duration = Duration::from_millis(500);
 /// 凭据库暂时无法读取（如钥匙串未解锁、系统凭据服务繁忙）时的短退避重试间隔
 const LOAD_FAILURE_RETRY: Duration = Duration::from_secs(5);
+/// `/auth/refresh` 刷新请求的较短超时，避免弱网/黑洞镜像长时间阻塞前台或登出流程
+const REFRESH_REQUEST_TIMEOUT: Duration = Duration::from_secs(7);
 const INDEX_FILE: &str = "relay-account.json";
 const INDEX_VERSION: u32 = 1;
 /// 按安装实例持久化的签到设备标识文件（与账号无关，登出或切号不删除）
@@ -352,8 +354,14 @@ impl SessionStore {
         true
     }
 
-    /// 刷新后换上新的刷新令牌；存不进去就把记住的登录整个删掉。
-    fn replace_refresh_token(&self, refresh_token: &str) -> bool {
+    /// 刷新后换上新的刷新令牌；`forget_on_error` 为 `true`（常规路径）时存不进去就把记住的登录
+    /// 整个删掉，免得下次启动拿已失效旧令牌重放；为 `false`（托盘只读软鉴权）时遇瞬时凭据库写入失败
+    /// 不删除已存会话，由调用方在内存中保留新令牌并记录告警。
+    fn replace_refresh_token_with_policy(
+        &self,
+        refresh_token: &str,
+        forget_on_error: bool,
+    ) -> bool {
         if let Some(secrets) = &self.secrets {
             if secrets::is_storable(refresh_token) {
                 match secrets.write(refresh_token) {
@@ -362,7 +370,13 @@ impl SessionStore {
                 }
             }
         }
-        self.forget();
+        if forget_on_error {
+            self.forget();
+        } else {
+            log::warn!(
+                "relay account: soft-auth failed to persist rotated refresh token; preserving stored session and keeping rotated token in memory"
+            );
+        }
         false
     }
 
@@ -520,6 +534,29 @@ impl RelayAccount {
         Ok(self.status_of(&state))
     }
 
+    /// 供已成功的镜像切线在遇瞬时凭据库锁定时回退返回当前镜像状态快照（不覆盖托盘登录摘要）。
+    pub(crate) async fn status_result_or_origin_snapshot(&self) -> AccountStatus {
+        match self.status_result().await {
+            Ok(status) => status,
+            Err(err) => {
+                log::warn!(
+                    "relay account: status_result unavailable after origin switch ({err}); returning current mirror state snapshot"
+                );
+                let state = self.state.lock().await;
+                AccountStatus {
+                    signed_in: state.session.is_some(),
+                    user: state.session.as_ref().and_then(|s| s.user.clone()),
+                    remembered: state.session.as_ref().is_some_and(|s| s.remembered),
+                    two_factor_pending: state.pending_two_factor.is_some(),
+                    host: self.store.host().to_string(),
+                    effective_origin: self.client.effective_origin().to_string(),
+                    preferred_origin: self.client.preferred_origin().map(str::to_string),
+                    available_origins: self.client.available_origins().to_vec(),
+                }
+            }
+        }
+    }
+
     /// 用登录、两步验证或注册拿到的令牌建立会话，取代原来的（凭据存储落阻塞线程池）。
     pub(crate) async fn establish_async(
         &self,
@@ -617,10 +654,22 @@ impl RelayAccount {
         .await;
     }
 
-    /// 退出登录用：按 `refresh_gate -> store_gate -> state` 持锁取出最新刷新令牌并清除本机内存与凭据库，
-    /// 避免并发刷新在飞行期换出新 refresh_token 却被登出漏掉注销。
+    /// 退出登录用：先发出刷新中止信号打断在途 `/auth/refresh` 避免弱网阻塞 15s+，
+    /// 再按 `refresh_gate -> store_gate -> state` 持锁取出最新刷新令牌并清除本机内存与凭据库，
+    /// 避免并发刷新已换出新 refresh_token 却被登出漏掉注销。
     pub(crate) async fn take_refresh_token_and_forget_async(&self) -> Option<String> {
         self.ensure_loaded_async().await;
+        struct LogoutProgressGuard<'a>(&'a std::sync::atomic::AtomicUsize);
+        impl Drop for LogoutProgressGuard<'_> {
+            fn drop(&mut self) {
+                self.0.fetch_sub(1, Ordering::AcqRel);
+            }
+        }
+        self.logout_in_progress.fetch_add(1, Ordering::AcqRel);
+        let _logout_guard = LogoutProgressGuard(&self.logout_in_progress);
+        self.refresh_abort_tx
+            .send_modify(|epoch| *epoch = epoch.wrapping_add(1));
+
         let _refresh_guard = self.refresh_gate.lock().await;
         let _store_guard = self.store_gate.lock().await;
         let (refresh_token, had_session) = {
@@ -953,6 +1002,10 @@ impl RelayAccount {
         clear_on_auth_failure: bool,
     ) -> Result<(String, u64), RelayError> {
         let _refresh_guard = self.refresh_gate.lock().await;
+        let mut abort_rx = self.refresh_abort_tx.subscribe();
+        if self.logout_in_progress.load(Ordering::Acquire) > 0 {
+            return Err(RelayError::session_expired());
+        }
         let (session_id, refresh_token, user, remembered) = {
             let mut state = self.state.lock().await;
             if !state.loaded && state.last_load_failure.is_some() {
@@ -999,8 +1052,17 @@ impl RelayAccount {
             (session_id, refresh_token, user, remembered)
         };
 
-        let request = ApiRequest::post("/auth/refresh", json!({ "refresh_token": refresh_token }));
-        let tokens = match self.client.send::<AuthTokens>(&request, None).await {
+        let request = ApiRequest::post("/auth/refresh", json!({ "refresh_token": refresh_token }))
+            .with_timeout(REFRESH_REQUEST_TIMEOUT);
+        let send_outcome = tokio::select! {
+            biased;
+            _ = abort_rx.changed() => {
+                log::info!("relay account: in-flight refresh cancelled by sign-out");
+                return Err(RelayError::session_expired());
+            }
+            res = self.client.send::<AuthTokens>(&request, None) => res,
+        };
+        let tokens = match send_outcome {
             Ok(tokens) => tokens,
             Err(error) if ends_session(&error) => {
                 if clear_on_auth_failure {
@@ -1024,6 +1086,23 @@ impl RelayAccount {
                 return Err(error);
             }
         };
+
+        if self.logout_in_progress.load(Ordering::Acquire) > 0 {
+            // 刷新恰好在登出请求到达瞬间完成：若服务端已轮换新 refresh_token，仅暂存内存供
+            // `take_refresh_token_and_forget_async` 注销最新令牌，随后丢弃本次刷新结果且不落盘。
+            if let Some(rotated_rt) = tokens
+                .refresh_token
+                .as_deref()
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+            {
+                let mut state = self.state.lock().await;
+                if let Some(session) = state.session.as_mut().filter(|s| s.id == session_id) {
+                    session.refresh_token = Some(rotated_rt);
+                }
+            }
+            return Err(RelayError::session_expired());
+        }
 
         if let Err(error) = check_tokens(&tokens) {
             if clear_on_auth_failure {
@@ -1049,12 +1128,20 @@ impl RelayAccount {
             .filter(|t| !t.is_empty())
             .map(str::to_string);
         let store = self.store.clone();
-        let preserve_store_without_rotated = !clear_on_auth_failure;
+        let preserve_store_on_failure = !clear_on_auth_failure;
         let next_remembered = tokio::task::spawn_blocking(move || match rotated {
-            Some(ref r) if remembered => store.replace_refresh_token(r),
+            Some(ref r) if remembered => {
+                let saved = store.replace_refresh_token_with_policy(r, !preserve_store_on_failure);
+                if saved {
+                    true
+                } else {
+                    // 软鉴权遇瞬时凭据库写入失败未删除已存会话，保留 remembered=true 以便后续刷新继续尝试写回。
+                    preserve_store_on_failure
+                }
+            }
             Some(_) => false,
             None => {
-                if remembered && !preserve_store_without_rotated {
+                if remembered && !preserve_store_on_failure {
                     store.forget();
                     false
                 } else {
@@ -1063,7 +1150,7 @@ impl RelayAccount {
             }
         })
         .await
-        .unwrap_or(false);
+        .unwrap_or(preserve_store_on_failure && remembered);
 
         let mut state = self.state.lock().await;
         if state.session.as_ref().is_none_or(|s| s.id != session_id) {
@@ -1086,7 +1173,7 @@ impl RelayAccount {
             next_remembered,
             Instant::now(),
         );
-        if updated_session.refresh_token.is_none() && preserve_store_without_rotated {
+        if updated_session.refresh_token.is_none() && preserve_store_on_failure {
             updated_session.refresh_token = Some(refresh_token);
         }
         state.session = Some(updated_session);
@@ -1711,5 +1798,188 @@ mod tests {
             Some("rt_account_c_secret")
         );
         assert!(index_path.exists());
+    }
+
+    #[tokio::test]
+    async fn soft_auth_refresh_preserves_stored_session_when_secret_write_fails() {
+        use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
+        use std::sync::Mutex as StdMutex;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        #[derive(Clone)]
+        struct FlakyWriteStore {
+            secret: Arc<StdMutex<Option<String>>>,
+            fail_writes: Arc<AtomicBool>,
+        }
+        impl SecretStore for FlakyWriteStore {
+            fn read(&self) -> anyhow::Result<Option<String>> {
+                Ok(self.secret.lock().unwrap().clone())
+            }
+            fn write(&self, value: &str) -> anyhow::Result<()> {
+                if self.fail_writes.load(AtomicOrdering::SeqCst) {
+                    return Err(anyhow::anyhow!("keychain temporarily locked"));
+                }
+                *self.secret.lock().unwrap() = Some(value.to_string());
+                Ok(())
+            }
+            fn delete(&self) -> anyhow::Result<()> {
+                *self.secret.lock().unwrap() = None;
+                Ok(())
+            }
+        }
+
+        let srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = srv.local_addr().unwrap().port();
+        let server_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = srv.accept().await {
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    if req.starts_with("POST /api/v1/auth/refresh ") {
+                        let body = r#"{"code":0,"message":"ok","data":{"access_token":"at_rotated","refresh_token":"rt_rotated_123456","expires_in":3600,"user":{"id":7,"email":"u@example.com","username":"u"}}}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    } else if req.starts_with("GET /api/v1/user/dashboard ") {
+                        let body = r#"{"code":0,"message":"ok","data":{"ok":true}}"#;
+                        let resp = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = stream.write_all(resp.as_bytes()).await;
+                    }
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let index_path = dir.path().join("relay-account.json");
+        let flaky = FlakyWriteStore {
+            secret: Arc::new(StdMutex::new(None)),
+            fail_writes: Arc::new(AtomicBool::new(false)),
+        };
+        let store = SessionStore::new(
+            Some(index_path.clone()),
+            Some(Box::new(flaky.clone())),
+            "127.0.0.1".to_string(),
+        );
+        let client =
+            crate::relay_account::GatewayClient::new(&format!("http://127.0.0.1:{port}")).unwrap();
+        let account = RelayAccount::new(client, store);
+        account
+            .establish_async(
+                AuthTokens {
+                    access_token: "at_initial".into(),
+                    refresh_token: Some("rt_initial_123456".into()),
+                    expires_in: Some(3600),
+                    user: Some(AccountUser {
+                        id: 7,
+                        email: "u@example.com".into(),
+                        username: "u".into(),
+                    }),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        account.expire_access_token_for_test().await;
+        flaky.fail_writes.store(true, AtomicOrdering::SeqCst);
+
+        let value: serde_json::Value = account
+            .authed_read_only_no_logout(ApiRequest::get("/user/dashboard"))
+            .await
+            .unwrap();
+        assert_eq!(value["ok"], true);
+        // Stored index & credential entry must NOT be deleted on soft-auth transient write failure.
+        assert!(index_path.exists());
+        assert_eq!(
+            flaky.secret.lock().unwrap().as_deref(),
+            Some("rt_initial_123456")
+        );
+        // In-memory session holds rotated refresh token and stays remembered for future retries.
+        let state = account.state.lock().await;
+        let session = state.session.as_ref().expect("session preserved");
+        assert_eq!(session.refresh_token(), Some("rt_rotated_123456"));
+        assert!(session.remembered);
+
+        server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn logout_aborts_stalled_refresh_promptly() {
+        use tokio::io::AsyncReadExt;
+
+        let srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = srv.local_addr().unwrap().port();
+        let (hit_tx, hit_rx) = tokio::sync::oneshot::channel::<()>();
+        let server_task = tokio::spawn(async move {
+            let mut hit_tx = Some(hit_tx);
+            while let Ok((mut stream, _)) = srv.accept().await {
+                if let Some(tx) = hit_tx.take() {
+                    let _ = tx.send(());
+                }
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 512];
+                    let _ = stream.read(&mut buf).await;
+                    // Simulate hung network well beyond logout latency budget.
+                    tokio::time::sleep(Duration::from_secs(30)).await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            Some(dir.path().join("relay-account.json")),
+            Some(Box::new(
+                super::super::secrets::memory::MemoryStore::default(),
+            )),
+            "127.0.0.1".to_string(),
+        );
+        let client =
+            crate::relay_account::GatewayClient::new(&format!("http://127.0.0.1:{port}")).unwrap();
+        let account = Arc::new(RelayAccount::new(client, store));
+        account
+            .establish_async(
+                AuthTokens {
+                    access_token: "at_old".into(),
+                    refresh_token: Some("rt_active_123456".into()),
+                    expires_in: Some(3600),
+                    user: Some(AccountUser {
+                        id: 9,
+                        email: "u@example.com".into(),
+                        username: "u".into(),
+                    }),
+                },
+                None,
+            )
+            .await
+            .unwrap();
+        account.expire_access_token_for_test().await;
+
+        let acc_for_refresh = Arc::clone(&account);
+        let refresh_task = tokio::spawn(async move {
+            acc_for_refresh
+                .authed::<serde_json::Value>(ApiRequest::get("/user/dashboard"))
+                .await
+        });
+
+        hit_rx.await.unwrap();
+        let started = Instant::now();
+        let taken = account.take_refresh_token_and_forget_async().await;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "logout must interrupt stalled refresh promptly, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(taken.as_deref(), Some("rt_active_123456"));
+        let refresh_err = refresh_task.await.unwrap().unwrap_err();
+        assert_eq!(refresh_err.kind, RelayErrorKind::SessionExpired);
+
+        server_task.abort();
     }
 }

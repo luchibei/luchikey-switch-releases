@@ -133,7 +133,7 @@ impl SecretStore for SystemStore {
 /// 主机名和令牌都校验过字符集，可以放进引号里。
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::io::Write;
+    use std::io::{ErrorKind, Read, Write};
     use std::process::{Command, Output, Stdio};
     use std::time::{Duration, Instant};
 
@@ -167,24 +167,68 @@ mod macos {
             cmd.stdin(Stdio::null());
         }
         let mut child = cmd.spawn()?;
+        // 并发排空 stdout/stderr，避免子进程输出撑满管道缓冲造成死锁并掩盖真实 stderr。
+        let stdout_handle = child.stdout.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
+        let stderr_handle = child.stderr.take().map(|mut pipe| {
+            std::thread::spawn(move || {
+                let mut buf = Vec::new();
+                let _ = pipe.read_to_end(&mut buf);
+                buf
+            })
+        });
         if let Some(payload) = stdin_payload {
             if let Some(mut stdin) = child.stdin.take() {
-                stdin.write_all(payload)?;
+                if let Err(err) = stdin.write_all(payload) {
+                    if err.kind() != ErrorKind::BrokenPipe {
+                        let _ = child.kill();
+                        let _ = child.wait();
+                        if let Some(h) = stdout_handle {
+                            let _ = h.join();
+                        }
+                        if let Some(h) = stderr_handle {
+                            let _ = h.join();
+                        }
+                        return Err(err.into());
+                    }
+                    // BrokenPipe 表示 `/usr/bin/security` 提前退出：继续回收进程并读取真实 stderr/退出码。
+                }
             }
         }
         let start = Instant::now();
-        loop {
+        let status = loop {
             match child.try_wait()? {
-                Some(_) => break,
+                Some(status) => break status,
                 None if start.elapsed() >= SECURITY_TIMEOUT => {
                     let _ = child.kill();
                     let _ = child.wait();
+                    if let Some(h) = stdout_handle {
+                        let _ = h.join();
+                    }
+                    if let Some(h) = stderr_handle {
+                        let _ = h.join();
+                    }
                     return Err(anyhow!("{label} timed out after 5s"));
                 }
                 None => std::thread::sleep(Duration::from_millis(50)),
             }
-        }
-        Ok(child.wait_with_output()?)
+        };
+        let stdout = stdout_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        let stderr = stderr_handle
+            .and_then(|h| h.join().ok())
+            .unwrap_or_default();
+        Ok(Output {
+            status,
+            stdout,
+            stderr,
+        })
     }
 
     pub fn read(service: &str, account: &str) -> Result<Option<String>> {

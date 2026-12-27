@@ -498,7 +498,7 @@ describe("OrdersDialog more filters, refresh, and refund facts", () => {
     await screen.findByText("充值 $10.00");
 
     const user = userEvent.setup();
-    await user.click(screen.getByRole("button", { name: "申请退款" }));
+    await user.click(await screen.findByRole("button", { name: "申请退款" }));
 
     const dialog = await screen.findByRole("dialog", { name: "申请退款" });
     expect(within(dialog).getByText("LK20261124000010")).toBeInTheDocument();
@@ -566,7 +566,10 @@ describe("OrdersDialog more filters, refresh, and refund facts", () => {
     const textarea = screen.getByLabelText("原因");
     await user.type(textarea, "Order A reason");
     await user.click(screen.getByRole("button", { name: "提交申请" }));
-    expect(paymentApi.requestRefund).toHaveBeenCalledWith(101, "Order A reason");
+    expect(paymentApi.requestRefund).toHaveBeenCalledWith(
+      101,
+      "Order A reason",
+    );
 
     // Parent switches RefundDialog to order B while order A request is still in flight
     rerender(

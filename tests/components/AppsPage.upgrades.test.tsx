@@ -839,26 +839,22 @@ describe("AppsPage concurrent CLI upgrades", () => {
         upgraded.add(tool);
       },
     );
-    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
-    try {
-      await renderApps();
-      fireEvent.click(updateAllButton());
-      await waitFor(() =>
-        expect(mocks.warning).toHaveBeenCalledWith(
-          "settings.toolActionPartial",
-          expect.objectContaining({
-            description: "Codex: installer failed",
-            closeButton: true,
-          }),
-        ),
-      );
-      expect(mocks.info).toHaveBeenCalledTimes(1);
-      expect(mocks.success).not.toHaveBeenCalled();
-      expect(mocks.error).not.toHaveBeenCalled();
-      expect(errorLog).toHaveBeenCalledTimes(1);
-    } finally {
-      errorLog.mockRestore();
-    }
+    mocks.reportFrontendError.mockClear();
+    await renderApps();
+    fireEvent.click(updateAllButton());
+    await waitFor(() =>
+      expect(mocks.warning).toHaveBeenCalledWith(
+        "settings.toolActionPartial",
+        expect.objectContaining({
+          description: "Codex: installer failed",
+          closeButton: true,
+        }),
+      ),
+    );
+    expect(mocks.info).toHaveBeenCalledTimes(1);
+    expect(mocks.success).not.toHaveBeenCalled();
+    expect(mocks.error).not.toHaveBeenCalled();
+    expect(mocks.reportFrontendError).toHaveBeenCalledTimes(1);
   });
 
   it("releases a failed tool for retry without unlocking another running tool", async () => {

@@ -54,7 +54,7 @@ def normalize_notes(raw_notes: str, version: str) -> list[str]:
     if lines and not (len(lines) == 1 and lines[0] == f"LuchiKey Switch v{version}"):
         return lines
     return [
-        "应用内直连 luchikeyai.com 自动检测更新并校验证书签名与版本绑定",
+        "应用内直连 static.luchikey.com 自动检测更新并校验证书签名与版本绑定",
         "支持 Windows 安装版静默覆盖升级与绿色便携版免安装运行",
         "自适应系统托盘图标与代理长连接压缩优化",
     ]
@@ -103,13 +103,15 @@ def resolve_mac_curl_install_cmd(
     base = base_url.rstrip("/")
     if has_arm and has_x64:
         arch_prefix = 'a=$(uname -m); [ "$a" = arm64 ] && a=aarch64; '
-        tar_url = f"{base}/v{version}/LuchiKey-Switch_{version}_${{a}}.app.tar.gz"
+        tar_name = f"LuchiKey-Switch_{version}_${{a}}.app.tar.gz"
     elif has_arm:
         arch_prefix = ""
-        tar_url = f"{base}/v{version}/{arm_name}"
+        tar_name = arm_name
     else:
         arch_prefix = ""
-        tar_url = f"{base}/v{version}/{x64_name}"
+        tar_name = x64_name
+    tar_url = f"{base}/v{version}/{tar_name}"
+    sums_url = f"{base}/v{version}/SHA256SUMS.txt"
     return (
         '( '
         f'{arch_prefix}'
@@ -119,6 +121,10 @@ def resolve_mac_curl_install_cmd(
         'f=$(mktemp /tmp/luchikey.XXXXXX) && '
         's=$(mktemp -d "$d/.luchikey-stage.XXXXXX") && '
         f'curl -fSL "{tar_url}" -o "$f" && '
+        f'expected=$(curl -fsSL "{sums_url}" | awk -v t="{tar_name}" \'{{sub(/\\r$/,"")}} $2 == t || $2 == "*" t || $2 == "./" t {{print tolower($1); exit}}\') && '
+        '[ -n "$expected" ] && '
+        'actual=$(shasum -a 256 "$f" | awk \'{print tolower($1)}\') && '
+        '[ "$actual" = "$expected" ] && '
         'tar -tzf "$f" >/dev/null && '
         'tar -xzf "$f" -C "$s" && '
         '[ -d "$s/LuchiKey Switch.app" ] && '
@@ -1274,7 +1280,7 @@ def build_html(
 
     <footer class="footer">
       <span>基于开源项目 <a href="https://github.com/farion1231/cc-switch" target="_blank" rel="noopener noreferrer">CC Switch</a>（MIT License）构建。</span>
-      <span id="lk-footer-source">更新来源：luchikeyai.com/luchikey-switch</span>
+      <span id="lk-footer-source">更新来源：static.luchikey.com/luchikey-switch</span>
     </footer>
   </main>
 
@@ -1485,7 +1491,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--logo-path", type=pathlib.Path, default=None)
     parser.add_argument(
         "--base-url",
-        default="https://luchikeyai.com/luchikey-switch/",
+        default="https://static.luchikey.com/luchikey-switch/",
         help="Public base URL for canonical/OpenGraph tags",
     )
     parser.add_argument("--notes", default="")

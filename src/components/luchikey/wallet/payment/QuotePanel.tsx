@@ -48,22 +48,32 @@ export function QuotePanel({
           },
         ]
       : []),
-    ...(quote.feeRate.max > AMOUNT_EPSILON
+    ...(quote.feeWaived
       ? [
           {
-            id: "fee",
-            label: hasFeeRange
-              ? t("luchikey.pay.feeWithRange", {
-                  min: formatRate(quote.feeRate.min),
-                  max: formatRate(quote.feeRate.max),
-                })
-              : t("luchikey.pay.feeWithRate", {
-                  rate: formatRate(quote.feeRate.max),
-                }),
-            value: range(quote.fee.min, quote.fee.max),
+            id: "feeWaived",
+            label: t("luchikey.pay.feeWaived", {
+              defaultValue: "手续费（已达标免除）",
+            }),
+            value: money(0),
           },
         ]
-      : []),
+      : quote.feeRate.max > AMOUNT_EPSILON
+        ? [
+            {
+              id: "fee",
+              label: hasFeeRange
+                ? t("luchikey.pay.feeWithRange", {
+                    min: formatRate(quote.feeRate.min),
+                    max: formatRate(quote.feeRate.max),
+                  })
+                : t("luchikey.pay.feeWithRate", {
+                    rate: formatRate(quote.feeRate.max),
+                  }),
+              value: range(quote.fee.min, quote.fee.max),
+            },
+          ]
+        : []),
     {
       id: "total",
       label: hasFeeRange
@@ -105,6 +115,17 @@ export function QuotePanel({
           {t("luchikey.pay.feeRangeHint")}
         </p>
       )}
+      {!quote.feeWaived &&
+        quote.feeWaiverMin !== undefined &&
+        quote.feeWaiverMin > 0 &&
+        quote.feeRate.max > AMOUNT_EPSILON && (
+          <p className="lk-num m-0 px-1 text-[12px] leading-4 text-[var(--lk-ink-3)]">
+            {t("luchikey.pay.feeWaiverHint", {
+              min: formatPayAmount(quote.feeWaiverMin, quote.currency, locale),
+              defaultValue: `单笔满 ${formatPayAmount(quote.feeWaiverMin, quote.currency, locale)} 免手续费`,
+            })}
+          </p>
+        )}
     </div>
   );
 }

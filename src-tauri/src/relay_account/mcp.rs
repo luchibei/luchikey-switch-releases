@@ -572,9 +572,9 @@ fn validate_redirect_url(
     Ok(())
 }
 
-async fn deliver_loopback_callback(redirect_url: &str) -> McpDeliveryKind {
+async fn deliver_loopback_callback(redirect_url: &str) -> (McpDeliveryKind, bool) {
     let Ok(http) = crate::proxy::http_client::no_redirect_for_url(redirect_url) else {
-        return McpDeliveryKind::ToolGone;
+        return (McpDeliveryKind::ToolGone, true);
     };
     match http
         .get(redirect_url)
@@ -583,7 +583,8 @@ async fn deliver_loopback_callback(redirect_url: &str) -> McpDeliveryKind {
         .await
     {
         Ok(mut resp) => {
-            let ok = resp.status().as_u16() < 400;
+            let status_code = resp.status().as_u16();
+            let ok = status_code < 400;
             // 有界消费响应体让连接优雅收尾，避免部分本地 OAuth 回调服务写出响应时遇到 RST
             let mut read = 0usize;
             while let Ok(Some(chunk)) = resp.chunk().await {
@@ -593,14 +594,15 @@ async fn deliver_loopback_callback(redirect_url: &str) -> McpDeliveryKind {
                 }
             }
             if ok {
-                McpDeliveryKind::Direct
+                (McpDeliveryKind::Direct, false)
             } else {
-                McpDeliveryKind::ToolError
+                // 明确收到 HTTP >= 400 表示本地工具拒绝了此次回调，尽力撤销新增孤儿 grant
+                (McpDeliveryKind::ToolError, true)
             }
         }
-        Err(err) if err.is_timeout() => McpDeliveryKind::ToolError,
-        Err(err) if err.is_connect() => McpDeliveryKind::ToolGone,
-        Err(_) => McpDeliveryKind::ToolGone,
+        Err(err) if err.is_timeout() => (McpDeliveryKind::ToolError, false),
+        Err(err) if err.is_connect() => (McpDeliveryKind::ToolGone, true),
+        Err(_) => (McpDeliveryKind::ToolGone, true),
     }
 }
 
@@ -791,42 +793,72 @@ impl RelayAccount {
                 return Err(err);
             }
         };
-        validate_redirect_url(&decision.redirect_url, &auth, input.approved)?;
+        if let Err(err) = validate_redirect_url(&decision.redirect_url, &auth, input.approved) {
+            if input.approved {
+                let revoked = self
+                    .revoke_orphan_grant_if_new(
+                        auth.session_id,
+                        &auth.client_id,
+                        before_ids.as_ref(),
+                        started_at,
+                    )
+                    .await;
+                log::warn!(
+                    "mcp_consent_decide: redirect_url validation failed after approval (orphan grant revoked={revoked}): {err}"
+                );
+            }
+            return Err(err);
+        }
 
-        let delivery = deliver_loopback_callback(&decision.redirect_url).await;
+        let (delivery, should_revoke_orphan) =
+            deliver_loopback_callback(&decision.redirect_url).await;
         drop(decision);
 
-        let mut grant_revoked = false;
-        if input.approved && delivery == McpDeliveryKind::ToolGone {
-            if let Ok(grants) = self
-                .authed_for_session::<Vec<GatewayMcpGrant>>(
-                    auth.session_id,
-                    ApiRequest::get("/user/mcp/grants"),
-                )
-                .await
-            {
-                if let Some(grant_id) =
-                    find_orphan_grant_id(&grants, &auth.client_id, before_ids.as_ref(), started_at)
-                {
-                    if self
-                        .authed_for_session::<serde_json::Value>(
-                            auth.session_id,
-                            ApiRequest::delete(format!("/user/mcp/grants/{grant_id}")),
-                        )
-                        .await
-                        .is_ok()
-                    {
-                        grant_revoked = true;
-                    }
-                }
-            }
-        }
+        let grant_revoked = if input.approved && should_revoke_orphan {
+            self.revoke_orphan_grant_if_new(
+                auth.session_id,
+                &auth.client_id,
+                before_ids.as_ref(),
+                started_at,
+            )
+            .await
+        } else {
+            false
+        };
 
         Ok(McpConsentOutcome {
             approved: input.approved,
             delivery,
             grant_revoked,
         })
+    }
+
+    async fn revoke_orphan_grant_if_new(
+        &self,
+        session_id: u64,
+        client_id: &str,
+        before_ids: Option<&HashSet<String>>,
+        started_at: DateTime<Utc>,
+    ) -> bool {
+        let Ok(grants) = self
+            .authed_for_session::<Vec<GatewayMcpGrant>>(
+                session_id,
+                ApiRequest::get("/user/mcp/grants"),
+            )
+            .await
+        else {
+            return false;
+        };
+        let Some(grant_id) = find_orphan_grant_id(&grants, client_id, before_ids, started_at)
+        else {
+            return false;
+        };
+        self.authed_for_session::<serde_json::Value>(
+            session_id,
+            ApiRequest::delete(format!("/user/mcp/grants/{grant_id}")),
+        )
+        .await
+        .is_ok()
     }
 
     async fn require_active_session_identity(&self) -> Result<(u64, String), RelayError> {

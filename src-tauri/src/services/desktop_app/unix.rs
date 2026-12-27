@@ -459,9 +459,10 @@ impl LinuxProcessTracker {
     }
 
     fn matches_image(&self, pid_dir: &Path) -> bool {
-        if let Ok(exe) = std::fs::read_link(pid_dir.join("exe")) {
+        let exe = std::fs::read_link(pid_dir.join("exe")).ok();
+        if let Some(ref exe) = exe {
             let exe_name = exe.file_name().and_then(|n| n.to_str()).unwrap_or_default();
-            if self.matches_path(&exe) {
+            if self.matches_path(exe) {
                 return true;
             }
             // Electron / Node main entrypoints (for example Nix wrappers) run under electron/node.
@@ -482,20 +483,33 @@ impl LinuxProcessTracker {
                 }
             }
         }
-        if let Ok(env) = std::fs::read(pid_dir.join("environ")) {
-            for entry in env.split(|&b| b == 0) {
-                if let Some(appimage) = entry
-                    .strip_prefix(b"APPIMAGE=")
-                    .and_then(|val| std::str::from_utf8(val).ok())
-                {
-                    if self.matches_path(Path::new(appimage)) {
-                        return true;
+        // 仅当 `/proc/<pid>/exe` 确实位于 AppImage 挂载/解包目录时才采信 `APPIMAGE=`，
+        // 避免桌面端拉起的终端/浏览器/MCP Server 等子进程因继承环境变量被误判并误杀。
+        if exe.as_deref().is_some_and(is_appimage_mount_exe) {
+            if let Ok(env) = std::fs::read(pid_dir.join("environ")) {
+                for entry in env.split(|&b| b == 0) {
+                    if let Some(appimage) = entry
+                        .strip_prefix(b"APPIMAGE=")
+                        .and_then(|val| std::str::from_utf8(val).ok())
+                    {
+                        if self.matches_path(Path::new(appimage)) {
+                            return true;
+                        }
                     }
                 }
             }
         }
         false
     }
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_appimage_mount_exe(exe: &Path) -> bool {
+    exe.components().any(|component| {
+        component.as_os_str().to_str().is_some_and(|segment| {
+            segment.starts_with(".mount_") || segment.starts_with("appimage_extracted_")
+        })
+    })
 }
 
 #[cfg(target_os = "linux")]
@@ -1108,5 +1122,21 @@ mod tests {
             LinuxTarget::resolve("claude-desktop", &target.launcher),
             Some(target)
         );
+    }
+
+    #[test]
+    fn appimage_mount_exe_filter_rejects_inherited_child_processes() {
+        assert!(is_appimage_mount_exe(Path::new(
+            "/tmp/.mount_ClaudeAbc123/usr/bin/claude-desktop"
+        )));
+        assert!(is_appimage_mount_exe(Path::new(
+            "/var/tmp/.mount_AgyXYZ/AppRun"
+        )));
+        assert!(is_appimage_mount_exe(Path::new(
+            "/tmp/appimage_extracted_abc/usr/bin/claude"
+        )));
+        assert!(!is_appimage_mount_exe(Path::new("/usr/bin/bash")));
+        assert!(!is_appimage_mount_exe(Path::new("/usr/bin/firefox")));
+        assert!(!is_appimage_mount_exe(Path::new("/usr/local/bin/node")));
     }
 }

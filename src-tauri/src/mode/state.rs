@@ -15,7 +15,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -326,8 +327,49 @@ fn state_lock() -> &'static Mutex<()> {
     &LOCK
 }
 
-/// 读状态文件。不存在时是空状态；内容坏了就挪到一旁（`live-state.json.corrupt-<时间>`）
-/// 从空状态开始：这是 CC Switch 自己的文件，里面只有未完成操作的意图。
+/// `live-state.json` 损坏被移走重置时的告警记录，供诊断/问题区展示。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CorruptLiveStateNotice {
+    pub backup_path: String,
+    pub error: String,
+}
+
+fn corrupt_state_notices() -> &'static Mutex<Vec<CorruptLiveStateNotice>> {
+    static NOTICES: OnceLock<Mutex<Vec<CorruptLiveStateNotice>>> = OnceLock::new();
+    NOTICES.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// 读取最近记录的 `live-state.json` 损坏重置告警快照（不清空）。
+#[allow(dead_code)]
+pub fn corrupt_state_notices_snapshot() -> Vec<CorruptLiveStateNotice> {
+    corrupt_state_notices().lock_recover().clone()
+}
+
+/// 取走 `live-state.json` 损坏重置告警列表（取一次后清空）。
+#[allow(dead_code)]
+pub fn take_corrupt_state_notices() -> Vec<CorruptLiveStateNotice> {
+    std::mem::take(&mut *corrupt_state_notices().lock_recover())
+}
+
+fn next_corrupt_backup_path(path: &std::path::Path) -> PathBuf {
+    static SEQ: AtomicU64 = AtomicU64::new(1);
+    let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%S%3fZ");
+    loop {
+        let seq = SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = path.with_file_name(format!("live-state.json.corrupt-{stamp}-{seq}"));
+        if !candidate.exists() {
+            return candidate;
+        }
+    }
+}
+
+/// 读状态文件。不存在时是空状态；内容损坏时移至带毫秒时间戳与递增序号的备份文件
+/// （`live-state.json.corrupt-<毫秒时间>-<序号>`），记录诊断告警后从空状态恢复。
+///
+/// 注意：本文件除未完成操作意图（`pending`）外，还持久化了模式状态（`mode`/`attached`/
+/// `proxy_route`/`contract`）、待清理写入记录（`written`）与 Stack 模型 key 登记簿
+/// （`stack.keys`）；因此损坏移走必须防同秒覆盖并暴露告警，便于排查或人工恢复。
 pub fn load(store: &DeviceStore) -> Result<LiveState, AppError> {
     let path = store.state_path();
     let bytes = match fs::read(&path) {
@@ -338,13 +380,19 @@ pub fn load(store: &DeviceStore) -> Result<LiveState, AppError> {
     match serde_json::from_slice::<LiveState>(&bytes) {
         Ok(state) => Ok(state),
         Err(err) => {
-            let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
-            let aside = path.with_file_name(format!("live-state.json.corrupt-{stamp}"));
-            log::warn!(
-                "live-state.json 无法解析（{err}），已移到 {} 并从空状态开始",
+            let aside = next_corrupt_backup_path(&path);
+            let error_msg = err.to_string();
+            log::error!(
+                "live-state.json 无法解析（{error_msg}），已备份到 {} 并重置为空状态（模式/Stack 登记簿已清空，如需恢复请查看该备份文件）",
                 aside.display()
             );
             fs::rename(&path, &aside).map_err(|source| AppError::io(&path, source))?;
+            corrupt_state_notices()
+                .lock_recover()
+                .push(CorruptLiveStateNotice {
+                    backup_path: aside.display().to_string(),
+                    error: error_msg,
+                });
             Ok(LiveState::default())
         }
     }
@@ -532,18 +580,30 @@ mod tests {
     fn a_corrupt_state_file_is_moved_aside() {
         let dir = tempfile::tempdir().unwrap();
         let store = DeviceStore::at(dir.path());
-        fs::write(store.state_path(), "{ not json").unwrap();
+        let _ = take_corrupt_state_notices();
 
+        fs::write(store.state_path(), "{ not json 1").unwrap();
         assert_eq!(load(&store).unwrap(), LiveState::default());
-        let names: Vec<String> = fs::read_dir(dir.path())
+
+        // 同秒内再次损坏不得覆盖前一份备份，且记录诊断告警
+        fs::write(store.state_path(), "{ not json 2").unwrap();
+        assert_eq!(load(&store).unwrap(), LiveState::default());
+
+        let corrupt_names: Vec<String> = fs::read_dir(dir.path())
             .unwrap()
             .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("live-state.json.corrupt-"))
             .collect();
-        assert!(
-            names
-                .iter()
-                .any(|name| name.starts_with("live-state.json.corrupt-")),
-            "{names:?}"
+        assert_eq!(corrupt_names.len(), 2, "{corrupt_names:?}");
+        let dir_prefix = dir.path().to_string_lossy().into_owned();
+        let matching_notices: Vec<_> = take_corrupt_state_notices()
+            .into_iter()
+            .filter(|notice| notice.backup_path.starts_with(&dir_prefix))
+            .collect();
+        assert_eq!(
+            matching_notices.len(),
+            2,
+            "corrupt state resets must surface warning notices: {matching_notices:?}"
         );
     }
 

@@ -552,7 +552,16 @@ export function InvoiceApplyDialog({
               });
             }
           })
-          .catch(() => undefined);
+          .catch(() => {
+            if (isSameSessionTarget(queryClient, sessionTarget)) {
+              toast.warning(
+                t("luchikey.invoices.apply.saveProfileFailed", {
+                  defaultValue:
+                    "开票申请已提交，但保存为常用抬头失败，请稍后手动添加。",
+                }),
+              );
+            }
+          });
       }
 
       if (!isSameSessionTarget(queryClient, sessionTarget)) return;
@@ -930,40 +939,62 @@ export function InvoiceApplyDialog({
                       })}
                     </p>
                   ) : (
-                    <ul className="m-0 flex max-h-[160px] list-none flex-col gap-1 overflow-y-auto p-0">
-                      {pickerCandidates.map((cand) => {
-                        const checked = selectedMap.has(cand.key);
-                        return (
-                          <li key={cand.key}>
-                            <label className="flex cursor-pointer items-center justify-between gap-2 rounded-[10px] px-2.5 py-1.5 text-[12.5px] hover:bg-[var(--lk-fill)]">
-                              <span className="flex min-w-0 items-center gap-2">
-                                <input
-                                  type="checkbox"
-                                  checked={checked}
-                                  disabled={
-                                    submitting ||
-                                    (!checked && selectedMap.size >= maxOrders)
-                                  }
-                                  onChange={() => toggleOrder(cand)}
-                                  className="ui-checkbox shrink-0"
-                                />
-                                <span className="lk-num truncate font-medium text-[var(--lk-ink-1)]">
-                                  {cand.label}
-                                </span>
-                                {cand.paidAt && (
-                                  <span className="lk-num hidden text-[11px] text-[var(--lk-ink-3)] sm:inline">
-                                    {formatDateTime(cand.paidAt, locale)}
+                    <>
+                      <ul className="m-0 flex max-h-[160px] list-none flex-col gap-1 overflow-y-auto p-0">
+                        {pickerCandidates.map((cand) => {
+                          const checked = selectedMap.has(cand.key);
+                          return (
+                            <li key={cand.key}>
+                              <label className="flex cursor-pointer items-center justify-between gap-2 rounded-[10px] px-2.5 py-1.5 text-[12.5px] hover:bg-[var(--lk-fill)]">
+                                <span className="flex min-w-0 items-center gap-2">
+                                  <input
+                                    type="checkbox"
+                                    checked={checked}
+                                    disabled={
+                                      submitting ||
+                                      (!checked &&
+                                        selectedMap.size >= maxOrders)
+                                    }
+                                    onChange={() => toggleOrder(cand)}
+                                    className="ui-checkbox shrink-0"
+                                  />
+                                  <span className="lk-num truncate font-medium text-[var(--lk-ink-1)]">
+                                    {cand.label}
                                   </span>
-                                )}
-                              </span>
-                              <span className="lk-num shrink-0 font-bold text-[var(--lk-ink-1)]">
-                                {formatCny(cand.amount, locale)}
-                              </span>
-                            </label>
-                          </li>
-                        );
-                      })}
-                    </ul>
+                                  {cand.paidAt && (
+                                    <span className="lk-num hidden text-[11px] text-[var(--lk-ink-3)] sm:inline">
+                                      {formatDateTime(cand.paidAt, locale)}
+                                    </span>
+                                  )}
+                                </span>
+                                <span className="lk-num shrink-0 font-bold text-[var(--lk-ink-1)]">
+                                  {formatCny(cand.amount, locale)}
+                                </span>
+                              </label>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      {(source === "gateway"
+                        ? (eligibleGatewayQuery.data?.total ?? 0)
+                        : (eligibleShopQuery.data?.total ?? 0)) >
+                        pickerCandidates.length && (
+                        <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+                          {t("luchikey.invoices.apply.pickerTruncated", {
+                            shown: pickerCandidates.length,
+                            total:
+                              source === "gateway"
+                                ? (eligibleGatewayQuery.data?.total ?? 0)
+                                : (eligibleShopQuery.data?.total ?? 0),
+                            defaultValue: `当前仅展示前 ${pickerCandidates.length} 笔可开票订单（共 ${
+                              source === "gateway"
+                                ? (eligibleGatewayQuery.data?.total ?? 0)
+                                : (eligibleShopQuery.data?.total ?? 0)
+                            } 笔），如需选择更多订单请返回列表分页勾选。`,
+                          })}
+                        </p>
+                      )}
+                    </>
                   )}
                 </div>
               )}

@@ -2,7 +2,7 @@
 //!
 //! Parses ccswitch:// URLs into DeepLinkImportRequest structures.
 
-use super::utils::{validate_provider_urls, validate_url};
+use super::utils::{decode_base64_param, validate_provider_urls, validate_url};
 use super::DeepLinkImportRequest;
 use crate::error::AppError;
 use std::collections::HashMap;
@@ -332,6 +332,9 @@ fn parse_prompt_deeplink(
             AppError::InvalidInput("Missing 'content' parameter for prompt".to_string())
         })?
         .clone();
+    let decoded_content = decode_base64_param("content", &content)?;
+    String::from_utf8(decoded_content)
+        .map_err(|e| AppError::InvalidInput(format!("Invalid UTF-8 in content: {e}")))?;
 
     let description = params.get("description").cloned();
     let enabled = params
@@ -399,6 +402,22 @@ fn parse_mcp_deeplink(
         .get("config")
         .ok_or_else(|| AppError::InvalidInput("Missing 'config' parameter for MCP".to_string()))?
         .clone();
+    let decoded_config = decode_base64_param("config", &config)?;
+    let config_str = String::from_utf8(decoded_config)
+        .map_err(|e| AppError::InvalidInput(format!("Invalid UTF-8 in config: {e}")))?;
+    let config_json: serde_json::Value = serde_json::from_str(&config_str)
+        .map_err(|e| AppError::InvalidInput(format!("Invalid JSON in MCP config: {e}")))?;
+    let mcp_servers = config_json
+        .get("mcpServers")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| {
+            AppError::InvalidInput("MCP config must contain 'mcpServers' object".to_string())
+        })?;
+    if mcp_servers.is_empty() {
+        return Err(AppError::InvalidInput(
+            "No MCP servers found in config".to_string(),
+        ));
+    }
 
     let enabled = params
         .get("enabled")
@@ -668,5 +687,56 @@ mod tests {
             ));
             assert!(err.to_string().contains("name"), "{bad_name:?}: {err}");
         }
+    }
+
+    #[test]
+    fn parse_prompt_rejects_invalid_base64_or_utf8_content() {
+        // Invalid Base64
+        let bad_b64 =
+            "ccswitch://v1/import?resource=prompt&app=claude&name=Prompt&content=!!!not-base64!!!";
+        assert!(parse_deeplink_url(bad_b64).is_err());
+
+        // Valid Base64, invalid UTF-8 (0xFF 0xFE)
+        let bad_utf8 = "ccswitch://v1/import?resource=prompt&app=claude&name=Prompt&content=//4=";
+        let err = parse_deeplink_url(bad_utf8).expect_err("non-UTF-8 prompt content must fail");
+        assert!(err.to_string().contains("UTF-8"), "{err}");
+    }
+
+    #[test]
+    fn parse_mcp_rejects_invalid_base64_utf8_json_or_empty_servers() {
+        use base64::prelude::*;
+
+        // Invalid Base64
+        let bad_b64 = "ccswitch://v1/import?resource=mcp&apps=claude&config=!!!not-base64!!!";
+        assert!(parse_deeplink_url(bad_b64).is_err());
+
+        // Invalid UTF-8
+        let bad_utf8 = "ccswitch://v1/import?resource=mcp&apps=claude&config=//4=";
+        let err = parse_deeplink_url(bad_utf8).expect_err("non-UTF-8 MCP config must fail");
+        assert!(err.to_string().contains("UTF-8"), "{err}");
+
+        // Invalid JSON
+        let bad_json = BASE64_URL_SAFE_NO_PAD.encode("not-json");
+        let err = parse_deeplink_url(&format!(
+            "ccswitch://v1/import?resource=mcp&apps=claude&config={bad_json}"
+        ))
+        .expect_err("invalid JSON MCP config must fail");
+        assert!(err.to_string().contains("JSON"), "{err}");
+
+        // Missing mcpServers
+        let missing = BASE64_URL_SAFE_NO_PAD.encode("{}");
+        let err = parse_deeplink_url(&format!(
+            "ccswitch://v1/import?resource=mcp&apps=claude&config={missing}"
+        ))
+        .expect_err("MCP config missing mcpServers must fail");
+        assert!(err.to_string().contains("mcpServers"), "{err}");
+
+        // Empty mcpServers
+        let empty = BASE64_URL_SAFE_NO_PAD.encode(r#"{"mcpServers":{}}"#);
+        let err = parse_deeplink_url(&format!(
+            "ccswitch://v1/import?resource=mcp&apps=claude&config={empty}"
+        ))
+        .expect_err("MCP config with empty mcpServers must fail");
+        assert!(err.to_string().contains("No MCP servers"), "{err}");
     }
 }

@@ -448,9 +448,11 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     ]);
   };
 
-  const { busyId: togglingId, toggle } = useToggleKeyStatus(
-    () => void refreshAll(),
-  );
+  const {
+    busyId: togglingId,
+    toggle,
+    setStatus: setKeyStatus,
+  } = useToggleKeyStatus(() => void refreshAll());
   const toggleStatus = (key: RelayApiKey) => {
     const disablingKey = effectiveKeyStatus(key, Date.now()) === "active";
     if (
@@ -488,7 +490,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   const handleTestRepair = (key: RelayApiKey, action: KeyTestRepairAction) => {
     switch (action) {
       case "enableKey":
-        void toggle(key);
+        void setKeyStatus(key, "active");
         break;
       case "renewExpiry":
         openEdit(key, "expiry");

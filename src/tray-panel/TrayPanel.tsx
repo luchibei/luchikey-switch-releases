@@ -130,8 +130,7 @@ const COLD_DATA_WAIT_MS = 100;
 const OTHER_ITEM = "";
 
 const ROW_HOVER = "hover:bg-black/[0.06] dark:hover:bg-white/[0.08]";
-const FOCUS_RING =
-  "outline-none focus-visible:ring-2 focus-visible:ring-blue-500/60";
+const FOCUS_RING = "outline-none focus-visible:ring-2 focus-visible:ring-ring";
 
 function readTab(): Tab {
   try {
@@ -636,7 +635,7 @@ function AppRow({
         // 图标 | 名称 | 右侧（余额 + 箭头，纵向居中）；多档额度另起一行铺到箭头下方
         "grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-[10px] px-2.5 py-2 text-left",
         FOCUS_RING,
-        active ? "bg-blue-500/[0.16]" : ROW_HOVER,
+        active ? "bg-blue-500/[0.10]" : ROW_HOVER,
       )}
     >
       <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-black/[0.05] dark:bg-white/[0.08]">
@@ -681,7 +680,7 @@ function AppRow({
         {balanceLine && (
           <span
             title={balanceLine.text}
-            className="whitespace-nowrap text-[12px] font-medium tabular-nums text-green-700 dark:text-green-400"
+            className="whitespace-nowrap text-[12px] font-medium tabular-nums text-green-800 dark:text-green-400"
           >
             {balanceLine.emphasis}
           </span>
@@ -954,7 +953,7 @@ function SubPanel({
       </div>
       {providerCount > 4 && (
         <div className="shrink-0 px-3 pb-2">
-          <label className="flex items-center gap-2 rounded-lg bg-black/[0.05] px-2.5 py-1.5 dark:bg-white/[0.08]">
+          <label className="flex items-center gap-2 rounded-lg bg-black/[0.05] px-2.5 py-1.5 focus-within:ring-2 focus-within:ring-ring dark:bg-white/[0.08]">
             <Search className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
             <input
               ref={searchRef}
@@ -1116,6 +1115,7 @@ export function TrayPanel() {
   const subRef = useRef<HTMLDivElement>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const hoverTimer = useRef<number | undefined>(undefined);
+  const subFocusTimer = useRef<number | undefined>(undefined);
   /** 最近几次鼠标位置，判断是不是正朝子面板移动 */
   const trail = useRef<Point[]>([]);
   /** 上次因为「正朝子面板移动」而暂缓切换时的鼠标位置 */
@@ -1642,6 +1642,7 @@ export function TrayPanel() {
 
   const openSub = useCallback((app: PanelApp | null) => {
     window.clearTimeout(hoverTimer.current);
+    window.clearTimeout(subFocusTimer.current);
     const next = app && !app.addId ? app.app : null;
     const previous = openAppRef.current;
     setSwapped(previous !== null && next !== null && previous !== next);
@@ -1765,7 +1766,9 @@ export function TrayPanel() {
         }
         return;
       }
-      if (inInput && event.key !== "ArrowDown") return;
+      if (inInput && (event.key !== "ArrowDown" || isImeComposing(event))) {
+        return;
+      }
       if (event.key === "ArrowDown" || event.key === "ArrowUp") {
         const scope = target?.closest(".tp-card") ?? mainRef.current;
         const items = Array.from(
@@ -1793,7 +1796,8 @@ export function TrayPanel() {
         if (app && !app.addId) {
           event.preventDefault();
           openSub(app);
-          window.setTimeout(() => {
+          window.clearTimeout(subFocusTimer.current);
+          subFocusTimer.current = window.setTimeout(() => {
             const first =
               searchRef.current ??
               subRef.current?.querySelector<HTMLElement>(
@@ -1816,7 +1820,10 @@ export function TrayPanel() {
       }
     };
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      window.clearTimeout(subFocusTimer.current);
+    };
   }, [apps, markHidden, openApp, openSub, query]);
 
   const radius = placement?.radius ?? 12;
@@ -1909,11 +1916,19 @@ export function TrayPanel() {
               role="tablist"
               aria-label={fallbackTexts.tabsLabel}
               onKeyDown={(event) => {
-                if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") {
-                  return;
+                let nextTab: Tab | null = null;
+                if (event.key === "Home") {
+                  nextTab = "config";
+                } else if (event.key === "End") {
+                  nextTab = "usage";
+                } else if (
+                  event.key === "ArrowLeft" ||
+                  event.key === "ArrowRight"
+                ) {
+                  nextTab = tab === "config" ? "usage" : "config";
                 }
+                if (!nextTab) return;
                 event.preventDefault();
-                const nextTab: Tab = tab === "config" ? "usage" : "config";
                 changeTab(nextTab);
                 const tabs =
                   event.currentTarget.querySelectorAll<HTMLElement>(
@@ -1935,7 +1950,7 @@ export function TrayPanel() {
                     "flex-1 rounded-md py-1 text-xs font-medium transition-colors",
                     FOCUS_RING,
                     tab === value
-                      ? "bg-white text-foreground shadow-sm dark:bg-white/[0.16]"
+                      ? "bg-white text-foreground shadow-sm ring-1 ring-black/[0.08] dark:bg-white/[0.16] dark:ring-white/[0.14]"
                       : "text-muted-foreground hover:text-foreground",
                   )}
                 >
@@ -2142,7 +2157,7 @@ export function TrayPanel() {
                     "tp-switch-track relative h-[18px] w-8 shrink-0 rounded-full border motion-safe:transition-colors",
                     state.lightweight
                       ? "border-blue-600 bg-blue-600"
-                      : "border-[#747e9b] bg-[#747e9b] dark:border-white/45 dark:bg-white/20",
+                      : "border-[#747e9b] bg-[#747e9b] dark:border-[#838daa] dark:bg-[#838daa]",
                   )}
                 >
                   <span
@@ -2229,9 +2244,9 @@ function quickLinkIcon(id: string) {
 }
 
 function subscriptionBarColor(remainingPercent: number): string {
-  if (remainingPercent <= 0) return "bg-red-500";
-  if (remainingPercent <= 20) return "bg-amber-500";
-  return "bg-blue-500";
+  if (remainingPercent <= 0) return "bg-red-600 dark:bg-red-400";
+  if (remainingPercent <= 20) return "bg-amber-700 dark:bg-amber-500";
+  return "bg-blue-600 dark:bg-blue-400";
 }
 
 function trayFallbackTexts(locale: string) {

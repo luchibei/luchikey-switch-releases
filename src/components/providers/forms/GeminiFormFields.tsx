@@ -14,6 +14,7 @@ import {
   type FetchedModel,
 } from "@/lib/api/model-fetch";
 import type { ProviderCategory } from "@/types";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 interface EndpointCandidate {
   url: string;
@@ -123,7 +124,7 @@ export function GeminiFormFields({
         }
       })
       .catch((err) => {
-        console.warn("[ModelFetch] Failed:", err);
+        reportFrontendError("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => setIsFetchingModels(false));

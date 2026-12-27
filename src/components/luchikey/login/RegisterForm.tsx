@@ -29,6 +29,7 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys } from "../account/queries";
 import { useCooldown } from "../account/useCooldown";
+import { useMirrorOriginSwitch } from "../shell/MirrorOriginMenu";
 import { AgreementLoadFailed } from "./AgreementField";
 import { AgreementGateField, useAgreementGate } from "./AgreementGate";
 import { BrowserAuthSection } from "./BrowserAuthSection";
@@ -131,6 +132,8 @@ interface RegisterFormProps {
   onSignIn: (email: string) => void;
   /** 正在提交注册：登录页锁住返回与「先不登录」 */
   onBusyChange?: (busy: boolean) => void;
+  /** 打开代理设置（验证码加载失败时给用户切线/查代理入口） */
+  onOpenProxy?: () => void;
 }
 
 interface FormError {
@@ -151,8 +154,14 @@ export function RegisterForm({
   onRegistered,
   onSignIn,
   onBusyChange,
+  onOpenProxy,
 }: RegisterFormProps) {
   const { t, i18n } = useTranslation();
+  const {
+    preferredOrigin,
+    switching: mirrorSwitching,
+    selectMirror,
+  } = useMirrorOriginSwitch();
   const ids = {
     email: useId(),
     emailNote: useId(),
@@ -570,9 +579,42 @@ export function RegisterForm({
         </p>
       )}
       {captchaQuery.isError && (
-        <p className="m-0 text-[12px] leading-[17px] text-[var(--lk-danger-fg)]">
-          {relayErrorMessage(t, captchaQuery.error)}
-        </p>
+        <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] leading-[17px] text-[var(--lk-danger-fg)]">
+          <span className="min-w-0 flex-1">
+            {relayErrorMessage(t, captchaQuery.error)}
+          </span>
+          {(preferredOrigin !== null || onOpenProxy) && (
+            <div className="flex shrink-0 flex-wrap items-center gap-1">
+              {preferredOrigin !== null && (
+                <PillButton
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className={cn(
+                    "h-auto px-2 py-0.5 text-[12px]",
+                    !onOpenProxy && "-me-2",
+                  )}
+                  loading={mirrorSwitching}
+                  disabled={mirrorSwitching}
+                  onClick={() => void selectMirror(null)}
+                >
+                  {t("luchikey.login.switchMirrorAuto")}
+                </PillButton>
+              )}
+              {onOpenProxy && (
+                <PillButton
+                  type="button"
+                  variant="link"
+                  size="sm"
+                  className="-me-2 h-auto px-2 py-0.5 text-[12px]"
+                  onClick={onOpenProxy}
+                >
+                  {t("luchikey.nav.checkProxy")}
+                </PillButton>
+              )}
+            </div>
+          )}
+        </div>
       )}
     </div>
   );
@@ -827,14 +869,16 @@ export function RegisterForm({
         onBusyChange={setBrowserAuthBusy}
       />
 
-      <WebRegisterHint
-        githubOAuthEnabled={settings.githubOAuthEnabled}
-        googleOAuthEnabled={settings.googleOAuthEnabled}
-        affCode={draft.aff}
-        promoCode={draft.promo}
-        promoEnabled={settings.promoCodeEnabled}
-        disabled={formBusy}
-      />
+      {!(settings.githubOAuthEnabled || settings.googleOAuthEnabled) && (
+        <WebRegisterHint
+          githubOAuthEnabled={settings.githubOAuthEnabled}
+          googleOAuthEnabled={settings.googleOAuthEnabled}
+          affCode={draft.aff}
+          promoCode={draft.promo}
+          promoEnabled={settings.promoCodeEnabled}
+          disabled={formBusy}
+        />
+      )}
     </form>
   );
 }

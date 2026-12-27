@@ -1,5 +1,6 @@
 import { memo, type ReactNode, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
+import { isImeComposing } from "@/utils/domUtils";
 import {
   ArrowDown,
   ArrowLeft,
@@ -697,9 +698,11 @@ export const SessionReaderToolbar = memo(function SessionReaderToolbar({
             className="flex shrink-0 items-center gap-0.5"
             onKeyDown={(event) => {
               if (event.key === "Escape") {
+                if (isImeComposing(event.nativeEvent)) return;
                 event.stopPropagation();
                 onCloseFind();
               } else if (event.key === "Enter") {
+                if (isImeComposing(event.nativeEvent)) return;
                 event.preventDefault();
                 onStepFind(event.shiftKey ? -1 : 1);
               }

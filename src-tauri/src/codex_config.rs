@@ -523,7 +523,7 @@ pub fn record_codex_managed_oauth_live_auth(
         chatgpt_account_id: Some(chatgpt_account_id),
         user_identity: Some(user_identity),
     };
-    crate::config::write_json_file(&get_codex_managed_oauth_live_auth_marker_path(), &marker)
+    write_json_file_private(&get_codex_managed_oauth_live_auth_marker_path(), &marker)
 }
 
 fn migrate_legacy_codex_managed_oauth_live_auth_marker(

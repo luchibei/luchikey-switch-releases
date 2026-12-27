@@ -63,6 +63,10 @@ import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useOptionalRelayAccount } from "./account/RelayAccountProvider";
 import {
+  captureProfileTarget,
+  isSameSessionTarget,
+} from "./account/accountQueries";
+import {
   relayQueryKeys,
   usePublicSettings,
   useRelayGroups,
@@ -333,6 +337,7 @@ export function RelaySetupDialog({
     setFormError(null);
     savingRef.current = true;
     setSaving(true);
+    const sessionTarget = captureProfileTarget(queryClient);
     try {
       // 识别还没出结果（刚粘贴就点了保存）：等这一次识别，不拿默认模型去建卡；
       // 若用户没手动改过勾选且识别出能用的工具，按识别结果来
@@ -343,6 +348,7 @@ export function RelaySetupDialog({
       let apps = selected;
       if (verified.status === "idle" || verified.status === "checking") {
         verified = await checkRelayKey(trimmedKey, accountOrigin);
+        if (!isSameSessionTarget(queryClient, sessionTarget)) return;
         if (
           !manualSelectionRef.current &&
           preserveInitialAppKeyRef.current !== trimmedKey &&
@@ -367,6 +373,7 @@ export function RelaySetupDialog({
         return;
       }
       const keyContext = await accountKeyContext(trimmedKey);
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       const resolvedCodexImage = apps.includes("codex")
         ? !manualCodexImageRef.current &&
           keyContext.codexAllowImageGeneration !== undefined
@@ -402,6 +409,7 @@ export function RelaySetupDialog({
           providerId: result.providerId,
         })),
       );
+      if (!isSameSessionTarget(queryClient, sessionTarget)) return;
 
       const succeeded = results.filter((result) => result.ok);
       const failed = results.filter((result) => !result.ok);
@@ -484,7 +492,10 @@ export function RelaySetupDialog({
         onOpenChange(false);
       }
     } catch (err) {
-      if (mountedRef.current) {
+      if (
+        mountedRef.current &&
+        isSameSessionTarget(queryClient, sessionTarget)
+      ) {
         setFormError(extractErrorMessage(err) || String(err));
       }
     } finally {

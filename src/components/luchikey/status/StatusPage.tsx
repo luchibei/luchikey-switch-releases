@@ -54,6 +54,7 @@ import {
   type GroupImpact,
 } from "./statusImpact";
 import {
+  peekStatusFocusPayload,
   subscribeStatusFocusRequest,
   takeStatusFocusPayload,
 } from "./statusIntent";
@@ -85,7 +86,7 @@ export function StatusPage() {
   const canFetchPublicPlaza =
     !signedIn &&
     !loading &&
-    gatewaySettings.data?.modelPlazaEnabled !== false &&
+    Boolean(gatewaySettings.data?.modelPlazaEnabled) &&
     !gatewaySettings.data?.modelPlazaRequireAuth;
   const publicPlazaQuery = useModelPlaza(canFetchPublicPlaza);
 
@@ -129,33 +130,52 @@ export function StatusPage() {
 
   const overview = status.data;
 
-  // 响应从错误详情页/其他页跳入的分组或组件聚焦意图
+  // 响应从错误详情页/其他页跳入的分组或组件聚焦意图（数据未就绪时不提前消费）
   useEffect(() => {
     const applyFocus = () => {
-      const payload = takeStatusFocusPayload();
+      const payload = peekStatusFocusPayload();
       if (!payload) return;
+      let groupHandled = true;
+      let componentHandled = true;
       if (typeof payload.groupId === "number" && payload.groupId > 0) {
         setHighlightedGroupId(payload.groupId);
       } else if (payload.groupName) {
-        const matched = groupIdByName.get(
-          payload.groupName.trim().toLowerCase(),
-        );
-        if (matched) setHighlightedGroupId(matched);
-      }
-      if (payload.componentName && overview?.v3) {
-        const endSec = Math.floor(Date.parse(overview.v3.window.end) / 1000);
-        if (Number.isFinite(endSec) && endSec > 0) {
-          setV3Jump((prev) => ({
-            end: endSec,
-            seq: (prev?.seq ?? 0) + 1,
-            componentName: payload.componentName,
-          }));
+        if (!groupsQuery.data && !groupsQuery.isError) {
+          groupHandled = false;
+        } else {
+          const matched = groupIdByName.get(
+            payload.groupName.trim().toLowerCase(),
+          );
+          if (matched) setHighlightedGroupId(matched);
         }
+      }
+      if (payload.componentName) {
+        if (!overview?.v3 && !status.isError) {
+          componentHandled = false;
+        } else if (overview?.v3) {
+          const endSec = Math.floor(Date.parse(overview.v3.window.end) / 1000);
+          if (Number.isFinite(endSec) && endSec > 0) {
+            setV3Jump((prev) => ({
+              end: endSec,
+              seq: (prev?.seq ?? 0) + 1,
+              componentName: payload.componentName,
+            }));
+          }
+        }
+      }
+      if (groupHandled && componentHandled) {
+        takeStatusFocusPayload();
       }
     };
     applyFocus();
     return subscribeStatusFocusRequest(applyFocus);
-  }, [groupIdByName, overview?.v3]);
+  }, [
+    groupIdByName,
+    groupsQuery.data,
+    groupsQuery.isError,
+    overview?.v3,
+    status.isError,
+  ]);
 
   useEffect(() => {
     if (highlightedGroupId === null) return;

@@ -641,7 +641,7 @@ fn build(
         .min_inner_size(minimum.0, minimum.1)
         .center()
         .visible(false)
-        .initialization_script(PAGE_FIXES_SCRIPT);
+        .initialization_script_for_all_frames(PAGE_FIXES_SCRIPT);
     #[cfg(target_os = "macos")]
     {
         if macos_supports_data_store_identifier() {

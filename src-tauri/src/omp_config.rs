@@ -241,6 +241,7 @@ pub(crate) fn write_and_commit<T>(
     if read_bytes(path)?.as_deref() != before {
         return Err(AppError::Conflict("omp.errors.externalChange".into()));
     }
+    let target = crate::config::resolve_symlink_target(path);
     atomic_write_private(path, after)?;
     let rollback = || {
         if read_bytes(path)?.as_deref() != Some(after) {
@@ -248,14 +249,24 @@ pub(crate) fn write_and_commit<T>(
         }
         match before {
             Some(bytes) => atomic_write_private(path, bytes),
-            None => fs::remove_file(path).map_err(|e| AppError::io(path, e)),
+            None => match fs::remove_file(&target) {
+                Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                    Err(AppError::io(&target, error))
+                }
+                _ => Ok(()),
+            },
         }
     };
     let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(commit));
     match crate::sync_utils::resume_after_rollback(outcome, rollback) {
         Ok(result) => Ok(result),
         Err(error) => {
-            rollback()?;
+            if let Err(rollback_error) = rollback() {
+                return Err(AppError::Message(format!(
+                    "Config update failed ({error}); restoring {} also failed: {rollback_error}",
+                    path.display()
+                )));
+            }
             Err(error)
         }
     }

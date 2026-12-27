@@ -13,6 +13,8 @@ import { Button, IconButton } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import type { CustomEndpoint, EndpointCandidate } from "@/types";
+import { reportFrontendError } from "@/lib/frontendLogger";
+import { isImeComposing } from "@/utils/domUtils";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 // 端点测速超时配置（秒）
@@ -245,7 +247,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
         });
       } catch (error) {
         if (!cancelled) {
-          console.error(
+          reportFrontendError(
             tRef.current("endpointTest.loadEndpointsFailed"),
             error,
           );
@@ -630,6 +632,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               onChange={(event) => setCustomUrl(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {
+                  if (isImeComposing(event.nativeEvent)) return;
                   event.preventDefault();
                   handleAddEndpoint();
                 }

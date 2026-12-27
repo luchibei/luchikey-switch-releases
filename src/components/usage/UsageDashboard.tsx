@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import {
   Check,
@@ -402,13 +403,17 @@ export function UsageDashboard({
       const saved = await onRefreshIntervalChange?.(normalized);
       if (saved === false) {
         setRefreshIntervalMs(previous);
+        toast.error(t("common.error"));
       }
     } catch (error) {
-      console.error(
+      reportFrontendError(
         "[UsageDashboard] Failed to persist refresh interval",
         error,
       );
       setRefreshIntervalMs(previous);
+      toast.error(t("common.error"), {
+        description: extractErrorMessage(error) || undefined,
+      });
     }
   };
 

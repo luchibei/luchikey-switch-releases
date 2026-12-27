@@ -34,6 +34,51 @@ export function resolveWhatsNewLang(
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.66": {
+    version: "1.0.66",
+    items: [
+      {
+        title: {
+          zh: "同步上游 v4.0.63：Windows 更新修复、Codex 路由与 Skills 提速",
+          "zh-TW":
+            "同步上游 v4.0.63：Windows 更新修復、Codex 路由與 Skills 提速",
+          en: "Upstream v4.0.63 Sync: Windows Updater Fix, Codex Routing & Faster Skills",
+        },
+        detail: {
+          zh: "Windows 应用内更新后自动解除执行限制恢复工具探测并修复关机崩溃；Codex 支持中途调整推理强度即时生效、退出聚合压缩自动改投、跨格式换模型续聊防 400，补充官方卡登录过期提示与路由字段校验；保存设置时保留当前供应商；Skills 更新提速并新增目录检测失败重试入口；内置 Kimi For Coding 1M 上下文预设与最新模型定价。",
+          "zh-TW":
+            "Windows 應用內更新後自動解除執行限制恢復工具偵測並修復關機崩潰；Codex 支援中途調整推理強度即時生效、退出聚合壓縮自動改投、跨格式換模型續聊防 400，補充官方卡登入過期提示與路由欄位校驗；儲存設定時保留目前供應商；Skills 更新提速並新增目錄偵測失敗重試入口；內建 Kimi For Coding 1M 上下文預設與最新模型定價。",
+          en: "Windows in-app updates now clear post-update restrictions to restore tool detection and prevent shutdown crashes; Codex applies mid-session reasoning effort changes, reroutes compaction after leaving Aggregation, avoids 400 errors on cross-format model switches, and adds official-card expiry notices plus route field validation; saving settings preserves active providers; Skills updates run faster with retry UI on directory detection errors; includes the Kimi For Coding 1M context preset and updated model pricing.",
+        },
+      },
+      {
+        title: {
+          zh: "账单、密钥与桌面端交互契约全面打磨",
+          "zh-TW": "帳單、金鑰與桌面端互動契約全面打磨",
+          en: "Billing, API Keys & Desktop UX Polish",
+        },
+        detail: {
+          zh: "订阅跨币种缺失汇率时防误显金额，余额充值新增免手续费门槛提示，补齐游客订单认领、验证码与工单附件错误码映射；修正 API Key 启用状态并加入 1M 上限校验，抽奖重放保留已确认奖品，严格校验退款与开票状态；优化更新摘要弹窗在 900×600 下的滚动与防叠盖、OpenClaw 未保存草稿保护、托盘浅/深色 WCAG 对比度及 16+ 处中文输入法防误触。",
+          "zh-TW":
+            "訂閱跨幣別缺少匯率時防誤顯金額，餘額儲值新增免手續費門檻提示，補齊遊客訂單認領、驗證碼與工單附件錯誤碼對應；修正 API Key 啟用狀態並加入 1M 上限校驗，抽獎重播保留已確認獎品，嚴格校驗退款與開票狀態；最佳化更新摘要彈窗在 900×600 下的捲動與防疊蓋、OpenClaw 未儲存草稿保護、系統匣淺/深色 WCAG 對比度及 16+ 處中文輸入法防誤觸。",
+          en: "Guards cross-currency subscriptions when FX rates are missing, surfaces fee-free top-up thresholds, and maps new error codes for guest order claiming, captchas, and ticket attachments; fixes API Key enabled states with a 1M cap check, preserves confirmed lottery prizes on replay, and tightens refund/invoice state checks; refines What's New 900×600 scrolling and overlap protection, OpenClaw dirty-draft guards, light/dark tray WCAG contrast, and 16+ IME composition guards.",
+        },
+      },
+      {
+        title: {
+          zh: "代理容错、隐私脱敏与发布链路安全加固",
+          "zh-TW": "代理容錯、隱私去識別化與發布鏈路安全加固",
+          en: "Proxy Resilience, Privacy Filtering & Release Security Hardening",
+        },
+        detail: {
+          zh: "WebSocket 尾镜像单次超时不再误拉黑；隐私过滤补齐 local_shell_call_output 与 3 条 gitleaks 密钥规则；多端配置采用 0600 私密权限原子写入并支持多库迁移失败回滚；精准识别 Linux AppImage 进程，加固控制台子框架弹窗与清理失败阻断；macOS 一行直装脚本补齐 LF/CRLF 双保险校验，新增 Linux .deb 更新包签名支持。",
+          "zh-TW":
+            "WebSocket 尾鏡像單次逾時不再誤拉黑；隱私過濾補齊 local_shell_call_output 與 3 條 gitleaks 金鑰規則；多端設定採用 0600 私密權限原子寫入並支援多庫遷移失敗回滾；精準識別 Linux AppImage 處理程序，加固主控台子框架彈窗與清理失敗阻斷；macOS 一行直裝腳本補齊 LF/CRLF 雙保險校驗，新增 Linux .deb 更新套件簽章支援。",
+          en: "Prevents single timeouts on WebSocket tail mirrors from blacklisting endpoints; extends privacy filtering with local_shell_call_output and 3 gitleaks rules; writes multi-client configs with private 0600 permissions and rolls back failed multi-DB migrations; accurately identifies Linux AppImage processes and blocks unsafe console subframe popups or incomplete cleanups; adds LF/CRLF integrity guards for the macOS one-line installer and signed Linux .deb updater artifacts.",
+        },
+      },
+    ],
+  },
   "1.0.65": {
     version: "1.0.65",
     items: [

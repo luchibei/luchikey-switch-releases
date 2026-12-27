@@ -9,6 +9,7 @@ import {
   DRAG_REGION_ATTR,
   DRAG_REGION_ENABLED,
   DRAG_REGION_STYLE,
+  isMac,
   isWindows,
 } from "@/lib/platform";
 import { cn } from "@/lib/utils";
@@ -83,7 +84,9 @@ export function WindowChromeProvider({
   );
 }
 
-const NO_DRAG = { WebkitAppRegion: "no-drag" } as React.CSSProperties;
+const NO_DRAG: React.CSSProperties = isMac()
+  ? ({ WebkitAppRegion: "no-drag" } as React.CSSProperties)
+  : {};
 const PAGE_HEADER_HEIGHT = 52;
 
 interface AppPageHeaderProps {

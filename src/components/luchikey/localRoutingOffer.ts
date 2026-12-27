@@ -10,7 +10,7 @@ const PROXY_PORT_MAX = 15799;
 const MAX_PORT_PROBE_ATTEMPTS = 16;
 
 const PORT_BIND_ERROR_PATTERN =
-  /BindFailed|address already in use|端口[^\n]*占用|port\s*\d*\s*(?:is\s*)?(?:already\s*)?in\s*use|10048|EADDRINUSE/i;
+  /BindFailed|address already in use|端口[^\n]*(?:占用|用不了)|被别的程序独占|被系统保留|port\s*\d*\s*(?:is\s*)?(?:already\s*)?in\s*use|PermissionDenied|10013|10048|EACCES|EADDRINUSE/i;
 
 /** 判断错误文案是否属于本地代理端口被占用（`BindFailed`）。 */
 export function isPortBindError(message: string | null | undefined): boolean {

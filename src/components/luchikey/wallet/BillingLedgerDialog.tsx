@@ -274,9 +274,21 @@ function BalanceEventsPane() {
         <ul className="m-0 flex list-none flex-col gap-2 p-0">
           {items.map((ev) => {
             const positive = ev.amount >= 0;
+            const statusLower = ev.status?.toLowerCase() ?? "";
+            const failedOrCancelled =
+              statusLower === "failed" || statusLower === "cancelled";
+            const pendingStatus = statusLower === "pending";
+            const sign = failedOrCancelled ? "" : positive ? "+" : "-";
             const amountText = isConcurrencyEventType(ev.type)
-              ? `${positive ? "+" : "-"}${Math.round(Math.abs(ev.amount))}`
-              : `${positive ? "+" : "-"}${formatUsd(Math.abs(ev.amount), locale)}`;
+              ? `${sign}${Math.round(Math.abs(ev.amount))}`
+              : `${sign}${formatUsd(Math.abs(ev.amount), locale)}`;
+            const amountColor = failedOrCancelled
+              ? "text-[var(--lk-ink-3)] line-through"
+              : pendingStatus && positive
+                ? "text-[var(--lk-status-warn-fg)]"
+                : positive
+                  ? "text-[var(--lk-status-ok-fg)]"
+                  : "text-[var(--lk-danger-fg)]";
             return (
               <li
                 key={ev.id}
@@ -285,7 +297,15 @@ function BalanceEventsPane() {
                 <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                   <div className="flex flex-wrap items-center gap-1.5">
                     <StatusPill
-                      tone={positive ? "ok" : "warn"}
+                      tone={
+                        failedOrCancelled
+                          ? "off"
+                          : pendingStatus && positive
+                            ? "warn"
+                            : positive
+                              ? "ok"
+                              : "warn"
+                      }
                       dot={false}
                       size="sm"
                     >
@@ -294,10 +314,10 @@ function BalanceEventsPane() {
                     {ev.status && (
                       <StatusPill
                         tone={
-                          ev.status.toLowerCase() === "failed" ||
-                          ev.status.toLowerCase() === "cancelled"
+                          statusLower === "failed" ||
+                          statusLower === "cancelled"
                             ? "exhausted"
-                            : ev.status.toLowerCase() === "pending"
+                            : statusLower === "pending"
                               ? "warn"
                               : "off"
                         }
@@ -305,7 +325,7 @@ function BalanceEventsPane() {
                         size="sm"
                       >
                         {t(
-                          `luchikey.walletMoney.billingStatus.${ev.status.toLowerCase()}`,
+                          `luchikey.walletMoney.billingStatus.${statusLower}`,
                           { defaultValue: ev.status },
                         )}
                       </StatusPill>
@@ -331,11 +351,7 @@ function BalanceEventsPane() {
                   </span>
                 </div>
                 <span
-                  className={`lk-num shrink-0 text-[14.5px] font-extrabold ${
-                    positive
-                      ? "text-[var(--lk-status-ok-fg)]"
-                      : "text-[var(--lk-danger-fg)]"
-                  }`}
+                  className={`lk-num shrink-0 text-[14.5px] font-extrabold ${amountColor}`}
                 >
                   {amountText}
                 </span>

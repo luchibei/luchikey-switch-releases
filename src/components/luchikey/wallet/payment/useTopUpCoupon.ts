@@ -1,14 +1,10 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
 import type { CouponQuote, UserCoupon } from "@/lib/api/relayCoupons";
-import type { CheckoutInfo } from "@/lib/api/relayPayment";
 import {
   currencyDigits,
-  matchTier,
   normalizeCurrency,
   roundAmount,
 } from "@/lib/luchikey/payment";
-import { relayQueryKeys } from "../../account/queries";
 import { useCouponQuote, useUsableCoupons } from "../coupons/couponQueries";
 import { couponUnusable, sortByExpiry } from "../coupons/couponText";
 import type { CouponQuoteState } from "./CouponPicker";
@@ -140,7 +136,7 @@ interface TopUpCouponInput {
   currency: string;
   /** 从券卡「去使用」打开时预选的券 */
   initialCoupon?: UserCoupon | null;
-  /** 当前金额命中的阶梯/活动加赠等值（支付币种）；未传时从 checkoutInfo 缓存自动计算 */
+  /** 当前金额命中的阶梯/活动加赠等值（支付币种），由调用方响应式计算传入 */
   baselineBonus?: number;
 }
 
@@ -179,7 +175,6 @@ export function useTopUpCoupon({
   initialCoupon = null,
   baselineBonus,
 }: TopUpCouponInput): TopUpCoupon {
-  const queryClient = useQueryClient();
   const usable = useUsableCoupons(enabled);
   const initialId = initialCoupon?.id ?? null;
   const [selectedId, setSelectedId] = useState<number | null>(initialId);
@@ -232,36 +227,10 @@ export function useTopUpCoupon({
     },
   );
 
-  const checkoutInfo = queryClient.getQueryData<CheckoutInfo>(
-    relayQueryKeys.paymentCheckout,
-  );
-  const forfeitedBonus = useMemo(() => {
-    if (typeof baselineBonus === "number" && Number.isFinite(baselineBonus)) {
-      return Math.max(0, baselineBonus);
-    }
-    if (
-      !checkoutInfo ||
-      amount === null ||
-      !Number.isFinite(amount) ||
-      amount <= 0
-    ) {
-      return 0;
-    }
-    const tiers = checkoutInfo.campaign
-      ? [
-          {
-            minAmount: 0,
-            percent: Math.max(
-              0,
-              Math.round(checkoutInfo.campaign.rate * 10_000) / 100,
-            ),
-          },
-        ]
-      : checkoutInfo.bonusTiers;
-    const tier = matchTier(tiers, amount);
-    if (!tier || tier.percent <= 0) return 0;
-    return (amount * tier.percent) / 100;
-  }, [amount, baselineBonus, checkoutInfo]);
+  const forfeitedBonus =
+    typeof baselineBonus === "number" && Number.isFinite(baselineBonus)
+      ? Math.max(0, baselineBonus)
+      : 0;
 
   const bestEligible = useMemo(
     () =>

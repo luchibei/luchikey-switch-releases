@@ -38,6 +38,7 @@ import {
 import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { toast } from "@/lib/toast";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
+import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import { cn } from "@/lib/utils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
@@ -187,7 +188,7 @@ function FormStep({
   onSubmittingChange?: (busy: boolean) => void;
   onCreated: (key: RelayApiKey) => void;
 }) {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
   const { reportError } = useRelayAccount();
   const publicSettings = usePublicSettings().data;
@@ -286,15 +287,20 @@ function FormStep({
 
   const quickNameChips = useMemo(() => {
     const list: string[] = [];
-    if (selectedGroup?.name.trim()) {
-      list.push(selectedGroup.name.trim());
+    const localizedName = selectedGroup
+      ? formatLocalizedGroupName(selectedGroup, i18n.language)
+          .trim()
+          .slice(0, MAX_NAME_LENGTH)
+      : "";
+    if (localizedName) {
+      list.push(localizedName);
     }
     list.push(
       t("luchikey.keys.quickNamePersonal"),
       t("luchikey.keys.quickNameWork"),
     );
     return Array.from(new Set(list));
-  }, [selectedGroup, t]);
+  }, [selectedGroup, i18n.language, t]);
 
   const advancedBadges = useMemo(() => {
     const badges: string[] = [];
@@ -386,7 +392,12 @@ function FormStep({
     if (!groupId || !selectedGroup) {
       return setError(t("luchikey.keys.needGroup"));
     }
-    const effectiveName = name.trim() || selectedGroup?.name.trim() || "";
+    const autoName = selectedGroup
+      ? formatLocalizedGroupName(selectedGroup, i18n.language)
+          .trim()
+          .slice(0, MAX_NAME_LENGTH)
+      : "";
+    const effectiveName = name.trim() || autoName;
     const nextFieldErrors: CreateKeyFieldErrors = {};
     if (!effectiveName) nextFieldErrors.name = t("luchikey.keys.needName");
     const quotaParsed = parseOptionalNumber(quota);
@@ -639,7 +650,10 @@ function FormStep({
               placeholder={
                 selectedGroup
                   ? t("luchikey.keys.createNameAutoPlaceholder", {
-                      group: selectedGroup.name,
+                      group: formatLocalizedGroupName(
+                        selectedGroup,
+                        i18n.language,
+                      ),
                     })
                   : t("luchikey.keys.createNamePlaceholder")
               }
@@ -853,7 +867,7 @@ function FormStep({
             {selectedGroup ? (
               <span className="font-medium text-[var(--lk-ink-2)]">
                 {t("luchikey.keys.groupSelected", {
-                  name: selectedGroup.name,
+                  name: formatLocalizedGroupName(selectedGroup, i18n.language),
                   rate: formatGroupRateLabel(t, selectedGroup, groupRates),
                 })}
               </span>

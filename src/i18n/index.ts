@@ -8,6 +8,7 @@ import {
   syncDocumentLanguage,
   type Language,
 } from "./languages";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 const LOCALE_LOADERS: Record<
   Language,
@@ -152,7 +153,10 @@ const scheduleDeferredFallbackPreload = () => {
         enableEnglishFallback();
       })
       .catch((error) => {
-        console.warn("[i18n] Failed to preload fallback locale en", error);
+        reportFrontendError(
+          "[i18n] Failed to preload fallback locale en",
+          error,
+        );
       });
   };
   const win = window as Window & {
@@ -197,7 +201,10 @@ const getInitialLanguage = (): Language => {
         return stored;
       }
     } catch (error) {
-      console.warn("[i18n] Failed to read stored language preference", error);
+      reportFrontendError(
+        "[i18n] Failed to read stored language preference",
+        error,
+      );
     }
   }
 
@@ -278,7 +285,7 @@ export const syncLanguageFromSettings = async (
       window.localStorage.setItem("language", language);
     }
   } catch (error) {
-    console.warn("[i18n] Failed to persist language preference", error);
+    reportFrontendError("[i18n] Failed to persist language preference", error);
   }
 };
 

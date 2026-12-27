@@ -280,14 +280,6 @@ impl RelayAccount {
             .port();
         let redirect_uri = format!("http://127.0.0.1:{port}{CALLBACK_PATH}");
         let state = new_csrf_state();
-        self.client.ensure_preferred_origin().await;
-        let auth_url = build_browser_auth_url(
-            self.client.effective_origin(),
-            mode,
-            provider.as_deref(),
-            &redirect_uri,
-            &state,
-        )?;
 
         let flow_id = NEXT_FLOW_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let (cancel_tx, mut cancel_rx) = watch::channel(false);
@@ -322,6 +314,39 @@ impl RelayAccount {
         }
         let _clear_guard = ClearActiveGuard(flow_id);
 
+        let cancelled_err = || {
+            RelayError::with_reason(
+                RelayErrorKind::InvalidRequest,
+                "BROWSER_AUTH_CANCELLED",
+                "browser authentication cancelled",
+            )
+        };
+
+        tokio::select! {
+            biased;
+            changed = cancel_rx.changed() => {
+                if changed.is_err() || *cancel_rx.borrow() {
+                    return Err(cancelled_err());
+                }
+            }
+            () = self.client.ensure_preferred_origin() => {}
+        }
+        if *cancel_rx.borrow() {
+            return Err(cancelled_err());
+        }
+
+        let auth_url = build_browser_auth_url(
+            self.client.effective_origin(),
+            mode,
+            provider.as_deref(),
+            &redirect_uri,
+            &state,
+        )?;
+
+        if *cancel_rx.borrow() {
+            return Err(cancelled_err());
+        }
+
         if let Err(err) = open_url(&auth_url).await {
             let safe_err = crate::error_for_log(&err.replace(&state, "<redacted>"));
             return Err(RelayError::with_reason(
@@ -329,6 +354,10 @@ impl RelayAccount {
                 "BROWSER_OPEN_FAILED",
                 format!("failed to open browser: {safe_err}"),
             ));
+        }
+
+        if *cancel_rx.borrow() {
+            return Err(cancelled_err());
         }
 
         let (cb_tx, mut cb_rx) = tokio::sync::mpsc::channel::<BrowserAuthCallback>(4);
@@ -406,20 +435,27 @@ impl RelayAccount {
             ));
         }
 
-        let tokens: AuthTokens = self
-            .client
-            .send(
-                &ApiRequest::post(
-                    "/auth/studio-handoff/exchange",
-                    json!({
-                        "code": callback.code,
-                        "target": "desktop",
-                    }),
-                ),
-                None,
-            )
-            .await?;
+        let exchange_request = ApiRequest::post(
+            "/auth/studio-handoff/exchange",
+            json!({
+                "code": callback.code,
+                "target": "desktop",
+            }),
+        );
+        let tokens: AuthTokens = tokio::select! {
+            biased;
+            changed = cancel_rx.changed() => {
+                if changed.is_err() || *cancel_rx.borrow() {
+                    return Err(cancelled_err());
+                }
+                self.client.send(&exchange_request, None).await?
+            }
+            res = self.client.send(&exchange_request, None) => res?,
+        };
         check_tokens(&tokens)?;
+        if *cancel_rx.borrow() {
+            return Err(cancelled_err());
+        }
         self.establish_async(tokens, None).await
     }
 }
@@ -814,5 +850,86 @@ mod tests {
             parse_callback_query("code=valid_code_123456&state=s1&state=s2").is_none(),
             "duplicate state parameter must be rejected"
         );
+    }
+
+    #[tokio::test]
+    async fn browser_auth_cancel_during_exchange_prevents_establish() {
+        let _guard = TEST_FLOW_LOCK.lock().await;
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (exchange_hit_tx, exchange_hit_rx) = oneshot::channel::<()>();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+        tokio::spawn(async move {
+            let mut hit_tx = Some(exchange_hit_tx);
+            let mut rel_rx = Some(release_rx);
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = vec![0u8; 4096];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                if req.starts_with("POST /api/v1/auth/studio-handoff/exchange ") {
+                    if let Some(tx) = hit_tx.take() {
+                        let _ = tx.send(());
+                    }
+                    if let Some(rx) = rel_rx.take() {
+                        let _ = rx.await;
+                    }
+                    let body = json!({
+                        "code": 0,
+                        "message": "ok",
+                        "data": {
+                            "access_token": "at_should_not_persist",
+                            "refresh_token": "rt_should_not_persist",
+                            "expires_in": 3600,
+                            "user": { "id": 99, "email": "x@example.com", "username": "x" }
+                        }
+                    })
+                    .to_string();
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                }
+            }
+        });
+
+        let account = std::sync::Arc::new(test_account(&format!("http://{addr}")));
+        let acc_clone = std::sync::Arc::clone(&account);
+        let login_task = tokio::spawn(async move {
+            acc_clone
+                .login_via_browser_with(
+                    BrowserAuthMode::OAuth,
+                    None,
+                    Duration::from_secs(5),
+                    |auth_url| {
+                        let parsed = Url::parse(auth_url).unwrap();
+                        let state = parsed
+                            .query_pairs()
+                            .find(|(k, _)| k == "state")
+                            .unwrap()
+                            .1
+                            .into_owned();
+                        async move {
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                                let cb = format!(
+                                    "luchikey://auth/callback?code=handoff_code_1234567890&state={state}"
+                                );
+                                assert!(deliver_browser_auth_deeplink(&cb));
+                            });
+                            Ok(())
+                        }
+                    },
+                )
+                .await
+        });
+
+        exchange_hit_rx.await.unwrap();
+        assert!(cancel_browser_auth());
+        let _ = release_tx.send(());
+
+        let err = login_task.await.unwrap().unwrap_err();
+        assert_eq!(err.reason.as_deref(), Some("BROWSER_AUTH_CANCELLED"));
+        assert!(!account.status().await.signed_in);
     }
 }

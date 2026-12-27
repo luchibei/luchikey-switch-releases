@@ -8,6 +8,7 @@ import { toast } from "@/lib/toast";
 import { HoverTip } from "@/components/ui/hover-tip";
 import {
   ResetSlot,
+  sanitizeQuotaError,
   TONE_FILL,
   TONE_TEXT,
   TonedText,
@@ -184,19 +185,23 @@ export function AccountQuotaColumn({
               </div>
             );
           })}
-        {state.kind === "failed" && (
-          <>
-            <span className="h-[18px] text-caption font-medium text-danger-text">
-              {t("quota.failed", { defaultValue: "额度查询失败" })}
-            </span>
-            <span
-              className="truncate text-caption text-fg-3"
-              title={state.reason}
-            >
-              {state.reason}
-            </span>
-          </>
-        )}
+        {state.kind === "failed" &&
+          (() => {
+            const safeReason = sanitizeQuotaError(state.reason);
+            return (
+              <>
+                <span className="h-[18px] text-caption font-medium text-danger-text">
+                  {t("quota.failed", { defaultValue: "额度查询失败" })}
+                </span>
+                <span
+                  className="truncate text-caption text-fg-3"
+                  title={safeReason}
+                >
+                  {safeReason}
+                </span>
+              </>
+            );
+          })()}
         {state.kind === "note" && (
           // 写在额度行数值那一格：右边让出倒计时格和间距，和别的号的数值对齐；
           // max-w 必须减去右外边距，否则 flex-col 下 max-w-full 会把超长译文向左侧溢出、盖住账号名

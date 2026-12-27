@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { settingsApi } from "@/lib/api";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 export interface UseSettingsMetadataResult {
   isPortable: boolean;
@@ -56,7 +57,10 @@ export function useSettingsMetadata(
         hasLoadedRef.current = true;
         setIsPortable(portable);
       } catch (error) {
-        console.error("[useSettingsMetadata] Failed to load metadata", error);
+        reportFrontendError(
+          "[useSettingsMetadata] Failed to load metadata",
+          error,
+        );
       } finally {
         if (active) {
           setIsLoading(false);

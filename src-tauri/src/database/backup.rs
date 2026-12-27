@@ -990,6 +990,8 @@ impl Database {
                 Err(error) => return Err(AppError::io(&backup_path, error.error)),
             }
         }
+        #[cfg(unix)]
+        super::restrict_file_permissions_0600(&backup_path);
 
         // The newly created safety backup must never be the cleanup victim.
         // During restore, the selected source is protected as well. If the

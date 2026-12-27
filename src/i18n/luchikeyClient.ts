@@ -392,7 +392,7 @@ const zh: Messages = {
     createFailed: "创建失败：{{error}}",
     needName: "请填写名称",
     needGroup: "请选择分组",
-    badQuota: "额度要填 0 或正数",
+    badQuota: "额度要填 0 到 1,000,000 之间的数字",
     badExpiry: "有效期要填 1 到 3650 之间的整数",
     applyTitle: "把「{{name}}」用于哪些工具？",
     applyHint: "选好后会写入工具配置并切到中转站。",
@@ -423,10 +423,10 @@ const zh: Messages = {
     disableInUse: "停用后，{{apps}} 用这把 Key 的请求会失败",
     needName: "请填写名称",
     needGroup: "请选一个分组",
-    badQuota: "额度要填不小于 0 的数字，留空就是不限",
+    badQuota: "额度要填 0–1,000,000 之间的数字，留空就是不限",
     badExpiry: "到期时间要晚于现在",
-    badConcurrency: "并发上限要填不小于 0 的整数，留空就是不限",
-    badRateLimit: "花费上限要填不小于 0 的数字，留空就是不限",
+    badConcurrency: "并发上限要填 0–1,000,000 之间的整数，留空就是不限",
+    badRateLimit: "花费上限要填 0–1,000,000 之间的数字，留空就是不限",
     badIp: "IP 名单里有一行不像 IP 或网段",
     save: "保存",
     saving: "保存中…",
@@ -468,6 +468,8 @@ const zh: Messages = {
     unavailable: "暂时不能用",
     feeRate: "手续费 {{rate}}%",
     noFee: "无手续费",
+    feeWaived: "手续费（已达标免除）",
+    feeWaiverHint: "单笔满 {{min}} 免手续费",
     amount: "金额（{{currency}}）",
     amountPlaceholder: "或者输入金额",
     amountPlaceholderRange: "{{min}} – {{max}}",
@@ -853,6 +855,9 @@ const zh: Messages = {
     regionalHintWithRegion:
       "区域线路建议（{{region}}）：推荐直连 {{endpoint}}（仅作参考，不覆盖手动选择）",
     pinMirror: "固定推荐镜像",
+    pinFastestMirror: "固定最快镜像",
+    mirrorAlreadyPinned: "已固定",
+    mirrorResetAuto: "已切回自动选线",
     mirrorPinned: "已固定推荐镜像：{{origin}}",
     mirrorPinFailed: "固定镜像失败：{{error}}",
     startProxy: "启动本地代理",
@@ -904,6 +909,8 @@ const zh: Messages = {
       "账号里暂无可用 Key，可点击右上角「一键新建 Key」直接创建。",
     keyDeletedWarning:
       "当前激活的中转站 Key 已从账号中删除或不属于当前账号，请求将失败。",
+    keyNotInAccountWarning:
+      "当前激活的 Key 不属于当前账号或已删除，若无法调用请更换。",
     keyExpiredWarning: "当前激活的中转站 Key 已过期，请更换可用 Key。",
     keyInactiveWarning: "当前激活的中转站 Key 已停用，请更换可用 Key。",
     keyQuotaExhaustedWarning:
@@ -1298,7 +1305,7 @@ const zhTW: Messages = {
     createFailed: "建立失敗：{{error}}",
     needName: "請填寫名稱",
     needGroup: "請選擇分組",
-    badQuota: "額度要填 0 或正數",
+    badQuota: "額度要填 0 到 1,000,000 之間的數字",
     badExpiry: "有效期要填 1 到 3650 之間的整數",
     applyTitle: "把「{{name}}」用於哪些工具？",
     applyHint: "選好後會寫入工具設定並切到中轉站。",
@@ -1329,10 +1336,10 @@ const zhTW: Messages = {
     disableInUse: "停用後，{{apps}} 用這把 Key 的請求會失敗",
     needName: "請填寫名稱",
     needGroup: "請選一個分組",
-    badQuota: "額度要填不小於 0 的數字，留空就是不限",
+    badQuota: "額度要填 0–1,000,000 之間的數字，留空就是不限",
     badExpiry: "到期時間要晚於現在",
-    badConcurrency: "並行上限要填不小於 0 的整數，留空就是不限",
-    badRateLimit: "花費上限要填不小於 0 的數字，留空就是不限",
+    badConcurrency: "並行上限要填 0–1,000,000 之間的整數，留空就是不限",
+    badRateLimit: "花費上限要填 0–1,000,000 之間的數字，留空就是不限",
     badIp: "IP 名單裡有一行不像 IP 或網段",
     save: "儲存",
     saving: "儲存中…",
@@ -1374,6 +1381,8 @@ const zhTW: Messages = {
     unavailable: "暫時不能用",
     feeRate: "手續費 {{rate}}%",
     noFee: "無手續費",
+    feeWaived: "手續費（已達標免除）",
+    feeWaiverHint: "單筆滿 {{min}} 免手續費",
     amount: "金額（{{currency}}）",
     amountPlaceholder: "或輸入金額",
     amountPlaceholderRange: "{{min}} – {{max}}",
@@ -1758,6 +1767,9 @@ const zhTW: Messages = {
     regionalHintWithRegion:
       "區域線路建議（{{region}}）：推薦直連 {{endpoint}}（僅供參考，不覆蓋手動選擇）",
     pinMirror: "固定推薦鏡像",
+    pinFastestMirror: "固定最快鏡像",
+    mirrorAlreadyPinned: "已固定",
+    mirrorResetAuto: "已切回自動選線",
     mirrorPinned: "已固定推薦鏡像：{{origin}}",
     mirrorPinFailed: "固定鏡像失敗：{{error}}",
     startProxy: "啟動本機代理",
@@ -1809,6 +1821,8 @@ const zhTW: Messages = {
       "帳號裡暫無可用 Key，可點擊右上角「一鍵新建 Key」直接建立。",
     keyDeletedWarning:
       "目前啟用的中轉站 Key 已從帳號中刪除或不屬於目前帳號，請求將會失敗。",
+    keyNotInAccountWarning:
+      "目前啟用的 Key 不屬於目前帳號或已刪除，若無法呼叫請更換。",
     keyExpiredWarning: "目前啟用的中轉站 Key 已過期，請更換可用 Key。",
     keyInactiveWarning: "目前啟用的中轉站 Key 已停用，請更換可用 Key。",
     keyQuotaExhaustedWarning:
@@ -2230,7 +2244,7 @@ const en: Messages = {
     createFailed: "Create failed: {{error}}",
     needName: "Enter a name",
     needGroup: "Choose a group",
-    badQuota: "The quota must be 0 or a positive number",
+    badQuota: "The quota must be between 0 and 1,000,000",
     badExpiry: "Days must be a whole number from 1 to 3650",
     applyTitle: "Use “{{name}}” for which tools?",
     applyHint:
@@ -2264,12 +2278,12 @@ const en: Messages = {
     needName: "Enter a name",
     needGroup: "Choose a group",
     badQuota:
-      "The cap must be a number of 0 or more; leave it empty for no limit",
+      "The cap must be a number between 0 and 1,000,000; leave it empty for no limit",
     badExpiry: "Expiry must be in the future",
     badConcurrency:
-      "Concurrency must be a whole number of 0 or more; leave it empty for no limit",
+      "Concurrency must be a whole number between 0 and 1,000,000; leave it empty for no limit",
     badRateLimit:
-      "Spending limits must be numbers of 0 or more; leave them empty for no limit",
+      "Spending limits must be numbers between 0 and 1,000,000; leave them empty for no limit",
     badIp: "One line in the IP list is not an IP address or range",
     save: "Save",
     saving: "Saving…",
@@ -2313,6 +2327,8 @@ const en: Messages = {
     unavailable: "Not available right now",
     feeRate: "{{rate}}% fee",
     noFee: "No fee",
+    feeWaived: "Fee (waived)",
+    feeWaiverHint: "Fee waived on orders of {{min}} or more",
     amount: "Amount ({{currency}})",
     amountPlaceholder: "Or enter an amount",
     amountPlaceholderRange: "{{min}} – {{max}}",
@@ -2744,6 +2760,9 @@ const en: Messages = {
     regionalHintWithRegion:
       "Regional tip ({{region}}): {{endpoint}} is recommended for direct access (advisory only; does not override your manual selection)",
     pinMirror: "Pin recommended mirror",
+    pinFastestMirror: "Pin fastest mirror",
+    mirrorAlreadyPinned: "Pinned",
+    mirrorResetAuto: "Switched back to auto selection",
     mirrorPinned: "Pinned mirror: {{origin}}",
     mirrorPinFailed: "Failed to pin mirror: {{error}}",
     startProxy: "Start local proxy",
@@ -2797,6 +2816,8 @@ const en: Messages = {
       "No active keys in your account yet. Click Create key above to create one.",
     keyDeletedWarning:
       "The active relay key was deleted or does not belong to this account. Requests will fail.",
+    keyNotInAccountWarning:
+      "The active key does not belong to this account or was deleted. Replace it if requests fail.",
     keyExpiredWarning:
       "The active relay key has expired. Replace it with an active key.",
     keyInactiveWarning:

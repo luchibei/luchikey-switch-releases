@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { providersApi } from "@/lib/api";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 /** 行里放编辑器投影的键（同后端 `agy_editor::LIVE_CONFIG_KEY`），存行前后端会去掉。 */
 export const AGY_LIVE_CONFIG_KEY = "liveConfig";
@@ -91,7 +92,7 @@ export function useAgyLiveConfig({
         })
         .catch((error: unknown) => {
           // 草稿暂时过不了校验（比如选了 OpenAI 协议还没填地址）：保持上一次的显示
-          console.warn("[agy] editor projection failed", error);
+          reportFrontendError("[agy] editor projection failed", error);
         });
     }, 300);
     return () => {

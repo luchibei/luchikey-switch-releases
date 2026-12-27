@@ -2567,7 +2567,7 @@ async fn mcp_consent_delivers_loopback_and_revokes_orphan_on_gone() {
     assert_eq!(outcome_deny.delivery, McpDeliveryKind::Direct);
     assert!(seen_deny.lock().unwrap()[0].contains("error=access_denied"));
 
-    // 3. ToolError (500): 不自动撤销 grant
+    // 3. ToolError (500): 本地工具明确拒绝回调，自动撤销新增孤儿 grant
     let (port_err, _) = spawn_callback(StatusCode::INTERNAL_SERVER_ERROR).await;
     let preview_err = h
         .account
@@ -2584,7 +2584,7 @@ async fn mcp_consent_delivers_loopback_and_revokes_orphan_on_gone() {
         .await
         .unwrap();
     assert_eq!(outcome_err.delivery, McpDeliveryKind::ToolError);
-    assert!(!outcome_err.grant_revoked);
+    assert!(outcome_err.grant_revoked);
 
     // 4. ToolGone (端口已关闭): 自动撤销刚产生的孤儿 grant
     let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2607,7 +2607,13 @@ async fn mcp_consent_delivers_loopback_and_revokes_orphan_on_gone() {
     assert_eq!(outcome_gone.delivery, McpDeliveryKind::ToolGone);
     assert!(outcome_gone.grant_revoked);
     let revoked = h.gateway.with(|m| m.mcp_revoked_grants.clone());
-    assert_eq!(revoked, vec![format!("grant_{:03}_{}", 3, "g".repeat(33))]);
+    assert_eq!(
+        revoked,
+        vec![
+            format!("grant_{:03}_{}", 2, "g".repeat(33)),
+            format!("grant_{:03}_{}", 3, "g".repeat(33)),
+        ]
+    );
 
     // 5. 登出清空冻结的 consent handle
     let (port_logout, _) = spawn_callback(StatusCode::OK).await;

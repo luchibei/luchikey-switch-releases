@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { settingsApi } from "@/lib/api";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 export type ImportStatus =
   | "idle"
@@ -78,7 +79,10 @@ export function useImportExport(
         setErrorMessage(null);
       }
     } catch (error) {
-      console.error("[useImportExport] Failed to open file dialog", error);
+      reportFrontendError(
+        "[useImportExport] Failed to open file dialog",
+        error,
+      );
       toast.error(
         t("settings.selectFileFailed", {
           defaultValue: "选择文件失败",
@@ -151,7 +155,7 @@ export function useImportExport(
         );
       }
     } catch (error) {
-      console.error("[useImportExport] Failed to import config", error);
+      reportFrontendError("[useImportExport] Failed to import config", error);
       setStatus("error");
       const message =
         error instanceof Error ? error.message : String(error ?? "");
@@ -195,7 +199,7 @@ export function useImportExport(
         );
       }
     } catch (error) {
-      console.error("[useImportExport] Failed to export config", error);
+      reportFrontendError("[useImportExport] Failed to export config", error);
       toast.error(
         t("settings.exportFailedError", {
           defaultValue: "导出配置失败: {{message}}",

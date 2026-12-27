@@ -171,6 +171,8 @@ const CONTEXT_VALUE_PLACEHOLDERS: &[&str] = &[
 const MASK_CHARS: &[char] = &['*', '•', '·', '.', '?', '-', '_', ','];
 
 struct SecretRule {
+    #[cfg(test)]
+    id: String,
     re: Regex,
     /// 已小写；空表示该规则总是参与
     keywords: Vec<String>,
@@ -251,8 +253,7 @@ impl RuleAllowlist {
 
 pub(super) struct SecretDetector {
     rules: Vec<SecretRule>,
-    /// 正则编译失败被跳过的规则数（语法不兼容，或编译后超出 regex 默认的 10 MB 上限：
-    /// generic-api-key、pypi-upload-token、vault-batch-token 属于后者）
+    /// 正则编译失败被跳过的规则数（语法不兼容或超出 regex 默认 10 MB 上限）
     skipped: usize,
     /// 关键词预筛：所有规则的关键词共用一个自动机，一遍扫描得出哪些规则需要跑正则
     gate: KeywordGate,
@@ -418,6 +419,8 @@ impl SecretDetector {
                         continue;
                     };
                     sd.rules.push(SecretRule {
+                        #[cfg(test)]
+                        id: r.id.clone(),
                         re,
                         keywords: r.keywords.iter().map(|k| k.to_lowercase()).collect(),
                         entropy: r.entropy,
@@ -468,6 +471,8 @@ impl SecretDetector {
         ];
         for (pat, kws) in builtin {
             self.rules.push(SecretRule {
+                #[cfg(test)]
+                id: String::new(),
                 re: Regex::new(pat).unwrap(),
                 keywords: kws.iter().map(|k| k.to_string()).collect(),
                 entropy: 0.0,
@@ -518,6 +523,19 @@ impl SecretDetector {
         all.sort();
         all.dedup();
         all
+    }
+
+    #[cfg(test)]
+    pub(super) fn has_rule(&self, id: &str) -> bool {
+        self.rules.iter().any(|r| r.id == id)
+    }
+
+    #[cfg(test)]
+    pub(super) fn rule_matches(&self, id: &str, text: &str) -> bool {
+        self.rules
+            .iter()
+            .find(|r| r.id == id)
+            .is_some_and(|r| r.re.is_match(text))
     }
 
     fn detect_with_active(&self, text: &str, active: &[bool]) -> Vec<Span> {

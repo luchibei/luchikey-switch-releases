@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import { useTranslation } from "react-i18next";
 import { Save, Plus, Trash2, TriangleAlert } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -35,6 +35,7 @@ const AgentsDefaultsPanel: React.FC = () => {
 
   const [defaults, setDefaults] = useState<OpenClawAgentsDefaults | null>(null);
   const [hydrated, setHydrated] = useState(false);
+  const hydratedRef = useRef(false);
   const [primaryModel, setPrimaryModel] = useState("");
   const [fallbacks, setFallbacks] = useState<string[]>([]);
 
@@ -46,7 +47,8 @@ const AgentsDefaultsPanel: React.FC = () => {
 
   useEffect(() => {
     // agentsData is undefined while loading, null when config section is absent
-    if (agentsData === undefined) return;
+    if (agentsData === undefined || hydratedRef.current) return;
+    hydratedRef.current = true;
     setDefaults(agentsData);
 
     if (agentsData) {
@@ -200,6 +202,20 @@ const AgentsDefaultsPanel: React.FC = () => {
       else delete updated.maxConcurrent;
 
       await saveAgentsMutation.mutateAsync(updated);
+      setDefaults(updated);
+      setFallbacks(fallbackList);
+      setWorkspace(updated.workspace ? String(updated.workspace) : "");
+      setTimeout_(getOpenClawTimeoutInputValue(updated));
+      setContextTokens(
+        updated.contextTokens !== undefined
+          ? String(updated.contextTokens)
+          : "",
+      );
+      setMaxConcurrent(
+        updated.maxConcurrent !== undefined
+          ? String(updated.maxConcurrent)
+          : "",
+      );
       toast.success(t("openclaw.agents.saveSuccess"));
     } catch (error) {
       const detail = extractErrorMessage(error);
@@ -219,10 +235,9 @@ const AgentsDefaultsPanel: React.FC = () => {
 
   const noModels = modelOptions.length === 0 && !modelsLoading;
   const hasLegacyTimeout =
-    agentsData !== undefined &&
-    agentsData !== null &&
-    typeof agentsData.timeout === "number" &&
-    typeof agentsData.timeoutSeconds !== "number";
+    defaults !== null &&
+    typeof defaults.timeout === "number" &&
+    typeof defaults.timeoutSeconds !== "number";
 
   return (
     <div className="px-6 pt-4 pb-8">

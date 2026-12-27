@@ -871,12 +871,15 @@ function PaletteBody({
   })).filter((entry) => entry.items.length > 0);
 
   // 动态工具入口：索引所有已启用的非中转主 CLI/IDE 工具（opencode/openclaw/agy/qoder/copilot 等）
+  const cachedAppOrder = queryClient?.getQueryData<{ appOrder?: string[] }>([
+    "settings",
+  ])?.appOrder;
   const dynamicTools = useMemo(() => {
     if (!visibleApps) return [];
-    return orderAppIds(undefined).filter(
+    return orderAppIds(cachedAppOrder).filter(
       (app) => Boolean(visibleApps[app]) && !isRelayApp(app),
     );
-  }, [visibleApps]);
+  }, [cachedAppOrder, visibleApps]);
 
   // 动态 API Key 实体搜索：被动读取已缓存的 Key 列表，零额外网络请求
   const cachedKeys = useMemo(() => {

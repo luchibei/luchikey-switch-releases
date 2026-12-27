@@ -58,6 +58,7 @@ const SKIP_FILES = new Set(
     "src-tauri/src/edition.rs",
     "src/config/edition.ts",
     "src/i18n/brand.ts",
+    "src/i18n/brandCore.ts",
     "tests/i18n/brand.test.ts",
   ].map((path) => path.split("/").join(sep)),
 );
@@ -92,6 +93,7 @@ const LEGACY_RULES = [
   [/CC Switch/g, "LuchiKey Switch"],
   [/CC-Switch/g, "LuchiKey-Switch"],
   [/\[cc-switch\]/g, "[luchikey]"],
+  [/\bdl\.ccswitch\.io\b/g, "luchikeyai.com/luchikey-switch"],
 ];
 
 function rewriteLine(line, rules) {

@@ -7,6 +7,7 @@ import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { settingsApi } from "@/lib/api";
 import { formatBytes } from "@/components/settings/BackupStorageSection";
 import { CodexQuotaProtectionSettings } from "./CodexQuotaProtectionSettings";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 interface CodexAuthSettingsProps {
   settings: SettingsFormState;
@@ -61,7 +62,7 @@ export function CodexAuthSettings({
         await settingsApi.setCodexSessionCompression(checked),
       );
     } catch (error) {
-      console.error("Failed to toggle codex session compression:", error);
+      reportFrontendError("Failed to toggle codex session compression:", error);
       toast.error(t("settings.codexSessionCompressionFailed"));
     } finally {
       setSessionCompressionSaving(false);
@@ -127,7 +128,7 @@ export function CodexAuthSettings({
         }),
       );
     } catch (error) {
-      console.error("Failed to restore codex unified history:", error);
+      reportFrontendError("Failed to restore codex unified history:", error);
       toast.error(t("settings.unifyCodexHistoryRestoreFailed"));
     }
   };

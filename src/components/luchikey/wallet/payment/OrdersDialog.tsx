@@ -18,6 +18,7 @@ import {
 } from "@/lib/api/relayPayment";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { subscribeWindowFocus } from "@/lib/windowActivity";
+import { isOrderLockedByInvoice } from "../../invoices/invoiceFormat";
 import {
   openInvoicesPage,
   type InvoiceDeepLink,
@@ -290,25 +291,41 @@ function OrdersBody({
               }
             }}
           />
-          {refundable.isError && completedOrderIds.length > 0 && (
-            <div
-              role="status"
-              data-testid="lk-refund-eligibility-error"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[12px] leading-[17px] text-[var(--lk-status-warn-fg)]"
-            >
-              <span>
-                {t("luchikey.walletMoney.ordersExtra.refundCheckFailed")}
-              </span>
-              <PillButton
-                size="sm"
-                variant="outline"
-                loading={refundable.isFetching}
-                onClick={() => void refundable.refetch()}
+          {(refundable.isError || invoiceStatusQuery.isError) &&
+            completedOrderIds.length > 0 && (
+              <div
+                role="status"
+                data-testid="lk-refund-eligibility-error"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] bg-[var(--lk-status-warn-bg)] px-3 py-2 text-[12px] leading-[17px] text-[var(--lk-status-warn-fg)]"
               >
-                {t("luchikey.walletMoney.ordersExtra.refundCheckRetry")}
-              </PillButton>
-            </div>
-          )}
+                <span>
+                  {refundable.isError
+                    ? t("luchikey.walletMoney.ordersExtra.refundCheckFailed")
+                    : t(
+                        "luchikey.walletMoney.ordersExtra.invoiceStatusCheckFailed",
+                        {
+                          defaultValue:
+                            "开票状态查询失败，为避免重复退款已暂缓退款按钮，请重试。",
+                        },
+                      )}
+                </span>
+                <PillButton
+                  size="sm"
+                  variant="outline"
+                  loading={
+                    refundable.isFetching || invoiceStatusQuery.isFetching
+                  }
+                  onClick={() => {
+                    if (refundable.isError) void refundable.refetch();
+                    if (invoiceStatusQuery.isError) {
+                      void invoiceStatusQuery.refetch();
+                    }
+                  }}
+                >
+                  {t("luchikey.walletMoney.ordersExtra.refundCheckRetry")}
+                </PillButton>
+              </div>
+            )}
           {orders.isError && items.length === 0 ? (
             <LoadError
               error={orders.error}
@@ -373,12 +390,13 @@ function OrdersBody({
                   order={order}
                   invoiceInfo={invoiceByOrderId.get(order.id) ?? null}
                   onOpenInvoices={handleOpenInvoices}
-                  // 和网页控制台一样：只有「已完成」的余额充值、渠道允许自助退款且未开票时才能申请（invoice_fee 严禁直接退款）
+                  // 和网页控制台一样：只有「已完成」的余额充值、渠道允许自助退款且开票状态查询成功确认未开票/无在途开票时才能申请（invoice_fee 严禁直接退款）
                   canRefund={
                     order.orderType === "balance" &&
                     order.status.toUpperCase() === "COMPLETED" &&
                     order.providerInstanceId !== null &&
-                    !invoiceByOrderId.get(order.id)?.invoiceNo &&
+                    invoiceStatusQuery.isSuccess &&
+                    !isOrderLockedByInvoice(invoiceByOrderId.get(order.id)) &&
                     (refundable.data ?? []).includes(order.providerInstanceId)
                   }
                   onResume={onResume}

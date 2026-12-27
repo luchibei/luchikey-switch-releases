@@ -115,6 +115,7 @@ import { usePiCurrentState } from "@/lib/query/pi";
 import { providerSchema, type ProviderFormData } from "@/lib/schemas/provider";
 import type { ProviderCategory } from "@/types";
 import { translatePiProviderMutationError } from "@/utils/errorUtils";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 const PI_API_FORMATS = [
   { value: "openai-completions", label: "OpenAI Chat Completions" },
@@ -1227,7 +1228,7 @@ export function PiProviderForm({
       })
       .catch((error) => {
         if (modelFetchGenerationRef.current !== requestGeneration) return;
-        console.warn("[ModelFetch] Failed:", error);
+        reportFrontendError("[ModelFetch] Failed:", error);
         showFetchModelsError(error, t);
       })
       .finally(() => {

@@ -67,6 +67,7 @@ fn request_body_redaction_across_protocols() {
     openai_chat_body_with_tool_results();
     responses_body_defaults_to_user_text_and_system();
     responses_body_with_tool_results();
+    responses_local_shell_call_output_follows_tool_results_flag();
     gemini_body_defaults_to_user_text_and_system();
     gemini_body_with_tool_results();
     non_object_body_is_noop();
@@ -169,6 +170,35 @@ fn timestamps_are_not_bank_cards() {
 fn gitleaks_rules_loaded() {
     let (rules, _) = global().secrets.stats();
     assert!(rules > 100, "only {rules} gitleaks rules loaded");
+    for required_id in ["generic-api-key", "pypi-upload-token", "vault-batch-token"] {
+        assert!(
+            global().secrets.has_rule(required_id),
+            "expected gitleaks rule {required_id:?} to compile within default regex size limit"
+        );
+    }
+
+    // Direct Route-1 rule match + end-to-end redaction regression for the 3 narrowed rules.
+    let generic_case = r#"service_creds = "a9K2mP7xQ4vR8nW1""#;
+    assert!(global()
+        .secrets
+        .rule_matches("generic-api-key", generic_case));
+    assert_hit(generic_case, "[密钥]");
+
+    let pypi_token = format!(
+        "pypi-AgEIcHlwaS5vcmc{}",
+        "CjA1MjM0NTY3ODlhYmNkZWZnaGlqa2xtbm9wcXJzdHV2d3h5ejAxMjM0NTY3ODk"
+    );
+    assert!(global()
+        .secrets
+        .rule_matches("pypi-upload-token", &pypi_token));
+    assert_hit(&format!("TWINE_PASSWORD={pypi_token}"), "[密钥]");
+
+    let vault_payload = "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6".repeat(3);
+    let vault_token = format!("hvb.{vault_payload}");
+    assert!(global()
+        .secrets
+        .rule_matches("vault-batch-token", &vault_token));
+    assert_hit(&format!("VAULT_TOKEN={vault_token}"), "[密钥]");
 }
 
 #[test]
@@ -495,6 +525,25 @@ fn responses_body_with_tool_results() {
     assert_eq!(body["input"][2], responses_body()["input"][2]);
     assert_eq!(body["input"][6]["output"], REDACTED);
     assert_eq!(body["input"][7]["output"][0]["text"], REDACTED);
+}
+
+fn responses_local_shell_call_output_follows_tool_results_flag() {
+    let template = || {
+        json!({
+            "input": [
+                { "type": "local_shell_call_output", "call_id": "sh1", "output": SECRET },
+                { "type": "local_shell_call_output", "call_id": "sh2", "output": [{ "type": "input_text", "text": SECRET }] }
+            ]
+        })
+    };
+    let mut off = template();
+    assert_eq!(redact_request_body(&mut off, ZH, false), 0);
+    assert_eq!(off, template());
+
+    let mut on = template();
+    assert_eq!(redact_request_body(&mut on, ZH, true), 2);
+    assert_eq!(on["input"][0]["output"], REDACTED);
+    assert_eq!(on["input"][1]["output"][0]["text"], REDACTED);
 }
 
 fn gemini_body() -> Value {

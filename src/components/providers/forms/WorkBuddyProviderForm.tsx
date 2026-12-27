@@ -74,6 +74,7 @@ import {
   fieldErrorProps,
 } from "./shared";
 import type { ProviderFormProps } from "./ProviderForm";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 const OFFICIAL_PRESET_ID = "official";
 const MODEL_OWNERS_KEY = ["workbuddy", "modelOwners"] as const;
@@ -378,7 +379,7 @@ export function WorkBuddyProviderForm({
       })
       .catch((err) => {
         if (generation !== modelFetchGeneration.current) return;
-        console.warn("[ModelFetch] Failed:", err);
+        reportFrontendError("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => {

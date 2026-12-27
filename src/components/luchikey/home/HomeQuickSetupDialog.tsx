@@ -240,6 +240,8 @@ function QuickSetupBody({
   const preferCreateImageKey =
     appId === "codex" &&
     preferImageKey &&
+    !effectiveKeysLoading &&
+    !effectiveKeysError &&
     !hasCompatibleImageKey &&
     hasImageGroup;
 
@@ -312,6 +314,7 @@ function QuickSetupBody({
       setTab("create");
     } else if (
       !effectiveKeysLoading &&
+      !effectiveKeysError &&
       !effectiveGroupsLoading &&
       preferCreateImageKey &&
       tab === "pick"
@@ -783,6 +786,14 @@ function QuickSetupBody({
                       app: appName,
                     })}
                     value={keyName}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === "Enter" &&
+                        (event.nativeEvent.isComposing || event.keyCode === 229)
+                      ) {
+                        event.preventDefault();
+                      }
+                    }}
                     onChange={(event) => {
                       setKeyName(event.target.value);
                       setRequestId(crypto.randomUUID());

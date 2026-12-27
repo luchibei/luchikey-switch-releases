@@ -449,18 +449,53 @@ impl SkillService {
             return Err(err);
         }
 
-        if dest.exists() || Self::is_symlink(dest) {
-            Self::remove_path(dest)?;
+        let had_dest = dest.exists() || Self::is_symlink(dest);
+        let backup = parent.join(format!(".{tmp_name}.bak-{}-{nonce}", std::process::id()));
+        if backup.exists() || Self::is_symlink(&backup) {
+            let _ = Self::remove_path(&backup);
         }
 
-        fs::rename(&tmp, dest).with_context(|| {
+        if had_dest {
+            if let Err(err) = fs::rename(dest, &backup) {
+                let _ = Self::remove_path(&tmp);
+                return Err(err).with_context(|| {
+                    format!(
+                        "备份现有 Skill 目录失败: {} -> {}",
+                        dest.display(),
+                        backup.display()
+                    )
+                });
+            }
+        }
+
+        if let Err(err) = fs::rename(&tmp, dest) {
             let _ = Self::remove_path(&tmp);
-            format!(
-                "替换 Skill 目录失败: {} -> {}",
-                tmp.display(),
-                dest.display()
-            )
-        })?;
+            if had_dest {
+                if let Err(restore_err) = fs::rename(&backup, dest) {
+                    log::error!(
+                        "回滚 Skill 目录失败 {} -> {}: {restore_err}",
+                        backup.display(),
+                        dest.display()
+                    );
+                }
+            }
+            return Err(err).with_context(|| {
+                format!(
+                    "替换 Skill 目录失败: {} -> {}",
+                    tmp.display(),
+                    dest.display()
+                )
+            });
+        }
+
+        if had_dest {
+            if let Err(cleanup_err) = Self::remove_path(&backup) {
+                log::warn!(
+                    "清理 Skill 替换备份失败 {}: {cleanup_err}",
+                    backup.display()
+                );
+            }
+        }
 
         Ok(())
     }

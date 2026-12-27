@@ -96,10 +96,17 @@ export function SearchableSelect({
       ? allLabel
       : (selectedOption?.label ?? selectedLabel ?? value);
 
+  const resetSearch = () => {
+    if (remote && search !== "") {
+      onSearch?.("");
+    }
+    setSearch("");
+  };
+
   const handleSelect = (nextValue: string | null) => {
     onChange(nextValue);
     setOpen(false);
-    setSearch("");
+    resetSearch();
     triggerRef.current?.focus();
   };
 
@@ -131,7 +138,7 @@ export function SearchableSelect({
       onOpenChange={(next) => {
         setOpen(next);
         if (!next) {
-          setSearch("");
+          resetSearch();
         }
       }}
     >

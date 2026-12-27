@@ -701,14 +701,23 @@ async fn query_provider_usage_inner(
     app_type: AppType,
     provider_id: &str,
 ) -> Result<crate::provider::UsageResult, String> {
-    // 从数据库读取供应商信息，检查特殊模板类型
-    let providers = state
-        .db
-        .get_provider_rows(&app_type)
-        .map_err(|e| format!("Failed to get providers: {e}"))?;
-    let provider = providers
-        .get(provider_id)
-        .map_err(|e| format!("Failed to get providers: {e}"))?;
+    // 从数据库读取供应商信息（放到阻塞池，避免高并发 SQLite 锁等待阻塞 Tokio worker），检查特殊模板类型
+    let state_for_db = state.clone();
+    let app_type_for_db = app_type.clone();
+    let provider_id_for_db = provider_id.to_string();
+    let provider_owned = tauri::async_runtime::spawn_blocking(move || {
+        let providers = state_for_db
+            .db
+            .get_provider_rows(&app_type_for_db)
+            .map_err(|e| format!("Failed to get providers: {e}"))?;
+        providers
+            .get(&provider_id_for_db)
+            .map(|opt| opt.cloned())
+            .map_err(|e| format!("Failed to get providers: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Failed to get providers: {e}"))??;
+    let provider = provider_owned.as_ref();
     let usage_script = provider
         .and_then(|p| p.meta.as_ref())
         .and_then(|m| m.usage_script.as_ref());
@@ -1056,7 +1065,11 @@ pub async fn update_providers_sort_order(
     static SORT_ORDER_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
     let app_type = AppType::from_str(&app)?;
     let _serial = SORT_ORDER_LOCK.lock().await;
-    let changed = ProviderService::update_sort_order(state.inner(), app_type.clone(), updates)?;
+    let app_type_for_db = app_type.clone();
+    let changed = run_db_task(&state, move |state| {
+        ProviderService::update_sort_order(state, app_type_for_db, updates)
+    })
+    .await?;
     let synced = crate::mode::controller::sync_stack_order(state.inner(), &app_type).await;
     crate::tray::refresh_tray_menu(&app_handle);
     synced.map_err(|error| {

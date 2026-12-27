@@ -67,6 +67,7 @@ import { fillQoderModel, metadataFilledAnything } from "./modelMetadataFill";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import type { ProviderFormProps } from "./ProviderForm";
 import { usePresetStep } from "./presetStep";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 type Protocol = NonNullable<QoderProvider["protocol"]>;
 type AuthType = NonNullable<QoderProvider["authType"]>;
@@ -325,7 +326,7 @@ export function QoderProviderForm({
       })
       .catch((err) => {
         if (generation !== modelFetchGeneration.current) return;
-        console.warn("[ModelFetch] Failed:", err);
+        reportFrontendError("[ModelFetch] Failed:", err);
         showFetchModelsError(err, t);
       })
       .finally(() => {

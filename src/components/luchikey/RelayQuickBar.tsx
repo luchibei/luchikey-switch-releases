@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -19,12 +19,12 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { PillButton } from "@/components/luchikey/kit";
+import { providersApi } from "@/lib/api";
 import { toast } from "@/lib/toast";
 import { reportFrontendError } from "@/lib/frontendLogger";
 import { cn } from "@/lib/utils";
 import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { extractCodexExperimentalBearerToken } from "@/utils/codexConfigUtils";
 import type { Provider } from "@/types";
 import { appHas } from "@/config/appSpecs";
 import {
@@ -97,8 +97,6 @@ const appNames = (apps: readonly RelayAppId[], language: string | undefined) =>
     language,
   );
 
-import { providersApi } from "@/lib/api";
-
 /** 现在用的是不是这张卡；读不到按「不是」算。 */
 async function isCurrentProvider(
   appId: RelayAppId,
@@ -137,6 +135,14 @@ export function RelayQuickBar({
   const busy = pending !== null;
 
   const accountStatus = useRelayStatus(showBalance);
+  const userId = accountStatus.data?.user?.id;
+  const prevUserIdRef = useRef<number | undefined>(userId);
+  useEffect(() => {
+    if (prevUserIdRef.current !== userId) {
+      prevUserIdRef.current = userId;
+      setSetupOpen(false);
+    }
+  }, [userId]);
   const signedIn = showBalance && accountStatus.data?.signedIn === true;
   const keysQuery = useRelayKeys(signedIn);
   const groupsQuery = useRelayGroups(signedIn && appId === "codex");
@@ -186,17 +192,7 @@ export function RelayQuickBar({
   const codexImageEnabled =
     appId === "codex" && isCodexRelayImageEnabled(activeRelayProvider);
   const activeCodexKeyValue =
-    appId === "codex" && activeRelayProvider
-      ? typeof activeRelayProvider.settingsConfig?.auth?.OPENAI_API_KEY ===
-          "string" &&
-        activeRelayProvider.settingsConfig.auth.OPENAI_API_KEY.trim()
-        ? activeRelayProvider.settingsConfig.auth.OPENAI_API_KEY.trim()
-        : typeof activeRelayProvider.settingsConfig?.config === "string"
-          ? extractCodexExperimentalBearerToken(
-              activeRelayProvider.settingsConfig.config,
-            )
-          : undefined
-      : undefined;
+    appId === "codex" ? activeRelayKeyValue : undefined;
   const activeCodexKey =
     activeCodexKeyValue && keysQuery.data
       ? keysQuery.data.find((k) => k.key === activeCodexKeyValue)
@@ -437,9 +433,14 @@ export function RelayQuickBar({
           </p>
           {activeKeyProblem && (
             <div
-              role="alert"
+              role={activeKeyProblem === "deleted" ? "status" : "alert"}
               data-testid="relay-key-health-warning"
-              className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[color-mix(in_srgb,var(--lk-danger-fg)_30%,transparent)] bg-[var(--lk-danger-bg,rgba(239,68,68,0.08))] px-3 py-2 text-[12.5px] text-[var(--lk-danger-fg)]"
+              className={cn(
+                "mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[12.5px]",
+                activeKeyProblem === "deleted"
+                  ? "border-[color-mix(in_srgb,var(--lk-status-warn-fg)_30%,transparent)] bg-[var(--lk-status-warn-bg)] text-[var(--lk-status-warn-fg)]"
+                  : "border-[color-mix(in_srgb,var(--lk-danger-fg)_30%,transparent)] bg-[var(--lk-danger-bg,rgba(239,68,68,0.08))] text-[var(--lk-danger-fg)]",
+              )}
             >
               <span className="flex min-w-0 items-center gap-1.5 font-semibold">
                 <AlertTriangle
@@ -448,9 +449,9 @@ export function RelayQuickBar({
                 />
                 <span className="min-w-0">
                   {activeKeyProblem === "deleted"
-                    ? t("luchikey.relayFlows.keyDeletedWarning", {
+                    ? t("luchikey.relayFlows.keyNotInAccountWarning", {
                         defaultValue:
-                          "当前激活的中转站 Key 已从账号中删除或不属于当前账号，请求将失败。",
+                          "当前激活的 Key 不属于当前账号或已删除，若无法调用请更换。",
                       })
                     : activeKeyProblem === "expired"
                       ? t("luchikey.relayFlows.keyExpiredWarning", {

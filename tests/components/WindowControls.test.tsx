@@ -53,6 +53,7 @@ vi.mock("react-i18next", () => ({
 }));
 
 import { WindowControls } from "@/components/shell/WindowControls";
+import * as frontendLogger from "@/lib/frontendLogger";
 
 describe("WindowControls", () => {
   beforeEach(() => {
@@ -85,7 +86,9 @@ describe("WindowControls", () => {
   });
 
   it("handles isMaximized errors during resize without unhandled rejections", async () => {
-    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const errSpy = vi
+      .spyOn(frontendLogger, "reportFrontendError")
+      .mockImplementation(() => {});
     const { unmount } = render(<WindowControls />);
     await act(async () => {
       await new Promise((r) => setTimeout(r, 5));

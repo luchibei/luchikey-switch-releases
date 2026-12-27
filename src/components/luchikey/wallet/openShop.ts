@@ -26,7 +26,16 @@ export function openShop(
   const fallbackUrl = shopUrlFor({ dark, language, relayHostOrUrl });
 
   void openShopSso(theme, lang).then(
-    () => markShopVisit(Date.now()),
+    (result) => {
+      markShopVisit(Date.now());
+      if (result && typeof result === "object" && result.outcome === "plain") {
+        toast.info(
+          t("luchikey.shop.openedWithoutSso", {
+            defaultValue: "已打开商店，未能自动登录，请在浏览器中手动登录。",
+          }),
+        );
+      }
+    },
     () =>
       settingsApi.openExternal(fallbackUrl).then(
         () => markShopVisit(Date.now()),

@@ -552,6 +552,7 @@ function NeedsRouteBody({
   const name = provider?.name ?? state.providerId;
 
   const route = async () => {
+    if (busy) return;
     logDialog(app, state, "开始路由并使用");
     setBusy(true);
     setError(null);

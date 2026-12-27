@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useTranslation } from "react-i18next";
+import { isImeComposing } from "@/utils/domUtils";
 import { KeyRound, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
@@ -172,7 +173,9 @@ export function RepoTokenSection({
           spellCheck={false}
           onChange={(event) => setToken(event.target.value)}
           onKeyDown={(event) => {
-            if (event.key === "Enter") void handleSave();
+            if (event.key === "Enter" && !isImeComposing(event.nativeEvent)) {
+              void handleSave();
+            }
           }}
         />
       </div>

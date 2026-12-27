@@ -216,6 +216,7 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
             onRegistered={(status) => handleSignedIn(status, "register")}
             onSignIn={(address) => showView({ name: "login" }, address)}
             onBusyChange={setFormBusy}
+            onOpenProxy={onOpenProxy}
           />
         );
       case "forgot":
@@ -229,6 +230,10 @@ export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
             settings={settings}
             onSignedIn={(status) => handleSignedIn(status, "login")}
             onBusyChange={setFormBusy}
+            onOpenProxy={onOpenProxy}
+            onRetrySettings={() => {
+              if (settingsQuery.isError) void settingsQuery.refetch();
+            }}
           />
         );
       case "reset":

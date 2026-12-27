@@ -1,5 +1,6 @@
 import * as React from "react";
 import { useTranslation } from "react-i18next";
+import { isImeComposing } from "@/utils/domUtils";
 import type { TFunction } from "i18next";
 import { AlertTriangle, BookOpen, Check } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -430,6 +431,7 @@ export function MatrixSearch({
         containerClassName={className}
         onKeyDown={(event) => {
           if (event.key === "Enter" && onEnter) {
+            if (isImeComposing(event.nativeEvent)) return;
             event.preventDefault();
             onEnter();
           }

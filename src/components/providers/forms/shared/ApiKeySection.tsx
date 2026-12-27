@@ -5,6 +5,7 @@ import { toast } from "@/lib/toast";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import ApiKeyInput from "../ApiKeyInput";
 import type { ProviderCategory } from "@/types";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 interface ApiKeySectionProps {
   id?: string;
@@ -74,7 +75,7 @@ export function ApiKeySection({
 
   const openWebsite = () => {
     void settingsApi.openExternal(websiteUrl).catch((error: unknown) => {
-      console.error("[ApiKeySection] Failed to open external URL", error);
+      reportFrontendError("[ApiKeySection] Failed to open external URL", error);
       toast.error(extractErrorMessage(error) || String(error));
     });
   };

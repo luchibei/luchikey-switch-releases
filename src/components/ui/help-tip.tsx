@@ -58,7 +58,11 @@ function useHoverCard() {
       if (!pinned) schedule(false, CLOSE_DELAY);
     },
     onFocus: (event: React.FocusEvent<HTMLElement>) => {
-      if (!isKeyboardFocus(event.currentTarget)) return;
+      const target =
+        event.target instanceof HTMLElement
+          ? event.target
+          : event.currentTarget;
+      if (!isKeyboardFocus(target)) return;
       clear();
       setOpen(true);
     },

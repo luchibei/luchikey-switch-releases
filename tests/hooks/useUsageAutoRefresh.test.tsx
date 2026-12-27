@@ -20,6 +20,11 @@ import { usageKeys } from "@/lib/query/usage";
 import type { SessionSyncResult } from "@/types/usage";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
+const reportFrontendErrorMock = vi.hoisted(() => vi.fn());
+vi.mock("@/lib/frontendLogger", () => ({
+  reportFrontendError: reportFrontendErrorMock,
+}));
+
 vi.mock("@/lib/api/usage", () => ({
   usageApi: { syncSessionUsage: vi.fn() },
 }));
@@ -233,8 +238,8 @@ describe("useUsageAutoRefresh", () => {
     expect(syncMock).not.toHaveBeenCalled();
   });
 
-  it("still updates the last sync time after a scan error and retries next time", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+  it("still updates the last sync time after a scan error and backs off before retrying", async () => {
+    reportFrontendErrorMock.mockClear();
     syncMock.mockRejectedValueOnce(new Error("scan failed"));
     renderHook(
       () =>
@@ -245,8 +250,11 @@ describe("useUsageAutoRefresh", () => {
       { wrapper },
     );
     await flush();
-    expect(warn).toHaveBeenCalledTimes(1);
+    expect(reportFrontendErrorMock).toHaveBeenCalledTimes(1);
     expect(invalidate).toHaveBeenCalledTimes(1);
+    // 连续失败 1 次后指数退避 2x（10000ms）
+    await advance(5000);
+    expect(syncMock).toHaveBeenCalledTimes(1);
     await advance(5000);
     expect(syncMock).toHaveBeenCalledTimes(2);
     expect(invalidate).toHaveBeenCalledTimes(2);

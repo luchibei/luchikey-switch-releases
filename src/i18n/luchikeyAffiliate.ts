@@ -154,6 +154,7 @@ const zh: Messages = {
   shop: {
     hint: "已有兑换码？在上面兑换",
     openFailed: "商店没打开，请在浏览器里打开 {{url}}",
+    openedWithoutSso: "已打开商店，未能自动登录，请在浏览器中手动登录。",
   },
 };
 
@@ -300,6 +301,7 @@ const zhTW: Messages = {
   shop: {
     hint: "已有兌換碼？在上方兌換",
     openFailed: "商店沒有開啟，請在瀏覽器裡開啟 {{url}}",
+    openedWithoutSso: "已開啟商店，未能自動登入，請在瀏覽器中手動登入。",
   },
 };
 
@@ -453,6 +455,8 @@ const en: Messages = {
   shop: {
     hint: "Have a code? Redeem it above",
     openFailed: "Could not open the shop. Open {{url}} in your browser",
+    openedWithoutSso:
+      "Shop opened without automatic sign-in. Please sign in manually in your browser.",
   },
 };
 

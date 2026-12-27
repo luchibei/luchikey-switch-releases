@@ -10,7 +10,7 @@ use crate::codex_config::{
 };
 use crate::codex_rollout_file;
 use crate::codex_state_db::{codex_state_db_is_lockable, codex_state_db_paths};
-use crate::config::{atomic_write, copy_file, get_app_config_dir};
+use crate::config::{atomic_write, atomic_write_private, copy_file, get_app_config_dir};
 use crate::database::{is_official_seed_id, Database};
 use crate::error::AppError;
 use crate::settings::{
@@ -710,6 +710,7 @@ fn restore_codex_official_history_inner(
     }
 
     let mut restored_state_rows = 0;
+    let mut modified_state_dbs = Vec::new();
     for db_path in codex_state_db_paths(codex_dir, config_text) {
         if !codex_state_db_is_lockable(&db_path) {
             continue;
@@ -720,8 +721,17 @@ fn restore_codex_official_history_inner(
             &official_thread_ids,
             restore_backup_root,
         ) {
-            Ok(count) => restored_state_rows += count,
+            Ok(count) => {
+                restored_state_rows += count;
+                if count > 0 {
+                    modified_state_dbs.push((
+                        db_path.clone(),
+                        backup_codex_state_db_path(&db_path, codex_dir, restore_backup_root),
+                    ));
+                }
+            }
             Err(err) => {
+                rollback_modified_state_dbs(&modified_state_dbs);
                 rollback_modified_jsonl_files(&modified_jsonl);
                 return Err(err);
             }
@@ -1661,18 +1671,33 @@ pub(super) fn migrate_codex_state_dbs_excluding_to(
 ) -> Result<usize, AppError> {
     let config_text = read_codex_config_text().unwrap_or_default();
     let mut migrated = 0;
+    let mut modified_state_dbs = Vec::new();
     for db_path in codex_state_db_paths(codex_dir, &config_text) {
         if !codex_state_db_is_lockable(&db_path) {
             continue;
         }
-        migrated += migrate_codex_state_db_provider_bucket_excluding_to(
+        match migrate_codex_state_db_provider_bucket_excluding_to(
             &db_path,
             codex_dir,
             source_provider_ids,
             excluded_thread_ids,
             target_provider_id,
             backup_root,
-        )?;
+        ) {
+            Ok(count) => {
+                migrated += count;
+                if count > 0 {
+                    modified_state_dbs.push((
+                        db_path.clone(),
+                        backup_codex_state_db_path(&db_path, codex_dir, backup_root),
+                    ));
+                }
+            }
+            Err(err) => {
+                rollback_modified_state_dbs(&modified_state_dbs);
+                return Err(err);
+            }
+        }
     }
     Ok(migrated)
 }
@@ -1811,15 +1836,49 @@ pub(super) fn rollback_modified_jsonl_files(modified: &[(PathBuf, PathBuf)]) {
     }
 }
 
+fn backup_codex_state_db_path(db_path: &Path, codex_dir: &Path, backup_root: &Path) -> PathBuf {
+    backup_root
+        .join("state")
+        .join(relative_backup_path(db_path, codex_dir))
+}
+
+fn rollback_modified_state_dbs(modified: &[(PathBuf, PathBuf)]) {
+    for (db_path, backup_path) in modified.iter().rev() {
+        let restore_res = (|| -> Result<(), AppError> {
+            let backup_conn = Connection::open_with_flags(
+                backup_path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )
+            .map_err(|e| AppError::Database(format!("打开 Codex state DB 备份失败: {e}")))?;
+            let mut dest_conn = Connection::open(db_path)
+                .map_err(|e| AppError::Database(format!("打开待回滚 Codex state DB 失败: {e}")))?;
+            dest_conn
+                .busy_timeout(Duration::from_secs(5))
+                .map_err(|e| AppError::Database(format!("设置回滚 busy_timeout 失败: {e}")))?;
+            let backup = Backup::new(&backup_conn, &mut dest_conn)
+                .map_err(|e| AppError::Database(format!("初始化 Codex state DB 回滚失败: {e}")))?;
+            backup
+                .run_to_completion(std::ffi::c_int::MAX, Duration::from_millis(50), None)
+                .map_err(|e| AppError::Database(format!("写回 Codex state DB 备份失败: {e}")))?;
+            Ok(())
+        })();
+        if let Err(err) = restore_res {
+            log::error!(
+                "回滚 Codex state DB 失败 {} <- {}: {err}",
+                db_path.display(),
+                backup_path.display()
+            );
+        }
+    }
+}
+
 fn backup_codex_state_db(
     db_path: &Path,
     codex_dir: &Path,
     backup_root: &Path,
     source_conn: &Connection,
 ) -> Result<(), AppError> {
-    let backup_path = backup_root
-        .join("state")
-        .join(relative_backup_path(db_path, codex_dir));
+    let backup_path = backup_codex_state_db_path(db_path, codex_dir, backup_root);
     if let Some(parent) = backup_path.parent() {
         fs::create_dir_all(parent).map_err(|e| AppError::io(parent, e))?;
     }
@@ -1855,7 +1914,7 @@ fn backup_provider_settings_config(
     });
     let bytes =
         serde_json::to_vec_pretty(&payload).map_err(|e| AppError::JsonSerialize { source: e })?;
-    atomic_write(&backup_path, &bytes)
+    atomic_write_private(&backup_path, &bytes)
 }
 
 fn provider_settings_backup_filename(provider_id: &str) -> String {

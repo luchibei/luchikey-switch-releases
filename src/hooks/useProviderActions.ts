@@ -1,6 +1,7 @@
 import { useCallback } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
@@ -196,7 +197,7 @@ export function useProviderActions(
           }
         } catch (error) {
           // Log warning but don't block main flow - provider config is already saved
-          console.warn(
+          reportFrontendError(
             "[OpenClaw] Failed to register models to allowlist:",
             error,
           );
@@ -239,7 +240,7 @@ export function useProviderActions(
             await queryClient.invalidateQueries({ queryKey: openclawKeys.all });
           }
         } catch (error) {
-          console.warn(
+          reportFrontendError(
             "[OpenClaw] Failed to register edited models to allowlist:",
             error,
           );
@@ -250,7 +251,7 @@ export function useProviderActions(
       try {
         await providersApi.updateTrayMenu();
       } catch (trayError) {
-        console.error(
+        reportFrontendError(
           "Failed to update tray menu after updating provider",
           trayError,
         );

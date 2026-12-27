@@ -200,9 +200,12 @@ export function SubscriptionCheckoutDialog({
       ? normalizeCurrency(methodInfo.currency)
       : planCurrency;
     const usdToCnyRate = checkout.data?.subscriptionUsdToCnyRate ?? 0;
+    const crossCurrency = planCurrency !== methodCurrency;
     const fxApplied =
       planCurrency === "USD" && methodCurrency === "CNY" && usdToCnyRate > 0;
-    const payCurrency = fxApplied ? "CNY" : methodCurrency;
+    const fxUnavailable = crossCurrency && !fxApplied && !cardMethod;
+    // 跨币种且没有可用汇率时保留原标价币种，绝不把 $20 直接当 ¥20.00 显示或比限额
+    const payCurrency = fxApplied ? "CNY" : planCurrency;
     const digits = currencyDigits(payCurrency);
     const basePay = fxApplied
       ? roundAmount(effectivePlan.price * usdToCnyRate, digits)
@@ -219,7 +222,10 @@ export function SubscriptionCheckoutDialog({
       min === max ? money(min) : `${money(min)} – ${money(max)}`;
     return {
       fxApplied,
+      fxUnavailable,
       usdToCnyRate,
+      planCurrency,
+      methodCurrency,
       payCurrency,
       totalMin: low.total,
       totalMax: high.total,
@@ -239,7 +245,9 @@ export function SubscriptionCheckoutDialog({
   ]);
 
   const limitProblem = useMemo(() => {
-    if (!preview || cardMethod || !effectiveMethod) return null;
+    if (!preview || cardMethod || preview.fxUnavailable || !effectiveMethod) {
+      return null;
+    }
     const methodInfo = methodsMap.get(effectiveMethod);
     if (!methodInfo) return null;
     if (
@@ -263,9 +271,18 @@ export function SubscriptionCheckoutDialog({
     return null;
   }, [preview, cardMethod, effectiveMethod, methodsMap, locale, t]);
 
+  const fxProblem =
+    preview?.fxUnavailable && !cardMethod
+      ? t("luchikey.subscriptions.errors.fxUnavailable", {
+          planCurrency: preview.planCurrency,
+          methodCurrency: preview.methodCurrency,
+          defaultValue: `当前支付方式（${preview.methodCurrency}）与套餐币种（${preview.planCurrency}）不一致且汇率不可用，请更换支付方式或稍后重试。`,
+        })
+      : null;
+
   const shownError = paymentOff
     ? t("luchikey.pay.paymentDisabled")
-    : (error ?? limitProblem);
+    : (error ?? fxProblem ?? limitProblem);
 
   const hasExistingSub = useMemo(() => {
     if (!effectivePlan) return false;
@@ -287,6 +304,7 @@ export function SubscriptionCheckoutDialog({
       !effectivePlan ||
       !effectiveMethod ||
       paymentOff ||
+      fxProblem ||
       limitProblem ||
       submittingRef.current ||
       submitting
@@ -700,6 +718,7 @@ export function SubscriptionCheckoutDialog({
               !effectivePlan ||
               !effectiveMethod ||
               paymentOff ||
+              Boolean(fxProblem) ||
               Boolean(limitProblem)
             }
             loading={submitting}

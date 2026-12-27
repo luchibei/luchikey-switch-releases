@@ -22,8 +22,8 @@ import { deepClone } from "@/utils/deepClone";
 interface UniversalProviderFormModalProps {
   isOpen: boolean;
   onClose: () => void;
-  onSave: (provider: UniversalProvider) => void;
-  onSaveAndSync?: (provider: UniversalProvider) => void;
+  onSave: (provider: UniversalProvider) => Promise<boolean>;
+  onSaveAndSync?: (provider: UniversalProvider) => Promise<boolean>;
   editingProvider?: UniversalProvider | null;
   initialPreset?: UniversalProviderPreset | null;
 }
@@ -62,6 +62,7 @@ export function UniversalProviderFormModal({
   const [syncConfirmOpen, setSyncConfirmOpen] = useState(false);
   const [pendingProvider, setPendingProvider] =
     useState<UniversalProvider | null>(null);
+  const [submitting, setSubmitting] = useState(false);
 
   const visibleUniversalPresets = useMemo(
     () => filterEditionUniversalPresets(universalProviderPresets),
@@ -80,6 +81,7 @@ export function UniversalProviderFormModal({
     setShowApiKey(false);
     setSyncConfirmOpen(false);
     setPendingProvider(null);
+    setSubmitting(false);
     if (editingProvider) {
       // 编辑模式：加载现有数据
       setName(editingProvider.name);
@@ -221,8 +223,8 @@ requires_openai_auth = true`;
   }, [geminiEnabled, baseUrl, apiKey, models.gemini]);
 
   // 提交表单
-  const handleSubmit = useCallback(() => {
-    if (!name.trim() || !baseUrl.trim() || !apiKey.trim()) {
+  const handleSubmit = useCallback(async () => {
+    if (submitting || !name.trim() || !baseUrl.trim() || !apiKey.trim()) {
       return;
     }
 
@@ -261,9 +263,17 @@ requires_openai_auth = true`;
       provider.notes = notes.trim() || undefined;
     }
 
-    onSave(provider);
-    onClose();
+    setSubmitting(true);
+    try {
+      const ok = await onSave(provider);
+      if (ok) {
+        onClose();
+      }
+    } finally {
+      setSubmitting(false);
+    }
   }, [
+    submitting,
     editingProvider,
     name,
     baseUrl,
@@ -275,6 +285,7 @@ requires_openai_auth = true`;
     geminiEnabled,
     models,
     selectedPreset,
+    defaultFallbackPreset,
     onSave,
     onClose,
   ]);
@@ -345,32 +356,43 @@ requires_openai_auth = true`;
   }, [buildProvider, onSaveAndSync]);
 
   // 确认保存并同步
-  const confirmSaveAndSync = useCallback(() => {
-    if (!pendingProvider || !onSaveAndSync) return;
+  const confirmSaveAndSync = useCallback(async () => {
+    if (submitting || !pendingProvider || !onSaveAndSync) return;
 
-    onSaveAndSync(pendingProvider);
     setSyncConfirmOpen(false);
-    setPendingProvider(null);
-    onClose();
-  }, [pendingProvider, onSaveAndSync, onClose]);
+    setSubmitting(true);
+    try {
+      const ok = await onSaveAndSync(pendingProvider);
+      if (ok) {
+        setPendingProvider(null);
+        onClose();
+      }
+    } finally {
+      setSubmitting(false);
+    }
+  }, [submitting, pendingProvider, onSaveAndSync, onClose]);
 
   const renderFooter = ({ requestClose }: { requestClose: () => void }) => (
     <>
-      <Button variant="outline" onClick={requestClose}>
+      <Button variant="outline" onClick={requestClose} disabled={submitting}>
         {t("common.cancel", { defaultValue: "取消" })}
       </Button>
       {isEditMode && onSaveAndSync ? (
         <Button
           onClick={handleSaveAndSyncClick}
-          disabled={!name.trim() || !baseUrl.trim() || !apiKey.trim()}
+          disabled={
+            submitting || !name.trim() || !baseUrl.trim() || !apiKey.trim()
+          }
         >
           <RefreshCw className="mr-1.5 h-4 w-4" />
           {t("universalProvider.saveAndSync", { defaultValue: "保存并同步" })}
         </Button>
       ) : (
         <Button
-          onClick={handleSubmit}
-          disabled={!name.trim() || !baseUrl.trim() || !apiKey.trim()}
+          onClick={() => void handleSubmit()}
+          disabled={
+            submitting || !name.trim() || !baseUrl.trim() || !apiKey.trim()
+          }
         >
           {t("common.add", { defaultValue: "添加" })}
         </Button>
@@ -472,6 +494,11 @@ requires_openai_auth = true`;
                 variant="ghost"
                 size="icon"
                 className="absolute right-0 top-0 h-full px-3"
+                aria-label={
+                  showApiKey
+                    ? t("common.hide", { defaultValue: "隐藏" })
+                    : t("common.show", { defaultValue: "显示" })
+                }
                 onClick={() => setShowApiKey(!showApiKey)}
               >
                 {showApiKey ? (
@@ -526,6 +553,7 @@ requires_openai_auth = true`;
               <Switch
                 checked={claudeEnabled}
                 onCheckedChange={setClaudeEnabled}
+                aria-label="Claude Code"
               />
             </div>
             <div className="flex items-center justify-between rounded-lg border p-3">
@@ -536,6 +564,7 @@ requires_openai_auth = true`;
               <Switch
                 checked={codexEnabled}
                 onCheckedChange={setCodexEnabled}
+                aria-label="OpenAI Codex"
               />
             </div>
             <div className="flex items-center justify-between rounded-lg border p-3">
@@ -546,6 +575,7 @@ requires_openai_auth = true`;
               <Switch
                 checked={geminiEnabled}
                 onCheckedChange={setGeminiEnabled}
+                aria-label="Gemini CLI"
               />
             </div>
           </div>

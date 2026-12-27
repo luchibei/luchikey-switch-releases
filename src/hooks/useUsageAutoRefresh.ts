@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { focusManager, useQueryClient } from "@tanstack/react-query";
 import { usageApi } from "@/lib/api/usage";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { usageKeys } from "@/lib/query/usage";
 import type { SessionSyncResult } from "@/types/usage";
 
@@ -14,6 +15,7 @@ interface UsageAutoRefreshOptions {
 
 /** 随时间移动的范围多久重算一次：跨过午夜、滚动窗口移出旧记录都靠它 */
 const ROLLING_RANGE_REFRESH_MS = 60_000;
+const MAX_BACKOFF_MULTIPLIER = 8;
 
 /**
  * 用量页打开期间按所选间隔扫描会话日志：打开即扫一次，之后每隔一段扫一次，
@@ -44,36 +46,59 @@ export function useUsageAutoRefresh({
   useEffect(() => {
     if (!sessionAutoSyncEnabled || refreshIntervalMs <= 0 || paused) return;
     let disposed = false;
+    let timer: number | undefined;
+    let consecutiveFailures = 0;
+
+    const scheduleNext = () => {
+      if (disposed) return;
+      window.clearTimeout(timer);
+      const multiplier = Math.min(
+        MAX_BACKOFF_MULTIPLIER,
+        2 ** consecutiveFailures,
+      );
+      timer = window.setTimeout(
+        () => void scan(),
+        refreshIntervalMs * multiplier,
+      );
+    };
 
     const scan = async () => {
-      if (!focusManager.isFocused() || pendingSync.current) return;
+      if (disposed) return;
+      if (!focusManager.isFocused() || pendingSync.current) {
+        scheduleNext();
+        return;
+      }
+      let failed = false;
       try {
         const result = await syncSessionUsage();
         if (result.errors.length > 0) {
-          console.warn(
+          failed = true;
+          reportFrontendError(
             "[UsageDashboard] Session auto-sync errors",
             result.errors,
           );
         }
       } catch (error) {
-        // 静默扫描失败不弹提示，下一轮继续重试
-        console.warn("[UsageDashboard] Session auto-sync failed", error);
+        failed = true;
+        // 静默扫描失败不弹提示，下一轮指数退避重试
+        reportFrontendError("[UsageDashboard] Session auto-sync failed", error);
       }
+      consecutiveFailures = failed ? consecutiveFailures + 1 : 0;
       if (!disposed) {
         await queryClient.invalidateQueries({
           queryKey: [...usageKeys.all, "session-last-sync"],
         });
+        scheduleNext();
       }
     };
 
     void scan();
-    const timer = window.setInterval(() => void scan(), refreshIntervalMs);
     const unsubscribe = focusManager.subscribe((focused) => {
       if (focused) void scan();
     });
     return () => {
       disposed = true;
-      window.clearInterval(timer);
+      window.clearTimeout(timer);
       unsubscribe();
     };
   }, [

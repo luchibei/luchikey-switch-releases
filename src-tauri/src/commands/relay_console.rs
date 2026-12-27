@@ -29,7 +29,10 @@ pub async fn open_relay_console(
                 })
                 .await
             {
-                log::warn!("[relay_console] 切号后自动清理控制台数据失败: {e}");
+                log::warn!("[relay_console] 切号后自动清理控制台数据失败，已阻止打开窗口: {e}");
+                return Err(format!(
+                    "切号后清理控制台数据失败，为防止会话串号已取消打开，请关闭占用后重试: {e}"
+                ));
             }
             let url = account.console_handoff_url(path.as_deref()).await;
             if url.is_none() {

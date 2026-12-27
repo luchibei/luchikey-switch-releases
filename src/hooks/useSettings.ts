@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { useQueryClient } from "@tanstack/react-query";
 import { providersApi, settingsApi } from "@/lib/api";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { syncCurrentProvidersLiveSafe } from "@/utils/postChangeSync";
 import {
   invalidatePiDirectoryCaches,
@@ -102,9 +103,11 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
   // 2️⃣ 目录管理
   const {
     appConfigDir,
+    appConfigDirRef,
     resolvedDirs,
     isLoading: isDirectoryLoading,
     initialAppConfigDir,
+    initialAppConfigDirRef,
     commitAppConfigDir,
     updateDirectory,
     updateAppConfigDir,
@@ -118,6 +121,10 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
     onUpdateSettings: updateSettings,
     enabled: loadDirectories,
   });
+  const appConfigDirFallbackRef = useRef(appConfigDir);
+  appConfigDirFallbackRef.current = appConfigDir;
+  const initialAppConfigDirFallbackRef = useRef(initialAppConfigDir);
+  initialAppConfigDirFallbackRef.current = initialAppConfigDir;
 
   // 3️⃣ 元数据管理
   const {
@@ -190,7 +197,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
 
         const syncResult = await syncCurrentProvidersLiveSafe();
         if (!syncResult.ok) {
-          console.warn(
+          reportFrontendError(
             "[useSettings] Failed to sync providers after toggling Claude plugin",
             syncResult.error,
           );
@@ -202,7 +209,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
         }
         return true;
       } catch (error) {
-        console.warn(
+        reportFrontendError(
           "[useSettings] Failed to sync Claude plugin config",
           error,
         );
@@ -230,7 +237,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
         latestPersistedRef.current = reverted;
         queryClient.setQueryData?.(["settings"], reverted);
       } catch (rollbackError) {
-        console.error(
+        reportFrontendError(
           "[useSettings] Failed to rollback settings after side-effect failure",
           rollbackError,
         );
@@ -256,7 +263,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
         await settingsApi.setAutoLaunch(payload.launchOnStartup);
         return payload;
       } catch (error) {
-        console.error("Failed to update auto-launch:", error);
+        reportFrontendError("Failed to update auto-launch", error);
         toast.error(
           t("settings.autoLaunchFailed", {
             defaultValue: "设置开机自启失败",
@@ -289,7 +296,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
         }
         return payload;
       } catch (error) {
-        console.warn(
+        reportFrontendError(
           "[useSettings] Failed to sync Claude onboarding skip",
           error,
         );
@@ -430,7 +437,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
             window.localStorage.setItem("language", updates.language);
           }
         } catch (error) {
-          console.warn(
+          reportFrontendError(
             "[useSettings] Failed to persist language preference",
             error,
           );
@@ -440,12 +447,18 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
         try {
           await providersApi.updateTrayMenu();
         } catch (error) {
-          console.warn("[useSettings] Failed to refresh tray menu", error);
+          reportFrontendError(
+            "[useSettings] Failed to refresh tray menu",
+            error,
+          );
         }
 
         return { requiresRestart: false };
       } catch (error) {
-        console.error("[useSettings] Failed to auto-save settings", error);
+        reportFrontendError(
+          "[useSettings] Failed to auto-save settings",
+          error,
+        );
         throw error;
       }
     },
@@ -501,8 +514,14 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
           ...currentForm,
           ...overrides,
         };
-        const sanitizedAppDir = sanitizeDir(appConfigDir);
-        const previousAppDir = initialAppConfigDir;
+        const sanitizedAppDir = sanitizeDir(
+          appConfigDirRef
+            ? appConfigDirRef.current
+            : appConfigDirFallbackRef.current,
+        );
+        const previousAppDir = initialAppConfigDirRef
+          ? initialAppConfigDirRef.current
+          : initialAppConfigDirFallbackRef.current;
         const {
           webdavSync: _ignoredWebdavSync,
           s3Sync: _ignoredS3Sync,
@@ -555,7 +574,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
             window.localStorage.setItem("language", payload.language);
           }
         } catch (error) {
-          console.warn(
+          reportFrontendError(
             "[useSettings] Failed to persist language preference",
             error,
           );
@@ -564,7 +583,10 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
         try {
           await providersApi.updateTrayMenu();
         } catch (error) {
-          console.warn("[useSettings] Failed to refresh tray menu", error);
+          reportFrontendError(
+            "[useSettings] Failed to refresh tray menu",
+            error,
+          );
         }
 
         // 任一 app 的目录覆盖发生变化后，立即把当前状态投影到新的 live 目录。
@@ -580,7 +602,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
         ) {
           const syncResult = await syncCurrentProvidersLiveSafe();
           if (!syncResult.ok) {
-            console.warn(
+            reportFrontendError(
               "[useSettings] Failed to sync current providers after directory change",
               syncResult.error,
             );
@@ -678,7 +700,7 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
 
         return { requiresRestart: appDirChanged };
       } catch (error) {
-        console.error("[useSettings] Failed to save settings", error);
+        reportFrontendError("[useSettings] Failed to save settings", error);
         toast.error(
           t("notifications.settingsSaveFailed", {
             defaultValue: "保存设置失败: {{error}}",
@@ -689,12 +711,11 @@ export function useSettings(options?: UseSettingsOptions): UseSettingsResult {
       }
     },
     [
-      appConfigDir,
+      appConfigDirRef,
       commitAppConfigDir,
       data,
-      initialAppConfigDir,
+      initialAppConfigDirRef,
       invalidateWorkBuddyEditionCaches,
-      data,
       queryClient,
       saveMutation,
       setRequiresRestart,

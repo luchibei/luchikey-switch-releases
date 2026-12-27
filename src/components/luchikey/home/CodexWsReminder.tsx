@@ -25,7 +25,12 @@ function readDismissed(): boolean {
 export function CodexWsReminder() {
   const { t } = useTranslation();
   const { data: settings } = useSettingsQuery();
-  const { mode, codexWebSocket } = useToolRelayState("codex", undefined);
+  const { mode, codexWebSocket } = useToolRelayState(
+    "codex",
+    undefined,
+    undefined,
+    false,
+  );
   const { upgrading, upgrade } = useUpgradeCodexWebSocket();
   const [dismissed, setDismissed] = useState(readDismissed);
 

@@ -233,7 +233,7 @@ function BulkEditBody({
       } else if (diff.problem === "badAllowedModelLength") {
         setError(
           t("luchikey.keyTools.allowedModels.tooLong", {
-            model: "",
+            model: diff.model ?? "",
             maxBytes: MAX_ALLOWED_MODEL_BYTES,
           }),
         );

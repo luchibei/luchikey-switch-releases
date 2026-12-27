@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   AlertTriangle,
@@ -15,6 +15,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import type { EnvConflict } from "@/types/env";
 import { deleteEnvVars } from "@/lib/api/env";
 import { toast } from "@/lib/toast";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { maskValue } from "@/utils/deeplinkRisk";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import {
@@ -38,6 +39,8 @@ export function EnvWarningBanner({
   onDeleted,
 }: EnvWarningBannerProps) {
   const { t } = useTranslation();
+  const baseId = useId();
+  const selectAllId = `${baseId}-select-all`;
   const [isExpanded, setIsExpanded] = useState(false);
   const [selectedConflicts, setSelectedConflicts] = useState<Set<string>>(
     new Set(),
@@ -45,6 +48,30 @@ export function EnvWarningBanner({
   const [isDeleting, setIsDeleting] = useState(false);
   const [showConfirmDialog, setShowConfirmDialog] = useState(false);
   const [revealedKeys, setRevealedKeys] = useState<Set<string>>(new Set());
+
+  const validKeys = useMemo(
+    () => new Set(conflicts.map((c) => `${c.varName}:${c.sourcePath}`)),
+    [conflicts],
+  );
+
+  useEffect(() => {
+    setSelectedConflicts((prev) => {
+      if (prev.size === 0) return prev;
+      const next = new Set<string>();
+      for (const key of prev) {
+        if (validKeys.has(key)) next.add(key);
+      }
+      return next.size === prev.size ? prev : next;
+    });
+  }, [validKeys]);
+
+  const activeSelectedKeys = useMemo(() => {
+    const next = new Set<string>();
+    for (const key of selectedConflicts) {
+      if (validKeys.has(key)) next.add(key);
+    }
+    return next;
+  }, [selectedConflicts, validKeys]);
 
   const toggleReveal = (key: string) => {
     setRevealedKeys((prev) => {
@@ -60,7 +87,7 @@ export function EnvWarningBanner({
   }
 
   const toggleSelection = (key: string) => {
-    const newSelection = new Set(selectedConflicts);
+    const newSelection = new Set(activeSelectedKeys);
     if (newSelection.has(key)) {
       newSelection.delete(key);
     } else {
@@ -70,12 +97,10 @@ export function EnvWarningBanner({
   };
 
   const toggleSelectAll = () => {
-    if (selectedConflicts.size === conflicts.length) {
+    if (activeSelectedKeys.size === conflicts.length) {
       setSelectedConflicts(new Set());
     } else {
-      setSelectedConflicts(
-        new Set(conflicts.map((c) => `${c.varName}:${c.sourcePath}`)),
-      );
+      setSelectedConflicts(new Set(validKeys));
     }
   };
 
@@ -85,7 +110,7 @@ export function EnvWarningBanner({
 
     try {
       const conflictsToDelete = conflicts.filter((c) =>
-        selectedConflicts.has(`${c.varName}:${c.sourcePath}`),
+        activeSelectedKeys.has(`${c.varName}:${c.sourcePath}`),
       );
 
       if (conflictsToDelete.length === 0) {
@@ -107,7 +132,7 @@ export function EnvWarningBanner({
       setSelectedConflicts(new Set());
       onDeleted();
     } catch (error) {
-      console.error("删除环境变量失败:", error);
+      reportFrontendError("Failed to delete env vars", error);
       toast.error(t("env.delete.error"), {
         description: extractErrorMessage(error),
       });
@@ -186,12 +211,12 @@ export function EnvWarningBanner({
                 <div className="mt-4 space-y-3">
                   <div className="flex items-center gap-2 pb-2 border-b border-transparent">
                     <Checkbox
-                      id="select-all"
-                      checked={selectedConflicts.size === conflicts.length}
+                      id={selectAllId}
+                      checked={activeSelectedKeys.size === conflicts.length}
                       onCheckedChange={toggleSelectAll}
                     />
                     <label
-                      htmlFor="select-all"
+                      htmlFor={selectAllId}
                       className="text-sm font-medium text-warning-text cursor-pointer"
                     >
                       {t("env.actions.selectAll")}
@@ -199,8 +224,9 @@ export function EnvWarningBanner({
                   </div>
 
                   <div className="max-h-96 overflow-y-auto space-y-2">
-                    {conflicts.map((conflict) => {
+                    {conflicts.map((conflict, index) => {
                       const key = `${conflict.varName}:${conflict.sourcePath}`;
+                      const itemId = `${baseId}-conflict-${index}`;
                       const isRevealed = revealedKeys.has(key);
                       const maskedValue = maskValue(
                         conflict.varName,
@@ -216,14 +242,14 @@ export function EnvWarningBanner({
                           className="flex items-start gap-3 p-3 bg-surface rounded-md border border-transparent"
                         >
                           <Checkbox
-                            id={key}
-                            checked={selectedConflicts.has(key)}
+                            id={itemId}
+                            checked={activeSelectedKeys.has(key)}
                             onCheckedChange={() => toggleSelection(key)}
                           />
 
                           <div className="flex-1 min-w-0">
                             <label
-                              htmlFor={key}
+                              htmlFor={itemId}
                               className="block text-sm font-medium text-fg-1 cursor-pointer"
                             >
                               {conflict.varName}
@@ -271,7 +297,7 @@ export function EnvWarningBanner({
                       variant="outline"
                       size="sm"
                       onClick={() => setSelectedConflicts(new Set())}
-                      disabled={selectedConflicts.size === 0}
+                      disabled={activeSelectedKeys.size === 0}
                       className="text-warning-text border-transparent"
                     >
                       {t("env.actions.clearSelection")}
@@ -281,14 +307,14 @@ export function EnvWarningBanner({
                       variant="neutral"
                       size="sm"
                       onClick={() => setShowConfirmDialog(true)}
-                      disabled={selectedConflicts.size === 0 || isDeleting}
+                      disabled={activeSelectedKeys.size === 0 || isDeleting}
                       className="gap-1"
                     >
                       <Trash2 className="h-4 w-4" />
                       {isDeleting
                         ? t("env.actions.deleting")
                         : t("env.actions.deleteSelected", {
-                            count: selectedConflicts.size,
+                            count: activeSelectedKeys.size,
                           })}
                     </Button>
                   </div>
@@ -309,7 +335,7 @@ export function EnvWarningBanner({
             <DialogDescription asChild>
               <div className="space-y-2 text-sm text-muted-foreground">
                 <p>
-                  {t("env.confirm.message", { count: selectedConflicts.size })}
+                  {t("env.confirm.message", { count: activeSelectedKeys.size })}
                 </p>
                 <p className="text-sm text-fg-2">
                   {t("env.confirm.backupNotice")}

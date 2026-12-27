@@ -3,6 +3,7 @@ import { Loader2, Search, X } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { cn } from "@/lib/utils";
+import { isImeComposing } from "@/utils/domUtils";
 
 export interface SearchFieldProps
   extends Omit<
@@ -61,6 +62,7 @@ export const SearchField = React.forwardRef<HTMLInputElement, SearchFieldProps>(
           onChange={(event) => onValueChange(event.target.value)}
           onKeyDown={(event) => {
             if (event.key === "Escape" && value) {
+              if (isImeComposing(event.nativeEvent)) return;
               event.stopPropagation();
               event.preventDefault();
               onValueChange("");

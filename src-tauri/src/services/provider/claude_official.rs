@@ -71,9 +71,16 @@ pub fn with_login_switch<R>(
         Some(target) => switch_login(target)?,
         None => None,
     };
-    let result = write();
-    settle(previous, result.is_ok());
-    result
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(write)) {
+        Ok(result) => {
+            settle(previous, result.is_ok());
+            result
+        }
+        Err(payload) => {
+            settle(previous, false);
+            std::panic::resume_unwind(payload);
+        }
+    }
 }
 
 /// 换掉登录之前默认槽位里是什么：切换的后续步骤失败时用来换回去。

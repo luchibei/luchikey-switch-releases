@@ -6,6 +6,7 @@ import {
 } from "@/components/luchikey/kit";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { MAX_QUOTA_USD } from "./editKeyForm";
 
 const MAX_EXPIRY_DAYS = 3650;
 const STRICT_DECIMAL_RE = /^\d+(?:\.\d+)?$/;
@@ -24,13 +25,16 @@ export interface CreateKeyFieldErrors {
   ipBlacklist?: string;
 }
 
-/** 空 = 不限（null）；不是非负的十进制数 = "bad" */
-export function parseOptionalNumber(raw: string): number | null | "bad" {
+/** 空 = 不限（null）；不是非负的十进制数或超过上限 = "bad" */
+export function parseOptionalNumber(
+  raw: string,
+  max: number = MAX_QUOTA_USD,
+): number | null | "bad" {
   const value = raw.trim();
   if (!value) return null;
   if (!STRICT_DECIMAL_RE.test(value)) return "bad";
   const parsed = Number(value);
-  return Number.isFinite(parsed) ? parsed : "bad";
+  return Number.isFinite(parsed) && parsed <= max ? parsed : "bad";
 }
 
 /** 有效期要是 1–3650 的整数天 */

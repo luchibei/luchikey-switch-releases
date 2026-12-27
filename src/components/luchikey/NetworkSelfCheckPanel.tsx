@@ -234,9 +234,22 @@ export function NetworkSelfCheckPanel({
     [mountedRef],
   );
 
+  const recommendedOrigin =
+    report?.fastestOrigin ?? report?.preferredOrigin ?? null;
+  const currentPinnedOrigin = relayAccount?.status?.preferredOrigin ?? null;
+  const recommendedAlreadyPinned =
+    Boolean(recommendedOrigin) && currentPinnedOrigin === recommendedOrigin;
+
   const handlePinMirror = useCallback(async () => {
-    const origin = report?.preferredOrigin;
-    if (!origin || runningRef.current || repairBusyRef.current) return;
+    const origin = recommendedOrigin;
+    if (
+      !origin ||
+      recommendedAlreadyPinned ||
+      runningRef.current ||
+      repairBusyRef.current
+    ) {
+      return;
+    }
     repairBusyRef.current = true;
     setRepairBusy("pin");
     try {
@@ -266,7 +279,46 @@ export function NetworkSelfCheckPanel({
       repairBusyRef.current = false;
       if (mountedRef.current) setRepairBusy(null);
     }
-  }, [mountedRef, queryClient, relayAccount, report?.preferredOrigin, t]);
+  }, [
+    mountedRef,
+    queryClient,
+    recommendedAlreadyPinned,
+    recommendedOrigin,
+    relayAccount,
+    t,
+  ]);
+
+  const handleResetMirrorAuto = useCallback(async () => {
+    if (runningRef.current || repairBusyRef.current) return;
+    repairBusyRef.current = true;
+    setRepairBusy("pin");
+    try {
+      const nextStatus = await relayAccountApi.setPreferredOrigin(null);
+      setPreferredRelayOrigin(nextStatus?.effectiveOrigin ?? null);
+      if (nextStatus) {
+        queryClient?.setQueryData(relayQueryKeys.status, nextStatus);
+      }
+      relayAccount?.dismissGatewayError?.();
+      await queryClient?.invalidateQueries({
+        queryKey: relayQueryKeys.status,
+      });
+      toast.success(
+        t("luchikey.networkSelfCheck.mirrorResetAuto", {
+          defaultValue: "已切回自动选线",
+        }),
+      );
+    } catch (err) {
+      toast.error(
+        t("luchikey.networkSelfCheck.mirrorPinFailed", {
+          error: extractErrorMessage(err) || String(err),
+          defaultValue: `切回自动选线失败：${extractErrorMessage(err) || String(err)}`,
+        }),
+      );
+    } finally {
+      repairBusyRef.current = false;
+      if (mountedRef.current) setRepairBusy(null);
+    }
+  }, [mountedRef, queryClient, relayAccount, t]);
 
   const handleStartProxy = useCallback(async () => {
     if (!report || runningRef.current || repairBusyRef.current) return;
@@ -436,12 +488,14 @@ export function NetworkSelfCheckPanel({
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-            {report.preferredOrigin && (
+            {recommendedOrigin && (
               <Button
                 type="button"
                 variant="neutral"
                 size="compact"
-                disabled={running || repairBusy !== null}
+                disabled={
+                  running || repairBusy !== null || recommendedAlreadyPinned
+                }
                 data-testid="network-self-check-pin-mirror"
                 onClick={() => void handlePinMirror()}
               >
@@ -450,8 +504,33 @@ export function NetworkSelfCheckPanel({
                 ) : (
                   <Pin className="h-3.5 w-3.5" />
                 )}
-                {t("luchikey.networkSelfCheck.pinMirror", {
-                  defaultValue: "固定推荐镜像",
+                {recommendedAlreadyPinned
+                  ? t("luchikey.networkSelfCheck.mirrorAlreadyPinned", {
+                      defaultValue: "已固定",
+                    })
+                  : report.fastestOrigin &&
+                      report.preferredOrigin &&
+                      report.fastestOrigin !== report.preferredOrigin
+                    ? t("luchikey.networkSelfCheck.pinFastestMirror", {
+                        defaultValue: "固定最快镜像",
+                      })
+                    : t("luchikey.networkSelfCheck.pinMirror", {
+                        defaultValue: "固定推荐镜像",
+                      })}
+              </Button>
+            )}
+            {currentPinnedOrigin !== null && (
+              <Button
+                type="button"
+                variant="neutral"
+                size="compact"
+                disabled={running || repairBusy !== null}
+                data-testid="network-self-check-reset-auto-mirror"
+                onClick={() => void handleResetMirrorAuto()}
+              >
+                <RefreshCw className="h-3.5 w-3.5" />
+                {t("luchikey.login.switchMirrorAuto", {
+                  defaultValue: "切回自动选线",
                 })}
               </Button>
             )}
@@ -581,7 +660,9 @@ export function NetworkSelfCheckPanel({
                 {t("luchikey.networkSelfCheck.systemProxy", {
                   proxy: report.systemProxyDetected
                     ? redactSystemProxy(report.systemProxyDetected)
-                    : t("luchikey.networkSelfCheck.none", { defaultValue: "无" }),
+                    : t("luchikey.networkSelfCheck.none", {
+                        defaultValue: "无",
+                      }),
                   defaultValue: "系统代理：{{proxy}}",
                 })}
               </span>

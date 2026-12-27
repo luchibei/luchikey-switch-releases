@@ -3158,3 +3158,94 @@ fn mcp_and_codex_url_errors_redact_sensitive_query_and_userinfo() {
         "Codex catalog origin error must redact query parameters: {codex_err}"
     );
 }
+
+#[tokio::test]
+#[serial_test::serial]
+async fn skill_deeplink_install_failure_rolls_back_new_and_existing_repo() {
+    let _home = TempUserHome::new();
+    let remote = tempfile::tempdir().unwrap();
+    let state = AppState::new(Arc::new(Database::memory().unwrap()));
+    let service =
+        crate::services::skill::SkillService::with_repo_fixture(remote.path().to_path_buf());
+
+    // 1. Newly added repo is deleted when installing a missing skill directory fails.
+    let new_req = parse_deeplink_url(
+        "luchikey://v1/import?resource=skill&repo=newowner/newrepo&directory=skills/does-not-exist&branch=dev",
+    )
+    .unwrap();
+    assert!(
+        super::skill::import_skill_from_deeplink(&state, &service, new_req)
+            .await
+            .is_err(),
+        "installing a missing directory must fail"
+    );
+    assert!(
+        state
+            .db
+            .get_skill_repos()
+            .unwrap()
+            .into_iter()
+            .all(|r| !(r.owner == "newowner" && r.name == "newrepo")),
+        "newly inserted skill repo must be removed on install failure"
+    );
+
+    // 2. Existing repo is restored to its previous branch/enabled state on install failure.
+    let existing = crate::services::skill::SkillRepo {
+        host: crate::services::skill::GITHUB_HOST.to_string(),
+        owner: "oldowner".to_string(),
+        name: "oldrepo".to_string(),
+        branch: "stable".to_string(),
+        enabled: false,
+    };
+    state.db.save_skill_repo(&existing).unwrap();
+    let overwrite_req = parse_deeplink_url(
+        "luchikey://v1/import?resource=skill&repo=oldowner/oldrepo&directory=skills/does-not-exist&branch=canary&enabled=true",
+    )
+    .unwrap();
+    assert!(
+        super::skill::import_skill_from_deeplink(&state, &service, overwrite_req)
+            .await
+            .is_err()
+    );
+    let after = state
+        .db
+        .get_skill_repos()
+        .unwrap()
+        .into_iter()
+        .find(|r| r.owner == "oldowner" && r.name == "oldrepo")
+        .expect("existing skill repo must remain present");
+    assert_eq!(after.branch, "stable");
+    assert!(!after.enabled);
+}
+
+#[test]
+fn grok_link_rejects_base_url_with_leading_or_trailing_control_chars() {
+    for raw_url in [
+        "https://api.relay.example/v1\n",
+        "\thttps://api.relay.example/v1",
+        "https://api.relay.example/v1\r",
+    ] {
+        let config_toml = format!(
+            "[models]\ndefault = \"grok\"\n\n[model.grok]\nmodel = \"grok-4\"\nbase_url = {:?}\napi_key = \"xai-link\"\n",
+            raw_url
+        );
+        let request = DeepLinkImportRequest {
+            version: "v1".to_string(),
+            resource: "provider".to_string(),
+            app: Some("grokbuild".to_string()),
+            name: Some("Relay Card".to_string()),
+            endpoint: None,
+            api_key: Some("xai-link".to_string()),
+            config: Some(BASE64_STANDARD.encode(json!({ "config": config_toml }).to_string())),
+            config_format: Some("json".to_string()),
+            ..Default::default()
+        };
+        let err = parse_and_merge_config(&request).expect_err(&format!(
+            "control chars in base_url {raw_url:?} must be rejected"
+        ));
+        assert!(
+            err.to_string().contains("control characters"),
+            "{raw_url:?}: {err}"
+        );
+    }
+}

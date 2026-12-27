@@ -74,6 +74,10 @@ const zh: Messages = {
   deeplink: {
     mcp: {
       headers: "请求头",
+      invalidConfig: "MCP 配置解码失败或格式无效，无法预览。",
+    },
+    prompt: {
+      invalidContent: "提示词内容解码失败，无法预览。",
     },
     skill: {
       status: "导入后状态",
@@ -211,6 +215,13 @@ const zh: Messages = {
       "本应用帮你在 LuchiKey 中转站和官方账号之间一键切换 Claude Desktop / Claude Code / Codex / Gemini CLI。登录后在「API Key」页选一把 Key，点「用于…」就能用（不登录也可以在工具页面顶部点「配置中转站」，粘贴 API Key）；想回官方账号时，在首页把开关拨到「官方」。如果你之前已经配置过这些工具，现有设置会自动保存为名为 “default” 的供应商，不会丢失。",
     bodyOfficial:
       "切换只改连接地址和密钥，本地的会话记录不动，切过去可以接着聊。Codex 的新旧会话默认合并成同一组（新版 Codex 只允许继续当前供应商那一组的会话），合并前会自动备份；不需要的话可以在「设置」里关闭「统一 Codex 会话历史」并按备份还原。例外：在中转站上聊过的 Codex 会话，切到官方继续时可能因为官方解不开其中的加密推理内容而报错，这类会话请在中转站继续，或在官方新开会话。",
+  },
+  qoder: {
+    apiKeyHint: "本地免认证服务可留空，也支持 ${ENV_NAME} 环境变量引用。",
+    authType: "认证方式",
+    invalidProviderId:
+      "以字母或数字开头，只能包含字母、数字、点、下划线和连字符，不能使用保留名称。",
+    providerDefaultModel: "供应商默认模型",
   },
   providerForm: {
     partnerPromotion: {
@@ -392,6 +403,8 @@ const zh: Messages = {
       autostartEnable: "开启开机自启",
       autostartEnabled: "已开启开机自启",
       autostartFailed: "开启开机自启失败：{{detail}}",
+      autostartPersistFailed:
+        "系统开机自启已开启，但应用偏好保存失败，请稍后在设置中确认。",
       autostartDismiss: "不再提示",
     },
   },
@@ -419,6 +432,10 @@ const zhTW: Messages = {
   deeplink: {
     mcp: {
       headers: "請求標頭",
+      invalidConfig: "MCP 設定解碼失敗或格式無效，無法預覽。",
+    },
+    prompt: {
+      invalidContent: "提示詞內容解碼失敗，無法預覽。",
     },
     skill: {
       status: "匯入後狀態",
@@ -555,6 +572,13 @@ const zhTW: Messages = {
       "本應用程式幫你在 LuchiKey 中轉站和官方帳號之間一鍵切換 Claude Desktop / Claude Code / Codex / Gemini CLI。登入後在「API Key」頁選一把 Key，點「用於…」就能用（不登入也可以在工具頁面頂部點「設定中轉站」，貼上 API Key）；想回官方帳號時，在首頁把開關撥到「官方」。如果你之前已經設定過這些工具，現有設定會自動儲存為名為 “default” 的供應商，不會遺失。",
     bodyOfficial:
       "切換只改連線位址和金鑰，本機的對話記錄不動，切過去可以接著聊。Codex 的新舊對話預設合併成同一組（新版 Codex 只允許繼續目前供應商那一組的對話），合併前會自動備份；不需要的話可以在「設定」裡關閉「統一 Codex 會話歷史」並按備份還原。例外：在中轉站上聊過的 Codex 對話，切到官方繼續時可能因為官方解不開其中的加密推理內容而報錯，這類對話請在中轉站繼續，或在官方新開對話。",
+  },
+  qoder: {
+    apiKeyHint: "本機免驗證服務可留空，也支援 ${ENV_NAME} 環境變數參照。",
+    authType: "驗證方式",
+    invalidProviderId:
+      "以字母或數字開頭，只能包含字母、數字、點、底線和連字號，不能使用保留名稱。",
+    providerDefaultModel: "供應商預設模型",
   },
   providerForm: {
     partnerPromotion: {
@@ -737,6 +761,8 @@ const zhTW: Messages = {
       autostartEnable: "開啟開機自啟",
       autostartEnabled: "已開啟開機自啟",
       autostartFailed: "開啟開機自啟失敗：{{detail}}",
+      autostartPersistFailed:
+        "系統開機自啟已開啟，但應用程式偏好儲存失敗，請稍後在設定中確認。",
       autostartDismiss: "不再提示",
     },
   },
@@ -760,6 +786,10 @@ const enNewQuota: Messages = {
 const enNewDeeplink: Messages = {
   mcp: {
     headers: "Headers",
+    invalidConfig: "MCP configuration could not be decoded or is invalid.",
+  },
+  prompt: {
+    invalidContent: "Prompt content could not be decoded for preview.",
   },
   skill: {
     status: "Status after import",
@@ -930,6 +960,14 @@ const en: Messages = {
       "This app switches Claude Desktop, Claude Code, Codex and Gemini CLI between the LuchiKey relay and your official accounts with one click. After signing in, pick a key on the API Keys page and choose “Use for…” (without signing in you can still click “Set up relay” at the top of a tool's page and paste an API key); to go back, flip the switch on Home to “Official”. If these tools were already configured, the existing setup is saved as a provider named “default”, so nothing is lost.",
     bodyOfficial:
       "Switching only changes the endpoint and the key. Your local sessions stay where they are, and you can keep chatting after a switch. Codex sessions are merged into one group by default (recent Codex versions only continue sessions of the provider group in use); a backup is made first, and you can turn off “Unify Codex session history” in Settings and restore it. One exception: a Codex session that was used on the relay may fail when continued on the official account, because the official backend cannot read its encrypted reasoning. Continue such a session on the relay, or start a new one on the official account.",
+  },
+  qoder: {
+    apiKeyHint:
+      "Leave empty for local services without authentication. Environment references such as ${ENV_NAME} are supported.",
+    authType: "Authentication",
+    invalidProviderId:
+      "Start with a letter or digit and use only letters, digits, dots, underscores and dashes. Reserved names are not allowed.",
+    providerDefaultModel: "Provider default model",
   },
   providerForm: {
     partnerPromotion: {
@@ -1121,6 +1159,8 @@ const en: Messages = {
       autostartEnable: "Enable startup launch",
       autostartEnabled: "Launch on startup enabled",
       autostartFailed: "Failed to enable launch on startup: {{detail}}",
+      autostartPersistFailed:
+        "System launch on startup was enabled, but saving the app preference failed. Please verify it in Settings.",
       autostartDismiss: "Don't ask again",
     },
   },

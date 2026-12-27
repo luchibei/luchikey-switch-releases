@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { providersApi } from "@/lib/api";
 import { getOpenCodeModels } from "@/lib/api/model-fetch";
 import { useProvidersQuery } from "@/lib/query/queries";
@@ -113,7 +114,7 @@ export function useOmoModelSource({
           setEnabledOpencodeProviderIds(ids);
         }
       } catch (error) {
-        console.warn(
+        reportFrontendError(
           "[OMO_MODEL_SOURCE_LIVE_IDS_FAILED] failed to load live provider ids",
           error,
         );
@@ -178,12 +179,10 @@ export function useOmoModelSource({
           parsedConfig = parseOpencodeConfigStrict(provider.settingsConfig);
         } catch (error) {
           parseFailedProviders.push(providerKey);
-          console.warn(
+          reportFrontendError(
             "[OMO_MODEL_SOURCE_PARSE_FAILED] failed to parse provider settings",
-            {
-              providerKey,
-              error,
-            },
+            error,
+            providerKey,
           );
           continue;
         }

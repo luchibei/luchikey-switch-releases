@@ -615,7 +615,7 @@ fn insert_opencode_message(
 
     // OpenCode 使用 Anthropic 风格：input 是新鲜输入，cache 单独计
     // output 包含 reasoning tokens（按输出计费）
-    let output_with_reasoning = msg.output_tokens + msg.reasoning_tokens;
+    let output_with_reasoning = msg.output_tokens.saturating_add(msg.reasoning_tokens);
 
     let dedup_key = DedupKey {
         app_type: "opencode",
@@ -1650,5 +1650,37 @@ mod tests {
         assert_eq!(result.messages[0].1.model_id, "deepseek-v4.1-flash");
         assert_eq!(result.messages[1].1.input_tokens, 300);
         assert!(result.has_incomplete_usage);
+    }
+
+    #[test]
+    fn insert_opencode_message_saturates_output_plus_reasoning() -> Result<(), AppError> {
+        let db = Database::memory()?;
+        let msg = OpenCodeMessageData {
+            input_tokens: 100,
+            output_tokens: u32::MAX,
+            reasoning_tokens: 55,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost: 0.0,
+            model_id: "claude-sonnet-4-5".to_string(),
+            provider_id: None,
+            reasoning_effort: None,
+            timestamp_ms: 1_700_000_000_000,
+            latency_ms: 0,
+        };
+        assert!(insert_opencode_message(
+            &db,
+            "opencode_session:sat:m1",
+            &msg,
+            "sat"
+        )?);
+        let conn = lock_conn!(db.conn);
+        let stored_output: i64 = conn.query_row(
+            "SELECT output_tokens FROM proxy_request_logs WHERE request_id = 'opencode_session:sat:m1'",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(stored_output, i64::from(u32::MAX));
+        Ok(())
     }
 }

@@ -65,6 +65,7 @@ import { ClaudeStackSettingsSheet } from "./ClaudeStackSettingsSheet";
 import { useCodexPauseOfficialLogin } from "./CodexPauseOfficialLogin";
 import { useDesktopConfigMessages } from "./useDesktopConfigMessages";
 import { type AppIdWith, appHas } from "@/config/appSpecs";
+import { reportFrontendError } from "@/lib/frontendLogger";
 
 type ListCallbacks = Pick<
   React.ComponentProps<typeof ProviderList>,
@@ -363,7 +364,7 @@ export function SwitchModePanel({
       });
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
     } catch (error) {
-      console.error(
+      reportFrontendError(
         "[SwitchModePanel] Failed to save failover confirmation",
         error,
       );

@@ -92,15 +92,26 @@ const RecoveryCodesSchema = z
 /** 恢复码一共几个 */
 export const RECOVERY_CODE_COUNT = 8;
 
+const SendCodeSchema = z
+  .object({
+    countdown: z.number().finite().positive().optional(),
+  })
+  .passthrough()
+  .nullish();
+
 export const totpApi = {
   status: (): Promise<TotpStatus> => relayCall("totp.status", TotpStatusSchema),
 
   method: (): Promise<TotpVerifyMethod> =>
     relayCall("totp.method", MethodSchema),
 
-  /** 给登录邮箱发验证码（只在验明身份的方式是邮箱时用；60 秒内只能发一次） */
-  sendCode: (): Promise<void> =>
-    relayCall("totp.sendCode", z.unknown()).then(() => undefined),
+  /** 给登录邮箱发验证码（只在验明身份的方式是邮箱时用；优先用网关返回的 countdown，缺省 60 秒） */
+  sendCode: (): Promise<number | undefined> =>
+    relayCall("totp.sendCode", SendCodeSchema).then((res) =>
+      res && typeof res.countdown === "number" && res.countdown > 0
+        ? Math.ceil(res.countdown)
+        : undefined,
+    ),
 
   /** 开始设置：回密钥和二维码地址（再调一次会作废上一次的，网页和应用同时设置会互相顶掉） */
   setup: (identity: TotpIdentity): Promise<TotpSetup> =>

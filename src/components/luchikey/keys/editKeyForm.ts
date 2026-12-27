@@ -50,6 +50,8 @@ export type KeyFormProblem =
   | "badAllowedModelChars";
 
 export const MAX_KEY_NAME_LENGTH = 100;
+export const MAX_CONCURRENCY_LIMIT = 1_000_000;
+export const MAX_QUOTA_USD = 1_000_000;
 const MAX_IP_ENTRIES = 100;
 const MAX_IP_LENGTH = 64;
 const IPV4_PART_RE = /^(?:0|[1-9]\d{0,2})$/;
@@ -190,13 +192,15 @@ export function hasAnyWindowAtWarn(
 const STRICT_INT_RE = /^\d+$/;
 const STRICT_DECIMAL_RE = /^\d+(?:\.\d+)?$/;
 
-/** 留空 = 0（不限）；不是合法的非负数字（拒绝 0x/1e/+/- 等写法）时 null */
+/** 留空 = 0（不限）；不是合法的非负数字或超出上限（拒绝 0x/1e/+/- 等写法）时 null */
 export function limitValue(raw: string, integer = false): number | null {
   const text = raw.trim();
   if (!text) return 0;
   if (!(integer ? STRICT_INT_RE : STRICT_DECIMAL_RE).test(text)) return null;
   const value = Number(text);
   if (!Number.isFinite(value) || value < 0) return null;
+  const max = integer ? MAX_CONCURRENCY_LIMIT : MAX_QUOTA_USD;
+  if (value > max) return null;
   if (integer && !Number.isInteger(value)) return null;
   return value;
 }
@@ -243,7 +247,7 @@ export function groupsChanged(
   );
 }
 
-type Diff = { update: KeyUpdate } | { problem: KeyFormProblem };
+type Diff = { update: KeyUpdate } | { problem: KeyFormProblem; model?: string };
 
 /**
  * 表单 → 要发给网关的改动（只含改了的字段）；有不对的输入时回第一个问题。
@@ -314,6 +318,7 @@ export function keyUpdateFromForm(
           : modelsErr.kind === "tooLong"
             ? "badAllowedModelLength"
             : "badAllowedModelChars",
+      ...(modelsErr.kind !== "tooMany" && { model: modelsErr.model }),
     };
   }
 
