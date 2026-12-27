@@ -61,7 +61,6 @@ const LOCK_WAIT: Duration = if cfg!(test) {
 } else {
     Duration::from_secs(5)
 };
-const LOCK_RETRY: Duration = Duration::from_millis(100);
 
 /// 在终端里登录最多等这么久，过了就当放弃。
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(15 * 60);
@@ -1124,53 +1123,35 @@ fn unrecognized_format() -> AppError {
     )
 }
 
-/// CodeBuddy / WorkBuddy 共用的目录锁（proper-lockfile 风格）。离开作用域时释放。
-struct DirLock {
-    path: PathBuf,
-}
+/// CodeBuddy / WorkBuddy 共用的目录锁（proper-lockfile 风格）。
+/// 复用 `CcLock` 保证过期锁接管前二次校验 mtime 且 Drop 仅在归属未变时删除。
+struct DirLock(#[allow(dead_code)] crate::services::claude_account::cc_lock::CcLock);
 
 impl DirLock {
     async fn acquire(auth_dir: &Path) -> Result<Self, AppError> {
         let path = auth_dir.join(LOCK_DIRNAME);
-        let deadline = Instant::now() + LOCK_WAIT;
-        loop {
-            match std::fs::create_dir(&path) {
-                Ok(()) => return Ok(Self { path }),
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                    std::fs::create_dir_all(auth_dir).map_err(|e| AppError::io(auth_dir, e))?;
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                    if lock_is_stale(&path) && std::fs::remove_dir(&path).is_ok() {
-                        log::warn!("[CodebuddyAccount] 清理了过期的凭据文件锁");
-                        continue;
-                    }
-                    if Instant::now() >= deadline {
-                        return Err(AppError::localized(
-                            "codebuddy.account.locked",
-                            "CodeBuddy 正在写登录文件，请稍后再试",
-                            "CodeBuddy is writing its sign-in file. Try again shortly.",
-                        ));
-                    }
-                    tokio::time::sleep(LOCK_RETRY).await;
-                }
-                Err(error) => return Err(AppError::io(&path, error)),
-            }
-        }
+        let spec = crate::services::claude_account::cc_lock::LockSpec {
+            stale: LOCK_STALE,
+            wait: LOCK_WAIT,
+        };
+        let lock = tokio::task::spawn_blocking(move || {
+            crate::services::claude_account::cc_lock::CcLock::acquire(&path, spec)
+        })
+        .await
+        .map_err(|e| AppError::Message(format!("获取 CodeBuddy 文件锁任务失败: {e}")))?
+        .map_err(|err| match err {
+            AppError::Localized {
+                key: "claude.snapshot.lock_busy",
+                ..
+            } => AppError::localized(
+                "codebuddy.account.locked",
+                "CodeBuddy 正在写登录文件，请稍后再试",
+                "CodeBuddy is writing its sign-in file. Try again shortly.",
+            ),
+            other => other,
+        })?;
+        Ok(Self(lock))
     }
-}
-
-impl Drop for DirLock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir(&self.path);
-    }
-}
-
-fn lock_is_stale(path: &Path) -> bool {
-    std::fs::metadata(path)
-        .and_then(|meta| meta.modified())
-        .ok()
-        .and_then(|modified| modified.elapsed().ok())
-        .is_some_and(|age| age > LOCK_STALE)
 }
 
 #[cfg(test)]

@@ -204,9 +204,12 @@ const BLOCKED_DEFAULTS: Record<string, string> = {
   order_not_found: "未找到该订单",
   child_order: "子订单请随主订单一起开票",
   order_ownership: "该订单不属于当前账号",
+  order_ownership_mismatch: "该订单不属于当前账号",
   shop_user_disabled: "官方代充商店账号已被停用，暂不可开票",
+  user_disabled: "官方代充商店账号已被停用，暂不可开票",
   invalid_order_no: "订单号格式无效",
   invalid_amount: "订单金额无效，不可开票",
+  zero_amount: "订单金额为 0，不可开票",
 };
 
 export function invoiceBlockedReasonText(

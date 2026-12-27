@@ -291,7 +291,9 @@ async fn forward_relay_models(
                         response,
                         sticky_healthy,
                     } => {
-                        if (pos > 0 || plan.probe_primary) && sticky_healthy {
+                        if (pos > 0 || plan.probe_primary || plan.pending_healthy_notify)
+                            && sticky_healthy
+                        {
                             health.commit_healthy_at(
                                 &family_key,
                                 configured_idx,
@@ -316,7 +318,9 @@ async fn forward_relay_models(
                         return None;
                     }
                     RelayModelsAttempt::TerminalFailure { sticky_healthy } => {
-                        if (pos > 0 || plan.probe_primary) && sticky_healthy {
+                        if (pos > 0 || plan.probe_primary || plan.pending_healthy_notify)
+                            && sticky_healthy
+                        {
                             health.commit_healthy_at(
                                 &family_key,
                                 configured_idx,

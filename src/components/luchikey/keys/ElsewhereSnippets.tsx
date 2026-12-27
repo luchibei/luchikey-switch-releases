@@ -145,9 +145,23 @@ export function ElsewhereSnippets({
     isModelAllowedByList(CODEX_ASTRA_MODEL, allowedModels);
 
   const handleDownloadCatalog = async () => {
-    const content = buildCodexCatalogJson(
-      verifiedModels && verifiedModels.length > 0 ? verifiedModels : undefined,
-    );
+    const hasAllowlist = Boolean(allowedModels?.some((m) => m.trim()));
+    const verifiedFiltered =
+      verifiedModels && verifiedModels.length > 0
+        ? verifiedModels.filter((m) => isModelAllowedByList(m, allowedModels))
+        : [];
+    const concreteAllowed = hasAllowlist
+      ? (allowedModels ?? [])
+          .map((m) => m.trim())
+          .filter((m) => m !== "" && !m.includes("*"))
+      : [];
+    const catalogModels =
+      verifiedFiltered.length > 0
+        ? verifiedFiltered
+        : concreteAllowed.length > 0
+          ? concreteAllowed
+          : undefined;
+    const content = buildCodexCatalogJson(catalogModels);
     try {
       if (
         typeof Blob !== "undefined" &&

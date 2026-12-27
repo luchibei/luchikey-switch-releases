@@ -12,7 +12,7 @@ use crate::store::AppState;
 /// A remote sync backend (WebDAV or S3). Both backends' Tauri commands run
 /// the shared logic below; a backend only supplies its settings, service
 /// calls, and messages.
-pub(crate) trait SyncBackend {
+pub(crate) trait SyncBackend: 'static {
     type Settings: Send + Sync + 'static;
     /// Used in the "connection ok" message and the log prefix.
     const NAME: &'static str;
@@ -57,6 +57,7 @@ fn localized_app_error([key, zh, en]: [&'static str; 3]) -> AppError {
     AppError::localized(key, zh, en)
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
 fn persist_sync_error<B: SyncBackend>(settings: &mut B::Settings, error: &AppError, source: &str) {
     let message = error.to_string();
     let status = B::status_mut(settings);
@@ -65,12 +66,31 @@ fn persist_sync_error<B: SyncBackend>(settings: &mut B::Settings, error: &AppErr
     let _ = B::store_error(message, source.to_string());
 }
 
+async fn persist_sync_error_async<B: SyncBackend>(
+    settings: &mut B::Settings,
+    error: &AppError,
+    source: &'static str,
+) {
+    let message = error.to_string();
+    let status = B::status_mut(settings);
+    status.last_error = Some(message.clone());
+    status.last_error_source = Some(source.to_string());
+    let source_owned = source.to_string();
+    let _ = tokio::task::spawn_blocking(move || B::store_error(message, source_owned)).await;
+}
+
 fn require_enabled_settings<B: SyncBackend>() -> Result<B::Settings, AppError> {
     let settings = B::load().ok_or_else(|| localized_app_error(B::NOT_CONFIGURED))?;
     if !B::is_enabled(&settings) {
         return Err(localized_app_error(B::DISABLED));
     }
     Ok(settings)
+}
+
+async fn require_enabled_settings_async<B: SyncBackend>() -> Result<B::Settings, AppError> {
+    tokio::task::spawn_blocking(require_enabled_settings::<B>)
+        .await
+        .map_err(|e| AppError::Message(format!("读取同步配置任务失败: {e}")))?
 }
 
 fn resolve_secret_for_request<B: SyncBackend>(
@@ -127,7 +147,10 @@ pub(crate) async fn test_connection<B: SyncBackend>(
     preserve_empty_secret: Option<bool>,
 ) -> Result<Value, String> {
     let preserve_empty = preserve_empty_secret.unwrap_or(true);
-    let resolved = resolve_secret_for_request::<B>(settings, B::load(), preserve_empty, true);
+    let existing = tokio::task::spawn_blocking(B::load)
+        .await
+        .map_err(|e| format!("读取同步配置任务失败: {e}"))?;
+    let resolved = resolve_secret_for_request::<B>(settings, existing, preserve_empty, true);
     B::check_connection(&resolved).await?;
     Ok(json!({
         "success": true,
@@ -144,11 +167,11 @@ pub(crate) async fn sync_upload<B: SyncBackend>(
     // queued manual uploads observe settings edits/disables made by prior holders
     // and never overwrite a newer sync's committed status hash after lock release.
     run_with_sync_lock(async {
-        let mut settings = require_enabled_settings::<B>()?;
+        let mut settings = require_enabled_settings_async::<B>().await?;
         match B::upload(&db, &mut settings, allow_plaintext_overwrite).await {
             Ok(value) => Ok(value),
             Err(error) => {
-                persist_sync_error::<B>(&mut settings, &error, "manual");
+                persist_sync_error_async::<B>(&mut settings, &error, "manual").await;
                 Err(error)
             }
         }
@@ -168,11 +191,11 @@ pub(crate) async fn sync_download<B: SyncBackend>(
     // derived live configuration refresh inside the same global sync lock.
     let (mut result, post_sync_result) = run_download_with_lock::<B, _, _, _, _, _>(
         async {
-            let mut settings = require_enabled_settings::<B>()?;
+            let mut settings = require_enabled_settings_async::<B>().await?;
             match B::download(&db, &mut settings).await {
                 Ok(value) => Ok(value),
                 Err(error) => {
-                    persist_sync_error::<B>(&mut settings, &error, "manual");
+                    persist_sync_error_async::<B>(&mut settings, &error, "manual").await;
                     Err(error)
                 }
             }
@@ -210,39 +233,48 @@ where
 {
     let password_touched = password_touched.unwrap_or(false);
     let encryption_key_touched = encryption_key_touched.unwrap_or(false);
-    settings::try_mutate_settings(|app_settings| {
-        let slot = B::settings_slot_mut(app_settings);
-        let mut existing = slot.clone();
-        // Preserve server-owned fields and untouched secrets atomically under SETTINGS_STORE's
-        // write lock so concurrent status commits (e.g. `last_remote_manifest_hash`) cannot be
-        // overwritten between read and write.
-        let existing_status = existing.as_mut().map(|s| B::status_mut(s).clone());
-        let mut sync_settings = resolve_secret_for_request::<B>(
-            settings,
-            existing,
-            !password_touched,
-            !encryption_key_touched,
-        );
-        if let Some(status) = existing_status {
-            *B::status_mut(&mut sync_settings) = status;
-        }
+    tokio::task::spawn_blocking(move || {
+        settings::try_mutate_settings(|app_settings| {
+            let slot = B::settings_slot_mut(app_settings);
+            let mut existing = slot.clone();
+            // Preserve server-owned fields and untouched secrets atomically under SETTINGS_STORE's
+            // write lock so concurrent status commits (e.g. `last_remote_manifest_hash`) cannot be
+            // overwritten between read and write.
+            let existing_status = existing.as_mut().map(|s| B::status_mut(s).clone());
+            let mut sync_settings = resolve_secret_for_request::<B>(
+                settings,
+                existing,
+                !password_touched,
+                !encryption_key_touched,
+            );
+            if let Some(status) = existing_status {
+                *B::status_mut(&mut sync_settings) = status;
+            }
 
-        B::normalize_and_validate(&mut sync_settings)?;
-        *slot = Some(sync_settings);
-        Ok(())
-    })?;
+            B::normalize_and_validate(&mut sync_settings)?;
+            *slot = Some(sync_settings);
+            Ok(())
+        })
+    })
+    .await
+    .map_err(|e| format!("保存同步配置任务失败: {e}"))??;
     Ok(json!({ "success": true }))
 }
 
 /// Forget the saved config (connection, credentials, remote root, status) on
 /// this device. Remote snapshots are left untouched.
 pub(crate) async fn sync_clear_settings<B: SyncBackend>() -> Result<Value, String> {
-    run_with_sync_lock(async { B::store(None) }).await?;
+    run_with_sync_lock(async {
+        tokio::task::spawn_blocking(|| B::store(None))
+            .await
+            .map_err(|e| AppError::Message(format!("清理同步配置任务失败: {e}")))?
+    })
+    .await?;
     Ok(json!({ "success": true }))
 }
 
 pub(crate) async fn sync_fetch_remote_info<B: SyncBackend>() -> Result<Value, String> {
-    let settings = require_enabled_settings::<B>()?;
+    let settings = require_enabled_settings_async::<B>().await?;
     let info = B::fetch_remote_info(&settings).await?;
     Ok(info.unwrap_or(json!({ "empty": true })))
 }

@@ -1,9 +1,8 @@
-import { lazy, useCallback, useEffect } from "react";
+import { lazy, useCallback } from "react";
 import type { AppId } from "@/lib/api";
 import type { ProviderEditorSave } from "@/lib/api/providers";
 import type { Provider } from "@/types";
 import { useLastValidValue } from "@/hooks/useLastValidValue";
-import { preloadOnIdle } from "@/lib/preloadOnIdle";
 import {
   useEditProviderRequest,
   type EditProviderStore,
@@ -41,14 +40,8 @@ export function EditProviderHost({
   onSubmit,
   isProxyTakeover,
   currentProviderId,
-  shouldPreload = false,
 }: EditProviderHostProps) {
   const request = useEditProviderRequest(store);
-  // 编辑页连同表单一百多个模块，进入供应商页后空闲时先拉好，第一次点「编辑」不用现等
-  useEffect(() => {
-    if (!shouldPreload) return;
-    return preloadOnIdle(loadEditProviderDialog);
-  }, [shouldPreload]);
   // 关闭后保留最后一次的内容，供关闭动画期间显示
   const shown = useLastValidValue(request);
   const handleOpenChange = useCallback(

@@ -134,6 +134,7 @@ function DeferredKeyInput({
         }
       }}
       placeholder={placeholder}
+      aria-label={placeholder}
       className={className}
     />
   );
@@ -744,6 +745,9 @@ export function OmoFormFields({
           }
         }}
         placeholder={ADVANCED_PLACEHOLDER}
+        aria-label={t("omo.advancedJsonHint", {
+          defaultValue: "Advanced JSON options",
+        })}
         className="font-mono text-xs min-h-[130px] py-3"
       />
       {showHint && (

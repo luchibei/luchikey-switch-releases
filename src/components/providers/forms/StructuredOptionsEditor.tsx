@@ -4,6 +4,7 @@ import { Plus, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { Input } from "@/components/ui/input";
+import { isImeComposing } from "@/utils/domUtils";
 import { cn } from "@/lib/utils";
 
 interface StructuredOptionsEditorProps {
@@ -67,7 +68,7 @@ function OptionKeyInput({
       value={localValue}
       onChange={(event) => setLocalValue(event.target.value)}
       onKeyDown={(event) => {
-        if (event.key !== "Enter") return;
+        if (event.key !== "Enter" || isImeComposing(event.nativeEvent)) return;
         event.preventDefault();
         event.currentTarget.blur();
       }}
@@ -250,7 +251,12 @@ export function StructuredOptionsEditor({
                     updateDraft(draft.id, { key: event.target.value })
                   }
                   onKeyDown={(event) => {
-                    if (event.key !== "Enter") return;
+                    if (
+                      event.key !== "Enter" ||
+                      isImeComposing(event.nativeEvent)
+                    ) {
+                      return;
+                    }
                     event.preventDefault();
                     const valueInput = event.currentTarget.nextElementSibling;
                     if (valueInput instanceof HTMLElement) valueInput.focus();
@@ -266,7 +272,12 @@ export function StructuredOptionsEditor({
                     updateDraft(draft.id, { value: event.target.value })
                   }
                   onKeyDown={(event) => {
-                    if (event.key !== "Enter") return;
+                    if (
+                      event.key !== "Enter" ||
+                      isImeComposing(event.nativeEvent)
+                    ) {
+                      return;
+                    }
                     event.preventDefault();
                     commitDraft(draft);
                   }}

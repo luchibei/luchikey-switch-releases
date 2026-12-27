@@ -34,6 +34,7 @@ import { refreshPaymentSwitches } from "../wallet/payment/paymentSwitches";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { useTopUpState } from "../wallet/payment/useTopUpState";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
+import { requestRenewSubscription } from "../wallet/subscriptions/SubscriptionSection";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { CodexWsReminder } from "./CodexWsReminder";
 import { useHomeGreeting } from "./greeting";
@@ -279,6 +280,7 @@ export function HomePage({
               <SubscriptionNotices
                 subscriptions={subscriptionsQuery.data}
                 onOpenWallet={() => onNavigate("lkWallet")}
+                onRenewGroup={(groupId) => requestRenewSubscription(groupId)}
               />
             )}
           {sessionExpired && (

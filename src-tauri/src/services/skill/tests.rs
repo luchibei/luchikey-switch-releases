@@ -5118,28 +5118,29 @@ impl Drop for SyncMethodGuard<'_> {
 
 #[test]
 #[serial_test::serial]
-fn agy_sync_uses_real_directory_copy_under_auto_and_symlink() {
-    for method in [SyncMethod::Auto, SyncMethod::Symlink] {
+fn agy_sync_uses_real_directory_copy_under_auto_and_respects_explicit_symlink() {
+    // 1. Auto 模式下 AGY 使用真实目录副本，其他应用保留 symlink/junction
+    {
         let temp = tempdir().expect("tempdir");
         let _home = TestHomeGuard::set(temp.path());
         let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-        let _sync_method = SyncMethodGuard::set(&_home, method);
+        let _sync_method = SyncMethodGuard::set(&_home, SyncMethod::Auto);
 
         let ssot = SkillService::get_ssot_dir().unwrap().join("demo-skill");
         write_skill(&ssot, "demo");
 
         SkillService::sync_to_app_dir("demo-skill", &AppType::Agy)
-            .expect("agy sync must succeed as real directory copy");
+            .expect("agy sync must succeed as real directory copy under Auto");
         let agy_native = SkillService::get_app_skills_dir(&AppType::Agy)
             .unwrap()
             .join("demo-skill");
         assert!(
             agy_native.is_dir(),
-            "AGY skill directory must exist under {method:?}"
+            "AGY skill directory must exist under Auto"
         );
         assert!(
             !SkillService::is_symlink(&agy_native),
-            "AGY skill must be a real directory, not a symlink/junction under {method:?}"
+            "AGY skill must be a real directory, not a symlink/junction under Auto"
         );
         assert_eq!(
             fs::read(agy_native.join("SKILL.md")).unwrap(),
@@ -5147,17 +5148,46 @@ fn agy_sync_uses_real_directory_copy_under_auto_and_symlink() {
         );
 
         // 其他应用在 Auto 下仍保留链接/junction 语义（#10081）
-        if method == SyncMethod::Auto {
-            SkillService::sync_to_app_dir("demo-skill", &AppType::Claude)
-                .expect("claude sync should still succeed");
-            let claude_native = SkillService::get_app_skills_dir(&AppType::Claude)
-                .unwrap()
-                .join("demo-skill");
-            assert!(
-                SkillService::is_symlink(&claude_native),
-                "other apps keep symlink (junction on Windows) under Auto"
-            );
-        }
+        SkillService::sync_to_app_dir("demo-skill", &AppType::Claude)
+            .expect("claude sync should still succeed");
+        let claude_native = SkillService::get_app_skills_dir(&AppType::Claude)
+            .unwrap()
+            .join("demo-skill");
+        assert!(
+            SkillService::is_symlink(&claude_native),
+            "other apps keep symlink (junction on Windows) under Auto"
+        );
+    }
+
+    // 2. 显式选择 SyncMethod::Symlink 时，AGY 尊重软链接且 repair_agy_skill_links 跳过修复
+    {
+        let temp = tempdir().expect("tempdir");
+        let _home = TestHomeGuard::set(temp.path());
+        let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+        let _sync_method = SyncMethodGuard::set(&_home, SyncMethod::Symlink);
+        let db = Arc::new(Database::memory().unwrap());
+
+        let mut skill = poisoned_skill("local:demo-skill", "demo-skill");
+        skill.apps.agy = true;
+        db.save_skill(&skill).unwrap();
+
+        let ssot = SkillService::get_ssot_dir().unwrap().join("demo-skill");
+        write_skill(&ssot, "demo");
+
+        SkillService::sync_to_app_dir("demo-skill", &AppType::Agy)
+            .expect("agy sync must honor explicit Symlink method");
+        let agy_native = SkillService::get_app_skills_dir(&AppType::Agy)
+            .unwrap()
+            .join("demo-skill");
+        assert!(
+            SkillService::is_symlink(&agy_native),
+            "AGY skill must remain a symlink when SyncMethod::Symlink is explicitly selected"
+        );
+        assert_eq!(
+            SkillService::repair_agy_skill_links(&db).expect("repair skipped under Symlink"),
+            0
+        );
+        assert!(SkillService::is_symlink(&agy_native));
     }
 }
 
@@ -5226,7 +5256,7 @@ fn agy_refresh_and_update_convert_legacy_link_to_copy() {
     let temp = tempdir().expect("tempdir");
     let _home = TestHomeGuard::set(temp.path());
     let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _sync_method = SyncMethodGuard::set(&_home, SyncMethod::Symlink);
+    let _sync_method = SyncMethodGuard::set(&_home, SyncMethod::Auto);
 
     // 1. refresh_pi_skill_destination: AGY 的链接部署刷新后转为真实目录
     let ssot_a = SkillService::get_ssot_dir().unwrap().join("refresh-skill");
@@ -5321,7 +5351,7 @@ fn agy_import_replaces_existing_link_with_copy() {
     let temp = tempdir().expect("tempdir");
     let _home = TestHomeGuard::set(temp.path());
     let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-    let _sync_method = SyncMethodGuard::set(&_home, SyncMethod::Symlink);
+    let _sync_method = SyncMethodGuard::set(&_home, SyncMethod::Auto);
     let _pi_dir = crate::pi_config::test_support::TestAgentDir::new();
     let db = Arc::new(Database::memory().unwrap());
 

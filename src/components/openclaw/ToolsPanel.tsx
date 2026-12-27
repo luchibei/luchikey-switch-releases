@@ -110,6 +110,8 @@ const ToolsPanel: React.FC = () => {
 
       await saveToolsMutation.mutateAsync(newConfig);
       setConfig(newConfig);
+      setAllowList((prev) => prev.filter((item) => item.value.trim()));
+      setDenyList((prev) => prev.filter((item) => item.value.trim()));
       setSyncedTools(newConfig);
       toast.success(t("openclaw.tools.saveSuccess"));
     } catch (error) {

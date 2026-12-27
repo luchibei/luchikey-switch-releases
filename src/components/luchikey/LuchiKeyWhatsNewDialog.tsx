@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -40,21 +40,56 @@ function hasAnotherOpenDialog(): boolean {
   return document.querySelector('[role="dialog"][data-state="open"]') !== null;
 }
 
+const WHATS_NEW_DEFER_COOLDOWN_MS = 450;
+
 export function LuchiKeyWhatsNewDialog({
   deferred = false,
+  waitForDeferred = false,
+  onOpenChange,
 }: {
   deferred?: boolean;
+  waitForDeferred?: boolean;
+  onOpenChange?: (open: boolean) => void;
 } = {}) {
   const { t, i18n } = useTranslation();
   const [entry, setEntry] = useState<LuchiKeyWhatsNewEntry | null>(null);
   const [open, setOpen] = useState(false);
-  const visible = open && !deferred;
+  const [cooldownActive, setCooldownActive] = useState(false);
+  const prevDeferredRef = useRef(deferred);
+  const hasShownRef = useRef(false);
 
   useEffect(() => {
+    const wasDeferred = prevDeferredRef.current;
+    prevDeferredRef.current = deferred;
+    if (wasDeferred && !deferred && !hasShownRef.current) {
+      setCooldownActive(true);
+      const timer = window.setTimeout(() => {
+        setCooldownActive(false);
+      }, WHATS_NEW_DEFER_COOLDOWN_MS);
+      return () => window.clearTimeout(timer);
+    }
+  }, [deferred]);
+
+  const visible =
+    open &&
+    (hasShownRef.current || (!deferred && !waitForDeferred && !cooldownActive));
+
+  if (visible) {
+    hasShownRef.current = true;
+  }
+
+  useEffect(() => {
+    onOpenChange?.(visible);
     if (visible) {
       deferPopupsThisSession();
     }
-  }, [visible]);
+  }, [onOpenChange, visible]);
+
+  useEffect(() => {
+    return () => {
+      onOpenChange?.(false);
+    };
+  }, [onOpenChange]);
 
   useEffect(() => {
     let active = true;

@@ -5187,7 +5187,11 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
         "lightweight_mode" => {
             let app = app.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                let _ = toggle_lightweight_mode_blocking(&app);
+                if let Err(e) = toggle_lightweight_mode_blocking(&app) {
+                    // CheckMenuItem 点击时系统会先翻转勾号：切换失败必须按真实状态重建菜单以回滚勾选态。
+                    log::error!("托盘切换轻量模式失败，已回滚菜单勾选态: {e}");
+                    refresh_tray_menu(&app);
+                }
             });
         }
         "quit" => {

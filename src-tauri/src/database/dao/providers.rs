@@ -432,7 +432,8 @@ impl Database {
                 params![provider.id, app_type],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
-            .ok();
+            .optional()
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
         let is_update = existing.is_some();
         let (is_current, in_failover_queue) = match existing {

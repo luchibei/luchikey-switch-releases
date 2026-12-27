@@ -184,12 +184,16 @@ export function AvailableChannelsView({
   currencyMeta = null,
   displayCurrency = "USD",
   usdToCnyRate = 0,
+  serverTimezone,
+  serverUtcOffset,
 }: {
   signedIn: boolean;
   onCreateKeyForGroup?: (groupId: number) => void;
   currencyMeta?: PricingCurrency | null;
   displayCurrency?: PriceDisplayCurrency;
   usdToCnyRate?: number;
+  serverTimezone?: string;
+  serverUtcOffset?: string;
 }) {
   const { t, i18n } = useTranslation();
   const fmtAmount = useCallback(
@@ -430,6 +434,8 @@ export function AvailableChannelsView({
               onCopyModel={handleCopyModel}
               onCreateKeyForGroup={signedIn ? handleCreateKey : undefined}
               fmtAmount={fmtAmount}
+              serverTimezone={serverTimezone}
+              serverUtcOffset={serverUtcOffset}
             />
           ))}
         </div>
@@ -490,6 +496,8 @@ const ChannelCard = memo(function ChannelCard({
   onCopyModel,
   onCreateKeyForGroup,
   fmtAmount,
+  serverTimezone,
+  serverUtcOffset,
 }: {
   channel: AvailableChannel;
   index: number;
@@ -498,6 +506,8 @@ const ChannelCard = memo(function ChannelCard({
   onCopyModel: (name: string) => void;
   onCreateKeyForGroup?: (groupId: number) => void;
   fmtAmount: (amount: number) => string;
+  serverTimezone?: string;
+  serverUtcOffset?: string;
 }) {
   const { t, i18n } = useTranslation();
   const sections = channel.platforms ?? [];
@@ -564,6 +574,8 @@ const ChannelCard = memo(function ChannelCard({
               onCopyModel={onCopyModel}
               onCreateKeyForGroup={onCreateKeyForGroup}
               fmtAmount={fmtAmount}
+              serverTimezone={serverTimezone}
+              serverUtcOffset={serverUtcOffset}
             />
           ))}
         </div>
@@ -645,6 +657,8 @@ const ChannelPlatformBlock = memo(function ChannelPlatformBlock({
   onCopyModel,
   onCreateKeyForGroup,
   fmtAmount,
+  serverTimezone,
+  serverUtcOffset,
 }: {
   section: AvailableChannelPlatformSection;
   groupRates?: RelayGroupRates;
@@ -652,6 +666,8 @@ const ChannelPlatformBlock = memo(function ChannelPlatformBlock({
   onCopyModel: (name: string) => void;
   onCreateKeyForGroup?: (groupId: number) => void;
   fmtAmount: (amount: number) => string;
+  serverTimezone?: string;
+  serverUtcOffset?: string;
 }) {
   const { t, i18n } = useTranslation();
   const [expanded, setExpanded] = useState(false);
@@ -747,6 +763,9 @@ const ChannelPlatformBlock = memo(function ChannelPlatformBlock({
                           group.peakRateMultiplier as number,
                         ),
                       })}
+                      {serverTimezone || serverUtcOffset
+                        ? ` (${serverTimezone || serverUtcOffset})`
+                        : ` (${t("luchikey.pricing.peakTimezoneUnknownShort", { defaultValue: "时区未配置" })})`}
                     </StatusPill>
                   )}
                   {onCreateKeyForGroup && group.id > 0 && (

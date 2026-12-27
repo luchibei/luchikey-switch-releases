@@ -125,7 +125,9 @@ export function SubscriptionItem({
           {subscription.expiresAt && (
             <span className="lk-num text-[12px] text-[var(--lk-ink-3)]">
               {days === 0
-                ? t("luchikey.subscriptions.expiresToday")
+                ? t("luchikey.subscriptions.expiresWithin24h", {
+                    defaultValue: "24 小时内到期",
+                  })
                 : days !== null && days > 0
                   ? t("luchikey.subscriptions.daysLeft", { n: days })
                   : t("luchikey.subscriptions.expiresAt", {

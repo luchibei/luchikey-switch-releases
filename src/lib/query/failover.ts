@@ -1,5 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
+import { invoke } from "@tauri-apps/api/core";
 import { failoverApi } from "@/lib/api/failover";
+import type { ProviderHealth } from "@/types/proxy";
 import { toast } from "@/lib/toast";
 import { useTranslation } from "react-i18next";
 import { extractErrorMessage } from "@/utils/errorUtils";
@@ -8,8 +10,30 @@ import { getAppLabel } from "@/config/appConfig";
 
 // ========== 熔断器 Hooks ==========
 
+export const providersHealthQueryKey = (appType: string) =>
+  ["providersHealth", appType] as const;
+
 /**
- * 获取供应商健康状态
+ * 批量获取某个应用下所有供应商健康状态（N -> 1 IPC）
+ */
+export function useProvidersHealth(appType: string, enabled = true) {
+  return useQuery({
+    queryKey: providersHealthQueryKey(appType),
+    queryFn: async (): Promise<Record<string, ProviderHealth>> => {
+      const result = await invoke<Record<string, ProviderHealth>>(
+        "get_providers_health",
+        { appType },
+      );
+      return result ?? {};
+    },
+    enabled: enabled && !!appType,
+    refetchInterval: 5000, // 批量每 5 秒刷新一次
+    retry: false,
+  });
+}
+
+/**
+ * 获取供应商健康状态（单卡兼容/回退路径）
  */
 export function useProviderHealth(
   providerId: string,
@@ -102,6 +126,9 @@ export function useRemoveFromFailoverQueue() {
       // 清除该供应商的健康状态缓存（退出队列后不再需要健康监控）
       queryClient.invalidateQueries({
         queryKey: ["providerHealth", variables.providerId, variables.appType],
+      });
+      queryClient.invalidateQueries({
+        queryKey: providersHealthQueryKey(variables.appType),
       });
       // 清除该供应商的熔断器统计缓存
       queryClient.invalidateQueries({

@@ -9,6 +9,7 @@ import {
   deeplinkApi,
 } from "@/lib/api/deeplink";
 import { toast } from "@/lib/toast";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { localizeDeeplinkError } from "@/utils/deeplinkError";
 
 const DeepLinkImportModal = lazy(() =>
@@ -87,7 +88,11 @@ export function DeepLinkImportDialog() {
     ): Promise<"opened" | "handled" | "aborted"> => {
       if (pending.kind === "error") {
         if (disposed) return "aborted";
-        console.error("Deep link error:", pending);
+        reportFrontendError(
+          "[DeepLink] Parse error",
+          pending.error,
+          pending.url,
+        );
         toast.error(tRef.current("deeplink.parseError"), {
           description: localizeDeeplinkError(tRef.current, pending.error),
         });
@@ -102,7 +107,7 @@ export function DeepLinkImportDialog() {
           next = await deeplinkApi.mergeDeeplinkConfig(incoming);
         } catch (error) {
           if (disposed) return "aborted";
-          console.error("Failed to merge config:", error);
+          reportFrontendError("[DeepLink] Failed to merge config", error);
           toast.error(tRef.current("deeplink.configMergeError"), {
             description: localizeDeeplinkError(tRef.current, error),
           });

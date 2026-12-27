@@ -72,6 +72,135 @@ const ASSIGNMENT_CHARS: &[u8] = b" \t\r\n=:'\"";
 /// 业务标识符的常见变量名后缀。`order_id=xxxxx` 这类不应被当密钥。
 const BENIGN_ID_SUFFIXES: &[&str] = &["_id", "_uuid", "_uid", "_oid", "_no", "_seq"];
 
+/// 常见域名顶级域（裸域名如 `sub2api.luchikey.com` 不应被 generic-api-key 当密钥）
+const COMMON_DOMAIN_TLDS: &[&str] = &[
+    "com",
+    "cn",
+    "net",
+    "org",
+    "io",
+    "ai",
+    "dev",
+    "app",
+    "co",
+    "me",
+    "cc",
+    "gg",
+    "xyz",
+    "top",
+    "vip",
+    "pro",
+    "cloud",
+    "site",
+    "tech",
+    "online",
+    "store",
+    "info",
+    "biz",
+    "edu",
+    "gov",
+    "mil",
+    "int",
+    "uk",
+    "de",
+    "fr",
+    "jp",
+    "kr",
+    "sg",
+    "hk",
+    "tw",
+    "au",
+    "ca",
+    "us",
+    "eu",
+    "ru",
+    "nl",
+    "ch",
+    "se",
+    "no",
+    "fi",
+    "dk",
+    "it",
+    "es",
+    "br",
+    "in",
+    "local",
+    "localhost",
+    "internal",
+    "lan",
+    "corp",
+    "home",
+    "arpa",
+    "example",
+    "test",
+    "invalid",
+];
+
+/// 非密钥语义的常见键名后缀（规范化为小写下划线分词后按词边界匹配）。
+const NON_SECRET_KEY_SUFFIXES: &[&str] = &[
+    // 缓存 / 幂等 / 存储 / 分片 / 界面键
+    "cache_key",
+    "idempotency_key",
+    "storage_key",
+    "sort_key",
+    "partition_key",
+    "shard_key",
+    "routing_key",
+    "dedup_key",
+    "dedupe_key",
+    "i18n_key",
+    "translation_key",
+    "locale_key",
+    "pref_key",
+    "prefs_key",
+    "setting_key",
+    "settings_key",
+    "query_key",
+    "tab_key",
+    "route_key",
+    "shortcut_key",
+    // 非凭证类 token（请求追踪 / 分页 / 取消 / 防重放）
+    "request_token",
+    "page_token",
+    "continuation_token",
+    "pagination_token",
+    "cursor_token",
+    "cancel_token",
+    "cancellation_token",
+    "csrf_token",
+    "xsrf_token",
+    "idempotency_token",
+    "sync_token",
+    "resume_token",
+    // 配置元信息：Header 名 / 环境变量名 / 鉴权模式 / 主机域名
+    "auth_header",
+    "auth_header_name",
+    "api_key_header",
+    "token_header",
+    "secret_header",
+    "auth_scheme",
+    "auth_mode",
+    "auth_type",
+    "auth_method",
+    "auth_provider",
+    "token_type",
+    "key_type",
+    "api_key_env",
+    "token_env",
+    "secret_env",
+    "env_var",
+    "env_name",
+    "header_name",
+    "api_host",
+    "api_domain",
+    "auth_host",
+    "auth_domain",
+    "auth_url",
+    "auth_uri",
+    "api_base_url",
+    "api_url",
+];
+
 /// 常见占位符词（大小写不敏感的子串匹配）
 const COMMON_PLACEHOLDERS: &[&str] = &[
     "REPLACE_ME",
@@ -577,9 +706,14 @@ impl SecretDetector {
                 if r.entropy > 0.0 && !entropy_at_least(cand, r.entropy) {
                     continue; // 复刻 gitleaks 的熵阈值
                 }
-                // 专用规则已识别凭证格式，不能再把 webhook URL、hex 或 UUID 密钥当误报。
+                // 专用规则已识别凭证格式，不能再把 webhook URL、裸域名、非密钥键名、逻辑或表达式、hex 或 UUID 密钥当误报。
                 if (r.is_generic
                     && (looks_like_url_match(whole.as_str())
+                        || looks_like_bare_domain(cand)
+                        || is_generic_non_secret_context(
+                            whole.as_str(),
+                            s.saturating_sub(whole.start()),
+                        )
                         || is_hex_hash(cand)
                         || is_uuid(cand)
                         || is_business_id_assignment(whole.as_str())
@@ -595,9 +729,15 @@ impl SecretDetector {
 
         // Route 2: 上下文口令，只脱 value（第 2 个分组）
         for caps in RE_CONTEXT_SECRET.captures_iter(text) {
-            let Some(m) = caps.get(2) else { continue };
+            let (Some(kw), Some(m)) = (caps.get(1), caps.get(2)) else {
+                continue;
+            };
             let value = m.as_str();
-            if is_template_var(value) || is_context_placeholder(value) {
+            let full_key = extract_identifier_around(text, kw.start(), kw.end(), kw.end());
+            if is_template_var(value)
+                || is_context_placeholder(value)
+                || is_non_secret_key_name(full_key)
+            {
                 continue;
             }
             push(&mut spans, m.start(), m.end());
@@ -651,6 +791,146 @@ fn looks_like_url_match(s: &str) -> bool {
     s.contains("://") || RE_HOST_PORT_PREFIX.is_match(s)
 }
 
+/// 裸域名（如 `sub2api.luchikey.com` / `sub2api.luchikey.cn`），无协议头与端口。
+fn looks_like_bare_domain(s: &str) -> bool {
+    if !s.contains('.') || s.len() > 253 {
+        return false;
+    }
+    let mut count = 0usize;
+    let mut last = "";
+    for label in s.split('.') {
+        let bytes = label.as_bytes();
+        if bytes.is_empty() || bytes.len() > 63 {
+            return false;
+        }
+        if !bytes[0].is_ascii_alphanumeric() || !bytes[bytes.len() - 1].is_ascii_alphanumeric() {
+            return false;
+        }
+        let mut has_digit = false;
+        let mut prev_case = 0u8;
+        let mut case_flips = 0usize;
+        for &b in bytes {
+            if b.is_ascii_digit() {
+                has_digit = true;
+            } else if b.is_ascii_uppercase() {
+                if prev_case == 2 {
+                    case_flips += 1;
+                }
+                prev_case = 1;
+            } else if b.is_ascii_lowercase() {
+                if prev_case == 1 {
+                    case_flips += 1;
+                }
+                prev_case = 2;
+            } else if b != b'-' {
+                return false;
+            }
+        }
+        // 含数字且大小写高频交替的片段更像随机 token，而非主机名
+        if has_digit && case_flips >= 3 {
+            return false;
+        }
+        count += 1;
+        last = label;
+    }
+    if count < 2 || !last.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    let tld_lower = last.to_ascii_lowercase();
+    if COMMON_DOMAIN_TLDS.contains(&tld_lower.as_str()) {
+        return true;
+    }
+    count >= 3 && (2..=6).contains(&last.len()) && s.bytes().all(|b| !b.is_ascii_uppercase())
+}
+
+/// 从 generic-api-key 的完整命中中拆出「左侧键名」与「分隔符段」。
+fn split_generic_prefix(whole: &str, secret_rel_start: usize) -> (&str, &str) {
+    let prefix = whole.get(..secret_rel_start).unwrap_or("");
+    let sep_idx = prefix
+        .find(['=', '>', ':', '|', '?', ',', '\'', '"', '`'])
+        .unwrap_or(prefix.len());
+    (prefix[..sep_idx].trim(), &prefix[sep_idx..])
+}
+
+/// 代码里的 `a || b`（逻辑或）不是赋值；保留 `||=` 复合赋值。
+fn is_logical_or_separator(sep: &str) -> bool {
+    sep.contains("||") && !sep.contains("||=")
+}
+
+/// generic-api-key 的左侧键名或分隔符属于非密钥语境（非密钥键名 / 逻辑或表达式）。
+fn is_generic_non_secret_context(whole: &str, secret_rel_start: usize) -> bool {
+    let (lhs, sep) = split_generic_prefix(whole, secret_rel_start);
+    is_logical_or_separator(sep) || is_non_secret_key_name(lhs)
+}
+
+/// 把键名规范化为小写下划线分词（处理 camelCase / PascalCase / kebab-case / dot.case / 空格）。
+fn normalize_key_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 4);
+    let chars: Vec<char> = raw.chars().collect();
+    for (i, &c) in chars.iter().enumerate() {
+        if matches!(c, '_' | '-' | '.' | ' ' | '\t') {
+            if !out.is_empty() && !out.ends_with('_') {
+                out.push('_');
+            }
+            continue;
+        }
+        if c.is_ascii_uppercase() {
+            let prev_lower_or_digit =
+                i > 0 && (chars[i - 1].is_ascii_lowercase() || chars[i - 1].is_ascii_digit());
+            let prev_upper = i > 0 && chars[i - 1].is_ascii_uppercase();
+            let next_lower = i + 1 < chars.len() && chars[i + 1].is_ascii_lowercase();
+            if !out.is_empty()
+                && !out.ends_with('_')
+                && (prev_lower_or_digit || (prev_upper && next_lower))
+            {
+                out.push('_');
+            }
+            out.push(c.to_ascii_lowercase());
+        } else {
+            for lc in c.to_lowercase() {
+                out.push(lc);
+            }
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
+fn has_normalized_suffix(norm: &str, suffix: &str) -> bool {
+    norm == suffix
+        || norm
+            .strip_suffix(suffix)
+            .is_some_and(|prefix| prefix.ends_with('_'))
+}
+
+fn is_non_secret_key_name(raw_lhs: &str) -> bool {
+    let norm = normalize_key_name(raw_lhs);
+    if norm.is_empty() {
+        return false;
+    }
+    NON_SECRET_KEY_SUFFIXES
+        .iter()
+        .any(|suffix| has_normalized_suffix(&norm, suffix))
+}
+
+/// 提取 `text` 中包含 `[kw_start..kw_end)` 的完整 ASCII 键名（向右不超过 `max_end`）。
+fn extract_identifier_around(text: &str, kw_start: usize, kw_end: usize, max_end: usize) -> &str {
+    let bytes = text.as_bytes();
+    let is_ident = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.');
+    let mut start = kw_start;
+    while start > 0 && is_ident(bytes[start - 1]) {
+        start -= 1;
+    }
+    let limit = max_end.max(kw_end).min(bytes.len());
+    let mut end = kw_end;
+    while end < limit && is_ident(bytes[end]) {
+        end += 1;
+    }
+    &text[start..end]
+}
+
 fn is_likely_placeholder(s: &str) -> bool {
     let upper = s.to_uppercase();
     COMMON_PLACEHOLDERS.iter().any(|p| upper.contains(p))
@@ -701,6 +981,10 @@ fn secret_context(text: &str, start: usize, end: usize) -> ContextStrength {
     let Some(last) = RE_SECRET_CONTEXT.find_iter(region).last() else {
         return ContextStrength::None;
     };
+    let full_key = extract_identifier_around(text, lo + last.start(), lo + last.end(), start);
+    if is_non_secret_key_name(full_key) {
+        return ContextStrength::None;
+    }
     let cand_start = start - lo;
     if last.end() > cand_start
         || region.as_bytes()[last.end()..cand_start]

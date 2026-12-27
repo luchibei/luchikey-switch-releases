@@ -1,9 +1,12 @@
+import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import path from "node:path";
 import vm from "node:vm";
 
 const VIRTUAL_PREFIX = "virtual:luchikey-brand-locale/";
+const SHARED_VIRTUAL_PREFIX = "virtual:luchikey-brand-locale-shared/";
 const RESOLVED_PREFIX = "\0virtual:luchikey-brand-locale/brand-";
+const RESOLVED_SHARED_PREFIX = "\0virtual:luchikey-brand-locale/brand-shared-";
 const RESOLVED_SUFFIX = ".js";
 
 const SUPPORTED_LOCALES = new Set([
@@ -24,19 +27,27 @@ function loadEsbuild(projectRoot) {
   return req(esbuildPath);
 }
 
-function escapeJsonForJsString(value) {
-  return JSON.stringify(JSON.stringify(value))
+function quoteJsonLiteral(jsonText) {
+  return JSON.stringify(jsonText)
     .replace(/\u2028/g, "\\u2028")
     .replace(/\u2029/g, "\\u2029");
+}
+
+function escapeJsonForJsString(value) {
+  return quoteJsonLiteral(JSON.stringify(value));
 }
 
 /**
  * Builds per-locale brand overlay chunks dynamically from `src/i18n/brand.ts`
  * (which aggregates `src/i18n/luchikey*.ts` and status message files).
  *
- * Emits `export default JSON.parse("...")` per requested locale so:
+ * Emits `export default JSON.parse("...")` per requested locale, and extracts
+ * any overlay payload shared by multiple locales (e.g. `NEW_KEYS_ONLY` for
+ * `de`/`ja`/`ko`/`ru`/`tr`) into a single shared virtual chunk so:
  * - Any edit to `src/i18n/luchikey*.ts` automatically flows into the split chunks;
- * - Booting in `zh` never downloads or parses `zh-TW` or `en` brand dictionaries;
+ * - Booting in `zh`, `zh-TW`, or `en` never downloads or parses other brand dictionaries;
+ * - Fallback locales (`de`/`ja`/`ko`/`ru`/`tr`) share one overlay chunk instead of
+ *   duplicating ~250 KB five times;
  * - `src/i18n/brand.ts` remains 100% intact for Vitest tests.
  */
 export function luchikeyBrandLocalePlugin(projectRoot = process.cwd()) {
@@ -103,14 +114,45 @@ export function luchikeyBrandLocalePlugin(projectRoot = process.cwd()) {
       );
     }
 
-    const payloads = new Map();
+    const fallbackOverlayJson = JSON.stringify(NEW_KEYS_ONLY);
+    const rawEntries = new Map();
+    const overlayCounts = new Map();
     for (const locale of SUPPORTED_LOCALES) {
       const overlay = EDITION_MESSAGES[locale] ?? NEW_KEYS_ONLY;
+      const overlayJson = JSON.stringify(overlay);
       const wording = APP_WORDING_BY_LANG[locale];
-      payloads.set(locale, wording ? { overlay, wording } : { overlay });
+      rawEntries.set(locale, { overlay, overlayJson, wording });
+      overlayCounts.set(overlayJson, (overlayCounts.get(overlayJson) ?? 0) + 1);
     }
 
-    cached = { payloads, watchedFiles };
+    const sharedKeyByJson = new Map();
+    const sharedPayloads = new Map();
+    for (const [overlayJson, count] of overlayCounts.entries()) {
+      if (count < 2) continue;
+      const baseKey =
+        overlayJson === fallbackOverlayJson
+          ? "fallback"
+          : createHash("sha256").update(overlayJson).digest("hex").slice(0, 8);
+      let key = baseKey;
+      let suffix = 1;
+      while (sharedPayloads.has(key)) {
+        key = `${baseKey}-${suffix++}`;
+      }
+      sharedKeyByJson.set(overlayJson, key);
+      sharedPayloads.set(key, overlayJson);
+    }
+
+    const payloads = new Map();
+    for (const [locale, entry] of rawEntries.entries()) {
+      const sharedKey = sharedKeyByJson.get(entry.overlayJson) ?? null;
+      payloads.set(locale, {
+        overlay: entry.overlay,
+        wording: entry.wording,
+        sharedKey,
+      });
+    }
+
+    cached = { payloads, sharedPayloads, watchedFiles };
     return cached;
   }
 
@@ -120,12 +162,34 @@ export function luchikeyBrandLocalePlugin(projectRoot = process.cwd()) {
       cached = null;
     },
     resolveId(id) {
+      if (id.startsWith(SHARED_VIRTUAL_PREFIX)) {
+        const key = id.slice(SHARED_VIRTUAL_PREFIX.length);
+        if (!/^[a-z0-9-]+$/.test(key)) return null;
+        return `${RESOLVED_SHARED_PREFIX}${key}${RESOLVED_SUFFIX}`;
+      }
       if (!id.startsWith(VIRTUAL_PREFIX)) return null;
       const locale = id.slice(VIRTUAL_PREFIX.length);
       if (!SUPPORTED_LOCALES.has(locale)) return null;
       return `${RESOLVED_PREFIX}${locale}${RESOLVED_SUFFIX}`;
     },
     async load(id) {
+      if (id.startsWith(RESOLVED_SHARED_PREFIX) && id.endsWith(RESOLVED_SUFFIX)) {
+        const key = id.slice(
+          RESOLVED_SHARED_PREFIX.length,
+          id.length - RESOLVED_SUFFIX.length,
+        );
+        const { sharedPayloads, watchedFiles: files } = await loadBrandPayloads();
+        for (const file of files) {
+          this.addWatchFile(file);
+        }
+        const overlayJson = sharedPayloads.get(key);
+        if (!overlayJson) {
+          throw new Error(
+            `[luchikey-brand-locale] Unknown shared overlay requested: ${key}`,
+          );
+        }
+        return `export default JSON.parse(${quoteJsonLiteral(overlayJson)});\n`;
+      }
       if (!id.startsWith(RESOLVED_PREFIX) || !id.endsWith(RESOLVED_SUFFIX)) {
         return null;
       }
@@ -137,19 +201,39 @@ export function luchikeyBrandLocalePlugin(projectRoot = process.cwd()) {
       for (const file of files) {
         this.addWatchFile(file);
       }
-      const payload = payloads.get(locale);
-      if (!payload) {
+      const entry = payloads.get(locale);
+      if (!entry) {
         throw new Error(
           `[luchikey-brand-locale] Unknown locale requested: ${locale}`,
         );
       }
+      if (entry.sharedKey) {
+        const importLine = `import overlay from ${JSON.stringify(`${SHARED_VIRTUAL_PREFIX}${entry.sharedKey}`)};\n`;
+        if (entry.wording) {
+          return `${importLine}export default { overlay, wording: JSON.parse(${escapeJsonForJsString(entry.wording)}) };\n`;
+        }
+        return `${importLine}export default { overlay };\n`;
+      }
+      const payload = entry.wording
+        ? { overlay: entry.overlay, wording: entry.wording }
+        : { overlay: entry.overlay };
       return `export default JSON.parse(${escapeJsonForJsString(payload)});\n`;
     },
     handleHotUpdate({ file, server }) {
       const resolved = path.resolve(file);
       if (!watchedFiles.has(resolved)) return;
+      const prevSharedKeys = cached ? [...cached.sharedPayloads.keys()] : ["fallback"];
       cached = null;
       const affected = [];
+      for (const key of prevSharedKeys) {
+        const mod = server.moduleGraph.getModuleById(
+          `${RESOLVED_SHARED_PREFIX}${key}${RESOLVED_SUFFIX}`,
+        );
+        if (mod) {
+          server.moduleGraph.invalidateModule(mod);
+          affected.push(mod);
+        }
+      }
       for (const locale of SUPPORTED_LOCALES) {
         const mod = server.moduleGraph.getModuleById(
           `${RESOLVED_PREFIX}${locale}${RESOLVED_SUFFIX}`,

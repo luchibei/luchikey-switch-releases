@@ -201,6 +201,10 @@ if ($VerifyOnly) {
 $tempPfxPath = $null
 $signingCert = $null
 $signingThumbprint = $null
+$existingLeafHadKey = $false
+$attemptedPfxImport = $false
+$preImportAllThumbprints = @()
+$preImportKeyThumbprints = @()
 $importedThumbprints = @()
 $effectivePfxPath = $null
 $effectivePfxPassword = $PfxPassword
@@ -251,16 +255,32 @@ try {
       $peekCert.Dispose()
     }
     $existingLeaf = Get-Item -LiteralPath "Cert:\CurrentUser\My\$signingThumbprint" -ErrorAction SilentlyContinue
-    if (-not $existingLeaf -or -not $existingLeaf.HasPrivateKey) {
+    $existingLeafHadKey = [bool]($existingLeaf -and $existingLeaf.HasPrivateKey)
+    if (-not $existingLeafHadKey) {
       $securePwd = [System.Security.SecureString]::new()
       if (-not [string]::IsNullOrEmpty($effectivePfxPassword)) {
         $securePwd = ConvertTo-SecureString -String $effectivePfxPassword -AsPlainText -Force
       }
-      $existingThumbprints = @(Get-ChildItem -Path "Cert:\CurrentUser\My" | ForEach-Object { $_.Thumbprint })
+      # 仅快照导入前已具备私钥的指纹集合（以及全量指纹用于清理中途导入的链证书），
+      # 避免商店原本存在同指纹无私钥叶证书时漏删新导入的私钥。
+      $preStoreCerts = @(Get-ChildItem -Path "Cert:\CurrentUser\My" -ErrorAction SilentlyContinue)
+      $preImportAllThumbprints = @(
+        $preStoreCerts |
+          Where-Object { $_ -and -not [string]::IsNullOrWhiteSpace($_.Thumbprint) } |
+          ForEach-Object { $_.Thumbprint } |
+          Select-Object -Unique
+      )
+      $preImportKeyThumbprints = @(
+        $preStoreCerts |
+          Where-Object { $_ -and $_.HasPrivateKey -and -not [string]::IsNullOrWhiteSpace($_.Thumbprint) } |
+          ForEach-Object { $_.Thumbprint } |
+          Select-Object -Unique
+      )
+      $attemptedPfxImport = $true
       $importedCerts = @(Import-PfxCertificate -FilePath $effectivePfxPath -CertStoreLocation "Cert:\CurrentUser\My" -Password $securePwd)
       $importedThumbprints = @(
         $importedCerts |
-          Where-Object { $existingThumbprints -notcontains $_.Thumbprint } |
+          Where-Object { $_ -and -not [string]::IsNullOrWhiteSpace($_.Thumbprint) -and ($preImportKeyThumbprints -notcontains $_.Thumbprint) } |
           ForEach-Object { $_.Thumbprint } |
           Select-Object -Unique
       )
@@ -333,7 +353,30 @@ try {
     Show-SignatureStatus -FilePath $file -AllowUntrustedRoot:$isSelfSigned
   }
 } finally {
-  foreach ($tp in $importedThumbprints) {
+  $cleanupThumbprints = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+  if ($attemptedPfxImport) {
+    # 无论 Import-PfxCertificate 是否中途抛错，均按导入前快照做差集清理；
+    # 若导入前叶证书不存在或无私钥，显式纳入 $signingThumbprint 兜底清理私钥/证书。
+    foreach ($tp in $importedThumbprints) {
+      if (-not [string]::IsNullOrWhiteSpace($tp) -and ($preImportKeyThumbprints -notcontains $tp) -and ($preImportAllThumbprints -notcontains $tp)) {
+        [void]$cleanupThumbprints.Add($tp)
+      }
+    }
+    if (-not $existingLeafHadKey -and -not [string]::IsNullOrWhiteSpace($signingThumbprint) -and ($preImportKeyThumbprints -notcontains $signingThumbprint)) {
+      [void]$cleanupThumbprints.Add($signingThumbprint)
+    }
+    $postStoreCerts = @(Get-ChildItem -Path "Cert:\CurrentUser\My" -ErrorAction SilentlyContinue)
+    foreach ($certItem in $postStoreCerts) {
+      if (-not $certItem -or [string]::IsNullOrWhiteSpace($certItem.Thumbprint)) { continue }
+      $tp = $certItem.Thumbprint
+      $isNewCert = $preImportAllThumbprints -notcontains $tp
+      $isNewKey = $certItem.HasPrivateKey -and ($preImportKeyThumbprints -notcontains $tp)
+      if ($isNewCert -or $isNewKey) {
+        [void]$cleanupThumbprints.Add($tp)
+      }
+    }
+  }
+  foreach ($tp in $cleanupThumbprints) {
     $storeCertPath = "Cert:\CurrentUser\My\$tp"
     if (Test-Path -LiteralPath $storeCertPath) {
       Remove-Item -LiteralPath $storeCertPath -DeleteKey -Force -ErrorAction SilentlyContinue

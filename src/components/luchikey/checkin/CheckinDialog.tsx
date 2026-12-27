@@ -72,7 +72,11 @@ function pruneStaleLocalBlockedKeys(todaySuffix: string): void {
     const staleKeys: string[] = [];
     for (let i = 0; i < storage.length; i += 1) {
       const k = storage.key(i);
-      if (k && k.startsWith(BLOCKED_STORAGE_PREFIX) && !k.endsWith(`:${todaySuffix}`)) {
+      if (
+        k &&
+        k.startsWith(BLOCKED_STORAGE_PREFIX) &&
+        !k.endsWith(`:${todaySuffix}`)
+      ) {
         staleKeys.push(k);
       }
     }
@@ -183,6 +187,12 @@ function notifyCheckinOutcome(t: TFunction, next: CheckinStatus): void {
   toast.success(t("luchikey.checkin.success"));
 }
 
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+function currentBeijingDateString(nowMs = Date.now()): string {
+  return new Date(nowMs + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10);
+}
+
 function prefersReducedMotion(): boolean {
   return (
     window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false
@@ -246,8 +256,30 @@ function CheckinBody({
   const query = useCheckinStatus();
   const dashboard = useRelayDashboard();
   const status = query.data;
+  const refetchCheckin = query.refetch;
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);
+  const staleDateRefetchedRef = useRef<string | null>(null);
+
+  // 打开弹窗时若命中旧缓存且北京日期已晚于 status.currentDate，强制重拉当天签到状态
+  useEffect(() => {
+    if (query.isFetchedAfterMount || query.isFetching) return;
+    const serverDate = status?.currentDate?.slice(0, 10);
+    if (!serverDate) return;
+    const todayBj = currentBeijingDateString();
+    if (
+      todayBj > serverDate &&
+      staleDateRefetchedRef.current !== `${serverDate}->${todayBj}`
+    ) {
+      staleDateRefetchedRef.current = `${serverDate}->${todayBj}`;
+      void refetchCheckin();
+    }
+  }, [
+    status?.currentDate,
+    query.isFetchedAfterMount,
+    query.isFetching,
+    refetchCheckin,
+  ]);
   const waitTimerRef = useRef<number | null>(null);
   const pendingCommitRef = useRef<{
     next: CheckinStatus;
@@ -524,7 +556,8 @@ function CheckinBody({
   const effectiveBlockedReason =
     status.rewardEligible === false
       ? status.rewardBlockedReason
-      : rememberedBlockedReason ?? (inferredPrincipalBlocked ? "generic" : null);
+      : (rememberedBlockedReason ??
+        (inferredPrincipalBlocked ? "generic" : null));
   const rewardBlocked =
     status.rewardEligible === false ||
     rememberedBlockedReason !== null ||

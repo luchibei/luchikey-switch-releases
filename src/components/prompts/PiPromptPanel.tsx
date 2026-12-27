@@ -71,6 +71,7 @@ const PiPromptPanel: React.FC<PiPromptPanelProps> = ({
   const {
     prompts,
     loading,
+    loadError,
     currentFileContent,
     togglingId,
     reload,
@@ -476,6 +477,24 @@ const PiPromptPanel: React.FC<PiPromptPanelProps> = ({
           loading ? (
             <div className="py-12 text-center text-body text-fg-2">
               {t("prompts.loading")}
+            </div>
+          ) : loadError ? (
+            <div role="alert" className="py-4">
+              <Notice
+                tone="danger"
+                title={t("prompts.loadFailed")}
+                actions={
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="outline"
+                    disabled={controlsDisabled}
+                    onClick={() => void reload()}
+                  >
+                    {t("common.retry", { defaultValue: "重试" })}
+                  </Button>
+                }
+              />
             </div>
           ) : (
             <PromptEmptyState

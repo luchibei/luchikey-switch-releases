@@ -782,13 +782,16 @@ fn raise_open_file_limit() {
     }
 }
 
+/// 串行保护单实例唤起（`handle_second_instance`）与深链接回调（`on_open_url`），
+/// 防止并发退出轻量模式或同时重建主窗口。
+static INSTANCE_DEEPLINK_SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 /// 又启动了一个实例（或经命令行打开 ccswitch:// 链接）：退出轻量模式、处理链接、把主窗口拿到前台。
 /// 在后台线程上调用（见 single_instance 回调），一次处理一个：连着启动两次时，
 /// 不能两边都看到主窗口不在、各建一个。
 #[cfg(any(target_os = "macos", target_os = "windows", target_os = "linux"))]
 fn handle_second_instance(app: &tauri::AppHandle, args: Vec<String>) {
-    static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
-    let _serial = SERIAL.lock_recover();
+    let _serial = INSTANCE_DEEPLINK_SERIAL.lock_recover();
     log::debug!("Args count: {}", args.len());
     for (i, arg) in args.iter().enumerate() {
         log::debug!("  arg[{i}]: {}", url_for_log(arg));
@@ -1707,7 +1710,6 @@ pub fn run() {
             app.deep_link().on_open_url({
                 let app_handle = app.handle().clone();
                 move |event| {
-                    STARTUP_DEEPLINK.store(true, Ordering::Release);
                     log::info!("=== Deep Link Event Received (on_open_url) ===");
                     let urls: Vec<String> = event
                         .urls()
@@ -1715,9 +1717,15 @@ pub fn run() {
                         .map(|url| url.to_string())
                         .collect();
                     log::info!("Received {} URL(s)", urls.len());
+                    if !urls.iter().any(|url| crate::edition::is_deeplink_url(url)) {
+                        log::debug!("on_open_url 未包含受支持的深链接 scheme，跳过退出轻量模式");
+                        return;
+                    }
+                    STARTUP_DEEPLINK.store(true, Ordering::Release);
 
                     let app_handle = app_handle.clone();
                     tauri::async_runtime::spawn_blocking(move || {
+                        let _serial = INSTANCE_DEEPLINK_SERIAL.lock_recover();
                         if crate::lightweight::is_lightweight_mode() {
                             if let Err(e) = crate::lightweight::exit_lightweight_mode(&app_handle)
                             {
@@ -1972,8 +1980,9 @@ pub fn run() {
                 }
                 // 启动流程走完：托盘这时才开始报「路由服务没在运行」，并记下退回直连的应用。
                 crate::tray::mark_startup_settled(&app_handle);
-                // AGY 读不了链接进 skills 目录的技能（Windows 扫描时跳过，agy 1.5.29 起读文件被拦），
-                // 后台把旧版本建的链接修复为真实目录。
+                // AGY 在非显式 Symlink 模式下将旧版本建的链接修复为真实目录（显式 Symlink 尊重用户选择）。
+                if crate::settings::get_skill_sync_method()
+                    != crate::services::skill::SyncMethod::Symlink
                 {
                     let db_for_agy_skills = state.db.clone();
                     tauri::async_runtime::spawn_blocking(move || {
@@ -2490,6 +2499,7 @@ pub fn run() {
             commands::acknowledge_codex_stale_clients,
             // Proxy failover commands
             commands::get_provider_health,
+            commands::get_providers_health,
             // Failover queue management
             commands::get_failover_queue,
             commands::add_to_failover_queue,

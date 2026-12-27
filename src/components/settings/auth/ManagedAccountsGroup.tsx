@@ -28,6 +28,7 @@ import type {
   ManagedAuthDeviceCodeResponse,
 } from "@/lib/api";
 import { copyText } from "@/lib/clipboard";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { settingsApi } from "@/lib/api";
 import { readAuthOpenBrowser } from "@/lib/authLoginLink";
 import { cn } from "@/lib/utils";
@@ -296,7 +297,19 @@ export function ManagedAccountsGroup({
 
   const openPage = () => {
     const uri = login.deviceCode?.verification_uri;
-    if (uri) void settingsApi.openExternal(uri);
+    if (!uri) return;
+    void Promise.resolve(settingsApi.openExternal(uri)).catch((error) => {
+      reportFrontendError(
+        "[AuthCenter] Failed to open login link:",
+        error,
+        uri,
+      );
+      toast.error(
+        t("authCenter.pending.openFailed", {
+          defaultValue: "无法打开浏览器，请手动复制登录链接。",
+        }),
+      );
+    });
   };
 
   const ready = status === "ready";

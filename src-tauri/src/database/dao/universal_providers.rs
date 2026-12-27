@@ -5,6 +5,7 @@
 use crate::database::{lock_conn, to_json_string, Database};
 use crate::error::AppError;
 use crate::provider::UniversalProvider;
+use rusqlite::OptionalExtension;
 use std::collections::HashMap;
 
 /// 统一供应商的 Settings Key
@@ -23,7 +24,8 @@ impl Database {
 
         let result: Option<String> = stmt
             .query_row([UNIVERSAL_PROVIDERS_KEY], |row| row.get(0))
-            .ok();
+            .optional()
+            .map_err(|e| AppError::Database(e.to_string()))?;
 
         match result {
             Some(json) => serde_json::from_str(&json)

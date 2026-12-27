@@ -316,7 +316,7 @@ export function LoginForm({
     });
     if (!mountedRef.current) return cooldownSeconds;
     setCaptchaAnswer("");
-    if (emailRef.current.trim() === target) {
+    if (emailRef.current.trim().toLowerCase() === targetKey) {
       setCodeSentTo(target);
       setCodeCooldownEmail(targetKey);
       codeCooldown.start(cooldownSeconds);
@@ -806,6 +806,12 @@ export function LoginForm({
                 />
                 <SendCodeButton
                   resetKey={email.trim().toLowerCase()}
+                  remaining={inCodeCooldown ? codeCooldown.remaining : 0}
+                  sentOnce={
+                    codeSentTo !== null &&
+                    codeSentTo.trim().toLowerCase() ===
+                      email.trim().toLowerCase()
+                  }
                   className="h-10"
                   disabled={
                     formBusy ||
@@ -960,6 +966,7 @@ export function LoginForm({
                       disabled={formBusy}
                       onClick={() => {
                         setCreateConfirm(null);
+                        setCreateAffError(null);
                         emailInputRef.current?.focus();
                       }}
                     >

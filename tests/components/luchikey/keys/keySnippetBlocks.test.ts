@@ -73,7 +73,9 @@ describe("keySnippetClients and keySnippetBlocks", () => {
       "bash",
     );
     expect(blocks[0].code).toContain(`base_url = "${BASE}/v1"`);
-    expect(blocks[0].code).toContain(`model_catalog_url = "${BASE}/v1/models"`);
+    expect(blocks[0].code).toContain(
+      `model_catalog_url = "${BASE}/v1/models?format=codex"`,
+    );
     expect(blocks[0].code).toContain("requires_openai_auth = false");
     expect(blocks[0].code).toContain(`experimental_bearer_token = "${KEY}"`);
     expect(blocks[0].code).toContain("local-image-extension");

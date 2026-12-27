@@ -1,4 +1,4 @@
-import { useMemo, useState, useEffect } from "react";
+import { memo, useMemo, useState, useEffect } from "react";
 import { GripVertical, ChevronDown, ChevronUp } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import type { QueryKey } from "@tanstack/react-query";
@@ -7,6 +7,7 @@ import type {
   DraggableSyntheticListeners,
 } from "@dnd-kit/core";
 import type { Provider } from "@/types";
+import type { ProviderHealth } from "@/types/proxy";
 import type { AppId } from "@/lib/api";
 import { cn } from "@/lib/utils";
 import { ProviderIconBox } from "@/components/ProviderIconBox";
@@ -89,6 +90,8 @@ interface ProviderCardProps {
   appId: AppId;
   /** 卡片怎么画：模式色、状态 / 按钮、徽标（由列表按模式算好） */
   presentation: CardPresentation;
+  /** 批量健康查询结果：`null` 表示批量已托管但该卡暂无记录（按健康处理）；`undefined` 走单卡 fallback */
+  health?: ProviderHealth | null;
   /** 用来决定官方订阅 / OAuth 额度是否自动查询 */
   isCurrent: boolean;
   onEdit: (provider: Provider) => void;
@@ -216,10 +219,11 @@ const extractApiUrl = (provider: Provider, fallbackText: string) => {
   return extractProviderBaseUrl(provider.settingsConfig) ?? fallbackText;
 };
 
-export function ProviderCard({
+export const ProviderCard = memo(function ProviderCard({
   provider,
   appId,
   presentation,
+  health: healthProp,
   isCurrent,
   onEdit,
   onDelete,
@@ -251,11 +255,16 @@ export function ProviderCard({
     : null;
   const manualNote = provider.notes?.trim() || undefined;
 
-  const { data: health } = useProviderHealth(
+  const useSingleHealthFallback =
+    healthProp === undefined &&
+    Boolean(presentation.showHealth) &&
+    appHas(appId, "localProxy");
+  const { data: fallbackHealth } = useProviderHealth(
     provider.id,
     appId,
-    Boolean(presentation.showHealth) && appHas(appId, "localProxy"),
+    useSingleHealthFallback,
   );
+  const health = healthProp === undefined ? fallbackHealth : healthProp;
 
   const fallbackUrlText = t("provider.notConfigured", {
     defaultValue: "未配置接口地址",
@@ -744,7 +753,8 @@ export function ProviderCard({
               )}
               {hasMultiplePlans && (
                 <HoverTip content={expandLabel}>
-                  <button type="button"
+                  <button
+                    type="button"
                     onClick={(e) => {
                       e.stopPropagation();
                       setIsExpanded(!isExpanded);
@@ -829,4 +839,4 @@ export function ProviderCard({
       )}
     </div>
   );
-}
+});

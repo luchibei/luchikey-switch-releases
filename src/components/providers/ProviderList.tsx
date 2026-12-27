@@ -19,6 +19,7 @@ import { useTranslation } from "react-i18next";
 import { useQuery, useMutation, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
 import type { OpenClawProviderConfig, Provider } from "@/types";
+import type { ProviderHealth } from "@/types/proxy";
 import { getOpencodeDeclaredModels } from "@/components/providers/forms/helpers/opencodeFormUtils";
 import type { AppId } from "@/lib/api";
 import { providersApi } from "@/lib/api/providers";
@@ -61,6 +62,7 @@ import { useCodebuddyOfficialCards } from "@/lib/query/codebuddy";
 import { isOfficialAccount } from "@/utils/providerCapabilities";
 import { isHermesReadOnlyProvider } from "@/config/hermesProviderMeta";
 import { isWorkBuddyOfficial } from "@/components/providers/workbuddyOfficial";
+import { useProvidersHealth } from "@/lib/query/failover";
 import { useWorkBuddyOfficial } from "@/components/providers/useWorkBuddyOfficial";
 import {
   DshAccountCard,
@@ -534,6 +536,13 @@ export function ProviderList({
     switchWorkBuddyAccount,
   ]);
 
+  const showAnyHealth =
+    appHas(appId, "localProxy") &&
+    sections.some((section) =>
+      section.items.some((item) => item.presentation.showHealth),
+    );
+  const providersHealthQuery = useProvidersHealth(appId, showAnyHealth);
+
   const piStateRawError =
     appHas(appId, "piFamily") && isPiCurrentStateError
       ? extractErrorMessage(piCurrentStateError)
@@ -687,6 +696,11 @@ export function ProviderList({
       provider={provider}
       appId={appId}
       presentation={presentation}
+      health={
+        showAnyHealth && !providersHealthQuery.isError
+          ? (providersHealthQuery.data?.[provider.id] ?? null)
+          : undefined
+      }
       isCurrent={isCurrentFor(provider)}
       onEdit={onEdit}
       onDelete={onDelete}
@@ -877,6 +891,7 @@ interface SortableProviderCardProps {
   provider: Provider;
   appId: AppId;
   presentation: CardPresentation;
+  health?: ProviderHealth | null;
   isCurrent: boolean;
   onEdit: (provider: Provider) => void;
   onDelete: (provider: Provider) => void;

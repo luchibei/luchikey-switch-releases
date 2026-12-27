@@ -1,6 +1,8 @@
+import { useEffect } from "react";
 import {
   keepPreviousData,
   useQuery,
+  useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
 import { isRelayError, relayAccountApi } from "@/lib/api/relayAccount";
@@ -385,9 +387,43 @@ export function useRelayKeysUsage(ids: readonly number[]) {
   });
 }
 
+const SHANGHAI_DAY_MS = 24 * 60 * 60 * 1000;
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000;
+
+function msUntilNextBeijingMidnightBuffer(nowMs = Date.now()): number {
+  const shifted = nowMs + SHANGHAI_OFFSET_MS;
+  const msInDay =
+    ((shifted % SHANGHAI_DAY_MS) + SHANGHAI_DAY_MS) % SHANGHAI_DAY_MS;
+  return Math.max(1000, SHANGHAI_DAY_MS - msInDay + 5000);
+}
+
 /** 每日签到：今天签了没有、本月累计几天、本周记录（快捷操作上的「今日已签」也看它） */
 export function useCheckinStatus() {
   const signedIn = useRelaySignedIn();
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    if (!signedIn) return;
+    let timer: number | null = null;
+    const schedule = () => {
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        if (typeof document === "undefined" || !document.hidden) {
+          void queryClient.invalidateQueries({
+            queryKey: relayQueryKeys.checkin,
+          });
+        }
+        schedule();
+      }, msUntilNextBeijingMidnightBuffer());
+    };
+    schedule();
+    return () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+  }, [queryClient, signedIn]);
   return useQuery({
     queryKey: relayQueryKeys.checkin,
     queryFn: () => checkinApi.status(),

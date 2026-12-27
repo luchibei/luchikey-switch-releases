@@ -2,7 +2,7 @@ import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCw, WifiOff } from "lucide-react";
-import { PillButton } from "@/components/luchikey/kit";
+import { PillButton, isImeComposing } from "@/components/luchikey/kit";
 import { navigateInApp } from "@/components/luchikey/appNavigation";
 import { PaymentCenterContext } from "@/components/luchikey/wallet/payment/PaymentCenterContext";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
@@ -275,7 +275,13 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || event.defaultPrevented) return;
+      if (
+        event.key !== "Escape" ||
+        event.defaultPrevented ||
+        isImeComposing({ nativeEvent: event })
+      ) {
+        return;
+      }
       if (
         bulkBusy ||
         document.querySelector(

@@ -206,6 +206,7 @@ export const CodexConfigSection: React.FC<CodexConfigSectionProps> = ({
           );
         }
       } else {
+        clearTimeout(compactTimerRef.current);
         toml = removeCodexTopLevelField(toml, "model_context_window");
         toml = removeCodexTopLevelField(toml, "model_auto_compact_token_limit");
       }

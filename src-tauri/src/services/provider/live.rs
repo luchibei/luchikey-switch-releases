@@ -12,7 +12,9 @@ use crate::app_config::AppType;
 use crate::config::{get_claude_settings_path, read_json_file};
 use crate::error::AppError;
 use crate::provider::Provider;
-use crate::proxy::providers::codex_oauth_auth::{CodexLiveAuthSwitchGuard, CodexOAuthManager};
+use crate::proxy::providers::codex_oauth_auth::{
+    CodexLiveAuthSwitchGuard, CodexOAuthError, CodexOAuthManager,
+};
 use crate::services::mcp::McpService;
 use crate::store::AppState;
 
@@ -540,26 +542,35 @@ pub(crate) fn get_codex_managed_oauth_live_auth_value(
             manager
                 .ensure_account_exists(&account_id)
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| match error {
+                    CodexOAuthError::AccountUnavailable(_)
+                    | CodexOAuthError::AccountNotFound(_) => AppError::Config(error.to_string()),
+                    other => AppError::Message(other.to_string()),
+                })?;
             let bundle = manager
                 .get_valid_token_bundle_for_account(&account_id)
                 .await
-                .map_err(|err| {
-                    format!(
-                        "Codex OAuth 账号 {account_id} 认证失败，请重新登录 ChatGPT 账号: {err}"
-                    )
+                .map_err(|error| {
+                    let message = format!(
+                        "Codex OAuth 账号 {account_id} 认证失败，请重新登录 ChatGPT 账号: {error}"
+                    );
+                    match error {
+                        CodexOAuthError::AccountUnavailable(_)
+                        | CodexOAuthError::AccountNotFound(_) => AppError::Config(message),
+                        _ => AppError::Message(message),
+                    }
                 })?;
             let id_token = bundle
                 .id_token
                 .as_deref()
                 .filter(|token| !token.trim().is_empty())
                 .ok_or_else(|| {
-                    format!(
+                    AppError::Config(format!(
                         "Codex OAuth 账号 {account_id} 缺少 id_token，请在认证中心重新登录后再保存"
-                    )
+                    ))
                 })?;
 
-            Ok::<Value, String>(codex_managed_oauth_live_auth(
+            Ok::<Value, AppError>(codex_managed_oauth_live_auth(
                 &bundle.chatgpt_account_id,
                 &bundle.access_token,
                 Some(id_token),
@@ -570,7 +581,6 @@ pub(crate) fn get_codex_managed_oauth_live_auth_value(
     })
     .join()
     .map_err(|_| AppError::Message("Codex OAuth token 获取线程异常退出".to_string()))?
-    .map_err(AppError::Message)
 }
 
 /// Before replacing an outgoing managed account's live auth, adopt any Codex

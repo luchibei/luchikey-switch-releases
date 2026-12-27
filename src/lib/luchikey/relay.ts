@@ -5,6 +5,7 @@
  * 配置文件怎么改、官方登录怎么保留、Codex 会话怎么归组，都由它负责。
  */
 import { providersApi, settingsApi } from "@/lib/api";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import { proxyApi } from "@/lib/api/proxy";
 import type { CodexHistorySplitHint, SwitchResult } from "@/lib/api/providers";
 import { fetchModelsForConfig } from "@/lib/api/model-fetch";
@@ -1019,7 +1020,10 @@ export async function skipClaudeOnboarding(): Promise<void> {
     const { webdavSync: _webdavSync, ...rest } = settings;
     await settingsApi.save({ ...rest, skipClaudeOnboarding: true });
   } catch (error) {
-    console.warn("[luchikey] Failed to skip Claude Code onboarding", error);
+    reportFrontendError(
+      "[luchikey] Failed to skip Claude Code onboarding",
+      error,
+    );
   }
 }
 
@@ -1033,7 +1037,7 @@ export async function syncClaudePlugin(official: boolean): Promise<void> {
     if (!settings?.enableClaudePluginIntegration) return;
     await settingsApi.applyClaudePluginConfig({ official });
   } catch (error) {
-    console.warn("[luchikey] Failed to sync the Claude plugin", error);
+    reportFrontendError("[luchikey] Failed to sync the Claude plugin", error);
   }
 }
 

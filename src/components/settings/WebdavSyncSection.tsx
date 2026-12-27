@@ -297,17 +297,21 @@ export function WebdavSyncSection({
   const [showS3Secret, setShowS3Secret] = useState(false);
   const [justSaved, setJustSaved] = useState(false);
   const justSavedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [webdavRefreshTick, setWebdavRefreshTick] = useState(0);
+  const [s3RefreshTick, setS3RefreshTick] = useState(0);
   const pendingPasswordPreservationRef = useRef<{
     key: string;
     password: string;
     encryptionKey: string;
     sourceConfig: WebDavSyncSettings | undefined;
+    sourceUpdatedAt: number;
   } | null>(null);
   const pendingS3SecretPreservationRef = useRef<{
     key: string;
     secretAccessKey: string;
     encryptionKey: string;
     sourceConfig: S3SyncSettings | undefined;
+    sourceUpdatedAt: number;
   } | null>(null);
 
   // ─── Sync type selector ────────────────────────────────────
@@ -436,9 +440,13 @@ export function WebdavSyncSection({
       return;
     }
     if (dirty || awaitingClearedConfigRef.current) return;
+    const settingsUpdatedAt =
+      queryClient.getQueryState(["settings"])?.dataUpdatedAt ?? 0;
+    const pendingWebdav = pendingPasswordPreservationRef.current;
     if (
-      pendingPasswordPreservationRef.current &&
-      config === pendingPasswordPreservationRef.current.sourceConfig
+      pendingWebdav &&
+      config === pendingWebdav.sourceConfig &&
+      settingsUpdatedAt === pendingWebdav.sourceUpdatedAt
     ) {
       return;
     }
@@ -486,7 +494,7 @@ export function WebdavSyncSection({
     setPasswordTouched(false);
     setEncryptionKeyTouched(false);
     setPresetId(detectPreset(config.baseUrl ?? ""));
-  }, [config, dirty]);
+  }, [config, dirty, queryClient, webdavRefreshTick]);
 
   // Sync S3 form when s3Config is loaded/updated from backend
   useEffect(() => {
@@ -498,9 +506,13 @@ export function WebdavSyncSection({
       return;
     }
     if (s3Dirty || awaitingClearedS3ConfigRef.current) return;
+    const settingsUpdatedAt =
+      queryClient.getQueryState(["settings"])?.dataUpdatedAt ?? 0;
+    const pendingS3 = pendingS3SecretPreservationRef.current;
     if (
-      pendingS3SecretPreservationRef.current &&
-      s3Config === pendingS3SecretPreservationRef.current.sourceConfig
+      pendingS3 &&
+      s3Config === pendingS3.sourceConfig &&
+      settingsUpdatedAt === pendingS3.sourceUpdatedAt
     ) {
       return;
     }
@@ -549,7 +561,7 @@ export function WebdavSyncSection({
     setS3Enabled(s3Config.enabled ?? true);
     setS3SecretTouched(false);
     setS3EncryptionKeyTouched(false);
-  }, [s3Config, s3Dirty]);
+  }, [queryClient, s3Config, s3Dirty, s3RefreshTick]);
 
   const updateField = useCallback((field: keyof typeof form, value: string) => {
     setForm((prev) => ({ ...prev, [field]: value }));
@@ -695,15 +707,18 @@ export function WebdavSyncSection({
     }
     setActionState("saving");
     awaitingClearedConfigRef.current = false;
-    pendingPasswordPreservationRef.current =
+    const pendingWebdav =
       form.password || form.encryptionKey
         ? {
             key: buildPasswordPreservationKey(settings),
             password: form.password,
             encryptionKey: form.encryptionKey,
             sourceConfig: config,
+            sourceUpdatedAt:
+              queryClient.getQueryState(["settings"])?.dataUpdatedAt ?? 0,
           }
         : null;
+    pendingPasswordPreservationRef.current = pendingWebdav;
     try {
       await settingsApi.webdavSyncSaveSettings(
         settings,
@@ -721,6 +736,15 @@ export function WebdavSyncSection({
         justSavedTimerRef.current = null;
       }, 2000);
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      const nextUpdatedAt =
+        queryClient.getQueryState(["settings"])?.dataUpdatedAt ?? 0;
+      if (
+        pendingWebdav &&
+        pendingPasswordPreservationRef.current === pendingWebdav &&
+        nextUpdatedAt !== pendingWebdav.sourceUpdatedAt
+      ) {
+        setWebdavRefreshTick((n) => n + 1);
+      }
     } catch (error) {
       pendingPasswordPreservationRef.current = null;
       toast.error(
@@ -1037,15 +1061,18 @@ export function WebdavSyncSection({
     }
     setS3ActionState("saving");
     awaitingClearedS3ConfigRef.current = false;
-    pendingS3SecretPreservationRef.current =
+    const pendingS3 =
       s3SecretAccessKey || s3EncryptionKey
         ? {
             key: buildS3SecretPreservationKey(s3Settings),
             secretAccessKey: s3SecretAccessKey,
             encryptionKey: s3EncryptionKey,
             sourceConfig: s3Config,
+            sourceUpdatedAt:
+              queryClient.getQueryState(["settings"])?.dataUpdatedAt ?? 0,
           }
         : null;
+    pendingS3SecretPreservationRef.current = pendingS3;
     try {
       await settingsApi.s3SyncSaveSettings(
         s3Settings,
@@ -1063,6 +1090,15 @@ export function WebdavSyncSection({
         s3JustSavedTimerRef.current = null;
       }, 2000);
       await queryClient.invalidateQueries({ queryKey: ["settings"] });
+      const nextUpdatedAt =
+        queryClient.getQueryState(["settings"])?.dataUpdatedAt ?? 0;
+      if (
+        pendingS3 &&
+        pendingS3SecretPreservationRef.current === pendingS3 &&
+        nextUpdatedAt !== pendingS3.sourceUpdatedAt
+      ) {
+        setS3RefreshTick((n) => n + 1);
+      }
     } catch (error) {
       pendingS3SecretPreservationRef.current = null;
       toast.error(

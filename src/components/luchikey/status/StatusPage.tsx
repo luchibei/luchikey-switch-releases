@@ -140,7 +140,7 @@ export function StatusPage() {
       if (typeof payload.groupId === "number" && payload.groupId > 0) {
         setHighlightedGroupId(payload.groupId);
       } else if (payload.groupName) {
-        if (!groupsQuery.data && !groupsQuery.isError) {
+        if (signedIn && status.monitorEnabled && groupsQuery.isLoading) {
           groupHandled = false;
         } else {
           const matched = groupIdByName.get(
@@ -150,7 +150,12 @@ export function StatusPage() {
         }
       }
       if (payload.componentName) {
-        if (!overview?.v3 && !status.isError) {
+        if (
+          signedIn &&
+          status.monitorEnabled &&
+          status.mode === "v3" &&
+          status.isLoading
+        ) {
           componentHandled = false;
         } else if (overview?.v3) {
           const endSec = Math.floor(Date.parse(overview.v3.window.end) / 1000);
@@ -170,11 +175,13 @@ export function StatusPage() {
     applyFocus();
     return subscribeStatusFocusRequest(applyFocus);
   }, [
+    signedIn,
+    status.monitorEnabled,
+    status.mode,
+    status.isLoading,
     groupIdByName,
-    groupsQuery.data,
-    groupsQuery.isError,
+    groupsQuery.isLoading,
     overview?.v3,
-    status.isError,
   ]);
 
   useEffect(() => {

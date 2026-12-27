@@ -18,6 +18,7 @@ import {
   checkForUpdate,
 } from "../lib/updater";
 import { settingsApi } from "../lib/api/settings";
+import { reportFrontendError } from "../lib/frontendLogger";
 import { extractErrorMessage } from "../utils/errorUtils";
 import { notifyBackgroundTaskFailed } from "../lib/backgroundTaskNotice";
 import { toast } from "../lib/toast";
@@ -197,7 +198,7 @@ export function UpdateProvider({
         progressStore.set(null);
       }
     } catch (err) {
-      console.error("读取自动更新状态失败:", err);
+      reportFrontendError("读取自动更新状态失败:", err);
     }
   }, [enabled, progressStore]);
 
@@ -209,7 +210,7 @@ export function UpdateProvider({
     try {
       await settingsApi.downloadAppUpdate();
     } catch (err) {
-      console.error("后台下载更新失败:", err);
+      reportFrontendError("后台下载更新失败:", err);
       const msg = extractErrorMessage(err) || String(err);
       setError(msg);
       toast.error(i18n.t("autoUpdate.downloadFailed"), {
@@ -249,7 +250,7 @@ export function UpdateProvider({
         if (disposed) fn();
         else unlistenReady = fn;
       })
-      .catch((err) => console.error("监听自动更新事件失败:", err));
+      .catch((err) => reportFrontendError("监听自动更新事件失败:", err));
 
     listen<DownloadProgress>(UPDATE_DOWNLOAD_PROGRESS_EVENT, (event) => {
       if (event.payload) {
@@ -261,7 +262,7 @@ export function UpdateProvider({
         if (disposed) fn();
         else unlistenProgress = fn;
       })
-      .catch((err) => console.error("监听下载进度事件失败:", err));
+      .catch((err) => reportFrontendError("监听下载进度事件失败:", err));
 
     return () => {
       disposed = true;
@@ -302,7 +303,7 @@ export function UpdateProvider({
           return false; // 已是最新
         }
       } catch (err) {
-        console.error("检查更新失败:", err);
+        reportFrontendError("检查更新失败:", err);
         if (!silent) {
           setError(
             extractErrorMessage(err) ||

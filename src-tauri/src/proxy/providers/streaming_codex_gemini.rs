@@ -203,8 +203,8 @@ pub fn create_responses_sse_stream_from_gemini<E: std::error::Error + Send + 'st
                         accumulated_text.push_str(&text_delta);
                         if !is_compaction && !text_delta.is_empty() {
                             if let Some((r_idx, r_id)) = reasoning_slot.take() {
-                                let (events, item) =
-                                    sse::reasoning_close(r_idx, &r_id, &accumulated_reasoning);
+                                let closed = std::mem::take(&mut accumulated_reasoning);
+                                let (events, item) = sse::reasoning_close(r_idx, &r_id, &closed);
                                 output_items.push(item);
                                 for ev in events {
                                     yield Ok(ev);
@@ -270,7 +270,8 @@ pub fn create_responses_sse_stream_from_gemini<E: std::error::Error + Send + 'st
         }
 
         if let Some((r_idx, r_id)) = reasoning_slot.take() {
-            let (events, item) = sse::reasoning_close(r_idx, &r_id, &accumulated_reasoning);
+            let closed = std::mem::take(&mut accumulated_reasoning);
+            let (events, item) = sse::reasoning_close(r_idx, &r_id, &closed);
             output_items.push(item);
             for ev in events {
                 yield Ok(ev);
@@ -684,5 +685,49 @@ mod tests {
             recorded[0].thought_signature.as_deref(),
             Some("sig-stream-1")
         );
+    }
+
+    #[tokio::test]
+    async fn resets_accumulated_reasoning_across_interleaved_thought_and_text_segments() {
+        let chunks = vec![
+            "data: {\"responseId\":\"g_split\",\"modelVersion\":\"gemini-4-pro\",\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"thought\":true,\"text\":\"A\"}]}}]}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"B\"}]}}]}\n\n",
+            "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"thought\":true,\"text\":\"C\"}]},\"finishReason\":\"STOP\"}]}\n\n",
+        ];
+
+        let events = collect_sse_events(chunks, CodexToolContext::default(), None).await;
+
+        let reasoning_deltas: Vec<&str> = events
+            .iter()
+            .filter(|e| e["type"] == "response.reasoning_summary_text.delta")
+            .filter_map(|e| e["delta"].as_str())
+            .collect();
+        assert_eq!(reasoning_deltas, vec!["A", "C"]);
+
+        let reasoning_done_texts: Vec<&str> = events
+            .iter()
+            .filter(|e| e["type"] == "response.reasoning_summary_text.done")
+            .filter_map(|e| e["text"].as_str())
+            .collect();
+        assert_eq!(reasoning_done_texts, vec!["A", "C"]);
+
+        let completed = events
+            .iter()
+            .find(|e| e["type"] == "response.completed")
+            .unwrap();
+        let output = completed["response"]["output"].as_array().unwrap();
+        let reasoning_items: Vec<&str> = output
+            .iter()
+            .filter(|item| item["type"] == "reasoning")
+            .filter_map(|item| item.pointer("/summary/0/text").and_then(Value::as_str))
+            .collect();
+        assert_eq!(reasoning_items, vec!["A", "C"]);
+
+        let message_items: Vec<&str> = output
+            .iter()
+            .filter(|item| item["type"] == "message")
+            .filter_map(|item| item.pointer("/content/0/text").and_then(Value::as_str))
+            .collect();
+        assert_eq!(message_items, vec!["B"]);
     }
 }

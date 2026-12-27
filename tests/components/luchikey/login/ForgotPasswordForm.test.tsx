@@ -304,7 +304,10 @@ describe("ForgotPasswordForm", () => {
     await user.clear(email);
     await user.type(email, "b@example.com");
     await fillCaptcha(user, "cd34");
-    const send = screen.getByRole("button", { name: "重新发送" });
+    expect(
+      screen.queryByRole("button", { name: "改好了，去登录" }),
+    ).not.toBeInTheDocument();
+    const send = screen.getByRole("button", { name: "发送重设邮件" });
     expect(send).toBeEnabled();
     await user.click(send);
     await waitFor(() =>

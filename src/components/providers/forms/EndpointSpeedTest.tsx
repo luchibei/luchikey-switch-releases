@@ -629,6 +629,7 @@ const EndpointSpeedTest: React.FC<EndpointSpeedTestProps> = ({
               type="text"
               value={customUrl}
               placeholder={t("endpointTest.addEndpointPlaceholder")}
+              aria-label={t("endpointTest.addEndpointPlaceholder")}
               onChange={(event) => setCustomUrl(event.target.value)}
               onKeyDown={(event) => {
                 if (event.key === "Enter") {

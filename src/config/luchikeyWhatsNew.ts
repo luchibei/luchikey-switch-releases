@@ -34,6 +34,50 @@ export function resolveWhatsNewLang(
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.67": {
+    version: "1.0.67",
+    items: [
+      {
+        title: {
+          zh: "账单支付、密钥批量编辑与账号安全体验优化",
+          "zh-TW": "帳單支付、金鑰批次編輯與帳號安全體驗最佳化",
+          en: "Billing, Bulk API Key Editing & Account Security Polish",
+        },
+        detail: {
+          zh: "修复加密支付切单竞态与非终态拒单后重填哈希解锁，支持大额及欧洲小数金额输入；跨日打开签到自动刷新当日状态，抽奖重放清晰保留已确认奖品；批量编辑 API Key 保留原有额外分组并按目标分组交集校验模型，一键导出与代码片段兼容 Codex 模型目录格式；工单高频提交增加冷却提示并支持未发送草稿保护，优化订单分批开票校验、退款申请信息展示与密码长度即时提醒。",
+          "zh-TW":
+            "修復加密支付切單競態與非終態拒單後重填雜湊解鎖，支援大額及歐洲小數金額輸入；跨日開啟簽到自動重新整理當日狀態，抽獎重播清晰保留已確認獎品；批次編輯 API Key 保留原有額外分組並依目標分組交集校驗模型，一鍵匯出與程式碼片段相容 Codex 模型目錄格式；工單高頻提交增加冷卻提示並支援未送出草稿保護，最佳化訂單分批開票校驗、退款申請資訊顯示與密碼長度即時提醒。",
+          en: "Fixes crypto payment order-switch races and hash re-submission after non-terminal rejections while supporting large and comma-decimal amounts; refreshes daily check-in automatically after midnight and preserves confirmed lottery prizes on replay; bulk API key edits keep existing extra groups and validate allowed models against group intersections with Codex catalog snippet support; adds ticket cooldown feedback and draft recovery, chunked invoice checks before refunds, and live password byte-length guidance.",
+        },
+      },
+      {
+        title: {
+          zh: "代理串流稳定性、隐私过滤与多工具切换加固",
+          "zh-TW": "代理串流穩定性、隱私過濾與多工具切換加固",
+          en: "Proxy Streaming Stability, Privacy Filter & Client Switching",
+        },
+        detail: {
+          zh: "收紧隐私过滤器通用规则以减少域名与常规字段误报，同时完整守护真实密钥与令牌；优化 Codex 思考块流式聚合与会话历史内存上限，大响应体更早转入后台解压；加固模式切换与浏览器授权取消并发保护，镜像切线凭据瞬时异常不再误刷退登；完善 Claude Desktop 跨平台安装识别、多账号切换锁安全与系统托盘交互防抖，并将用量 CSV 统一为 UTF-8 BOM 编码以改善表格软件打开体验。",
+          "zh-TW":
+            "收緊隱私過濾器通用規則以減少網域與常規欄位誤報，同時完整守護真實金鑰與權杖；最佳化 Codex 思考區塊串流彙整與對話歷史記憶體上限，大回應體更早轉入背景解壓；加固模式切換與瀏覽器授權取消並發保護，鏡像切線憑證瞬時異常不再誤刷登出；完善 Claude Desktop 跨平台安裝識別、多帳號切換鎖安全與系統匣互動防抖，並將用量 CSV 統一為 UTF-8 BOM 編碼以改善試算表軟體開啟體驗。",
+          en: "Tightens generic privacy-filter rules to prevent false positives on hostnames and normal config fields while keeping real secrets protected; improves Codex reasoning stream handling, session-history memory caps, and earlier async decompression; hardens mode switching, browser-auth cancellation, and transient mirror-switch snapshots so temporary credential errors never drop sessions; refines Claude Desktop detection, account-switch locking, tray responsiveness, and UTF-8 BOM usage CSV exports.",
+        },
+      },
+      {
+        title: {
+          zh: "桌面端性能提速、无障碍细节与构建瘦身",
+          "zh-TW": "桌面端效能提速、無障礙細節與建置瘦身",
+          en: "Desktop Performance, Accessibility & Smaller Bundle",
+        },
+        detail: {
+          zh: "供应商健康状态改为单次批量查询并收敛后台无谓轮询，移除启动阶段非必要资源预载；多语言资源提取共享回退分片，前端打包体积净减约 980 KiB；完善托盘焦点切换、401 防风暴刷新与更新弹窗排队防叠盖；补齐提示词加载失败重试、中文输入法防误触、深链接风险全量校验及图标按钮无障碍标注，同时升级本地数据库分批空间回收与 Windows 签名环境清理机制。",
+          "zh-TW":
+            "供應商健康狀態改為單次批次查詢並收斂背景無謂輪詢，移除啟動階段非必要資源預載；多語言資源提取共享回退分片，前端打包體積淨減約 980 KiB；完善系統匣焦點切換、401 防風暴重新整理與更新彈窗排隊防疊蓋；補齊提示詞載入失敗重試、中文輸入法防誤觸、深連結風險全量校驗及圖示按鈕無障礙標註，同時升級本機資料庫分批空間回收與 Windows 簽章環境清理機制。",
+          en: "Batches provider health checks into a single request, reduces idle background polling, and removes unnecessary startup preloads; deduplicates shared locale fallbacks to trim ~980 KiB from the renderer bundle; improves tray focus handling, 401 refresh guards, and sequential notice dialogs; adds prompt load-error retries, IME composition guards, full case-insensitive deep-link checks, icon accessibility labels, batched database vacuuming, and cleaner Windows signing cleanup.",
+        },
+      },
+    ],
+  },
   "1.0.66": {
     version: "1.0.66",
     items: [

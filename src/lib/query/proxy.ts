@@ -77,7 +77,7 @@ export function useProxyRunning({
 /**
  * 获取各应用接管状态
  */
-export function useProxyTakeoverStatus(poll = true) {
+export function useProxyTakeoverStatus(poll = false) {
   return useQuery({
     queryKey: proxyKeys.takeoverStatus,
     queryFn: () => proxyApi.getProxyTakeoverStatus(),

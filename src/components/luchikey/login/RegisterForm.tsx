@@ -473,7 +473,7 @@ export function RegisterForm({
     );
     if (!mountedRef.current) return cooldownSeconds;
     setCaptchaAnswer("");
-    if (emailRef.current.trim() === target) {
+    if (emailRef.current.trim().toLowerCase() === targetKey) {
       setCodeSentTo(target);
       setCodeCooldownEmail(targetKey);
       codeCooldown.start(cooldownSeconds);

@@ -7824,3 +7824,85 @@ async fn codex_permission_policies_survive_switch_save_restart_and_recovery() {
         check("interrupted switch recovery");
     }
 }
+
+#[tokio::test]
+#[serial]
+async fn startup_preserves_detached_proxy_on_transient_failure_and_exits_on_permanent_config_error()
+{
+    let _home = Home::new();
+    seed_settings(USER_SETTINGS);
+    let state = state_with(
+        AppType::Claude,
+        &[claude("a", "https://a.example", json!({}))],
+        "a",
+    )
+    .await;
+    let gem = gemini(
+        "g",
+        json!({
+            "GEMINI_API_KEY": "key-g",
+            "GOOGLE_GEMINI_BASE_URL": "https://g.example",
+            "GEMINI_MODEL": "m-g"
+        }),
+        json!({ "model": { "name": "m-g" } }),
+    );
+    state.db.save_provider(&AppType::Gemini, &gem).unwrap();
+    crate::settings::set_current_provider(&AppType::Gemini, Some("g")).unwrap();
+
+    enter(&state, &AppType::Claude, false).await.unwrap();
+    enter(&state, &AppType::Gemini, false).await.unwrap();
+    // 正常退出分离：两应用均处于 mode=Proxy, attached=false
+    detach_all(&state).await;
+    assert!(current::is_proxy(&AppType::Claude));
+    assert!(!current::mode_state(&AppType::Claude).attached);
+    assert!(current::is_proxy(&AppType::Gemini));
+    assert!(!current::mode_state(&AppType::Gemini).attached);
+
+    // 1) detached + 瞬时 IO 失败：即使 Claude 已拉起共享代理（is_running == true），
+    //    Gemini 仍应保留 Mode::Proxy 意图等待重试，不被误降级为 Direct。
+    let env_path = crate::gemini_config::get_gemini_env_path();
+    let _ = fs::remove_file(&env_path);
+    fs::create_dir_all(&env_path).unwrap();
+
+    startup(&state).await;
+
+    assert!(state.proxy_service.is_running().await);
+    assert!(current::mode_state(&AppType::Claude).attached);
+    assert!(
+        current::is_proxy(&AppType::Gemini),
+        "transient IO failure on a detached app must preserve proxy mode intent even when another app started the shared proxy"
+    );
+    assert!(!current::mode_state(&AppType::Gemini).attached);
+
+    // 瞬时故障恢复后，再次启动应自动接回代理
+    fs::remove_dir(&env_path).unwrap();
+    startup(&state).await;
+    assert!(current::mode_state(&AppType::Gemini).attached);
+
+    // 2) detached + 永久配置失效（路由与直连供应商全部缺失）：
+    //    即使此前正常分离且共享代理仍在运行，启动恢复也必须退回直连并关闭 proxy_config.enabled。
+    detach_all(&state).await;
+    assert!(current::is_proxy(&AppType::Gemini));
+    assert!(!current::mode_state(&AppType::Gemini).attached);
+    state.db.delete_provider(&AppType::Gemini, "g").unwrap();
+
+    startup(&state).await;
+
+    assert!(state.proxy_service.is_running().await);
+    assert!(
+        !current::is_proxy(&AppType::Gemini),
+        "permanent missing provider on a detached app must fall back to direct mode"
+    );
+    assert!(!current::mode_state(&AppType::Gemini).attached);
+    assert!(
+        !state
+            .db
+            .get_proxy_config_for_app(&AppType::Gemini)
+            .await
+            .unwrap()
+            .enabled
+    );
+
+    detach_all(&state).await;
+    let _ = take_startup_attach_failures();
+}

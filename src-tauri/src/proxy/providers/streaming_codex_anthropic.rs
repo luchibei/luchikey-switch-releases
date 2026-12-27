@@ -307,7 +307,6 @@ impl AnthropicToResponsesState {
             "thinking_delta" => {
                 let text = delta.get("thinking").and_then(|t| t.as_str()).unwrap_or("");
                 block.accum.push_str(text);
-                block.source_block["thinking"] = json!(block.accum);
                 vec![sse::reasoning_summary_text_delta(
                     output_index,
                     &item_id,
@@ -1242,6 +1241,36 @@ mod tests {
         let block = decode_anthropic_thinking_block(encoded).unwrap();
         assert_eq!(block["signature"], "sig_abc");
         assert_eq!(block["thinking"], "hmm");
+    }
+
+    #[tokio::test]
+    async fn test_thinking_multi_delta_accumulates_once_on_close() {
+        let input = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_multi_think\",\"model\":\"claude\"}}\n\n",
+            "event: content_block_start\n",
+            "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"step-1 \"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"step-2 \"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"step-3\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"sig_multi\"}}\n\n",
+            "event: content_block_stop\n",
+            "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let merged = run(input).await;
+        let encoded_start = merged.find(ANTHROPIC_THINKING_ENCRYPTED_PREFIX).unwrap();
+        let encoded = merged[encoded_start..].split('"').next().unwrap();
+        let block = decode_anthropic_thinking_block(encoded).unwrap();
+        assert_eq!(block["signature"], "sig_multi");
+        assert_eq!(block["thinking"], "step-1 step-2 step-3");
     }
 
     #[test]

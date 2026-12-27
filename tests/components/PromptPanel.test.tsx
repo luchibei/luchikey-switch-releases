@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   state: {
     prompts: {} as Record<string, Prompt>,
     loading: false,
+    loadError: null as unknown,
     currentFileContent: null as string | null,
     latest: null as Record<string, Prompt> | null,
   },
@@ -57,6 +58,7 @@ vi.mock("@/hooks/usePromptActions", () => ({
   usePromptActions: (appId: AppId) => ({
     prompts: mocks.state.prompts,
     loading: mocks.state.loading,
+    loadError: mocks.state.loadError,
     currentFileContent: mocks.state.currentFileContent,
     togglingId: null,
     reload: mocks.getReload(appId),
@@ -199,6 +201,7 @@ describe("PromptPanel", () => {
     vi.restoreAllMocks();
     mocks.state.prompts = createPrompts();
     mocks.state.loading = false;
+    mocks.state.loadError = null;
     mocks.state.currentFileContent = "Follow the quasar instruction exactly.";
     mocks.state.latest = null;
     mocks.reload.mockReset();
@@ -893,5 +896,20 @@ describe("PromptPanel", () => {
         expect.objectContaining({ description: "permission denied" }),
       ),
     );
+  });
+
+  it("renders error alert with retry button instead of empty state when load fails", async () => {
+    mocks.state.prompts = {};
+    mocks.state.loadError = new Error("disk error");
+    renderPanel();
+
+    const alert = await screen.findByRole("alert");
+    expect(within(alert).getByText("prompts.loadFailed")).toBeInTheDocument();
+    mocks.reload.mockClear();
+    const user = userEvent.setup();
+    await user.click(
+      within(alert).getByRole("button", { name: /common\.retry|重试/i }),
+    );
+    expect(mocks.reload).toHaveBeenCalledTimes(1);
   });
 });

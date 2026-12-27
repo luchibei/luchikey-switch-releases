@@ -37,6 +37,7 @@ import { piApi, sessionsApi, type AppId } from "@/lib/api";
 import type { SessionMeta } from "@/types";
 import { DEFAULT_VISIBLE_APPS } from "@/config/appConfig";
 import { Button } from "@/components/ui/button";
+import { isImeComposing } from "@/utils/domUtils";
 import { HelpTip } from "@/components/ui/help-tip";
 import { Notice } from "@/components/ui/notice";
 import { SegmentedControl } from "@/components/ui/segmented-control";
@@ -766,7 +767,13 @@ export function SessionManagerPage({
   };
 
   const handleRootKeyDown = (event: React.KeyboardEvent) => {
-    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (
+      event.key !== "Escape" ||
+      event.defaultPrevented ||
+      isImeComposing(event.nativeEvent)
+    ) {
+      return;
+    }
     const target = event.target as HTMLElement | null;
     if (
       target?.closest(

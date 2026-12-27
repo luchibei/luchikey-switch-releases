@@ -1104,19 +1104,32 @@ where
         RERUN.store(true, Ordering::SeqCst);
         return status();
     }
-    std::thread::spawn(move || loop {
-        RERUN.store(false, Ordering::SeqCst);
-        run_sync(&on_status);
-        if RERUN.load(Ordering::SeqCst) {
-            continue;
+    std::thread::spawn(move || {
+        struct RunningGuard;
+        impl Drop for RunningGuard {
+            fn drop(&mut self) {
+                if std::thread::panicking() {
+                    RUNNING.store(false, Ordering::SeqCst);
+                    STATUS.lock_recover().running = false;
+                    release_idle_connection();
+                }
+            }
         }
-        RUNNING.store(false, Ordering::SeqCst);
-        // 收尾的这一刻又有人请求同步：自己接着跑，别把请求丢掉
-        if RERUN.load(Ordering::SeqCst) && !RUNNING.swap(true, Ordering::SeqCst) {
-            continue;
+        let _running_guard = RunningGuard;
+        loop {
+            RERUN.store(false, Ordering::SeqCst);
+            run_sync(&on_status);
+            if RERUN.load(Ordering::SeqCst) {
+                continue;
+            }
+            RUNNING.store(false, Ordering::SeqCst);
+            // 收尾的这一刻又有人请求同步：自己接着跑，别把请求丢掉
+            if RERUN.load(Ordering::SeqCst) && !RUNNING.swap(true, Ordering::SeqCst) {
+                continue;
+            }
+            release_idle_connection();
+            break;
         }
-        release_idle_connection();
-        break;
     });
     status()
 }

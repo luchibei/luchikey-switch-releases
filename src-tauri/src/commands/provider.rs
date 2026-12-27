@@ -375,11 +375,17 @@ pub async fn import_default_config(
 #[tauri::command]
 pub async fn get_claude_desktop_status(
     state: State<'_, AppState>,
+    desktop_apps: State<'_, crate::services::desktop_app::DesktopApps>,
 ) -> Result<crate::claude_desktop_config::ClaudeDesktopStatus, AppError> {
     let proxy_running = state.proxy_service.is_running().await;
     let db = state.db.clone();
+    let desktop_apps = desktop_apps.inner().clone();
     super::run_blocking_app_task(move || {
-        crate::claude_desktop_config::get_status(db.as_ref(), proxy_running)
+        crate::claude_desktop_config::get_status_with_desktop_apps(
+            db.as_ref(),
+            proxy_running,
+            Some(&desktop_apps),
+        )
     })
     .await
 }

@@ -7,6 +7,7 @@ import { HoverTip } from "@/components/ui/hover-tip";
 import { ImeSafeInput } from "@/components/ui/ime-safe-input";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import { isImeComposing } from "@/utils/domUtils";
 import { cn } from "@/lib/utils";
 import { REQUEST_HEADER_DRAFT_PREFIX } from "./helpers/requestHeaders";
 
@@ -40,7 +41,7 @@ function HeaderNameInput({
       value={localValue}
       onChange={(event) => setLocalValue(event.target.value)}
       onKeyDown={(event) => {
-        if (event.key !== "Enter") return;
+        if (event.key !== "Enter" || isImeComposing(event.nativeEvent)) return;
         event.preventDefault();
         event.currentTarget.blur();
       }}

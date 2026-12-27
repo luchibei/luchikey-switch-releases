@@ -749,24 +749,33 @@ const SECURITY_ITEM_NOT_FOUND: i32 = 44;
 #[cfg(target_os = "macos")]
 fn read_codex_keychain_secret() -> Result<Option<String>, String> {
     let account = codex_keychain_account(&crate::codex_config::get_codex_config_dir());
-    let output = std::process::Command::new("security")
-        .args([
+    let output = crate::services::claude_account::snapshot::store::keychain::run_security(
+        &[
             "find-generic-password",
             "-s",
             "Codex Auth",
             "-a",
             &account,
             "-w",
-        ])
-        .output()
-        .map_err(|error| format!("运行 security 失败: {error}"))?;
-    if output.status.code() == Some(SECURITY_ITEM_NOT_FOUND) {
+        ],
+        None,
+        true,
+    )
+    .map_err(|error| match error {
+        crate::services::claude_account::snapshot::store::keychain::SecurityRunError::Io(err) => {
+            format!("运行 security 失败: {err}")
+        }
+        crate::services::claude_account::snapshot::store::keychain::SecurityRunError::Timeout => {
+            "访问 macOS 钥匙串超时".to_string()
+        }
+    })?;
+    if output.code == Some(SECURITY_ITEM_NOT_FOUND) {
         return Ok(None);
     }
-    if !output.status.success() {
+    if !output.success() {
         return Err(format!(
             "security 退出码 {:?}: {}",
-            output.status.code(),
+            output.code,
             String::from_utf8_lossy(&output.stderr).trim()
         ));
     }
@@ -1275,19 +1284,21 @@ fn read_gemini_credentials() -> GeminiCredentials {
 /// 从 macOS Keychain 读取 Gemini 凭据
 #[cfg(target_os = "macos")]
 fn read_gemini_credentials_from_keychain() -> Option<GeminiCredentials> {
-    let output = std::process::Command::new("security")
-        .args([
+    let output = crate::services::claude_account::snapshot::store::keychain::run_security(
+        &[
             "find-generic-password",
             "-s",
             "gemini-cli-oauth",
             "-a",
             "main-account",
             "-w",
-        ])
-        .output()
-        .ok()?;
+        ],
+        None,
+        false,
+    )
+    .ok()?;
 
-    if !output.status.success() {
+    if !output.success() {
         return None;
     }
 

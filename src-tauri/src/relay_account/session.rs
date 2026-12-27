@@ -64,6 +64,9 @@ pub struct AccountStatus {
     pub preferred_origin: Option<String>,
     /// 所有可用的候选网关站点 origin 列表
     pub available_origins: Vec<String>,
+    /// 凭据库瞬时不可用时由镜像切线回退生成的快照；前端收到 `true` 时不应覆盖既有 `signedIn` 缓存
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub transient_snapshot: bool,
 }
 
 /// 每次登录（或从凭据库恢复）一个新编号，刷新时不变：用来认出「还是不是同一次登录」，
@@ -512,6 +515,7 @@ impl RelayAccount {
             effective_origin: self.client.effective_origin().to_string(),
             preferred_origin: self.client.preferred_origin().map(str::to_string),
             available_origins: self.client.available_origins().to_vec(),
+            transient_snapshot: false,
         }
     }
 
@@ -552,6 +556,7 @@ impl RelayAccount {
                     effective_origin: self.client.effective_origin().to_string(),
                     preferred_origin: self.client.preferred_origin().map(str::to_string),
                     available_origins: self.client.available_origins().to_vec(),
+                    transient_snapshot: true,
                 }
             }
         }
@@ -1981,5 +1986,64 @@ mod tests {
         assert_eq!(refresh_err.kind, RelayErrorKind::SessionExpired);
 
         server_task.abort();
+    }
+
+    #[tokio::test]
+    async fn origin_snapshot_marks_transient_snapshot_on_store_error() {
+        struct TransientLoadStore;
+        impl SecretStore for TransientLoadStore {
+            fn read(&self) -> anyhow::Result<Option<String>> {
+                Err(anyhow::anyhow!("keychain locked"))
+            }
+            fn write(&self, _value: &str) -> anyhow::Result<()> {
+                Ok(())
+            }
+            fn delete(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let index_path = dir.path().join("relay-account.json");
+        std::fs::write(
+            &index_path,
+            serde_json::to_vec(&json!({
+                "version": INDEX_VERSION,
+                "host": "127.0.0.1",
+                "user": { "id": 7, "email": "snap@example.com", "username": "snap" },
+                "signedInAt": "2026-12-27T00:00:00Z"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let store = SessionStore::new(
+            Some(index_path),
+            Some(Box::new(TransientLoadStore) as Box<dyn SecretStore>),
+            "127.0.0.1".to_string(),
+        );
+        let client = crate::relay_account::GatewayClient::new("http://127.0.0.1:9").unwrap();
+        let account = RelayAccount::new(client, store);
+
+        let snap = account.status_result_or_origin_snapshot().await;
+        assert!(snap.transient_snapshot);
+        let snap_json = serde_json::to_value(&snap).unwrap();
+        assert_eq!(snap_json["transientSnapshot"], json!(true));
+
+        // 正常状态快照不应序列化 transientSnapshot 字段
+        let clean_store = SessionStore::new(
+            Some(dir.path().join("missing-index.json")),
+            Some(
+                Box::new(super::super::secrets::memory::MemoryStore::default())
+                    as Box<dyn SecretStore>,
+            ),
+            "127.0.0.1".to_string(),
+        );
+        let clean_client = crate::relay_account::GatewayClient::new("http://127.0.0.1:9").unwrap();
+        let clean_account = RelayAccount::new(clean_client, clean_store);
+        let normal = clean_account.status().await;
+        assert!(!normal.transient_snapshot);
+        let normal_json = serde_json::to_value(&normal).unwrap();
+        assert!(normal_json.get("transientSnapshot").is_none());
     }
 }

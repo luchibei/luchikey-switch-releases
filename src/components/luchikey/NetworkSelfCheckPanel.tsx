@@ -23,7 +23,10 @@ import {
   type NetworkSelfCheckReport,
 } from "@/lib/api/networkSelfCheck";
 import { proxyApi } from "@/lib/api/proxy";
-import { relayAccountApi } from "@/lib/api/relayAccount";
+import {
+  relayAccountApi,
+  type RelayAccountStatus,
+} from "@/lib/api/relayAccount";
 import { relayCall, str } from "@/lib/api/relayGateway";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { setPreferredRelayOrigin } from "@/lib/luchikey/preferredRelayOrigin";
@@ -255,8 +258,21 @@ export function NetworkSelfCheckPanel({
     try {
       const nextStatus = await relayAccountApi.setPreferredOrigin(origin);
       setPreferredRelayOrigin(nextStatus?.effectiveOrigin ?? origin);
-      if (nextStatus) {
+      if (nextStatus && !nextStatus.transientSnapshot) {
         queryClient?.setQueryData(relayQueryKeys.status, nextStatus);
+      } else if (nextStatus) {
+        queryClient?.setQueryData<RelayAccountStatus | undefined>(
+          relayQueryKeys.status,
+          (current) =>
+            current
+              ? {
+                  ...current,
+                  effectiveOrigin: nextStatus.effectiveOrigin,
+                  preferredOrigin: nextStatus.preferredOrigin,
+                  availableOrigins: nextStatus.availableOrigins,
+                }
+              : current,
+        );
       }
       relayAccount?.dismissGatewayError?.();
       await queryClient?.invalidateQueries({
@@ -295,8 +311,21 @@ export function NetworkSelfCheckPanel({
     try {
       const nextStatus = await relayAccountApi.setPreferredOrigin(null);
       setPreferredRelayOrigin(nextStatus?.effectiveOrigin ?? null);
-      if (nextStatus) {
+      if (nextStatus && !nextStatus.transientSnapshot) {
         queryClient?.setQueryData(relayQueryKeys.status, nextStatus);
+      } else if (nextStatus) {
+        queryClient?.setQueryData<RelayAccountStatus | undefined>(
+          relayQueryKeys.status,
+          (current) =>
+            current
+              ? {
+                  ...current,
+                  effectiveOrigin: nextStatus.effectiveOrigin,
+                  preferredOrigin: nextStatus.preferredOrigin,
+                  availableOrigins: nextStatus.availableOrigins,
+                }
+              : current,
+        );
       }
       relayAccount?.dismissGatewayError?.();
       await queryClient?.invalidateQueries({

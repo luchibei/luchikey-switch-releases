@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
+import { Button } from "@/components/ui/button";
+import { Notice } from "@/components/ui/notice";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { promptsApi, type AppId, type Prompt } from "@/lib/api";
 import { usePromptActions } from "@/hooks/usePromptActions";
@@ -60,6 +62,7 @@ const StandardPromptPanel: React.FC<PromptPanelProps> = ({
   const {
     prompts,
     loading,
+    loadError,
     currentFileContent,
     reload,
     savePrompt,
@@ -527,6 +530,24 @@ const StandardPromptPanel: React.FC<PromptPanelProps> = ({
         loading ? (
           <div className="py-12 text-center text-body text-fg-2">
             {t("prompts.loading")}
+          </div>
+        ) : loadError ? (
+          <div role="alert" className="py-4">
+            <Notice
+              tone="danger"
+              title={t("prompts.loadFailed")}
+              actions={
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={controlsDisabled}
+                  onClick={() => void reload()}
+                >
+                  {t("common.retry", { defaultValue: "重试" })}
+                </Button>
+              }
+            />
           </div>
         ) : (
           <PromptEmptyState

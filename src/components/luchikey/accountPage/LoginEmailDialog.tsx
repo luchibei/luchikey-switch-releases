@@ -18,6 +18,7 @@ import type { Profile } from "@/lib/api/relayProfile";
 import { cn } from "@/lib/utils";
 import { usePublicSettings } from "../account/queries";
 import { useOpenGeneration, type DialogControl } from "./profile/dialogState";
+import { passwordByteHint } from "../login/NewPasswordFields";
 import { ForgotCurrentPasswordLink } from "./profile/ForgotCurrentPasswordLink";
 import {
   DialogForm,
@@ -288,7 +289,10 @@ function BindPasswordFields({
       <PasswordField
         {...field("password")}
         label={t("luchikey.loginEmail.setPassword")}
-        hint={t("luchikey.loginEmail.setPasswordHint")}
+        hint={
+          passwordByteHint(t, form.values.password)?.text ??
+          t("luchikey.loginEmail.setPasswordHint")
+        }
         autoComplete="new-password"
       />
       <PasswordField

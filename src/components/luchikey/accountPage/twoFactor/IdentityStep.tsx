@@ -38,6 +38,7 @@ import {
   retryTransient,
   useRelaySignedIn,
 } from "../../account/queries";
+import type { Profile } from "@/lib/api/relayProfile";
 import { hasReason } from "./totpDialog";
 
 /**
@@ -207,6 +208,15 @@ export function IdentityStep({
   const invalid = failure?.field === true;
   const failureId = failure ? errorId : undefined;
 
+  const cachedProfile = queryClient.getQueryData<Profile>(
+    relayQueryKeys.profile,
+  );
+  const resolvedEmail = cachedProfile
+    ? cachedProfile.emailBound
+      ? cachedProfile.email
+      : cachedProfile.username
+    : (status?.user?.email ?? "");
+
   return (
     <form
       className="flex min-h-0 flex-auto flex-col"
@@ -223,7 +233,7 @@ export function IdentityStep({
                 setEmailCode(next);
                 if (failure) setFailure(null);
               }}
-              email={status?.user?.email ?? ""}
+              email={resolvedEmail}
               sent={sent}
               inputRef={fieldRef}
               invalid={invalid}

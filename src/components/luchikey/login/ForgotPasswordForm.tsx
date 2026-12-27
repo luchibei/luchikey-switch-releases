@@ -275,9 +275,17 @@ export function ForgotPasswordForm({
           aria-invalid={emailError ? true : undefined}
           aria-describedby={emailError ? ids.emailNote : undefined}
           onChange={(event) => {
-            setEmail(event.target.value);
-            onEmailChange(event.target.value);
+            const next = event.target.value;
+            setEmail(next);
+            onEmailChange(next);
             setEmailError(undefined);
+            if (
+              sentTo &&
+              next.trim().toLowerCase() !== sentTo.trim().toLowerCase()
+            ) {
+              setSentTo(null);
+            }
+            if (error) setError(null);
           }}
         />
         {emailError && (

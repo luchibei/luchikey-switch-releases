@@ -1128,6 +1128,8 @@ export function OpenCodeFormFields({
                           type="button"
                           variant="ghost"
                           size="sm"
+                          aria-label={t("common.add")}
+                          title={t("common.add")}
                           onClick={() => handleAddModelExtraField(key)}
                           className="h-6 px-2 gap-1"
                         >
@@ -1211,6 +1213,8 @@ export function OpenCodeFormFields({
                           type="button"
                           variant="ghost"
                           size="sm"
+                          aria-label={t("common.add")}
+                          title={t("common.add")}
                           onClick={() => handleAddModelOption(key)}
                           className="h-6 px-2 gap-1"
                         >

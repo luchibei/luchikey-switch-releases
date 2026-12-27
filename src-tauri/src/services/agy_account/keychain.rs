@@ -465,33 +465,42 @@ pub fn supported() -> bool {
 
 #[cfg(target_os = "macos")]
 mod macos {
-    use std::io::Write;
-    use std::process::{Command, Stdio};
-
     use crate::error::AppError;
+    use crate::services::claude_account::snapshot::store::keychain::{
+        run_security, SecurityRunError,
+    };
 
-    const SECURITY: &str = "/usr/bin/security";
     /// `security find-generic-password` 找不到条目时的退出码（errSecItemNotFound）。
     const NOT_FOUND_EXIT: i32 = 44;
     /// `security -i` 的命令行缓冲是 4096 字节，留点余量。
     const INTERACTIVE_LINE_LIMIT: usize = 4000;
 
-    pub fn read(service: &str, account: &str) -> Result<Option<String>, AppError> {
-        let output = Command::new(SECURITY)
-            .args(["find-generic-password", "-s", service, "-a", account, "-w"])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|source| AppError::IoContext {
-                context: "读取 Antigravity 登录失败".into(),
+    fn map_security_err(context: &str, err: SecurityRunError) -> AppError {
+        match err {
+            SecurityRunError::Io(source) => AppError::IoContext {
+                context: context.into(),
                 source,
-            })?;
-        if output.status.code() == Some(NOT_FOUND_EXIT) {
+            },
+            SecurityRunError::Timeout => AppError::Config(format!(
+                "{context}（访问 macOS 钥匙串超时，可能正在等待系统弹窗确认）"
+            )),
+        }
+    }
+
+    pub fn read(service: &str, account: &str) -> Result<Option<String>, AppError> {
+        let output = run_security(
+            &["find-generic-password", "-s", service, "-a", account, "-w"],
+            None,
+            false,
+        )
+        .map_err(|err| map_security_err("读取 Antigravity 登录失败", err))?;
+        if output.code == Some(NOT_FOUND_EXIT) {
             return Ok(None);
         }
-        if !output.status.success() {
+        if !output.success() {
             return Err(AppError::Config(format!(
                 "读取 Antigravity 登录失败（security 退出码 {:?}）",
-                output.status.code()
+                output.code
             )));
         }
         let value = String::from_utf8(output.stdout)
@@ -515,29 +524,11 @@ mod macos {
         }
         let line = format!("add-generic-password -U -s {service} -a {account} -w \"{value}\"\n");
         let output = if line.len() <= INTERACTIVE_LINE_LIMIT {
-            let mut child = Command::new(SECURITY)
-                .arg("-i")
-                .stdin(Stdio::piped())
-                .stdout(Stdio::null())
-                .stderr(Stdio::piped())
-                .spawn()
-                .map_err(|source| AppError::IoContext {
-                    context: "写入 Antigravity 登录失败".into(),
-                    source,
-                })?;
-            if let Some(mut stdin) = child.stdin.take() {
-                stdin
-                    .write_all(line.as_bytes())
-                    .map_err(|source| AppError::IoContext {
-                        context: "写入 Antigravity 登录失败".into(),
-                        source,
-                    })?;
-            }
-            child.wait_with_output()
+            run_security(&["-i"], Some(line.as_bytes()), true)
         } else {
             log::warn!("[AgyAccount] 登录数据超出 security -i 缓冲，改经命令行参数写入");
-            Command::new(SECURITY)
-                .args([
+            run_security(
+                &[
                     "add-generic-password",
                     "-U",
                     "-s",
@@ -546,41 +537,37 @@ mod macos {
                     account,
                     "-w",
                     value,
-                ])
-                .stdin(Stdio::null())
-                .output()
+                ],
+                None,
+                true,
+            )
         }
-        .map_err(|source| AppError::IoContext {
-            context: "写入 Antigravity 登录失败".into(),
-            source,
-        })?;
+        .map_err(|err| map_security_err("写入 Antigravity 登录失败", err))?;
         // `security -i` 遇到错误也可能退出 0，错误只写在 stderr
         let stderr = String::from_utf8_lossy(&output.stderr);
-        if !output.status.success() || !stderr.trim().is_empty() {
+        if !output.success() || !stderr.trim().is_empty() {
             return Err(AppError::Config(format!(
                 "写入 Antigravity 登录失败（security 退出码 {:?}）",
-                output.status.code()
+                output.code
             )));
         }
         Ok(())
     }
 
     pub fn delete(service: &str, account: &str) -> Result<(), AppError> {
-        let output = Command::new(SECURITY)
-            .args(["delete-generic-password", "-s", service, "-a", account])
-            .stdin(Stdio::null())
-            .output()
-            .map_err(|source| AppError::IoContext {
-                context: "清除 Antigravity 登录失败".into(),
-                source,
-            })?;
-        if output.status.code() == Some(NOT_FOUND_EXIT) {
+        let output = run_security(
+            &["delete-generic-password", "-s", service, "-a", account],
+            None,
+            false,
+        )
+        .map_err(|err| map_security_err("清除 Antigravity 登录失败", err))?;
+        if output.code == Some(NOT_FOUND_EXIT) {
             return Ok(());
         }
-        if !output.status.success() {
+        if !output.success() {
             return Err(AppError::Config(format!(
                 "清除 Antigravity 登录失败（security 退出码 {:?}）",
-                output.status.code()
+                output.code
             )));
         }
         Ok(())

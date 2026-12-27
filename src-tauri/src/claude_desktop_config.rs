@@ -218,6 +218,14 @@ fn run_at_paths(
 }
 
 pub fn get_status(db: &Database, proxy_running: bool) -> Result<ClaudeDesktopStatus, AppError> {
+    get_status_with_desktop_apps(db, proxy_running, None)
+}
+
+pub fn get_status_with_desktop_apps(
+    db: &Database,
+    proxy_running: bool,
+    desktop_apps: Option<&crate::services::desktop_app::DesktopApps>,
+) -> Result<ClaudeDesktopStatus, AppError> {
     if !is_supported_platform() {
         return Ok(ClaudeDesktopStatus {
             supported: false,
@@ -288,7 +296,7 @@ pub fn get_status(db: &Database, proxy_running: bool) -> Result<ClaudeDesktopSta
 
     Ok(ClaudeDesktopStatus {
         supported: true,
-        installed: installed_on_this_device(&paths),
+        installed: installed_on_this_device_with(&paths, desktop_apps),
         configured,
         applied_id,
         profile_path: Some(paths.profile_path.display().to_string()),
@@ -1526,16 +1534,45 @@ fn meta_has_profile_entry(path: &Path) -> bool {
         })
 }
 
-/// 本机装没装 Claude Desktop（推断）。Windows 先查系统「已安装的应用」列表（exe / MSI 安装
-/// 都会登记），再看 [`app_install_markers`]。
+/// 本机装没装 Claude Desktop。优先复用 `DesktopApps` 的真实探测结果（Windows 校验 exe
+/// 存在并扫描 Squirrel / ProgramFiles / `Claude` & `Anthropic.Claude` MSIX；Linux 扫描
+/// 桌面入口、PATH、安装包路径与 AppImage），消除首页安装提示与重启控制器之间的双轨分裂。
+#[cfg_attr(not(test), allow(dead_code))]
 fn installed_on_this_device(paths: &ClaudeDesktopPaths) -> bool {
-    #[cfg(windows)]
+    installed_on_this_device_with(paths, None)
+}
+
+fn installed_on_this_device_with(
+    paths: &ClaudeDesktopPaths,
+    desktop_apps: Option<&crate::services::desktop_app::DesktopApps>,
+) -> bool {
+    let owned_probe;
+    let probe = match desktop_apps {
+        Some(apps) => apps,
+        None => {
+            owned_probe = crate::services::desktop_app::DesktopApps::default();
+            &owned_probe
+        }
+    };
+    #[cfg(any(windows, target_os = "macos"))]
     {
-        if crate::desktop_app::is_installed("Claude") {
+        if let Ok(installed) = probe.is_installed("claude-desktop", false) {
+            return installed;
+        }
+        detect_installed(paths, app_install_markers().as_deref())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if matches!(probe.is_installed("claude-desktop", false), Ok(true)) {
             return true;
         }
+        detect_installed(paths, app_install_markers().as_deref())
     }
-    detect_installed(paths, app_install_markers().as_deref())
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = probe;
+        detect_installed(paths, app_install_markers().as_deref())
+    }
 }
 
 /// Claude Desktop 没有可调的命令，只能推断装没装。

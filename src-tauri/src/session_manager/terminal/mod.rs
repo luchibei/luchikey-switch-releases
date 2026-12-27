@@ -648,7 +648,17 @@ pub(crate) fn shell_escape(value: &str) -> String {
 }
 
 fn escape_osascript(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
+    let mut out = String::with_capacity(value.len());
+    for ch in value.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' => out.push_str("\" & return & \""),
+            '\n' => out.push_str("\" & linefeed & \""),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -874,6 +884,17 @@ mod tests {
 
         // AppleScript 把 `\\` 求值回单个 `\`，于是 shell 拿到的正是 escaped 本身。
         assert_eq!(for_applescript.replace(r"\\", r"\"), escaped);
+    }
+
+    #[test]
+    fn escape_osascript_neutralizes_cr_and_lf() {
+        let escaped = escape_osascript("echo \"hi\"\r\nid");
+        assert!(!escaped.contains('\r'));
+        assert!(!escaped.contains('\n'));
+        assert_eq!(
+            escaped,
+            "echo \\\"hi\\\"\" & return & \"\" & linefeed & \"id"
+        );
     }
 
     #[test]

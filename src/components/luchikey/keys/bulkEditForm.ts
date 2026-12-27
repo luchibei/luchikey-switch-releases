@@ -74,6 +74,28 @@ export type BulkEditProblem =
   | "badAllowedModelLength"
   | "badAllowedModelChars";
 
+export function buildBulkKeyUpdate(
+  baseUpdate: KeyUpdate,
+  target: { groupId?: number | null; groupIds?: readonly number[] | null },
+  values: Pick<
+    BulkEditFormValues,
+    "applyGroup" | "groupId" | "applyExtraGroups" | "extraGroupIds"
+  >,
+): KeyUpdate {
+  if (!values.applyGroup || !values.groupId || values.applyExtraGroups) {
+    return baseUpdate;
+  }
+  const primary = Number(values.groupId);
+  const existingExtra = (target.groupIds ?? []).filter(
+    (id) => id !== target.groupId && id !== primary,
+  );
+  return {
+    ...baseUpdate,
+    groupId: primary,
+    groupIds: [...new Set([primary, ...existingExtra])],
+  };
+}
+
 export function bulkUpdateFromForm(
   values: BulkEditFormValues,
   now = Date.now(),

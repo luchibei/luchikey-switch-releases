@@ -128,6 +128,7 @@ export function CryptoHashForm({
   const [result, setResult] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [blocked, setBlocked] = useState(false);
+  const [terminalAccepted, setTerminalAccepted] = useState(false);
   const [cooldownUntil, setCooldownUntil] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const inFlightRef = useRef(false);
@@ -142,7 +143,12 @@ export function CryptoHashForm({
   useEffect(() => {
     if (orderIdRef.current === order.orderId) return;
     orderIdRef.current = order.orderId;
+    inFlightRef.current = false;
+    setSubmitting(false);
+    setHash("");
+    setCooldownUntil(0);
     setBlocked(false);
+    setTerminalAccepted(false);
     setError(null);
     setResult(null);
   }, [order.orderId]);
@@ -200,36 +206,52 @@ export function CryptoHashForm({
     setResult(null);
     inFlightRef.current = true;
     setSubmitting(true);
+    const reqOrderId = order.orderId;
     const target = captureProfileTarget(queryClient);
     try {
-      const outcome = await paymentApi.submitTransaction(order.orderId, value);
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+      const outcome = await paymentApi.submitTransaction(reqOrderId, value);
+      if (
+        !mountedRef.current ||
+        orderIdRef.current !== reqOrderId ||
+        !isSameSessionTarget(queryClient, target)
+      ) {
         return;
       }
-      if (outcome.retryAfter && outcome.retryAfter > 0) {
+      const hasRetryAfter = Boolean(
+        outcome.retryAfter && outcome.retryAfter > 0,
+      );
+      if (hasRetryAfter) {
         const current = Date.now();
         setNow(current);
-        setCooldownUntil(current + Math.ceil(outcome.retryAfter) * 1000);
+        setCooldownUntil(current + Math.ceil(outcome.retryAfter!) * 1000);
       }
       if (outcome.accepted) {
-        setBlocked(!outcome.canSubmit);
+        setTerminalAccepted(!outcome.canSubmit);
+        setBlocked(!outcome.canSubmit && !hasRetryAfter);
         setResult(outcome.message || t("luchikey.pay.hashSubmitted"));
         onCheckNow();
       } else {
-        setBlocked(!outcome.canSubmit);
+        setTerminalAccepted(false);
+        setBlocked(!outcome.canSubmit && !hasRetryAfter);
         setError(
           outcome.message || t("luchikey.pay.reason.TRANSACTION_HASH_REJECTED"),
         );
       }
     } catch (err) {
-      if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
+      if (
+        !mountedRef.current ||
+        orderIdRef.current !== reqOrderId ||
+        !isSameSessionTarget(queryClient, target)
+      ) {
         return;
       }
       setError(paymentErrorText(t, err));
       reportError(err);
     } finally {
-      inFlightRef.current = false;
-      if (mountedRef.current) setSubmitting(false);
+      if (orderIdRef.current === reqOrderId) {
+        inFlightRef.current = false;
+        if (mountedRef.current) setSubmitting(false);
+      }
     }
   };
 
@@ -260,6 +282,7 @@ export function CryptoHashForm({
           onPaste={(event) => {
             const pasted = event.clipboardData?.getData("text") ?? "";
             const extracted = extractCryptoTxHash(pasted, order.cryptoNetwork);
+            if (!terminalAccepted) setBlocked(false);
             if (
               extracted &&
               extracted !== pasted &&
@@ -272,6 +295,7 @@ export function CryptoHashForm({
           }}
           onChange={(event) => {
             setHash(event.target.value);
+            if (!terminalAccepted) setBlocked(false);
             setError(null);
           }}
         />

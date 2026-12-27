@@ -817,6 +817,7 @@ pub(crate) fn plan(
                                 .and_then(|capabilities| capabilities.get("remote_compaction"))
                                 .is_some()
                             || table_has_image_extension_marker(table)
+                            || crate::codex_config::codex_table_has_remote_model_catalog(table)
                     }
                     _ => false,
                 };

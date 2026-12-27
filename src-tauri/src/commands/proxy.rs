@@ -7,6 +7,7 @@ use crate::error::AppError;
 use crate::proxy::types::*;
 use crate::proxy::CircuitBreakerConfig;
 use crate::store::AppState;
+use std::collections::HashMap;
 use std::str::FromStr;
 
 /// 有 `proxy_config` 行的应用：重试、熔断、故障转移这些设置只对它们有意义。
@@ -425,6 +426,17 @@ pub async fn get_provider_health(
     let app = require_mode_app(&app_type)?;
     let db = &state.db;
     Ok(db.get_provider_health(&provider_id, &app).await?)
+}
+
+/// 批量获取某应用下所有已记录的供应商健康状态（单次 IPC/SQLite 查询替代每卡轮询）。
+/// 未出现在返回映射中的供应商按默认健康（`is_healthy: true, consecutive_failures: 0`）处理。
+#[tauri::command]
+pub async fn get_providers_health(
+    state: tauri::State<'_, AppState>,
+    app_type: String,
+) -> Result<HashMap<String, ProviderHealth>, String> {
+    let app = require_mode_app(&app_type)?;
+    Ok(state.db.get_providers_health(&app).await?)
 }
 
 #[cfg(test)]

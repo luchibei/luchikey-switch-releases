@@ -367,10 +367,20 @@ export function AmountForm(props: AmountFormProps) {
   useOnPaymentReopen(closed, order.clearSwitchRefusal);
   // 用券时等网关试算出来（或改了金额正在重算）才能付，按的就是显示的那个数；
   // 预选了券、券列表还在取或没取到时也先不让付（不然会悄悄按原价付）：
-  // 没取到时等重新加载成功，或用户自己选「不用券」
+  // 仅当已选券币种匹配当前币种（或券列表尚未取回、币种未知）时阻塞付款，避免切换币种后旧币种券误锁
+  const selectedCoupon =
+    coupon.selectedId !== null
+      ? (coupon.coupons.find((item) => item.id === coupon.selectedId) ?? null)
+      : null;
+  const selectedCouponMatchesCurrency =
+    selectedCoupon === null ||
+    !selectedCoupon.template.currency ||
+    selectedCoupon.template.currency.trim().toUpperCase() ===
+      currency.trim().toUpperCase();
   const couponLoading =
     !uidTransfer &&
     coupon.selectedId !== null &&
+    selectedCouponMatchesCurrency &&
     (coupon.loading || coupon.loadFailed);
   const couponBlocks =
     !uidTransfer &&

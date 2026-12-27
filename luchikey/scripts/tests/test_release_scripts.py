@@ -444,11 +444,27 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
         self.assertIn("newline='\\n'", publish_ps1)
 
         # Windows signing avoids plaintext /p password on signtool command line
+        # and snapshots HasPrivateKey thumbprints + cleans up store diff inside finally.
         sign_ps1 = (SCRIPTS_DIR / "sign-windows.ps1").read_text(encoding="utf-8")
         self.assertNotIn('"/p"', sign_ps1)
         self.assertIn('"/sha1"', sign_ps1)
         self.assertIn("Import-PfxCertificate", sign_ps1)
         self.assertIn("-DeleteKey", sign_ps1)
+        self.assertIn("$existingLeafHadKey = [bool]($existingLeaf -and $existingLeaf.HasPrivateKey)", sign_ps1)
+        self.assertIn("$_.HasPrivateKey -and -not [string]::IsNullOrWhiteSpace($_.Thumbprint)", sign_ps1)
+        self.assertLess(
+            sign_ps1.index("$attemptedPfxImport = $true"),
+            sign_ps1.index("Import-PfxCertificate -FilePath"),
+        )
+        finally_block = sign_ps1.split("} finally {", 1)[1]
+        self.assertIn("if ($attemptedPfxImport)", finally_block)
+        self.assertIn("$postStoreCerts = @(Get-ChildItem -Path \"Cert:\\CurrentUser\\My\"", finally_block)
+        self.assertIn("-not $existingLeafHadKey", finally_block)
+        self.assertIn("$cleanupThumbprints.Add($signingThumbprint)", finally_block)
+        self.assertIn("$isNewKey = $certItem.HasPrivateKey -and ($preImportKeyThumbprints -notcontains $tp)", finally_block)
+        self.assertIn("$isNewCert = $preImportAllThumbprints -notcontains $tp", finally_block)
+        self.assertIn("foreach ($tp in $cleanupThumbprints)", finally_block)
+        self.assertNotIn("$existingThumbprints", sign_ps1)
 
         # Release workflow requires Linux packages and enforces non-empty .sig without || true swallowing
         workflow_yml = (repo_root / ".github" / "workflows" / "luchikey-release.yml").read_text(encoding="utf-8")

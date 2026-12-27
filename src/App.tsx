@@ -152,7 +152,6 @@ import { provideAppNavigation } from "@/components/luchikey/appNavigation";
 import { qoderEdition, qoderToolId } from "@/config/qoder";
 import { DesktopAppRestartHost } from "@/components/shell/DesktopAppRestartHost";
 import { EditProviderHost } from "@/components/providers/EditProviderHost";
-import { preloadOnIdle } from "@/lib/preloadOnIdle";
 import { useCreateEditProviderStore } from "@/components/providers/editProviderStore";
 import {
   APP_IDS,
@@ -389,6 +388,8 @@ function App() {
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [hasOpenedAdd, setHasOpenedAdd] = useState(false);
   const [localRoutingOpen, setLocalRoutingOpen] = useState(false);
+  const [localRoutingPending, setLocalRoutingPending] = useState(false);
+  const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const skipNextSettingsOpenRef = useRef(false);
   const [authScrollTarget, setAuthScrollTarget] =
     useState<AuthCenterTarget | null>(null);
@@ -529,12 +530,6 @@ function App() {
 
   // 正在编辑的供应商不放 App 的 state：开关编辑页时不让整个 App 和列表重渲染
   const editProviderStore = useCreateEditProviderStore();
-  // 新增页和编辑页共用的表单很大（~1.67 MB），仅在进入供应商页后空闲预取，
-  // 避免只使用首页/Key/钱包的日常用户平白占用 WebView 渲染内存。
-  useEffect(() => {
-    if (currentView !== "providers") return;
-    return preloadOnIdle(loadAddProviderDialog);
-  }, [currentView]);
   const [usageProvider, setUsageProvider] = useState<Provider | null>(null);
   const [usageModalSession, setUsageModalSession] = useState(0);
   const openUsageScriptModal = useCallback((provider: Provider) => {
@@ -2584,9 +2579,17 @@ function App() {
               }}
             />
             {/* LuchiKey 版：升级上来的老用户一次性邀请开启本地路由（大请求压缩上传） */}
-            <LocalRoutingNotice onOpenChange={setLocalRoutingOpen} />
+            <LocalRoutingNotice
+              deferred={whatsNewOpen}
+              onOpenChange={setLocalRoutingOpen}
+              onPendingChange={setLocalRoutingPending}
+            />
             {!EDITION.showUpstreamNotices && (
-              <LuchiKeyWhatsNewDialog deferred={localRoutingOpen} />
+              <LuchiKeyWhatsNewDialog
+                deferred={localRoutingOpen}
+                waitForDeferred={localRoutingPending}
+                onOpenChange={setWhatsNewOpen}
+              />
             )}
             {/* LuchiKey 版：登录后弹出要提醒的公告（一次一条，别的对话框开着时等它关了再弹） */}
             <NoticePopup />

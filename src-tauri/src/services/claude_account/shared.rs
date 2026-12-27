@@ -287,15 +287,43 @@ fn write_json(path: &Path, doc: &Value) -> Result<(), AppError> {
 // ---------- .claude.json ----------
 
 /// 只在账号已经登录过（`.claude.json` 已存在）时同步：登录前不替 Claude Code 建这个文件。
+/// 读写 `.claude.json` 前获取与 Claude Code 共用的 `CONFIG_LOCK`，锁忙时跳过本次镜像并记 warn，
+/// 避免并发覆盖 Claude Code 正在写入的 `oauthAccount` / `cachedUsageUtilization` 等字段。
 fn mirror_profile(
     default_profile: &Path,
     config_dir: &Path,
     state: &mut MirrorState,
 ) -> Result<(), AppError> {
+    mirror_profile_with_lock(
+        default_profile,
+        config_dir,
+        state,
+        super::snapshot::files::CONFIG_LOCK,
+    )
+}
+
+fn mirror_profile_with_lock(
+    default_profile: &Path,
+    config_dir: &Path,
+    state: &mut MirrorState,
+    lock_spec: super::cc_lock::LockSpec,
+) -> Result<(), AppError> {
     let path = config_dir.join(".claude.json");
     if !path.exists() {
         return Ok(());
     }
+    let mut lock_path = path.as_os_str().to_owned();
+    lock_path.push(".lock");
+    let _lock = match super::cc_lock::CcLock::acquire(Path::new(&lock_path), lock_spec) {
+        Ok(lock) => lock,
+        Err(err) => {
+            log::warn!(
+                "[ClaudeAccount] 获取 .claude.json 配置锁失败，跳过本次镜像同步 ({}): {err}",
+                path.display()
+            );
+            return Ok(());
+        }
+    };
     let Some(mut account) = read_json(&path) else {
         return Ok(());
     };
@@ -503,5 +531,38 @@ mod tests {
             .is_symlink());
         // 再同步一次不出错
         sync_account(&defaults, &config_dir, &home).unwrap();
+    }
+
+    #[test]
+    fn mirror_profile_skips_when_config_lock_is_held() {
+        let (_tmp, defaults, config_dir, _home) = setup();
+        write_json(
+            &defaults.profile,
+            &json!({"mcpServers": {"a": {"command": "a"}}}),
+        )
+        .unwrap();
+        let profile_path = config_dir.join(".claude.json");
+        let initial = json!({"oauthAccount": {"accountUuid": "mine"}, "mcpServers": {}});
+        write_json(&profile_path, &initial).unwrap();
+
+        let mut lock_path = profile_path.as_os_str().to_owned();
+        lock_path.push(".lock");
+        let spec = super::super::cc_lock::LockSpec {
+            stale: std::time::Duration::from_secs(10),
+            wait: std::time::Duration::from_millis(50),
+        };
+        let _held = super::super::cc_lock::CcLock::acquire(Path::new(&lock_path), spec).unwrap();
+
+        let mut state = MirrorState::default();
+        mirror_profile_with_lock(&defaults.profile, &config_dir, &mut state, spec).unwrap();
+        assert!(
+            state.mcp.is_empty(),
+            "skipped mirror must not record synced mcp keys"
+        );
+        assert_eq!(
+            read_json(&profile_path).unwrap(),
+            initial,
+            "profile must not be overwritten while config lock is busy"
+        );
     }
 }

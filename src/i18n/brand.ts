@@ -195,6 +195,9 @@ const zh: Messages = {
       "关掉后，这个应用不再出现在「接入工具」常驻入口、托盘菜单、MCP / Skills 的应用列，以及提示词和会话的应用下拉里（仍可在「更多工具」管理）。只是不显示：它的供应商、MCP 等配置都还在，它自己的配置文件也不会被改动。",
   },
   authCenter: {
+    pending: {
+      openFailed: "无法打开浏览器，请手动复制登录链接。",
+    },
     group: {
       copilotHelp:
         "用于 GitHub Copilot CLI（Copilot）的官方登录绑定；可在这里管理并切换本地授权账号。",
@@ -552,6 +555,9 @@ const zhTW: Messages = {
       "關掉後，這個應用不再出現在「接入工具」常駐入口、系統匣選單、MCP / Skills 的應用欄，以及提示詞與工作階段的應用下拉選單裡（仍可在「更多工具」管理）。只是不顯示：它的供應商、MCP 等設定都還在，它自己的設定檔也不會被改動。",
   },
   authCenter: {
+    pending: {
+      openFailed: "無法開啟瀏覽器，請手動複製登入連結。",
+    },
     group: {
       copilotHelp:
         "用於 GitHub Copilot CLI（Copilot）的官方登入綁定；可在這裡管理並切換本機授權帳號。",
@@ -939,6 +945,10 @@ const en: Messages = {
       "When off, the app no longer appears in the pinned Tools list, tray menu, MCP / Skills app columns, or the app pickers on Prompts and Sessions (you can still open it from More tools). It is only hidden: its providers, MCP servers and other settings stay, and its own config files are left untouched.",
   },
   authCenter: {
+    pending: {
+      openFailed:
+        "Could not open the browser. Please copy the sign-in link manually.",
+    },
     group: {
       copilotHelp:
         "Used by Copilot CLI's official-login binding; manage and switch signed-in accounts here.",
@@ -1452,11 +1462,18 @@ export const ENGLISH_APP_WORDING: Messages = APP_WORDING_BY_LANG.en;
 
 export const NEW_KEYS_ONLY: Messages = {
   app: { title: BRAND_NAME },
+  authCenter: {
+    pending: {
+      openFailed:
+        "Could not open the browser. Please copy the sign-in link manually.",
+    },
+  },
   common: enNewCommon,
   provider: enNewProvider,
   quota: enNewQuota,
   deeplink: enNewDeeplink,
   sessionManager: enNewSessionManager,
+  backgroundTask: en.backgroundTask,
   trayPanel: enNewTrayPanel,
   autoUpdate: enNewAutoUpdate,
   firstRunNotice: enNewFirstRunNotice,

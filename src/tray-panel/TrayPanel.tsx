@@ -495,8 +495,8 @@ function QuotaBlock({
       className={cn(
         "grid items-center gap-x-2 gap-y-1",
         hasWhen
-          ? "grid-cols-[auto_minmax(1.5rem,1fr)_auto]"
-          : "grid-cols-[auto_minmax(1.5rem,1fr)]",
+          ? "grid-cols-[minmax(0,auto)_minmax(1.5rem,1fr)_auto]"
+          : "grid-cols-[minmax(0,auto)_minmax(1.5rem,1fr)]",
         compact ? "mt-1" : "mt-1.5",
       )}
     >
@@ -504,8 +504,9 @@ function QuotaBlock({
         return (
           <div key={index} className="contents">
             <span
+              title={line.text}
               className={cn(
-                "whitespace-nowrap text-[11.5px] tabular-nums",
+                "min-w-0 truncate whitespace-nowrap text-[11.5px] tabular-nums",
                 line.warn
                   ? "text-amber-700 dark:text-amber-400"
                   : "text-muted-foreground",
@@ -1105,6 +1106,8 @@ export function TrayPanel() {
   } | null>(null);
   const [retryingQuota, setRetryingQuota] = useState(false);
   const [relaySessionExpired, setRelaySessionExpired] = useState(false);
+  const relaySessionExpiredRef = useRef(false);
+  relaySessionExpiredRef.current = relaySessionExpired;
   const errorTimerRef = useRef<number | undefined>();
   const [shownCount, setShownCount] = useState(0);
   const [languageTick, setLanguageTick] = useState(0);
@@ -1133,6 +1136,7 @@ export function TrayPanel() {
   /** 显示/隐藏代数：begin() 异步等待期间若收到 HIDE_EVENT/blur，不把 panelVisible 写回 true */
   const visibilityGenRef = useRef(0);
   const prevAccountLabelRef = useRef<string | null>(null);
+  const prevAccountBalanceRef = useRef<number | null | undefined>(undefined);
   const markHidden = useCallback(() => {
     visibilityGenRef.current += 1;
     setPanelVisible(false);
@@ -1158,10 +1162,21 @@ export function TrayPanel() {
       try {
         const next = await trayPanelApi.state();
         const prevLabel = prevAccountLabelRef.current;
+        const prevBalance = prevAccountBalanceRef.current;
         const nextLabel = next.luchikey?.signedIn
           ? (next.luchikey.accountLabel ?? "")
           : null;
+        const nextBalance = next.luchikey?.signedIn
+          ? (next.luchikey.balance ?? null)
+          : null;
         prevAccountLabelRef.current = nextLabel;
+        prevAccountBalanceRef.current = nextBalance;
+
+        const labelChanged = prevLabel !== null && prevLabel !== nextLabel;
+        const balanceChanged =
+          prevLabel !== null &&
+          prevBalance !== undefined &&
+          prevBalance !== nextBalance;
 
         if (nextLabel === null) {
           setRelaySessionExpired(false);
@@ -1172,7 +1187,7 @@ export function TrayPanel() {
           queryClient.removeQueries({
             queryKey: ["tray-panel-relay-subscriptions"],
           });
-        } else if (prevLabel !== null && prevLabel !== nextLabel) {
+        } else if (labelChanged) {
           // 账号已切换：先移除旧账号缓存，随后 setState 会按新 key 拉取新账号数据，不再误重拉旧账号
           setRelaySessionExpired(false);
           queryClient.removeQueries({ queryKey: ["tray-panel-relay-status"] });
@@ -1182,8 +1197,14 @@ export function TrayPanel() {
           queryClient.removeQueries({
             queryKey: ["tray-panel-relay-subscriptions"],
           });
-        } else if (options?.invalidateRelay && prevLabel !== null) {
-          setRelaySessionExpired(false);
+        } else if (
+          prevLabel !== null &&
+          (options?.invalidateRelay ||
+            (balanceChanged && !relaySessionExpiredRef.current))
+        ) {
+          if (options?.invalidateRelay) {
+            setRelaySessionExpired(false);
+          }
           void queryClient.invalidateQueries({
             queryKey: ["tray-panel-relay-status"],
           });
@@ -1413,7 +1434,7 @@ export function TrayPanel() {
         ),
         registerListener(() =>
           listen(CHANGED_EVENT, () => {
-            void load({ invalidateRelay: true });
+            void load({ invalidateRelay: false });
           }),
         ),
       ]);
@@ -1822,9 +1843,15 @@ export function TrayPanel() {
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
-      window.clearTimeout(subFocusTimer.current);
     };
   }, [apps, markHidden, openApp, openSub, query]);
+
+  useEffect(
+    () => () => {
+      window.clearTimeout(subFocusTimer.current);
+    },
+    [],
+  );
 
   const radius = placement?.radius ?? 12;
   const joined = placement?.layout === "joined";

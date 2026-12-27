@@ -69,6 +69,8 @@ export interface RelayAccountStatus {
   preferredOrigin?: string | null;
   /** 所有可用的候选网关站点 origin 列表 */
   availableOrigins?: string[];
+  /** 凭据库瞬时错误回退快照（仅含镜像 origin 变更，前端勿据此覆盖 signedIn/user） */
+  transientSnapshot?: boolean;
 }
 
 export interface RelayAgreementDocument {

@@ -8,23 +8,41 @@ use std::sync::Arc;
 use tokio::sync::RwLock;
 
 const MAX_CACHED_RESPONSES: usize = 512;
+const MAX_CALLS_PER_RESPONSE: usize = 128;
+const MAX_CACHED_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Default)]
 struct CachedResponse {
     /// Session the response was recorded under; see [`CodexChatHistoryStore`].
     scope: String,
     calls_by_id: HashMap<String, Value>,
-    call_order: Vec<String>,
+    call_bytes: HashMap<String, usize>,
+    call_order: VecDeque<String>,
+    total_bytes: usize,
 }
 
 /// `(scope, call_id)`: fallback lookups never cross sessions.
 type ScopedCallId = (String, String);
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 struct CodexChatHistoryInner {
+    max_responses: usize,
+    max_calls_per_response: usize,
+    max_cached_bytes: usize,
     responses: HashMap<String, CachedResponse>,
     response_order: VecDeque<String>,
     call_index: HashMap<ScopedCallId, VecDeque<String>>,
+    total_bytes: usize,
+}
+
+impl Default for CodexChatHistoryInner {
+    fn default() -> Self {
+        Self::with_limits(
+            MAX_CACHED_RESPONSES,
+            MAX_CALLS_PER_RESPONSE,
+            MAX_CACHED_BYTES,
+        )
+    }
 }
 
 #[derive(Debug, Clone, Default)]
@@ -58,6 +76,21 @@ pub struct CodexChatHistoryStore {
 }
 
 impl CodexChatHistoryStore {
+    #[cfg(test)]
+    fn with_limits(
+        max_responses: usize,
+        max_calls_per_response: usize,
+        max_cached_bytes: usize,
+    ) -> Self {
+        Self {
+            inner: RwLock::new(CodexChatHistoryInner::with_limits(
+                max_responses,
+                max_calls_per_response,
+                max_cached_bytes,
+            )),
+        }
+    }
+
     pub async fn record_response(&self, response: &Value, scope: Option<&str>) -> usize {
         let Some(response_id) = response
             .get("id")
@@ -234,6 +267,22 @@ impl CodexChatHistoryStore {
 }
 
 impl CodexChatHistoryInner {
+    fn with_limits(
+        max_responses: usize,
+        max_calls_per_response: usize,
+        max_cached_bytes: usize,
+    ) -> Self {
+        Self {
+            max_responses: max_responses.max(1),
+            max_calls_per_response: max_calls_per_response.max(1),
+            max_cached_bytes: max_cached_bytes.max(1),
+            responses: HashMap::new(),
+            response_order: VecDeque::new(),
+            call_index: HashMap::new(),
+            total_bytes: 0,
+        }
+    }
+
     /// Cached response `response_id` as seen from `scope`.
     fn response(&self, response_id: &str, scope: &str) -> Option<&CachedResponse> {
         self.responses
@@ -260,42 +309,182 @@ impl CodexChatHistoryInner {
             response_id.to_string()
         };
         let response_id = response_key.as_str();
-        if !self.responses.contains_key(response_id) {
-            self.response_order.push_back(response_id.to_string());
-        }
 
-        let cached_response = self
-            .responses
-            .entry(response_id.to_string())
-            .or_insert_with(|| CachedResponse {
-                scope: scope.to_string(),
-                ..CachedResponse::default()
-            });
         let mut inserted_or_updated = 0usize;
         let mut indexed_call_ids = Vec::new();
-        for (call_id, item) in calls {
-            if !cached_response.calls_by_id.contains_key(&call_id) {
-                cached_response.call_order.push(call_id.clone());
+        let mut unindexed_call_ids = Vec::new();
+        let mut bytes_added = 0usize;
+        let mut bytes_removed = 0usize;
+        let max_cached_bytes = self.max_cached_bytes;
+
+        {
+            let cached_response = self
+                .responses
+                .entry(response_id.to_string())
+                .or_insert_with(|| CachedResponse {
+                    scope: scope.to_string(),
+                    ..CachedResponse::default()
+                });
+            for (call_id, item) in calls {
+                let entry_bytes = estimate_call_bytes(&call_id, &item);
+                if entry_bytes > max_cached_bytes {
+                    if let Some(old_bytes) = cached_response.call_bytes.remove(&call_id) {
+                        cached_response.calls_by_id.remove(&call_id);
+                        cached_response.call_order.retain(|id| id != &call_id);
+                        cached_response.total_bytes =
+                            cached_response.total_bytes.saturating_sub(old_bytes);
+                        bytes_removed = bytes_removed.saturating_add(old_bytes);
+                        unindexed_call_ids.push(call_id);
+                    }
+                    continue;
+                }
+                if let Some(old_bytes) = cached_response
+                    .call_bytes
+                    .insert(call_id.clone(), entry_bytes)
+                {
+                    cached_response.total_bytes =
+                        cached_response.total_bytes.saturating_sub(old_bytes);
+                    bytes_removed = bytes_removed.saturating_add(old_bytes);
+                } else {
+                    cached_response.call_order.push_back(call_id.clone());
+                }
+                cached_response.calls_by_id.insert(call_id.clone(), item);
+                cached_response.total_bytes =
+                    cached_response.total_bytes.saturating_add(entry_bytes);
+                bytes_added = bytes_added.saturating_add(entry_bytes);
+                indexed_call_ids.push(call_id);
+                inserted_or_updated += 1;
             }
-            cached_response.calls_by_id.insert(call_id.clone(), item);
-            indexed_call_ids.push(call_id);
-            inserted_or_updated += 1;
-        }
-        for call_id in indexed_call_ids {
-            self.index_call(scope, &call_id, response_id);
         }
 
+        self.total_bytes = self
+            .total_bytes
+            .saturating_sub(bytes_removed)
+            .saturating_add(bytes_added);
+
+        for call_id in unindexed_call_ids {
+            if !self
+                .responses
+                .get(response_id)
+                .is_some_and(|response| response.calls_by_id.contains_key(&call_id))
+            {
+                self.unindex_call(scope, &call_id, response_id);
+            }
+        }
+        for call_id in indexed_call_ids {
+            if self
+                .responses
+                .get(response_id)
+                .is_some_and(|response| response.calls_by_id.contains_key(&call_id))
+            {
+                self.index_call(scope, &call_id, response_id);
+            }
+        }
+
+        if self
+            .responses
+            .get(response_id)
+            .is_some_and(|response| response.calls_by_id.is_empty())
+        {
+            self.responses.remove(response_id);
+            if let Some(pos) = self.response_order.iter().position(|id| id == response_id) {
+                self.response_order.remove(pos);
+            }
+        } else {
+            self.touch_response_order(response_id);
+        }
+
+        self.prune_response_calls(response_id);
         self.prune();
         inserted_or_updated
     }
 
+    fn touch_response_order(&mut self, response_id: &str) {
+        if self.response_order.back().map(String::as_str) == Some(response_id) {
+            return;
+        }
+        if let Some(pos) = self.response_order.iter().position(|id| id == response_id) {
+            self.response_order.remove(pos);
+        }
+        self.response_order.push_back(response_id.to_string());
+    }
+
+    fn prune_response_calls(&mut self, response_id: &str) {
+        while self
+            .responses
+            .get(response_id)
+            .is_some_and(|response| response.calls_by_id.len() > self.max_calls_per_response)
+        {
+            if !self.evict_oldest_call_from_response(response_id) {
+                break;
+            }
+        }
+    }
+
+    fn evict_response(&mut self, response_id: &str) {
+        if let Some(removed) = self.responses.remove(response_id) {
+            self.total_bytes = self.total_bytes.saturating_sub(removed.total_bytes);
+            for call_id in &removed.call_order {
+                self.unindex_call(&removed.scope, call_id, response_id);
+            }
+        }
+    }
+
+    fn evict_oldest_call_from_response(&mut self, response_id: &str) -> bool {
+        let evicted = {
+            let Some(response) = self.responses.get_mut(response_id) else {
+                return false;
+            };
+            let Some(call_id) = response.call_order.pop_front() else {
+                return false;
+            };
+            response.calls_by_id.remove(&call_id);
+            let bytes = response.call_bytes.remove(&call_id).unwrap_or(0);
+            response.total_bytes = response.total_bytes.saturating_sub(bytes);
+            self.total_bytes = self.total_bytes.saturating_sub(bytes);
+            Some((
+                response.scope.clone(),
+                call_id,
+                response.calls_by_id.is_empty(),
+            ))
+        };
+
+        let Some((scope, call_id, is_empty)) = evicted else {
+            return false;
+        };
+        self.unindex_call(&scope, &call_id, response_id);
+        if is_empty {
+            self.responses.remove(response_id);
+            if let Some(pos) = self.response_order.iter().position(|id| id == response_id) {
+                self.response_order.remove(pos);
+            }
+        }
+        true
+    }
+
     fn prune(&mut self) {
-        while self.response_order.len() > MAX_CACHED_RESPONSES {
+        while self.response_order.len() > self.max_responses {
             let Some(response_id) = self.response_order.pop_front() else {
                 break;
             };
-            self.responses.remove(&response_id);
-            self.remove_response_from_call_index(&response_id);
+            self.evict_response(&response_id);
+        }
+
+        while self.total_bytes > self.max_cached_bytes {
+            if self.response_order.len() > 1 {
+                let Some(response_id) = self.response_order.pop_front() else {
+                    break;
+                };
+                self.evict_response(&response_id);
+            } else if let Some(response_id) = self.response_order.front().cloned() {
+                if !self.evict_oldest_call_from_response(&response_id) {
+                    self.response_order.pop_front();
+                    self.evict_response(&response_id);
+                }
+            } else {
+                self.total_bytes = 0;
+                break;
+            }
         }
     }
 
@@ -312,12 +501,17 @@ impl CodexChatHistoryInner {
         }
     }
 
-    fn remove_response_from_call_index(&mut self, response_id: &str) {
-        for response_ids in self.call_index.values_mut() {
+    fn unindex_call(&mut self, scope: &str, call_id: &str, response_id: &str) {
+        let key = (scope.to_string(), call_id.to_string());
+        let remove_entry = if let Some(response_ids) = self.call_index.get_mut(&key) {
             response_ids.retain(|cached_id| cached_id != response_id);
+            response_ids.is_empty()
+        } else {
+            false
+        };
+        if remove_entry {
+            self.call_index.remove(&key);
         }
-        self.call_index
-            .retain(|_, response_ids| !response_ids.is_empty());
     }
 
     fn unique_fallback_calls(
@@ -347,7 +541,7 @@ impl CodexChatHistoryInner {
             };
             for call_id in &response.call_order {
                 if let Some(item) = selected.remove(call_id) {
-                    fallback.call_order.push(call_id.clone());
+                    fallback.call_order.push_back(call_id.clone());
                     fallback.calls_by_id.insert(call_id.clone(), item);
                 }
             }
@@ -518,6 +712,26 @@ async fn inspect_sse_block(
 
 fn scoped_response_key(response_id: &str, scope: &str) -> String {
     format!("{response_id}\u{0}{scope}")
+}
+
+fn estimate_value_bytes(value: &Value) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Bool(_) => 5,
+        Value::Number(_) => 16,
+        Value::String(s) => s.len(),
+        Value::Array(items) => items.iter().fold(0usize, |acc, item| {
+            acc.saturating_add(estimate_value_bytes(item))
+        }),
+        Value::Object(map) => map.iter().fold(0usize, |acc, (k, v)| {
+            acc.saturating_add(k.len())
+                .saturating_add(estimate_value_bytes(v))
+        }),
+    }
+}
+
+fn estimate_call_bytes(call_id: &str, item: &Value) -> usize {
+    call_id.len().saturating_add(estimate_value_bytes(item))
 }
 
 fn cached_call_item(item: &Value) -> Option<(String, Value)> {
@@ -1254,5 +1468,152 @@ mod tests {
                 .await,
             1
         );
+    }
+
+    #[tokio::test]
+    async fn evicts_oldest_calls_per_response_fifo_and_cleans_call_index() {
+        let history = CodexChatHistoryStore::with_limits(8, 2, 1024 * 1024);
+        for (call_id, reasoning) in [
+            ("call_1", "first"),
+            ("call_2", "second"),
+            ("call_3", "third"),
+        ] {
+            history
+                .record_response(
+                    &json!({"id": "resp_ccswitch", "output": [numbered_call(call_id, reasoning)]}),
+                    Some("sess_1"),
+                )
+                .await;
+        }
+
+        // call_1 must be evicted from both previous_response_id and fallback call_index.
+        let mut evicted_req = replayed_history("call_1");
+        evicted_req["previous_response_id"] = json!("resp_ccswitch");
+        assert_eq!(
+            history
+                .enrich_request(&mut evicted_req, Some("sess_1"))
+                .await,
+            0
+        );
+        {
+            let inner = history.inner.read().await;
+            assert!(!inner
+                .call_index
+                .contains_key(&("sess_1".to_string(), "call_1".to_string())));
+            assert_eq!(inner.responses["resp_ccswitch"].calls_by_id.len(), 2);
+            assert_eq!(inner.responses["resp_ccswitch"].call_order.len(), 2);
+        }
+
+        for (call_id, expected) in [("call_2", "second"), ("call_3", "third")] {
+            let mut req = replayed_history(call_id);
+            assert_eq!(history.enrich_request(&mut req, Some("sess_1")).await, 1);
+            assert_eq!(req["input"][0]["reasoning_content"], expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn enforces_total_byte_budget_with_fifo_eviction_on_reused_response() {
+        let call_a = numbered_call("call_a", &"a".repeat(200));
+        let call_b = numbered_call("call_b", &"b".repeat(200));
+        let call_c = numbered_call("call_c", &"c".repeat(200));
+        let single_bytes = estimate_call_bytes("call_a", &call_a);
+        // Budget fits two calls cleanly, forcing the third call to evict call_a.
+        let budget = single_bytes * 2 + 32;
+        let history = CodexChatHistoryStore::with_limits(8, 16, budget);
+
+        for item in [call_a, call_b, call_c] {
+            history
+                .record_response(
+                    &json!({"id": "resp_ccswitch", "output": [item]}),
+                    Some("sess_budget"),
+                )
+                .await;
+        }
+
+        {
+            let inner = history.inner.read().await;
+            assert!(inner.total_bytes <= budget);
+            assert!(!inner
+                .call_index
+                .contains_key(&("sess_budget".to_string(), "call_a".to_string())));
+            assert_eq!(
+                inner.responses["resp_ccswitch"]
+                    .call_order
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                vec!["call_b", "call_c"]
+            );
+        }
+
+        let mut evicted = replayed_history("call_a");
+        assert_eq!(
+            history
+                .enrich_request(&mut evicted, Some("sess_budget"))
+                .await,
+            0
+        );
+        let mut kept = replayed_history("call_c");
+        assert_eq!(
+            history.enrich_request(&mut kept, Some("sess_budget")).await,
+            1
+        );
+        assert_eq!(kept["input"][0]["reasoning_content"], "c".repeat(200));
+    }
+
+    #[tokio::test]
+    async fn reusing_response_id_refreshes_response_order_before_eviction() {
+        let history = CodexChatHistoryStore::with_limits(2, 8, 1024 * 1024);
+        history
+            .record_response(
+                &json!({"id": "resp_a", "output": [numbered_call("call_a1", "a1")]}),
+                None,
+            )
+            .await;
+        history
+            .record_response(
+                &json!({"id": "resp_b", "output": [numbered_call("call_b1", "b1")]}),
+                None,
+            )
+            .await;
+        // Reusing resp_a moves it to the back so resp_b becomes the oldest response.
+        history
+            .record_response(
+                &json!({"id": "resp_a", "output": [numbered_call("call_a2", "a2")]}),
+                None,
+            )
+            .await;
+        history
+            .record_response(
+                &json!({"id": "resp_c", "output": [numbered_call("call_c1", "c1")]}),
+                None,
+            )
+            .await;
+
+        {
+            let inner = history.inner.read().await;
+            assert_eq!(
+                inner
+                    .response_order
+                    .iter()
+                    .map(String::as_str)
+                    .collect::<Vec<_>>(),
+                vec!["resp_a", "resp_c"]
+            );
+            assert!(!inner
+                .call_index
+                .contains_key(&(String::new(), "call_b1".to_string())));
+        }
+
+        let mut req_b = replayed_history("call_b1");
+        assert_eq!(history.enrich_request(&mut req_b, None).await, 0);
+
+        let mut req_a = replayed_history("call_a2");
+        assert_eq!(history.enrich_request(&mut req_a, None).await, 1);
+        assert_eq!(req_a["input"][0]["reasoning_content"], "a2");
+
+        let mut req_c = replayed_history("call_c1");
+        assert_eq!(history.enrich_request(&mut req_c, None).await, 1);
+        assert_eq!(req_c["input"][0]["reasoning_content"], "c1");
     }
 }

@@ -621,19 +621,15 @@ fn has_credentials(config_dir: &Path) -> bool {
 
 #[cfg(target_os = "macos")]
 fn keychain_entry_exists(config_dir: &Path) -> bool {
-    // 只查存在性：不带 -w / -g，输出里没有密文
-    std::process::Command::new("/usr/bin/security")
-        .args([
-            "find-generic-password",
-            "-a",
-            &layout::keychain_account(),
-            "-s",
-            &layout::keychain_service(config_dir),
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    // 只查存在性：不带 -w / -g，输出里没有密文；复用带 5s 超时的公共 helper 防弹窗挂死
+    let account = layout::keychain_account();
+    let service = layout::keychain_service(config_dir);
+    snapshot::store::keychain::run_security(
+        &["find-generic-password", "-a", &account, "-s", &service],
+        None,
+        false,
+    )
+    .is_ok_and(|output| output.success())
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -643,17 +639,15 @@ fn keychain_entry_exists(_config_dir: &Path) -> bool {
 
 #[cfg(target_os = "macos")]
 fn delete_keychain_entry(config_dir: &Path) {
-    let _ = std::process::Command::new("/usr/bin/security")
-        .args([
-            "delete-generic-password",
-            "-a",
-            &layout::keychain_account(),
-            "-s",
-            &layout::keychain_service(config_dir),
-        ])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
+    let account = layout::keychain_account();
+    let service = layout::keychain_service(config_dir);
+    if let Err(err) = snapshot::store::keychain::run_security(
+        &["delete-generic-password", "-a", &account, "-s", &service],
+        None,
+        false,
+    ) {
+        log::warn!("[ClaudeAccount] 清除钥匙串条目失败或超时: {err:?}");
+    }
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -674,6 +668,12 @@ fn auth_status(config_dir: &Path) -> Option<identity::AuthStatus> {
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::null());
     let mut child = cmd.spawn().ok()?;
+    let mut stdout = child.stdout.take()?;
+    // 并发排空 stdout，避免输出超出管道缓冲后子进程阻塞直至超时
+    let reader = std::thread::spawn(move || {
+        let mut output = String::new();
+        stdout.read_to_string(&mut output).ok().map(|_| output)
+    });
     let started = std::time::Instant::now();
     loop {
         match child.try_wait() {
@@ -682,14 +682,14 @@ fn auth_status(config_dir: &Path) -> Option<identity::AuthStatus> {
                 std::thread::sleep(Duration::from_millis(100));
             }
             _ => {
-                let _ = child.kill();
+                crate::commands::terminate_child_tree(&mut child);
                 let _ = child.wait();
+                let _ = reader.join();
                 return None;
             }
         }
     }
-    let mut output = String::new();
-    child.stdout.take()?.read_to_string(&mut output).ok()?;
+    let output = reader.join().ok()??;
     identity::parse_auth_status(&output)
 }
 

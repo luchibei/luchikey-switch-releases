@@ -734,11 +734,17 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
       return (
         <div className="lk-row flex flex-col items-start gap-3 rounded-[22px] p-5">
           <p className="m-0 text-[13.5px] text-[var(--lk-ink-2)]">
-            {t("luchikey.pricing.emptyFilter")}
+            {hasActiveFilters
+              ? t("luchikey.pricing.emptyFilter")
+              : t("luchikey.pricing.emptyNoModels", {
+                  defaultValue: "当前分组暂无可展示的模型",
+                })}
           </p>
-          <PillButton size="sm" variant="outline" onClick={resetFilters}>
-            {t("luchikey.pricing.resetFilters")}
-          </PillButton>
+          {hasActiveFilters && (
+            <PillButton size="sm" variant="outline" onClick={resetFilters}>
+              {t("luchikey.pricing.resetFilters")}
+            </PillButton>
+          )}
         </div>
       );
     }
@@ -930,6 +936,8 @@ export function PricesPage({ onNavigate }: PricesPageProps) {
               currencyMeta={pricingData?.currency ?? null}
               displayCurrency={activeDisplayCurrency}
               usdToCnyRate={usdToCnyRate}
+              serverTimezone={publicSettings?.serverTimezone}
+              serverUtcOffset={publicSettings?.serverUtcOffset}
             />
           ) : (
             <>

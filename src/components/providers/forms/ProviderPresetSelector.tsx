@@ -5,6 +5,7 @@ import type { TFunction } from "i18next";
 import { Search, SlidersHorizontal, X, Zap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { isImeComposing } from "@/utils/domUtils";
 import { ClaudeIcon, CodexIcon, GeminiIcon } from "@/components/BrandIcons";
 import { ProviderIconBox } from "@/components/ProviderIconBox";
 import type { ProviderPreset } from "@/config/claudeProviderPresets";
@@ -699,7 +700,11 @@ function PresetPicker({
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             onKeyDown={(event) => {
-              if (event.key === "Escape" && query) {
+              if (
+                event.key === "Escape" &&
+                query &&
+                !isImeComposing(event.nativeEvent)
+              ) {
                 event.preventDefault();
                 setQuery("");
               }

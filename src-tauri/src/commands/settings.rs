@@ -205,17 +205,37 @@ pub async fn save_settings(
     // 立即重写，失败时回滚设置，免得界面显示已改好、客户端还是旧的。
     if stack_settings_changed {
         if let Err(err) = crate::mode::controller::resync_codex_stack_catalog(state.inner()).await {
-            log::warn!("Codex 聚合设置变更后重写客户端配置失败，回滚设置: {err}");
+            log::warn!("Codex 聚合设置变更后重写客户端配置失败，按 CAS 回滚未变更字段: {err}");
+            let expected_classic = merged.codex_stack_classic_tools;
+            let expected_subagent_model = merged.codex_stack_subagent_model.clone();
+            let expected_subagent_effort = merged.codex_stack_subagent_reasoning_effort.clone();
+            let expected_auto_review = merged.codex_stack_auto_review_model.clone();
             let prev_classic = existing.codex_stack_classic_tools;
             let prev_subagent_model = existing.codex_stack_subagent_model.clone();
             let prev_subagent_effort = existing.codex_stack_subagent_reasoning_effort.clone();
             let prev_auto_review = existing.codex_stack_auto_review_model.clone();
             match tauri::async_runtime::spawn_blocking(move || {
                 crate::settings::mutate_settings(|s| {
-                    s.codex_stack_classic_tools = prev_classic;
-                    s.codex_stack_subagent_model = prev_subagent_model;
-                    s.codex_stack_subagent_reasoning_effort = prev_subagent_effort;
-                    s.codex_stack_auto_review_model = prev_auto_review;
+                    rollback_field_if_unchanged(
+                        &mut s.codex_stack_classic_tools,
+                        &expected_classic,
+                        prev_classic,
+                    );
+                    rollback_field_if_unchanged(
+                        &mut s.codex_stack_subagent_model,
+                        &expected_subagent_model,
+                        prev_subagent_model,
+                    );
+                    rollback_field_if_unchanged(
+                        &mut s.codex_stack_subagent_reasoning_effort,
+                        &expected_subagent_effort,
+                        prev_subagent_effort,
+                    );
+                    rollback_field_if_unchanged(
+                        &mut s.codex_stack_auto_review_model,
+                        &expected_auto_review,
+                        prev_auto_review,
+                    );
                 })
             })
             .await
@@ -230,14 +250,19 @@ pub async fn save_settings(
         }
     }
 
-    // 「暂停使用官方登录」只影响路由 / 聚合模式下写给 Codex 的内容：立即重写，失败回滚。
+    // 「暂停使用官方登录」只影响路由 / 聚合模式下写给 Codex 的内容：立即重写，失败按 CAS 回滚。
     if without_login_changed {
         if let Err(err) = crate::mode::controller::resync_codex_proxy(state.inner()).await {
-            log::warn!("「暂停使用官方登录」变更后重写 Codex 配置失败，回滚设置: {err}");
+            log::warn!("「暂停使用官方登录」变更后重写 Codex 配置失败，按 CAS 回滚设置: {err}");
+            let expected_without_login = merged.codex_proxy_without_official_login;
             let prev_without_login = existing.codex_proxy_without_official_login;
             match tauri::async_runtime::spawn_blocking(move || {
                 crate::settings::mutate_settings(|s| {
-                    s.codex_proxy_without_official_login = prev_without_login;
+                    rollback_field_if_unchanged(
+                        &mut s.codex_proxy_without_official_login,
+                        &expected_without_login,
+                        prev_without_login,
+                    );
                 })
             })
             .await
@@ -257,7 +282,7 @@ pub async fn save_settings(
     }
 
     // 「非接管切换时保留官方登录」只影响直连切到第三方：当前就是直连第三方时立即重写，
-    // 不必先切回官方卡再切回来；失败回滚。
+    // 不必先切回官方卡再切回来；失败按 CAS 回滚。
     if preserve_login_changed {
         let reapply_state = state.inner().clone();
         let reapply_res = tauri::async_runtime::spawn_blocking(move || {
@@ -266,11 +291,18 @@ pub async fn save_settings(
         .await
         .map_err(|e| format!("重应用 Codex 第三方 live 配置任务失败: {e}"))?;
         if let Err(err) = reapply_res {
-            log::warn!("「非接管切换时保留官方登录」变更后重写 Codex 配置失败，回滚设置: {err}");
+            log::warn!(
+                "「非接管切换时保留官方登录」变更后重写 Codex 配置失败，按 CAS 回滚设置: {err}"
+            );
+            let expected_preserve_login = merged.preserve_codex_official_auth_on_switch;
             let prev_preserve_login = existing.preserve_codex_official_auth_on_switch;
             match tauri::async_runtime::spawn_blocking(move || {
                 crate::settings::mutate_settings(|s| {
-                    s.preserve_codex_official_auth_on_switch = prev_preserve_login;
+                    rollback_field_if_unchanged(
+                        &mut s.preserve_codex_official_auth_on_switch,
+                        &expected_preserve_login,
+                        prev_preserve_login,
+                    );
                 })
             })
             .await
@@ -292,8 +324,8 @@ pub async fn save_settings(
     // 统一会话开关变更时立即重写当前官方 Codex 供应商的 live 配置，
     // 不必等下一次切换才生效。
     if unify_codex_changed {
-        // live 重写失败时仅原子回滚统一会话相关字段并把保存整体报失败，
-        // 避免整份覆盖冲掉并发期间写入的其他设置字段。
+        // live 重写失败时按 CAS 仅当当前值仍等于本次写入值时回滚统一会话相关字段，
+        // 避免并发 save_settings 交错时把另一方已生效的新设置冲回旧值。
         let reapply_state = state.inner().clone();
         let reapply_res = tauri::async_runtime::spawn_blocking(move || {
             crate::services::provider::reapply_current_codex_official_live(&reapply_state)
@@ -301,13 +333,23 @@ pub async fn save_settings(
         .await
         .map_err(|e| format!("重应用 Codex 官方 live 配置任务失败: {e}"))?;
         if let Err(err) = reapply_res {
-            log::warn!("统一 Codex 会话历史开关变更后重写 live 配置失败，回滚设置: {err}");
+            log::warn!("统一 Codex 会话历史开关变更后重写 live 配置失败，按 CAS 回滚设置: {err}");
+            let expected_unify = merged.unify_codex_session_history;
+            let expected_migrate = merged.unify_codex_migrate_existing;
             let prev_unify = existing.unify_codex_session_history;
             let prev_migrate = existing.unify_codex_migrate_existing;
             match tauri::async_runtime::spawn_blocking(move || {
                 crate::settings::mutate_settings(|s| {
-                    s.unify_codex_session_history = prev_unify;
-                    s.unify_codex_migrate_existing = prev_migrate;
+                    rollback_field_if_unchanged(
+                        &mut s.unify_codex_session_history,
+                        &expected_unify,
+                        prev_unify,
+                    );
+                    rollback_field_if_unchanged(
+                        &mut s.unify_codex_migrate_existing,
+                        &expected_migrate,
+                        prev_migrate,
+                    );
                 })
             })
             .await
@@ -1186,4 +1228,40 @@ pub async fn set_log_config(
     log::set_max_level(level_filter);
     log::info!("日志配置已更新: enabled={}, level={}", enabled, level);
     Ok(true)
+}
+
+/// CAS 字段回滚：仅当当前存储中的值仍等于本次写入的 `expected` 时才恢复为 `previous`，
+/// 防止并发 `save_settings` 交错时把另一方已生效的新值冲回旧值。
+fn rollback_field_if_unchanged<T: PartialEq>(slot: &mut T, expected: &T, previous: T) -> bool {
+    if slot == expected {
+        *slot = previous;
+        true
+    } else {
+        false
+    }
+}
+
+#[cfg(test)]
+mod cas_rollback_tests {
+    use super::rollback_field_if_unchanged;
+
+    #[test]
+    fn cas_rollback_restores_only_when_current_matches_expected() {
+        let mut current = Some("new-model".to_string());
+        assert!(rollback_field_if_unchanged(
+            &mut current,
+            &Some("new-model".to_string()),
+            Some("old-model".to_string()),
+        ));
+        assert_eq!(current, Some("old-model".to_string()));
+
+        // 并发写入已把字段改成 third-model：本次失败回滚不得将其冲回 old-model
+        let mut concurrent = Some("third-model".to_string());
+        assert!(!rollback_field_if_unchanged(
+            &mut concurrent,
+            &Some("new-model".to_string()),
+            Some("old-model".to_string()),
+        ));
+        assert_eq!(concurrent, Some("third-model".to_string()));
+    }
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
+import { getCalibratedNowMs } from "@/lib/luchikey/paymentClock";
 import { Clock, ExternalLink, RefreshCw } from "lucide-react";
 import {
   DialogActions,
@@ -140,7 +141,7 @@ export function InvoiceFeePayDialog({
     setCurrent(invoice);
     setError(null);
     const dl = invoice?.feeExpiresAt ? Date.parse(invoice.feeExpiresAt) : NaN;
-    setExpiredByTimer(Number.isFinite(dl) && Date.now() >= dl);
+    setExpiredByTimer(Number.isFinite(dl) && getCalibratedNowMs() >= dl);
     paidHandledRef.current = false;
     autoPayFeeIdRef.current = null;
     payLinkFetchedAtRef.current = Date.now();
@@ -156,7 +157,7 @@ export function InvoiceFeePayDialog({
     active?.status === "cancelled" ||
     (awaitingFee &&
       (expiredByTimer ||
-        (Number.isFinite(deadline) && Date.now() >= deadline)));
+        (Number.isFinite(deadline) && getCalibratedNowMs() >= deadline)));
 
   const handleStatusUpdate = useCallback(
     (latest: Invoice) => {
@@ -183,7 +184,7 @@ export function InvoiceFeePayDialog({
       if (latest.feeExpiresAt) {
         const nextDeadline = Date.parse(latest.feeExpiresAt);
         if (Number.isFinite(nextDeadline)) {
-          setExpiredByTimer(Date.now() >= nextDeadline);
+          setExpiredByTimer(getCalibratedNowMs() >= nextDeadline);
         }
       }
       if (latest.status !== "awaiting_fee_payment" && !paidHandledRef.current) {
@@ -367,7 +368,7 @@ export function InvoiceFeePayDialog({
 
     const tick = async () => {
       if (!activeLoop) return;
-      const nowBefore = Date.now();
+      const nowBefore = getCalibratedNowMs();
       if (
         hasFiniteDeadline
           ? nowBefore >= deadline
@@ -384,7 +385,7 @@ export function InvoiceFeePayDialog({
       }
       const { nextDelayMs } = await checkStatus(false);
       if (!activeLoop || nextDelayMs === null) return;
-      const nowAfter = Date.now();
+      const nowAfter = getCalibratedNowMs();
       if (
         hasFiniteDeadline
           ? nowAfter >= deadline
@@ -615,14 +616,14 @@ function FeePayCountdown({
   onExpire: () => void;
 }) {
   const { t } = useTranslation();
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState(() => getCalibratedNowMs());
   const announcedBucketRef = useRef<"5m" | "1m" | "expired" | null>(null);
   const [announcement, setAnnouncement] = useState("");
   const onExpireRef = useRef(onExpire);
   onExpireRef.current = onExpire;
 
   useEffect(() => {
-    setNow(Date.now());
+    setNow(getCalibratedNowMs());
     announcedBucketRef.current = null;
     setAnnouncement("");
   }, [deadline]);
@@ -632,7 +633,7 @@ function FeePayCountdown({
     let timer: number | null = null;
 
     const tick = () => {
-      const ts = Date.now();
+      const ts = getCalibratedNowMs();
       setNow(ts);
       if (ts >= deadline) {
         if (timer !== null) {
@@ -644,7 +645,13 @@ function FeePayCountdown({
     };
 
     const start = () => {
-      if (timer !== null || document.hidden || Date.now() >= deadline) return;
+      if (
+        timer !== null ||
+        document.hidden ||
+        getCalibratedNowMs() >= deadline
+      ) {
+        return;
+      }
       timer = window.setInterval(tick, COUNTDOWN_TICK_MS);
     };
 

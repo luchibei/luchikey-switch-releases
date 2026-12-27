@@ -16,6 +16,18 @@ import { usePaymentCenter } from "../payment/PaymentCenter";
 import { SubscriptionCheckoutDialog } from "./SubscriptionCheckoutDialog";
 import { SubscriptionItem } from "./SubscriptionItem";
 
+import { createPayloadIntent } from "../../pageIntent";
+import { navigateInApp } from "../../appNavigation";
+
+const renewGroupIntent = createPayloadIntent<number>();
+
+/** 从首页订阅到期提醒直达钱包页并打开对应分组的续费弹窗 */
+export function requestRenewSubscription(groupId: number): void {
+  if (!Number.isFinite(groupId) || groupId <= 0) return;
+  renewGroupIntent.request(groupId);
+  navigateInApp("lkWallet");
+}
+
 const FOCUS_REFETCH_THROTTLE_MS = 15_000;
 
 export function SubscriptionSection() {
@@ -28,6 +40,7 @@ export function SubscriptionSection() {
   const [checkoutOpen, setCheckoutOpen] = useState(false);
   const [targetGroupId, setTargetGroupId] = useState<number | null>(null);
   const subscriptionEnabled = Boolean(settings.data?.subscriptionEnabled);
+  const paymentEnabled = settings.data?.paymentEnabled !== false;
   const lastFocusRefreshRef = useRef(0);
 
   useEffect(() => {
@@ -43,10 +56,22 @@ export function SubscriptionSection() {
     });
   }, [queryClient, signedIn, subscriptionEnabled]);
 
+  useEffect(() => {
+    if (!signedIn || !subscriptionEnabled || !paymentEnabled) return;
+    const applyIntent = () => {
+      const gid = renewGroupIntent.take();
+      if (typeof gid === "number" && gid > 0) {
+        setTargetGroupId(gid);
+        setCheckoutOpen(true);
+      }
+    };
+    applyIntent();
+    return renewGroupIntent.subscribe(applyIntent);
+  }, [signedIn, subscriptionEnabled, paymentEnabled]);
+
   if (!subscriptionEnabled) return null;
 
   const list = subs.data ?? [];
-  const paymentEnabled = settings.data?.paymentEnabled !== false;
   const stale =
     subs.isError && list.length > 0
       ? staleText(t, subs, i18n.language)

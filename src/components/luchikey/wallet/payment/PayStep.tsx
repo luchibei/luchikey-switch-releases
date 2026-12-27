@@ -423,6 +423,7 @@ export function PayStep({
         {expiredCrypto && (
           <div className="min-h-0 flex-auto overflow-y-auto px-7 py-2">
             <CryptoHashForm
+              key={order.orderId}
               order={order}
               onCheckNow={() => void watch.checkNow().catch(() => undefined)}
             />
@@ -533,6 +534,7 @@ export function PayStep({
               )}
               {kind === "crypto" && (
                 <CryptoHashForm
+                  key={order.orderId}
                   order={order}
                   onCheckNow={() =>
                     void watch.checkNow().catch(() => undefined)

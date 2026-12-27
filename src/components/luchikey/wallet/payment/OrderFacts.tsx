@@ -3,7 +3,7 @@ import type { TFunction } from "i18next";
 import { Check, Copy } from "lucide-react";
 import { useCopyFeedback } from "@/components/luchikey/kit";
 import type { PaymentOrder } from "@/lib/api/relayPayment";
-import { formatUsd } from "@/lib/luchikey/format";
+import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import { formatPayAmount } from "@/lib/luchikey/payment";
 
 /** 手续费、赠送、券、退款：有才写 */
@@ -113,6 +113,25 @@ export function OrderFacts({ order }: { order: PaymentOrder }) {
           </span>
         ))}
       </div>
+      {order.refundRequestReason && (
+        <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+          {t("luchikey.coupons.orders.refundRequestReason", {
+            reason: order.refundRequestReason,
+            defaultValue: `退款申请原因：${order.refundRequestReason}`,
+          })}
+          {order.refundRequestedAt
+            ? `（${formatDateTime(order.refundRequestedAt, i18n.language)}）`
+            : ""}
+        </p>
+      )}
+      {!order.refundRequestReason && order.refundRequestedAt && (
+        <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
+          {t("luchikey.coupons.orders.refundRequestedAt", {
+            time: formatDateTime(order.refundRequestedAt, i18n.language),
+            defaultValue: `退款申请时间：${formatDateTime(order.refundRequestedAt, i18n.language)}`,
+          })}
+        </p>
+      )}
       {order.refundReason && (
         <p className="m-0 text-[11.5px] leading-4 text-[var(--lk-ink-3)]">
           {t("luchikey.coupons.orders.refundReason", {

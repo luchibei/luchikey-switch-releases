@@ -213,6 +213,7 @@ function useDshLogin(onSignedIn: () => void) {
   useEffect(() => {
     if (!flow || error) return;
     const timer = window.setInterval(() => {
+      if (document.hidden) return;
       dshApi
         .loginPoll(flow.flowId)
         .then((done) => {

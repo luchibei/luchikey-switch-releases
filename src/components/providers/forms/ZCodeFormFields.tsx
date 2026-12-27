@@ -466,6 +466,8 @@ export function ZCodeFormFields({
                     type="button"
                     variant="ghost"
                     size="icon"
+                    aria-label={t("common.delete")}
+                    title={t("common.delete")}
                     onClick={() => handleRemoveModel(key)}
                     className="h-9 w-9 text-muted-foreground hover:text-destructive"
                   >

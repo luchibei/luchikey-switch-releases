@@ -66,6 +66,12 @@ use crate::error::AppError;
 const STORE_FILENAME: &str = "workbuddy_accounts.json";
 /// 锁目录这么久内被碰过就当 WorkBuddy 还在写（proper-lockfile 默认 10 秒内续一次）。
 const LOCK_FRESH: Duration = Duration::from_secs(30);
+/// 切号持有目录锁时的最长等待时间。
+const LOCK_WAIT: Duration = if cfg!(test) {
+    Duration::from_millis(300)
+} else {
+    Duration::from_secs(5)
+};
 /// 点「重新登录」后这么久内出现的新登录才按重新登录处理，过了就当普通收录。
 const REAUTH_WINDOW: Duration = Duration::from_secs(30 * 60);
 /// 「重新登录」的结果留这么久给界面读（界面按 `id` 只提示一次）。
@@ -738,6 +744,7 @@ impl WorkBuddyAccountManager {
             ));
         }
         self.ensure_quiet(edition)?;
+        let _dir_lock = self.acquire_dir_lock(edition)?;
 
         let live = self.read_live_for(edition)?;
         let previous = match &live {
@@ -793,6 +800,12 @@ impl WorkBuddyAccountManager {
             return Err(error);
         }
         if !self.verify_for(edition, &target_bundle)? {
+            // 校验不一致同样尝试回滚到 previous，避免客户端停留在半新半旧的混合凭据态
+            if let Some(previous) = &previous {
+                if let Err(rollback) = self.restore_for(edition, previous) {
+                    log::error!("[WorkBuddyAccount] 写入校验失败后回滚也失败: {rollback}");
+                }
+            }
             return Err(AppError::localized(
                 "workbuddy.account.write_verify_failed",
                 format!("写入后核对不一致，{app_name} 的登录可能没有切换成功。"),
@@ -1087,6 +1100,34 @@ impl WorkBuddyAccountManager {
             ));
         }
         Ok(())
+    }
+
+    /// 获取该版本的目录锁（复用带 mtime 校验的 `CcLock`），消除 `ensure_quiet` 后的 TOCTOU。
+    fn acquire_dir_lock(
+        &self,
+        edition: WorkBuddyEdition,
+    ) -> Result<crate::services::claude_account::cc_lock::CcLock, AppError> {
+        let app_name = edition.display_name();
+        let paths_set = self.paths.resolve();
+        paths_set.ensure_isolated()?;
+        let lock_dir = paths_set.for_edition(edition).lock_dir();
+        let spec = crate::services::claude_account::cc_lock::LockSpec {
+            stale: LOCK_FRESH,
+            wait: LOCK_WAIT,
+        };
+        crate::services::claude_account::cc_lock::CcLock::acquire(&lock_dir, spec).map_err(|err| {
+            match err {
+                AppError::Localized {
+                    key: "claude.snapshot.lock_busy",
+                    ..
+                } => AppError::localized(
+                    "workbuddy.account.locked",
+                    format!("{app_name} 正在写入登录凭据，请稍后再试。"),
+                    format!("{app_name} is writing its sign-in right now. Try again in a moment."),
+                ),
+                other => other,
+            }
+        })
     }
 
     fn read_live_for(&self, edition: WorkBuddyEdition) -> Result<LiveLogin, AppError> {

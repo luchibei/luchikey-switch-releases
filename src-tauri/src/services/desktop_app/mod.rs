@@ -44,6 +44,14 @@ pub struct DesktopApps {
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 impl DesktopApps {
+    /// 仅探测应用是否安装，复用 `DesktopApps` 的真实探测与缓存而不扫描进程列表。
+    pub fn is_installed(&self, id: &str, force_refresh: bool) -> Result<bool, String> {
+        let Some(app) = desktop_app(id) else {
+            return Ok(false);
+        };
+        Ok(self.target(&app, force_refresh)?.is_some())
+    }
+
     pub fn status(&self, id: &str, force_refresh: bool) -> Result<DesktopAppStatus, String> {
         let Some(app) = desktop_app(id) else {
             return Ok(DesktopAppStatus::default());
@@ -82,6 +90,10 @@ impl DesktopApps {
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
 impl DesktopApps {
+    pub fn is_installed(&self, _id: &str, _force_refresh: bool) -> Result<bool, String> {
+        Ok(false)
+    }
+
     pub fn status(&self, _id: &str, _force_refresh: bool) -> Result<DesktopAppStatus, String> {
         Ok(DesktopAppStatus::default())
     }

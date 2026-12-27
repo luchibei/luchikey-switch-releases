@@ -147,9 +147,16 @@ export function useLotteryDraw() {
       ) {
         refreshAfterBatch(queryClient, newlyCompleted > 0 ? completed : []);
       }
+      const displayTotal =
+        replay &&
+        errorClass !== null &&
+        !needsRetry &&
+        replayedSentKeys.length > 0
+          ? Math.max(completed.length, total - replayedSentKeys.length)
+          : total;
       const partial =
         errorClass !== null && completed.length > 0
-          ? { done: completed.length, total }
+          ? { done: completed.length, total: displayTotal }
           : undefined;
       if (errorClass === "signedOut") {
         reportError(error);
@@ -160,9 +167,18 @@ export function useLotteryDraw() {
       }
       const shouldShowResults =
         errorClass !== "signedOut" &&
-        (newlyCompleted > 0 || (replay && !needsRetry && completed.length > 0));
+        (newlyCompleted > 0 ||
+          ((replay || errorClass === "definitive") &&
+            !needsRetry &&
+            completed.length > 0));
       if (!shouldShowResults) return;
       const hasRemainingUnsent = errorClass === null && remainingUnsent > 0;
+      const shouldSettle =
+        (errorClass === null && !hasRemainingUnsent) ||
+        (replay &&
+          errorClass === "definitive" &&
+          remainingUnsent === 0 &&
+          completed.length > 0);
       const notice = partial
         ? t("luchikey.lottery.batchPartial", partial)
         : hasRemainingUnsent
@@ -175,11 +191,8 @@ export function useLotteryDraw() {
       setResult({
         draws: completed,
         notice,
-        // 全部确认且无剩余未抽项：显示出来以后再删键
-        settle:
-          errorClass === null && !hasRemainingUnsent
-            ? { userId: owner, poolId }
-            : null,
+        // 全部确认且无剩余未抽项（或重放遇确定性失败仅剩已确认项）：显示出来以后再删键
+        settle: shouldSettle ? { userId: owner, poolId } : null,
         animate: newlyCompleted > 0,
       });
     },

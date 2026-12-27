@@ -60,9 +60,27 @@ struct Reauthentication {
 }
 
 #[derive(Default)]
+struct FlowRegistry {
+    flows: HashMap<String, LoginFlow>,
+    /// 正在等待取消收尾的 edition：释放 `flows` 锁后仍阻止同一 edition 并发开启新登录，
+    /// 同时不阻塞 `poll_qoder_login` 或另一 edition 的登录操作。
+    cancelling_editions: Vec<QoderEdition>,
+}
+
+#[derive(Default)]
 pub struct QoderAuthState {
-    flows: Mutex<HashMap<String, LoginFlow>>,
+    flows: Mutex<FlowRegistry>,
     accounts: Arc<Mutex<()>>,
+}
+
+async fn run_qoder_blocking<T, F>(task: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> Result<T, String> + Send + 'static,
+{
+    tokio::task::spawn_blocking(task)
+        .await
+        .map_err(|error| format!("Qoder account task failed: {error}"))?
 }
 
 async fn command_at(
@@ -181,39 +199,46 @@ impl QoderAuthStatus {
 }
 
 async fn account_status(app: QoderEdition) -> Result<QoderAuthStatus, String> {
-    let root = qoder_accounts::absolute_root(app)?;
-    let before = qoder_accounts::capture(&root, app)?;
+    let (root, before) = run_qoder_blocking(move || {
+        let root = qoder_accounts::absolute_root(app)?;
+        let before = qoder_accounts::capture(&root, app)?;
+        Ok((root, before))
+    })
+    .await?;
     let mut status = native_status(app, &root, false).await?;
-    let current = qoder_accounts::capture(&root, app)?;
-    let scope = qoder_accounts::scope(app, &root);
-    let mut store = AccountStore::load()?;
-    if status.logged_in && status.auth_source.as_deref() != Some("external") {
-        if let Some(current) = current.as_ref() {
-            // 只刷新已收录的号；没收录过的登录只提示，等用户点「收录」
-            if let Some(id) =
-                store.refresh_known(&scope, current, &status.profile(), before.as_ref())
-            {
-                store.mark_active(&scope, &id);
-                store.save()?;
-            } else {
-                status.uncollected_login = Some(status.login_label());
+    run_qoder_blocking(move || {
+        let current = qoder_accounts::capture(&root, app)?;
+        let scope = qoder_accounts::scope(app, &root);
+        let mut store = AccountStore::load()?;
+        if status.logged_in && status.auth_source.as_deref() != Some("external") {
+            if let Some(current) = current.as_ref() {
+                // 只刷新已收录的号；没收录过的登录只提示，等用户点「收录」
+                if let Some(id) =
+                    store.refresh_known(&scope, current, &status.profile(), before.as_ref())
+                {
+                    store.mark_active(&scope, &id);
+                    store.save()?;
+                } else {
+                    status.uncollected_login = Some(status.login_label());
+                }
             }
         }
-    }
-    status.accounts = store.accounts(
-        &scope,
-        if status.logged_in && status.auth_source.as_deref() != Some("external") {
-            current.as_ref()
-        } else {
-            None
-        },
-    );
-    status.current_account_id = status
-        .accounts
-        .iter()
-        .find(|account| account.is_current)
-        .map(|account| account.id.clone());
-    Ok(status)
+        status.accounts = store.accounts(
+            &scope,
+            if status.logged_in && status.auth_source.as_deref() != Some("external") {
+                current.as_ref()
+            } else {
+                None
+            },
+        );
+        status.current_account_id = status
+            .accounts
+            .iter()
+            .find(|account| account.is_current)
+            .map(|account| account.id.clone());
+        Ok(status)
+    })
+    .await
 }
 
 #[tauri::command]
@@ -241,42 +266,56 @@ pub async fn use_qoder_account(
         // 切换会覆盖 Qoder 当前的登录，没收录的号就丢了；先让用户决定收不收
         return Err(format!("Qoder is signed in as {login}, which is not in the account list yet. Collect it first, or sign out in Qoder, before switching"));
     }
-    let root = qoder_accounts::absolute_root(app)?;
-    let scope = qoder_accounts::scope(app, &root);
-    let mut store = AccountStore::load()?;
-    let selected = store.credential(&scope, &account_id)?;
-    let previous = qoder_accounts::capture(&root, app)?;
-    if previous.as_ref() != Some(&selected) {
-        qoder_accounts::replace(&root, app, previous.as_ref(), Some(&selected))?;
-    }
-    let status = native_status(app, &root, false).await;
-    let current = qoder_accounts::capture(&root, app)?;
-    let status = match status {
-        Ok(status) if status.logged_in => status,
-        result => {
-            if current.as_ref() == Some(&selected) || current.is_none() {
-                qoder_accounts::replace(&root, app, current.as_ref(), previous.as_ref())?;
+    let (root, scope, selected, previous) = run_qoder_blocking({
+        let account_id = account_id.clone();
+        move || {
+            let root = qoder_accounts::absolute_root(app)?;
+            let scope = qoder_accounts::scope(app, &root);
+            let store = AccountStore::load()?;
+            let selected = store.credential(&scope, &account_id)?;
+            let previous = qoder_accounts::capture(&root, app)?;
+            if previous.as_ref() != Some(&selected) {
+                qoder_accounts::replace(&root, app, previous.as_ref(), Some(&selected))?;
             }
-            return Err(result
-                .err()
-                .unwrap_or_else(|| "This Qoder login has expired. Add the account again".into()));
+            Ok((root, scope, selected, previous))
         }
-    };
-    let active = match current.as_ref() {
-        Some(current) => store.import(&scope, current.clone(), status.profile(), Some(&selected)),
-        None => account_id,
-    };
-    store.mark_active(&scope, &active);
-    if let Err(error) = store.save() {
-        if current.as_ref() == Some(&selected) {
-            qoder_accounts::replace(&root, app, current.as_ref(), previous.as_ref())?;
-        } else {
-            // A native refresh may rotate the token. Keep its only durable copy
-            // instead of replacing it with a credential that can no longer renew.
-            return Err(format!("Qoder switched accounts, but LuchiKey could not save the refreshed login ({error}). The previous account is still saved in the account list"));
+    })
+    .await?;
+    let status = native_status(app, &root, false).await;
+    run_qoder_blocking(move || {
+        let current = qoder_accounts::capture(&root, app)?;
+        let status = match status {
+            Ok(status) if status.logged_in => status,
+            result => {
+                if current.as_ref() == Some(&selected) || current.is_none() {
+                    qoder_accounts::replace(&root, app, current.as_ref(), previous.as_ref())?;
+                }
+                return Err(result.err().unwrap_or_else(|| {
+                    "This Qoder login has expired. Add the account again".into()
+                }));
+            }
+        };
+        let mut store = AccountStore::load()?;
+        let active = match current.as_ref() {
+            Some(current) => {
+                store.import(&scope, current.clone(), status.profile(), Some(&selected))
+            }
+            None => account_id,
+        };
+        store.mark_active(&scope, &active);
+        if let Err(error) = store.save() {
+            if current.as_ref() == Some(&selected) {
+                qoder_accounts::replace(&root, app, current.as_ref(), previous.as_ref())?;
+            } else {
+                // A native refresh may rotate the token. Keep its only durable copy
+                // instead of replacing it with a credential that can no longer renew.
+                return Err(format!("Qoder switched accounts, but LuchiKey could not save the refreshed login ({error}). The previous account is still saved in the account list"));
+            }
+            return Err(error);
         }
-        return Err(error);
-    }
+        Ok(())
+    })
+    .await?;
     // 只换登录，不碰模型：自带模型同样要登录才能用，换号不该把用户选的模型顶回 auto
     account_status(app).await
 }
@@ -290,15 +329,26 @@ pub async fn delete_qoder_account(
     let app = qoder_config::current_edition();
     let _guard = state.accounts.lock().await;
     account_status(app).await?;
-    let root = qoder_accounts::absolute_root(app)?;
-    let scope = qoder_accounts::scope(app, &root);
-    // 只删 CC Switch 自己的副本，不替 Qoder 登出：删掉正在用的号后，它在 Qoder 里照常登着，
-    // 列表里显示为没收录的登录
-    let mut store = AccountStore::load()?;
-    store.remove(&scope, &account_id)?;
-    store.save()?;
-    // 供应商列表里这个号的官方卡跟着删
-    crate::services::provider::qoder::forget_official_card(&app_state, &account_id);
+    // 先异步获取 Qoder 切换锁，避免在同步删除官方卡时 `block_on` 阻塞 Tokio worker
+    let _switch_guard = app_state
+        .proxy_service
+        .lock_switch_for_app(crate::app_config::AppType::Qoder.as_str())
+        .await;
+    let db = app_state.db.clone();
+    run_qoder_blocking(move || {
+        let root = qoder_accounts::absolute_root(app)?;
+        let scope = qoder_accounts::scope(app, &root);
+        // 只删 CC Switch 自己的副本，不替 Qoder 登出：删掉正在用的号后，它在 Qoder 里照常登着，
+        // 列表里显示为没收录的登录
+        let mut store = AccountStore::load()?;
+        store.remove(&scope, &account_id)?;
+        store.save()?;
+        // 供应商列表里这个号的官方卡跟着删
+        crate::services::provider::qoder::forget_official_card_locked(&db, &account_id);
+        Ok(())
+    })
+    .await?;
+    drop(_switch_guard);
     account_status(app).await
 }
 
@@ -349,8 +399,12 @@ async fn run_login(
     cancelled_flag: Arc<AtomicBool>,
     target: Option<Reauthentication>,
 ) -> Result<String, String> {
-    let root = qoder_accounts::absolute_root(app)?;
-    let staging = qoder_accounts::prepare_login(&root)?;
+    let (root, staging) = run_qoder_blocking(move || {
+        let root = qoder_accounts::absolute_root(app)?;
+        let staging = qoder_accounts::prepare_login(&root)?;
+        Ok((root, staging))
+    })
+    .await?;
     let mut command = tokio::select! {
         _ = &mut cancel => return Err("Qoder login cancelled".into()),
         command = command_at(app, vec!["login"], staging.path(), true) => command?,
@@ -367,39 +421,49 @@ async fn run_login(
     if !status.logged_in {
         return Err("Qoder sign-in could not be confirmed. Retry".into());
     }
-    let credential = qoder_accounts::capture(staging.path(), app)?
-        .ok_or("Qoder did not save the new account credentials")?;
+    let staging_path = staging.path().to_path_buf();
+    let credential = run_qoder_blocking(move || {
+        qoder_accounts::capture(&staging_path, app)?
+            .ok_or_else(|| "Qoder did not save the new account credentials".to_string())
+    })
+    .await?;
     let _guard = accounts.lock().await;
     if cancelled_flag.load(Ordering::Acquire) {
         return Err("Qoder login cancelled".into());
     }
-    let mut store = AccountStore::load()?;
-    let scope = qoder_accounts::scope(app, &root);
-    let id = if let Some(target) = target {
-        if target.scope != scope {
-            return Err("Qoder account directory changed during sign-in. Retry".into());
-        }
-        store.reauthenticate(
-            &scope,
-            &target.account_id,
-            &target.expected,
-            credential.clone(),
-            status.profile(),
-        )?;
-        store.save_reauthentication(
-            &root,
-            app,
-            &target.expected,
-            &credential,
-            target.was_current,
-        )?;
-        target.account_id
-    } else {
-        qoder_accounts::preserve_machine_identity(&root, &credential)?;
-        let id = store.import(&scope, credential, status.profile(), None);
-        store.save()?;
-        id
-    };
+    let profile = status.profile();
+    let id = run_qoder_blocking(move || {
+        let mut store = AccountStore::load()?;
+        let scope = qoder_accounts::scope(app, &root);
+        let id = if let Some(target) = target {
+            if target.scope != scope {
+                return Err("Qoder account directory changed during sign-in. Retry".into());
+            }
+            store.reauthenticate(
+                &scope,
+                &target.account_id,
+                &target.expected,
+                credential.clone(),
+                profile,
+            )?;
+            store.save_reauthentication(
+                &root,
+                app,
+                &target.expected,
+                &credential,
+                target.was_current,
+            )?;
+            target.account_id
+        } else {
+            qoder_accounts::preserve_machine_identity(&root, &credential)?;
+            let id = store.import(&scope, credential, profile, None);
+            store.save()?;
+            id
+        };
+        Ok(id)
+    })
+    .await?;
+    drop(staging);
     Ok(id)
 }
 
@@ -413,7 +477,7 @@ async fn monitor_login(
     let mut lines =
         BufReader::new(child.stdout.take().ok_or("Missing Qoder login output")?).lines();
     // Never forward raw account output or credentials to the frontend/logs.
-    let stderr = child.stderr.take().unwrap();
+    let stderr = child.stderr.take().ok_or("Missing Qoder login output")?;
     let drain = tokio::spawn(async move {
         // 读到底再丢：只读一截会让 Qoder 写满管道后卡住
         let mut stderr = stderr;
@@ -459,17 +523,19 @@ pub async fn start_qoder_login(
     account_id: Option<String>,
 ) -> Result<String, String> {
     let app = qoder_config::current_edition();
-    let mut flows = state.flows.lock().await;
-    flows.retain(|_, flow| {
+    let mut registry = state.flows.lock().await;
+    registry.flows.retain(|_, flow| {
         let keep = flow.expires_at > Instant::now();
         if !keep {
             flow.cancelled.store(true, Ordering::Release);
         }
         keep
     });
-    if flows
-        .values()
-        .any(|flow| flow.app == app && !flow.task.is_finished())
+    if registry.cancelling_editions.contains(&app)
+        || registry
+            .flows
+            .values()
+            .any(|flow| flow.app == app && !flow.task.is_finished())
     {
         return Err("A Qoder login is already in progress for this edition".into());
     }
@@ -477,16 +543,20 @@ pub async fn start_qoder_login(
         let _guard = state.accounts.lock().await;
         // Import a native token refresh before taking the account snapshot.
         account_status(app).await?;
-        let root = qoder_accounts::absolute_root(app)?;
-        let scope = qoder_accounts::scope(app, &root);
-        let expected = AccountStore::load()?.credential(&scope, &account_id)?;
-        let was_current = qoder_accounts::capture(&root, app)?.as_ref() == Some(&expected);
-        Some(Reauthentication {
-            scope,
-            account_id,
-            expected,
-            was_current,
+        let target = run_qoder_blocking(move || {
+            let root = qoder_accounts::absolute_root(app)?;
+            let scope = qoder_accounts::scope(app, &root);
+            let expected = AccountStore::load()?.credential(&scope, &account_id)?;
+            let was_current = qoder_accounts::capture(&root, app)?.as_ref() == Some(&expected);
+            Ok(Reauthentication {
+                scope,
+                account_id,
+                expected,
+                was_current,
+            })
         })
+        .await?;
+        Some(target)
     } else {
         None
     };
@@ -515,7 +585,7 @@ pub async fn start_qoder_login(
             }
         });
     });
-    flows.insert(
+    registry.flows.insert(
         id.clone(),
         LoginFlow {
             app,
@@ -534,8 +604,9 @@ pub async fn poll_qoder_login(
     state: State<'_, QoderAuthState>,
     flow_id: String,
 ) -> Result<QoderLoginProgress, String> {
-    let flows = state.flows.lock().await;
-    let flow = flows
+    let registry = state.flows.lock().await;
+    let flow = registry
+        .flows
         .get(&flow_id)
         .ok_or("Qoder login expired or was cancelled")?;
     let result = flow.progress.borrow().clone();
@@ -547,12 +618,25 @@ pub async fn cancel_qoder_login(
     state: State<'_, QoderAuthState>,
     flow_id: String,
 ) -> Result<(), String> {
-    let mut flows = state.flows.lock().await;
-    if let Some(flow) = flows.remove(&flow_id) {
-        // Keep the edition reserved until the original child is reaped.
-        flow.cancelled.store(true, Ordering::Release);
-        let _ = flow.cancel.send(());
-        let _ = flow.task.await;
+    let removed = {
+        let mut registry = state.flows.lock().await;
+        if let Some(flow) = registry.flows.remove(&flow_id) {
+            // 先在锁内标记取消并占住该 edition，立即释放 flows 锁后再等待子进程退出，
+            // 避免阻塞其他 edition 或 poll_qoder_login。
+            flow.cancelled.store(true, Ordering::Release);
+            let _ = flow.cancel.send(());
+            if !registry.cancelling_editions.contains(&flow.app) {
+                registry.cancelling_editions.push(flow.app);
+            }
+            Some((flow.app, flow.task))
+        } else {
+            None
+        }
+    };
+    if let Some((app, task)) = removed {
+        let _ = task.await;
+        let mut registry = state.flows.lock().await;
+        registry.cancelling_editions.retain(|&e| e != app);
     }
     Ok(())
 }
@@ -564,18 +648,23 @@ pub async fn import_current_qoder_account(
 ) -> Result<QoderAuthStatus, String> {
     let app = qoder_config::current_edition();
     let _guard = state.accounts.lock().await;
-    let root = qoder_accounts::absolute_root(app)?;
+    let root = run_qoder_blocking(move || qoder_accounts::absolute_root(app)).await?;
     let status = native_status(app, &root, false).await?;
     if !status.logged_in || status.auth_source.as_deref() == Some("external") {
         return Err("Qoder is not signed in with an account that can be saved".into());
     }
-    let current = qoder_accounts::capture(&root, app)?
-        .ok_or("Qoder did not save credentials for the current login")?;
-    let scope = qoder_accounts::scope(app, &root);
-    let mut store = AccountStore::load()?;
-    let id = store.import(&scope, current, status.profile(), None);
-    store.mark_active(&scope, &id);
-    store.save()?;
+    let profile = status.profile();
+    run_qoder_blocking(move || {
+        let current = qoder_accounts::capture(&root, app)?
+            .ok_or("Qoder did not save credentials for the current login")?;
+        let scope = qoder_accounts::scope(app, &root);
+        let mut store = AccountStore::load()?;
+        let id = store.import(&scope, current, profile, None);
+        store.mark_active(&scope, &id);
+        store.save()?;
+        Ok(())
+    })
+    .await?;
     account_status(app).await
 }
 

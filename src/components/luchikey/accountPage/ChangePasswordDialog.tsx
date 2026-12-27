@@ -12,6 +12,7 @@ import {
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { cn } from "@/lib/utils";
 import { usePublicSettings } from "../account/queries";
+import { passwordByteHint } from "../login/NewPasswordFields";
 import { useOpenGeneration, type DialogControl } from "./profile/dialogState";
 import { ForgotCurrentPasswordLink } from "./profile/ForgotCurrentPasswordLink";
 import { DialogForm, NoticeBox, PasswordField } from "./profile/formParts";
@@ -131,7 +132,10 @@ function ChangePasswordForm({
       <PasswordField
         {...field("next")}
         label={t("luchikey.password.next")}
-        hint={t("luchikey.password.nextHint")}
+        hint={
+          passwordByteHint(t, form.values.next)?.text ??
+          t("luchikey.password.nextHint")
+        }
         autoComplete="new-password"
       />
       <PasswordField

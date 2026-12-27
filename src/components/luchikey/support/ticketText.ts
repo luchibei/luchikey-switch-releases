@@ -211,6 +211,18 @@ export function summaryIsStale(error: unknown): boolean {
   return reason !== undefined && STALE_SUMMARY_REASONS.has(reason);
 }
 
+/** 命中 SUPPORT_TICKET_TOO_FAST 时提取服务端要求等待的秒数（无则 null） */
+export function ticketTooFastRetrySeconds(error: unknown): number | null {
+  if (!isRelayError(error) || error.reason !== "SUPPORT_TICKET_TOO_FAST") {
+    return null;
+  }
+  return (
+    positiveNumber(error.retryAfter) ??
+    positiveNumber(error.metadata?.retry_after) ??
+    null
+  );
+}
+
 // ── 多久以前 ──────────────────────────────────────────────────────────────
 
 const MINUTE_MS = 60_000;

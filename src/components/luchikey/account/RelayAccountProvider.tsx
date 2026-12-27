@@ -462,6 +462,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     if (signOutInFlightRef.current) return;
     signOutInFlightRef.current = true;
     sessionGenRef.current += 1;
+    const gen = sessionGenRef.current;
     try {
       // 先同步取消订阅状态并置为已退出、清空账号缓存，再调用后端注销（避免等待 /auth/logout 期间界面卡顿或查询读到 NotSignedIn 误报失效）
       void queryClient.cancelQueries({ queryKey: relayQueryKeys.all });
@@ -478,6 +479,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       setLoginTemporarilyClosed(false);
       setLoginRequested(false);
       await Promise.allSettled([relayAccountApi.logout(), clearConsoleLogin()]);
+      if (gen !== sessionGenRef.current) return;
       await queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
     } finally {
       signOutInFlightRef.current = false;
@@ -487,6 +489,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   const endSession = useCallback(
     async (notice: LoginNotice) => {
       sessionGenRef.current += 1;
+      const gen = sessionGenRef.current;
       // 先打开登录页并同步清除本地账号数据，阻断活跃查询在 invalidateQueries 期间复用旧缓存
       setLoginNotice(notice);
       setLoginTemporarilyClosed(false);
@@ -501,6 +504,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       dropAccountData();
       setSessionError(null);
       await queryClient.invalidateQueries({ queryKey: relayQueryKeys.status });
+      if (gen !== sessionGenRef.current) return;
       await clearConsoleLogin();
     },
     [queryClient, dropAccountData, clearConsoleLogin],

@@ -41,6 +41,7 @@ import {
 import { relayQueryKeys, usePublicSettings } from "../account/queries";
 import {
   INITIAL_BULK_EDIT_VALUES,
+  buildBulkKeyUpdate,
   bulkUpdateFromForm,
   type BulkEditFormValues,
 } from "./bulkEditForm";
@@ -179,6 +180,35 @@ function BulkEditBody({
     [t, locale, targets, values, groups, toolKeys, multiGroupEnabled],
   );
 
+  const allowedModelsGroupIds = useMemo(() => {
+    if (values.applyGroup && values.groupId) {
+      return [
+        Number(values.groupId),
+        ...(values.applyExtraGroups ? values.extraGroupIds : []),
+      ];
+    }
+    if (targets.length === 0) return [];
+    const perKeySets = targets.map((item) => {
+      const ids = (item.groupIds ?? [item.groupId]).filter(
+        (id): id is number =>
+          typeof id === "number" && Number.isInteger(id) && id > 0,
+      );
+      return new Set(ids);
+    });
+    const first = perKeySets[0];
+    return [...first].filter((id) => perKeySets.every((s) => s.has(id)));
+  }, [
+    values.applyGroup,
+    values.groupId,
+    values.applyExtraGroups,
+    values.extraGroupIds,
+    targets,
+  ]);
+  const disjointTargetGroups =
+    !values.applyGroup &&
+    targets.length > 1 &&
+    allowedModelsGroupIds.length === 0;
+
   const ids = {
     quota: useId(),
     concurrency: useId(),
@@ -264,7 +294,11 @@ function BulkEditBody({
     try {
       const result = await runBulk(
         targets,
-        (item) => keyEditApi.update(item.id, diff.update),
+        (item) =>
+          keyEditApi.update(
+            item.id,
+            buildBulkKeyUpdate(diff.update, item, effectiveValues),
+          ),
         reportError,
       );
 
@@ -273,6 +307,11 @@ function BulkEditBody({
       }
 
       void queryClient.invalidateQueries({ queryKey: relayQueryKeys.keys });
+      for (const item of result.succeeded) {
+        void queryClient.invalidateQueries({
+          queryKey: relayQueryKeys.keyDetail(item.id),
+        });
+      }
       void queryClient.invalidateQueries({
         queryKey: relayQueryKeys.dashboard,
       });
@@ -509,17 +548,16 @@ function BulkEditBody({
             onCheckedChange={(checked) => set("applyAllowedModels", checked)}
             label={t("luchikey.keyTools.allowedModels.label")}
           >
+            {disjointTargetGroups && (
+              <p className="m-0 mb-1.5 text-[12px] text-[var(--lk-status-warn-fg)]">
+                {t("luchikey.keyTools.bulk.disjointGroupModels", {
+                  defaultValue:
+                    "所选 Key 分属不同分组且无共同分组，请先统一分组或分别修改模型白名单。",
+                })}
+              </p>
+            )}
             <AllowedModelsPicker
-              groupIds={
-                values.applyGroup && values.groupId
-                  ? [
-                      Number(values.groupId),
-                      ...(values.applyExtraGroups ? values.extraGroupIds : []),
-                    ]
-                  : targets
-                      .flatMap((item) => item.groupIds ?? [item.groupId])
-                      .filter((id): id is number => typeof id === "number")
-              }
+              groupIds={allowedModelsGroupIds}
               value={values.allowedModels ?? []}
               onChange={(next) => set("allowedModels", next)}
               onOutOfGroupChange={handleOutOfGroupChange}

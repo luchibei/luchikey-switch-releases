@@ -203,7 +203,7 @@ pub async fn discover_repo_skills(
     service: State<'_, SkillServiceState>,
     app_state: State<'_, AppState>,
 ) -> Result<SkillDiscoveryResult, String> {
-    let repos = app_state.db.get_skill_repos()?;
+    let repos = run_db_task(&app_state, |state| state.db.get_skill_repos()).await?;
     let Some(repo) = repos
         .into_iter()
         .find(|repo| repo.owner == owner && repo.name == name)

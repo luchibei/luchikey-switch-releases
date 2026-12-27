@@ -452,6 +452,37 @@ fn commit_state(state: &AppState, app: &AppType, target: &PendingTarget) -> Resu
         .map_err(err)
 }
 
+#[derive(Debug)]
+enum EnterError {
+    /// 瞬时故障（代理起服/端口冲突、文件 IO、锁冲突、数据库忙、网络刷新等）：
+    /// 若客户端原本已分离（`!was_attached && !attached`），启动恢复保留 `Mode::Proxy` 意图。
+    Transient(String),
+    /// 永久配置失效（无可用路由供应商、绑定的托管账号已确认删除、路由配置非法或不支持本地路由）：
+    /// 启动恢复即使客户端已分离也必须退回直连，避免永久卡在不可恢复的代理模式。
+    PermanentConfig(String),
+}
+
+impl EnterError {
+    fn from_app_error(error: AppError) -> Self {
+        match error {
+            AppError::Config(_) | AppError::InvalidInput(_) | AppError::NoProvidersConfigured => {
+                Self::PermanentConfig(err(error))
+            }
+            other => Self::Transient(err(other)),
+        }
+    }
+
+    fn is_permanent_config(&self) -> bool {
+        matches!(self, Self::PermanentConfig(_))
+    }
+
+    fn into_message(self) -> String {
+        match self {
+            Self::Transient(msg) | Self::PermanentConfig(msg) => msg,
+        }
+    }
+}
+
 /// 写代理契约。`target` 的 `contract` 由这里填好。契约没变时不碰客户端文件（返回假）；接上
 /// （启动时）一律重写：顺带核对路由供应商还能用（比如托管账号还在），并修正 CC Switch
 /// 没运行期间客户端文件里的漂移。
@@ -464,15 +495,33 @@ async fn write_proxy(
     op_name: &str,
     route: &Provider,
     live_now: &LiveNow,
-    mut target: ModeState,
+    target: ModeState,
     next_stack: Option<StackState>,
 ) -> Result<bool, String> {
-    let (proxy_url, codex_base_url) = state.proxy_service.build_proxy_urls().await?;
+    write_proxy_classified(state, app, op_name, route, live_now, target, next_stack)
+        .await
+        .map_err(EnterError::into_message)
+}
+
+async fn write_proxy_classified(
+    state: &AppState,
+    app: &AppType,
+    op_name: &str,
+    route: &Provider,
+    live_now: &LiveNow,
+    mut target: ModeState,
+    next_stack: Option<StackState>,
+) -> Result<bool, EnterError> {
+    let (proxy_url, codex_base_url) = state
+        .proxy_service
+        .build_proxy_urls()
+        .await
+        .map_err(EnterError::Transient)?;
     // 改用 CC Switch 的目录时契约可能没变（指针只在 live 里），也要重写。
     let force = op_name == op::ATTACH || op_name == op::CATALOG;
     let stack = match &next_stack {
         Some(next) => next.clone(),
-        None => settled_stack(app)?,
+        None => settled_stack(app).map_err(EnterError::Transient)?,
     };
     // 各应用把 `contract` 填进 `target` 之后，模式状态和新名单一起落定。
     let pending = |target: ModeState| PendingTarget {
@@ -482,7 +531,8 @@ async fn write_proxy(
     };
     let unchanged = match app {
         AppType::Claude => {
-            let members = published_members(state, app, &stack, route)?;
+            let members =
+                published_members(state, app, &stack, route).map_err(EnterError::Transient)?;
             let published = stack::claude_published(&members);
             let (stack_roles, _) = stack::claude_role_models(&members, &stack.role_bindings);
             let others: Vec<&Provider> = members
@@ -502,7 +552,7 @@ async fn write_proxy(
                 (!unchanged).then_some(&patch),
                 pending(target),
             )
-            .map_err(err)?;
+            .map_err(EnterError::from_app_error)?;
             unchanged
         }
         AppType::Gemini => {
@@ -520,41 +570,44 @@ async fn write_proxy(
                 (!unchanged).then_some(&projection),
                 pending(target),
             )
-            .map_err(err)?;
+            .map_err(EnterError::from_app_error)?;
             unchanged
         }
         AppType::Codex => {
             let owner = live_now.codex_owner();
-            let members = published_members(state, app, &stack, route)?;
+            let members =
+                published_members(state, app, &stack, route).map_err(EnterError::Transient)?;
             let spec = codex_direct::Target::Proxy {
                 route,
                 base_url: &codex_base_url,
                 stack: &members,
             };
-            let mut prepared =
-                codex_direct::prepare(&state.codex_oauth_manager, &owner, &spec).map_err(err)?;
+            let mut prepared = codex_direct::prepare(&state.codex_oauth_manager, &owner, &spec)
+                .map_err(EnterError::from_app_error)?;
             codex_direct::prepare_official_rows(&state.db, &owner, &spec, &mut prepared)
                 .await
-                .map_err(err)?;
-            let planned = codex_direct::plan(&state.db, &owner, &spec, &prepared).map_err(err)?;
+                .map_err(EnterError::from_app_error)?;
+            let planned = codex_direct::plan(&state.db, &owner, &spec, &prepared)
+                .map_err(EnterError::from_app_error)?;
             let unchanged = !force && live_now.has_contract(&planned.contract.key);
             target.contract = Some(planned.contract.clone());
             let pending = pending(target);
             if unchanged {
-                commit_state(state, app, &pending)?;
+                commit_state(state, app, &pending).map_err(EnterError::Transient)?;
             } else {
-                codex_direct::run(&state.db, op_name, planned, &prepared, pending).map_err(err)?;
+                codex_direct::run(&state.db, op_name, planned, &prepared, pending)
+                    .map_err(EnterError::from_app_error)?;
             }
             unchanged
         }
         AppType::GrokBuild => {
             let base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
             let projection = GrokProjection::proxy_contract(
-                &grok_direct::projection(route).map_err(err)?,
+                &grok_direct::projection(route).map_err(EnterError::from_app_error)?,
                 &base_url,
                 PROXY_TOKEN_PLACEHOLDER,
             )
-            .map_err(err)?;
+            .map_err(EnterError::from_app_error)?;
             let contract = contract::grok(&projection);
             let unchanged = !force && live_now.has_contract(&contract.key);
             target.contract = Some(contract);
@@ -567,14 +620,16 @@ async fn write_proxy(
                 None,
                 None,
             )
-            .map_err(err)?;
+            .map_err(EnterError::from_app_error)?;
             unchanged
         }
         AppType::Agy => {
-            let members = published_members(state, app, &stack, route)?;
+            let members =
+                published_members(state, app, &stack, route).map_err(EnterError::Transient)?;
             let route_protocol = agy_project::row_wire_protocol(&route.settings_config);
             let stack_models = stack::agy_published(&members, Some(route_protocol));
-            let projection = agy_contract(route, &proxy_url, &stack_models)?;
+            let projection = agy_contract(route, &proxy_url, &stack_models)
+                .map_err(EnterError::PermanentConfig)?;
             let contract = contract::agy(&projection);
             let unchanged = !force && live_now.has_contract(&contract.key);
             target.contract = Some(contract);
@@ -586,18 +641,19 @@ async fn write_proxy(
                 (!unchanged).then_some(&patch as &dyn crate::live::patch::LivePatch),
                 pending(target),
             )
-            .map_err(err)?;
+            .map_err(EnterError::from_app_error)?;
             unchanged
         }
         AppType::ClaudeDesktop => {
-            let members = published_members(state, app, &stack, route)?;
+            let members =
+                published_members(state, app, &stack, route).map_err(EnterError::Transient)?;
             let profile = claude_desktop_config::route_profile(
                 &state.db,
                 route,
                 &proxy_url,
                 &stack::desktop_published(&members),
             )
-            .map_err(err)?;
+            .map_err(EnterError::from_app_error)?;
             let contract = contract::claude_desktop(&profile);
             let unchanged = !force && live_now.has_contract(&contract.key);
             target.contract = Some(contract);
@@ -607,10 +663,15 @@ async fn write_proxy(
                 (!unchanged).then_some(DesktopTarget::Profile(&profile)),
                 pending(target),
             )
-            .map_err(err)?;
+            .map_err(EnterError::from_app_error)?;
             unchanged
         }
-        _ => return Err(format!("{} 不支持本地路由", app.as_str())),
+        _ => {
+            return Err(EnterError::PermanentConfig(format!(
+                "{} 不支持本地路由",
+                app.as_str()
+            )))
+        }
     };
     Ok(!unchanged)
 }
@@ -935,27 +996,45 @@ async fn enter_locked(
     stack_mode: Option<bool>,
     explicit_route: Option<Provider>,
 ) -> Result<(), String> {
+    enter_locked_classified(state, app, op_name, stack_mode, explicit_route)
+        .await
+        .map_err(EnterError::into_message)
+}
+
+async fn enter_locked_classified(
+    state: &AppState,
+    app: &AppType,
+    op_name: &str,
+    stack_mode: Option<bool>,
+    explicit_route: Option<Provider>,
+) -> Result<(), EnterError> {
     if !state.proxy_service.is_running().await {
-        state.proxy_service.start().await?;
+        state
+            .proxy_service
+            .start()
+            .await
+            .map_err(EnterError::Transient)?;
     }
     let mode = current::mode_state(app);
     let saved_route = match explicit_route {
         Some(route) => Some(route),
-        None => route_provider(state, app, &mode)?,
+        None => route_provider(state, app, &mode).map_err(EnterError::Transient)?,
     };
     let route = match saved_route {
         Some(route) => route,
-        None => direct_provider(state, app)?.ok_or_else(|| {
-            format!(
-                "{} 没有当前供应商，无法进入代理模式 (No current provider for {})",
-                app.as_str(),
-                app.as_str()
-            )
-        })?,
+        None => direct_provider(state, app)
+            .map_err(EnterError::Transient)?
+            .ok_or_else(|| {
+                EnterError::PermanentConfig(format!(
+                    "{} 没有当前供应商，无法进入代理模式 (No current provider for {})",
+                    app.as_str(),
+                    app.as_str()
+                ))
+            })?,
     };
     let next_stack = match stack_mode {
         Some(on) => {
-            let current = settled_stack(app)?;
+            let current = settled_stack(app).map_err(EnterError::Transient)?;
             let mut next = current.clone();
             next.enabled = on;
             if on {
@@ -968,8 +1047,8 @@ async fn enter_locked(
     // 只给日志用，读不到不拦着进入。
     let was_stack = settled_stack(app).is_ok_and(|stack| stack.enabled);
     let stack_on = stack_mode.unwrap_or(was_stack);
-    let live_now = LiveNow::of(state, app, &mode)?;
-    let rewritten = write_proxy(
+    let live_now = LiveNow::of(state, app, &mode).map_err(EnterError::Transient)?;
+    let rewritten = write_proxy_classified(
         state,
         app,
         op_name,
@@ -2307,9 +2386,11 @@ async fn startup_app(state: &AppState, app: &AppType) -> Result<(), String> {
             ..mode
         };
         commit_state(state, app, &PendingTarget::mode(mode))?;
-        match enter_locked(state, app, op::ATTACH, None, None).await {
+        match enter_locked_classified(state, app, op::ATTACH, None, None).await {
             Ok(()) => return Ok(()),
-            Err(error) => {
+            Err(enter_err) => {
+                let permanent_config = enter_err.is_permanent_config();
+                let error = enter_err.into_message();
                 let stack = app.spec().stack
                     && settled_stack(app)
                         .map(|stack| stack.enabled)
@@ -2321,19 +2402,16 @@ async fn startup_app(state: &AppState, app: &AppType) -> Result<(), String> {
                         stack,
                         error: error.clone(),
                     });
-                if was_attached
-                    || current::mode_state(app).attached
-                    || state.proxy_service.is_running().await
-                {
-                    // 客户端仍指向未启动成功的本地代理（崩溃残留或旧版接管态），
-                    // 或代理本身已启动、失败源于供应商/账号配置失效：必须退回直连防失联并清理代理状态。
+                if was_attached || current::mode_state(app).attached || permanent_config {
+                    // 客户端仍指向未启动成功的本地代理（崩溃残留或旧版接管态，或本应用已接管但后续失败），
+                    // 或失败源于永久配置失效（无可用供应商/绑定托管账号已删除）：必须退回直连防失联或永久卡死。
                     log::error!("启动时接上 {} 的代理失败，退回直连: {error}", app.as_str());
                     exit_locked(state, app, false)?;
                 } else {
-                    // 正常退出后客户端已处于分离直连态（attached == false），且本地代理未能启动
-                    // （如端口暂占等瞬时故障）：不永久覆盖 `mode = Direct`，保留原模式意图供前端重试或下次启动恢复。
+                    // 正常退出后客户端已处于分离直连态（attached == false），且失败为瞬时故障（如代理起服、
+                    // 文件 IO/锁冲突等）：即使其他应用已拉起共享代理，也不永久覆盖 `mode = Direct`，保留原模式意图供重试恢复。
                     log::error!(
-                        "启动时接上 {} 的代理失败（客户端已分离，保留代理模式意图等待重试）: {error}",
+                        "启动时接上 {} 的代理失败（客户端已分离，瞬时故障保留代理模式意图等待重试）: {error}",
                         app.as_str()
                     );
                 }

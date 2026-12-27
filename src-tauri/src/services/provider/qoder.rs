@@ -507,13 +507,16 @@ pub(crate) fn without_hidden_accounts(
     rows
 }
 
-/// 授权中心删号时连同它的官方卡一起删。
-pub(crate) fn forget_official_card(state: &AppState, account_id: &str) {
-    let _guard = lock(state);
-    if let Err(error) = state
-        .db
-        .delete_provider(&APP, &official_card_id(account_id))
-    {
+/// 授权中心删号时连同它的官方卡一起删（调用方已持有 `lock_switch_for_app("qoder")` 时复用）。
+pub(crate) fn forget_official_card_locked(db: &crate::database::Database, account_id: &str) {
+    if let Err(error) = db.delete_provider(&APP, &official_card_id(account_id)) {
         log::warn!("删除 Qoder 账号卡片失败: {error}");
     }
+}
+
+/// 授权中心删号时连同它的官方卡一起删。
+#[allow(dead_code)]
+pub(crate) fn forget_official_card(state: &AppState, account_id: &str) {
+    let _guard = lock(state);
+    forget_official_card_locked(&state.db, account_id);
 }

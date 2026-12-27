@@ -2076,4 +2076,64 @@ describe("TrayPanel compact quota presentation", () => {
     expect(fills[1].style.backgroundImage).toBe("");
     expect(fills[2].style.backgroundImage).toContain("var(--quota-pace-fast)");
   });
+
+  it("moves keyboard focus into the subpanel on ArrowRight without cancelling the timer", async () => {
+    vi.mocked(trayPanelApi.state).mockResolvedValue(state);
+    vi.mocked(trayPanelApi.placement).mockResolvedValue({
+      ...windows,
+      side: "right",
+    });
+
+    const { container } = renderPanel();
+    const row = (await screen.findByText("Claude Code")).closest(
+      "[data-app-row]",
+    ) as HTMLElement;
+    row.focus();
+    expect(document.activeElement).toBe(row);
+
+    fireEvent.keyDown(row, { key: "ArrowRight" });
+
+    await waitFor(() => {
+      const subPanel = container.querySelector(".tp-sub");
+      expect(subPanel).not.toBeNull();
+      expect(subPanel?.contains(document.activeElement)).toBe(true);
+    });
+  });
+
+  it("does not clear relaySessionExpired or refetch relay queries on CHANGED_EVENT", async () => {
+    vi.useRealTimers();
+    const signedInState: TrayPanelState = {
+      ...state,
+      luchikey: {
+        signedIn: true,
+        accountLabel: "user@example.com",
+        balance: 12.5,
+        quickLinks: [],
+      },
+    };
+    relayStatusMock.mockRejectedValueOnce({ status: 401, message: "401" });
+    relayDashboardMock.mockResolvedValue({ availableBalance: 12.5 });
+    relaySubscriptionsMock.mockResolvedValue([]);
+    vi.mocked(trayPanelApi.state).mockResolvedValue(signedInState);
+    vi.mocked(trayPanelApi.placement).mockResolvedValue({
+      ...windows,
+      seq: 42,
+    });
+
+    renderPanel();
+    await waitFor(() => {
+      expect(relayStatusMock).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      emitTauriEvent(CHANGED_EVENT, {});
+    });
+
+    await waitFor(() => {
+      expect(vi.mocked(trayPanelApi.state).mock.calls.length).toBeGreaterThan(
+        1,
+      );
+    });
+    expect(relayStatusMock).toHaveBeenCalledTimes(1);
+  });
 });

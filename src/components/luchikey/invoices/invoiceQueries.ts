@@ -128,18 +128,68 @@ export function useInvoiceDetail(id: number | null, enabled = true) {
   });
 }
 
-/** 供「我的订单」批量查询 COMPLETED 站内订单的开票状态（旧网关失败时静默降级） */
+const INVOICE_ORDER_STATUS_CHUNK_SIZE = 100;
+
+/** 供「我的订单」批量查询 COMPLETED 站内订单的开票状态（>100 笔按 ≤100 分块并发查询合并，失败分块显式记录供 fail-closed 判定） */
 export function useGatewayOrderInvoiceStatus(
   ids: readonly number[],
   enabled = true,
 ) {
   const signedIn = useRelaySignedIn();
-  const bounded = ids.slice(0, 100);
+  const normalizedIds = [
+    ...new Set(ids.filter((id) => Number.isFinite(id) && id > 0)),
+  ].sort((a, b) => a - b);
   return useQuery({
-    queryKey: invoiceQueryKeys.gatewayOrderStatus(bounded),
-    queryFn: () =>
-      invoicesApi.orders({ ids: bounded, page: 1, pageSize: bounded.length }),
-    enabled: enabled && signedIn && bounded.length > 0,
+    queryKey: invoiceQueryKeys.gatewayOrderStatus(normalizedIds),
+    queryFn: async () => {
+      const chunks: number[][] = [];
+      for (
+        let i = 0;
+        i < normalizedIds.length;
+        i += INVOICE_ORDER_STATUS_CHUNK_SIZE
+      ) {
+        chunks.push(
+          normalizedIds.slice(i, i + INVOICE_ORDER_STATUS_CHUNK_SIZE),
+        );
+      }
+      const results = await Promise.allSettled(
+        chunks.map((chunk) =>
+          invoicesApi.orders({ ids: chunk, page: 1, pageSize: chunk.length }),
+        ),
+      );
+      const itemMap = new Map<
+        number,
+        Awaited<ReturnType<typeof invoicesApi.orders>>["items"][number]
+      >();
+      const coveredIds: number[] = [];
+      const failedIds: number[] = [];
+      let firstError: unknown = null;
+      let fulfilledCount = 0;
+      results.forEach((result, index) => {
+        const chunk = chunks[index];
+        if (result.status === "fulfilled") {
+          fulfilledCount += 1;
+          for (const id of chunk) coveredIds.push(id);
+          for (const item of result.value.items) {
+            itemMap.set(item.id, item);
+          }
+        } else {
+          if (firstError === null) firstError = result.reason;
+          for (const id of chunk) failedIds.push(id);
+        }
+      });
+      if (fulfilledCount === 0 && firstError !== null) {
+        throw firstError;
+      }
+      const items = [...itemMap.values()];
+      return {
+        items,
+        total: items.length,
+        coveredIds,
+        failedIds,
+      };
+    },
+    enabled: enabled && signedIn && normalizedIds.length > 0,
     staleTime: 20_000,
     retry: false,
   });

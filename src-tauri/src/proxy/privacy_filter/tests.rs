@@ -38,6 +38,7 @@ fn pii_and_secrets_detection_rules() {
     bank_card_needs_bin_or_context();
     timestamps_are_not_bank_cards();
     gitleaks_rules_loaded();
+    generic_api_key_false_positives_and_true_positives();
     secrets_basic();
     entropy_fallback_preserves_assignment_names();
     entropy_fallback_false_positives();
@@ -199,6 +200,41 @@ fn gitleaks_rules_loaded() {
         .secrets
         .rule_matches("vault-batch-token", &vault_token));
     assert_hit(&format!("VAULT_TOKEN={vault_token}"), "[密钥]");
+}
+
+fn generic_api_key_false_positives_and_true_positives() {
+    // 正常代码、标识符、自家域名与非密钥字段名不能被 generic-api-key 或上下文规则误伤
+    for benign in [
+        r#""sub2api.luchikey.cn", "sub2api.luchikey.com""#,
+        r#""sub2api.luchikey.com" => "sub2api.luchikey.cn""#,
+        "s3SecretAccessKey || s3EncryptionKey",
+        r#"PRICE_CURRENCY_STORAGE_KEY = "luchikey.prices.currency.v1""#,
+        r#"PRICE_FAVORITES_STORAGE_KEY = "luchikey.prices.favorites.v1""#,
+        r#""prompt_cache_key": "claude-opus-4-6-20250929""#,
+        r#""idempotency_key": "order_20261227_8f3a1c""#,
+        r#""request_token": "req_91a2b3c4d5e6""#,
+        r#""auth_header": "x-luchikey-v2-sign""#,
+        r#"api_host = "sub2api.luchikey.com""#,
+        r#""next_page_token": "cursor_20261227_ab9c""#,
+        "const resolved = apiKey || fallbackKey2",
+    ] {
+        assert_no_hit(benign, "[密钥]");
+    }
+
+    // 真实 API key / 凭证赋值（含 generic-api-key、camelCase Key、||= 赋值及专用规则）必须命中
+    for secret in [
+        r#"service_creds = "a9K2mP7xQ4vR8nW1""#,
+        r#""api_key": "lk_live_9a8b7c6d5e4f3g2h1j""#,
+        r#""access_token": "t9K2mP7xQ4vR8nW1""#,
+        r#""api_secret": "x8P3mQ7kL2vN9wR4""#,
+        r#"encryptionKey = "a9K2mP7xQ4vR8nW1""#,
+        r#"luchikey_api_key = "a9K2mP7xQ4vR8nW1""#,
+        r#"api_key ||= "a9K2mP7xQ4vR8nW1""#,
+        r#"OPENAI_API_KEY=sk-proj-aB3xK9pLmN2qR7sT5vW1zYQwErTy"#,
+        r#"GITHUB_TOKEN=ghp_aB3xK9pLmN2qR7sT5vW1zYQwErTyUiOp1234"#,
+    ] {
+        assert_hit(secret, "[密钥]");
+    }
 }
 
 #[test]

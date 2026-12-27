@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronRight, History, RotateCw } from "lucide-react";
@@ -174,7 +174,10 @@ export function V1MonitorRow({
     [item.id],
   );
 
-  const cells = buildV1Cells(t, item.timeline, locale);
+  const cells = useMemo(
+    () => buildV1Cells(t, item.timeline, locale),
+    [t, item.timeline, locale],
+  );
   const cache = item.todayCacheRate;
   const providerName = formatPlatformName(item.provider, t);
   const rawGroupName = item.groupName.trim();

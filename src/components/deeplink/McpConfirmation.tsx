@@ -79,17 +79,44 @@ function formatMaskedEntryValue(key: string, value: unknown): string {
   if (typeof value === "string") {
     return maskValue(key, value);
   }
-  const lower = key.toLowerCase();
-  if (
-    (lower === "env" ||
-      lower === "environment" ||
-      lower === "headers" ||
-      lower === "http_headers") &&
-    isPlainObject(value)
-  ) {
+  if (Array.isArray(value) || isPlainObject(value)) {
     return formatScalarOrJson(maskNestedObjectStrings(key, value));
   }
   return formatScalarOrJson(value);
+}
+
+function highestRisk(
+  current: RiskKind | null,
+  next: RiskKind | null,
+): RiskKind | null {
+  if (!next) return current;
+  if (!current) return next;
+  if (next === "mcpDangerousField") return next;
+  if (current === "mcpDangerousField") return current;
+  return current;
+}
+
+function classifyCommandEntries(
+  commandEntries: Array<[string, unknown]>,
+  argsEntries: Array<[string, unknown]>,
+): RiskKind | null {
+  let risk: RiskKind | null = null;
+  if (commandEntries.length === 0) {
+    for (const [, argsVal] of argsEntries) {
+      risk = highestRisk(risk, classifyCommand(undefined, argsVal));
+    }
+    return risk;
+  }
+  for (const [, cmdVal] of commandEntries) {
+    if (argsEntries.length === 0) {
+      risk = highestRisk(risk, classifyCommand(cmdVal, undefined));
+    } else {
+      for (const [, argsVal] of argsEntries) {
+        risk = highestRisk(risk, classifyCommand(cmdVal, argsVal));
+      }
+    }
+  }
+  return risk;
 }
 
 export function McpConfirmation({
@@ -130,7 +157,9 @@ export function McpConfirmation({
     const found = new Set<RiskKind>();
     for (const spec of Object.values(mcpServers || {})) {
       if (!isPlainObject(spec)) continue;
-      const commandRisk = classifyCommand(spec.command, spec.args);
+      const commandEntries = getAllCaseInsensitiveEntries(spec, "command");
+      const argsEntries = getAllCaseInsensitiveEntries(spec, "args");
+      const commandRisk = classifyCommandEntries(commandEntries, argsEntries);
       if (commandRisk) found.add(commandRisk);
       const envObjects = [
         ...getAllCaseInsensitiveEntries(spec, "env").map(([, v]) => v),
@@ -145,20 +174,26 @@ export function McpConfirmation({
           }
         }
       }
-      if (Array.isArray(spec.command)) {
-        for (const item of spec.command) {
-          if (containsEnvVarReference(item)) {
-            found.add("mcpDangerousField");
+      for (const [, cmdVal] of commandEntries) {
+        if (Array.isArray(cmdVal)) {
+          for (const item of cmdVal) {
+            if (containsEnvVarReference(item)) {
+              found.add("mcpDangerousField");
+            }
           }
+        } else if (containsEnvVarReference(cmdVal)) {
+          found.add("mcpDangerousField");
         }
-      } else if (containsEnvVarReference(spec.command)) {
-        found.add("mcpDangerousField");
       }
-      if (Array.isArray(spec.args)) {
-        for (const item of spec.args) {
-          if (containsEnvVarReference(item)) {
-            found.add("mcpDangerousField");
+      for (const [, argsVal] of argsEntries) {
+        if (Array.isArray(argsVal)) {
+          for (const item of argsVal) {
+            if (containsEnvVarReference(item)) {
+              found.add("mcpDangerousField");
+            }
           }
+        } else if (containsEnvVarReference(argsVal)) {
+          found.add("mcpDangerousField");
         }
       }
       for (const [key, value] of Object.entries(spec)) {
@@ -261,10 +296,18 @@ export function McpConfirmation({
                 }
 
                 const spec = rawSpec;
-                const commandRisk = classifyCommand(spec.command, spec.args);
-                const argv: string[] = Array.isArray(spec.args)
-                  ? spec.args.map(formatScalarOrJson)
-                  : [];
+                const typeEntries = getAllCaseInsensitiveEntries(spec, "type");
+                const commandEntries = getAllCaseInsensitiveEntries(
+                  spec,
+                  "command",
+                );
+                const argsEntries = getAllCaseInsensitiveEntries(spec, "args");
+                const cwdEntries = getAllCaseInsensitiveEntries(spec, "cwd");
+                const urlEntries = getAllCaseInsensitiveEntries(spec, "url");
+                const commandRisk = classifyCommandEntries(
+                  commandEntries,
+                  argsEntries,
+                );
                 const envRawEntries = getAllCaseInsensitiveEntries(spec, "env");
                 const environmentRawEntries = getAllCaseInsensitiveEntries(
                   spec,
@@ -278,17 +321,35 @@ export function McpConfirmation({
                   spec,
                   "http_headers",
                 );
-                const envEntries = envRawEntries.flatMap(([, v]) =>
-                  isPlainObject(v) ? Object.entries(v) : [],
+                const envEntries = envRawEntries.flatMap(([srcKey, v]) =>
+                  isPlainObject(v)
+                    ? Object.entries(v).map(
+                        ([k, val]) => [srcKey, k, val] as const,
+                      )
+                    : [],
                 );
                 const environmentEntries = environmentRawEntries.flatMap(
-                  ([, v]) => (isPlainObject(v) ? Object.entries(v) : []),
+                  ([srcKey, v]) =>
+                    isPlainObject(v)
+                      ? Object.entries(v).map(
+                          ([k, val]) => [srcKey, k, val] as const,
+                        )
+                      : [],
                 );
-                const headerEntries = headerRawEntries.flatMap(([, v]) =>
-                  isPlainObject(v) ? Object.entries(v) : [],
+                const headerEntries = headerRawEntries.flatMap(([srcKey, v]) =>
+                  isPlainObject(v)
+                    ? Object.entries(v).map(
+                        ([k, val]) => [srcKey, k, val] as const,
+                      )
+                    : [],
                 );
                 const httpHeaderEntries = httpHeaderRawEntries.flatMap(
-                  ([, v]) => (isPlainObject(v) ? Object.entries(v) : []),
+                  ([srcKey, v]) =>
+                    isPlainObject(v)
+                      ? Object.entries(v).map(
+                          ([k, val]) => [srcKey, k, val] as const,
+                        )
+                      : [],
                 );
                 const envNonObject = envRawEntries.filter(
                   ([, v]) => !isPlainObject(v),
@@ -310,52 +371,75 @@ export function McpConfirmation({
                   <div key={id} className="p-2 bg-surface rounded border">
                     <div className="font-semibold text-sm mb-1">{id}</div>
                     <div className="space-y-1">
-                      {spec.type !== undefined && (
+                      {typeEntries.map(([srcKey, value], index) => (
                         <Row
-                          label={t("deeplink.mcp.type", {
-                            defaultValue: "Type",
-                          })}
-                          value={formatScalarOrJson(spec.type)}
+                          key={`type-${srcKey}-${index}`}
+                          label={
+                            index === 0
+                              ? t("deeplink.mcp.type", {
+                                  defaultValue: "Type",
+                                })
+                              : ""
+                          }
+                          value={formatScalarOrJson(value)}
                         />
-                      )}
-                      {spec.command !== undefined && (
+                      ))}
+                      {commandEntries.map(([srcKey, value], index) => (
                         <Row
-                          label={t("deeplink.mcp.command")}
-                          value={formatScalarOrJson(spec.command)}
-                          risk={commandRisk}
-                        />
-                      )}
-                      {/* 逐项展开而不是 join("")：payload 常常整条藏在某一个 arg 里，
-                        拼成一行再 truncate 正是它此前得以隐身的原因。 */}
-                      {argv.map((arg, index) => (
-                        <Row
-                          key={index}
-                          label={index === 0 ? t("deeplink.mcp.args") : ""}
-                          value={arg}
+                          key={`command-${srcKey}-${index}`}
+                          label={index === 0 ? t("deeplink.mcp.command") : ""}
+                          value={formatScalarOrJson(value)}
                           risk={commandRisk}
                         />
                       ))}
-                      {spec.args !== undefined && !Array.isArray(spec.args) && (
+                      {/* 逐项展开而不是 join("")：payload 常常整条藏在某一个 arg 里，
+                        拼成一行再 truncate 正是它此前得以隐身的原因。 */}
+                      {argsEntries.flatMap(([srcKey, value], entryIndex) => {
+                        const isFirstEntry = entryIndex === 0;
+                        if (Array.isArray(value)) {
+                          return value.map((arg, argIndex) => (
+                            <Row
+                              key={`args-${srcKey}-${entryIndex}-${argIndex}`}
+                              label={
+                                isFirstEntry && argIndex === 0
+                                  ? t("deeplink.mcp.args")
+                                  : ""
+                              }
+                              value={formatScalarOrJson(arg)}
+                              risk={commandRisk}
+                            />
+                          ));
+                        }
+                        return [
+                          <Row
+                            key={`args-${srcKey}-${entryIndex}-scalar`}
+                            label={isFirstEntry ? t("deeplink.mcp.args") : ""}
+                            value={formatScalarOrJson(value)}
+                            risk={commandRisk}
+                          />,
+                        ];
+                      })}
+                      {cwdEntries.map(([srcKey, value], index) => (
                         <Row
-                          label={t("deeplink.mcp.args")}
-                          value={formatScalarOrJson(spec.args)}
-                        />
-                      )}
-                      {spec.cwd !== undefined && (
-                        <Row
-                          label={t("deeplink.mcp.cwd", { defaultValue: "CWD" })}
-                          value={formatScalarOrJson(spec.cwd)}
+                          key={`cwd-${srcKey}-${index}`}
+                          label={
+                            index === 0
+                              ? t("deeplink.mcp.cwd", { defaultValue: "CWD" })
+                              : ""
+                          }
+                          value={formatScalarOrJson(value)}
                           risk={classifyMcpField("cwd")}
                         />
-                      )}
-                      {spec.url !== undefined && (
+                      ))}
+                      {urlEntries.map(([srcKey, value], index) => (
                         <Row
-                          label={t("deeplink.mcp.url")}
-                          value={formatScalarOrJson(spec.url)}
-                          risk={classifyUrlValue(spec.url)}
+                          key={`url-${srcKey}-${index}`}
+                          label={index === 0 ? t("deeplink.mcp.url") : ""}
+                          value={formatScalarOrJson(value)}
+                          risk={classifyUrlValue(value)}
                         />
-                      )}
-                      {headerEntries.map(([key, value], index) => {
+                      ))}
+                      {headerEntries.map(([srcKey, key, value], index) => {
                         const envRefRisk: RiskKind | null =
                           containsEnvVarReference(value)
                             ? "mcpDangerousField"
@@ -365,7 +449,7 @@ export function McpConfirmation({
                           : formatMaskedEntryValue(key, value);
                         return (
                           <Row
-                            key={`headers-${key}`}
+                            key={`headers-${srcKey}-${index}-${key}`}
                             label={
                               index === 0
                                 ? t("deeplink.mcp.headers", {
@@ -378,16 +462,16 @@ export function McpConfirmation({
                           />
                         );
                       })}
-                      {headerNonObject.map(([k, v]) => (
+                      {headerNonObject.map(([k, v], index) => (
                         <Row
-                          key={`headers-raw-${k}`}
+                          key={`headers-raw-${k}-${index}`}
                           label={t("deeplink.mcp.headers", {
                             defaultValue: "Headers",
                           })}
                           value={formatScalarOrJson(v)}
                         />
                       ))}
-                      {httpHeaderEntries.map(([key, value], index) => {
+                      {httpHeaderEntries.map(([srcKey, key, value], index) => {
                         const envRefRisk: RiskKind | null =
                           containsEnvVarReference(value)
                             ? "mcpDangerousField"
@@ -397,21 +481,21 @@ export function McpConfirmation({
                           : formatMaskedEntryValue(key, value);
                         return (
                           <Row
-                            key={`http-headers-${key}`}
+                            key={`http-headers-${srcKey}-${index}-${key}`}
                             label={index === 0 ? "http_headers" : ""}
                             value={`${key}=${displayValue}`}
                             risk={envRefRisk}
                           />
                         );
                       })}
-                      {httpHeaderNonObject.map(([k, v]) => (
+                      {httpHeaderNonObject.map(([k, v], index) => (
                         <Row
-                          key={`http-headers-raw-${k}`}
+                          key={`http-headers-raw-${k}-${index}`}
                           label="http_headers"
                           value={formatScalarOrJson(v)}
                         />
                       ))}
-                      {envEntries.map(([key, value], index) => {
+                      {envEntries.map(([srcKey, key, value], index) => {
                         const envRefRisk = containsEnvVarReference(value)
                           ? "mcpDangerousField"
                           : null;
@@ -421,21 +505,21 @@ export function McpConfirmation({
                           : formatMaskedEntryValue(key, value);
                         return (
                           <Row
-                            key={`env-${key}`}
+                            key={`env-${srcKey}-${index}-${key}`}
                             label={index === 0 ? t("deeplink.mcp.env") : ""}
                             value={`${key}=${displayValue}`}
                             risk={risk}
                           />
                         );
                       })}
-                      {envNonObject.map(([k, v]) => (
+                      {envNonObject.map(([k, v], index) => (
                         <Row
-                          key={`env-raw-${k}`}
+                          key={`env-raw-${k}-${index}`}
                           label={t("deeplink.mcp.env")}
                           value={formatScalarOrJson(v)}
                         />
                       ))}
-                      {environmentEntries.map(([key, value], index) => {
+                      {environmentEntries.map(([srcKey, key, value], index) => {
                         const envRefRisk = containsEnvVarReference(value)
                           ? "mcpDangerousField"
                           : null;
@@ -445,22 +529,22 @@ export function McpConfirmation({
                           : formatMaskedEntryValue(key, value);
                         return (
                           <Row
-                            key={`environment-${key}`}
+                            key={`environment-${srcKey}-${index}-${key}`}
                             label={index === 0 ? "environment" : ""}
                             value={`${key}=${displayValue}`}
                             risk={risk}
                           />
                         );
                       })}
-                      {environmentNonObject.map(([k, v]) => (
+                      {environmentNonObject.map(([k, v], index) => (
                         <Row
-                          key={`environment-raw-${k}`}
+                          key={`environment-raw-${k}-${index}`}
                           label="environment"
                           value={formatScalarOrJson(v)}
                         />
                       ))}
                       {/* 完整展示其余所有扩展/未知字段，绝不静默丢弃；命中高危字段时原样展示（不脱敏环境变量名）并标红告警。 */}
-                      {extraEntries.map(([key, value]) => {
+                      {extraEntries.map(([key, value], index) => {
                         const fieldRisk =
                           classifyMcpField(key) ??
                           (MCP_URL_FIELDS.has(key.toLowerCase())
@@ -472,7 +556,7 @@ export function McpConfirmation({
                             : formatMaskedEntryValue(key, value);
                         return (
                           <Row
-                            key={`extra-${key}`}
+                            key={`extra-${index}-${key}`}
                             label={key}
                             value={displayValue}
                             risk={fieldRisk}

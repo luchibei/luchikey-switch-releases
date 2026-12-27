@@ -19,6 +19,10 @@ interface SendCodeButtonProps {
   disabled?: boolean;
   /** 这个值一变（例如切换/修改了收件邮箱），清掉上一个邮箱的倒计时 */
   resetKey?: string;
+  /** 可选受控倒计时秒数（传入时作为单一数据源，避免重挂载后父子倒计时不同步） */
+  remaining?: number;
+  /** 可选受控「已发送过一次」标记（配合受控 `remaining` 使用） */
+  sentOnce?: boolean;
   variant?: PillVariant;
   size?: PillSize;
   className?: string;
@@ -37,6 +41,8 @@ export const SendCodeButton = forwardRef<
     onError,
     disabled,
     resetKey,
+    remaining: controlledRemaining,
+    sentOnce: controlledSentOnce,
     variant = "soft",
     size = "md",
     className,
@@ -44,9 +50,15 @@ export const SendCodeButton = forwardRef<
   ref,
 ) {
   const { t } = useTranslation();
-  const { remaining, start, reset } = useCooldown();
+  const internalCooldown = useCooldown();
+  const isControlled = controlledRemaining !== undefined;
+  const remaining = isControlled
+    ? Math.max(0, controlledRemaining)
+    : internalCooldown.remaining;
   const [sending, setSending] = useState(false);
-  const [sentOnce, setSentOnce] = useState(false);
+  const [internalSentOnce, setInternalSentOnce] = useState(false);
+  const sentOnce =
+    controlledSentOnce !== undefined ? controlledSentOnce : internalSentOnce;
   const inFlight = useRef(false);
   const requestGen = useRef(0);
   const prevResetKey = useRef(resetKey);
@@ -57,9 +69,9 @@ export const SendCodeButton = forwardRef<
     requestGen.current += 1;
     inFlight.current = false;
     setSending(false);
-    setSentOnce(false);
-    reset();
-  }, [resetKey, reset]);
+    setInternalSentOnce(false);
+    internalCooldown.reset();
+  }, [resetKey, internalCooldown.reset]);
 
   useEffect(
     () => () => {
@@ -76,16 +88,22 @@ export const SendCodeButton = forwardRef<
     try {
       const seconds = await onSend();
       if (requestGen.current !== gen) return;
-      setSentOnce(true);
-      start(
-        typeof seconds === "number" && seconds > 0
-          ? seconds
-          : DEFAULT_COOLDOWN_SECONDS,
-      );
+      setInternalSentOnce(true);
+      if (!isControlled) {
+        internalCooldown.start(
+          typeof seconds === "number" && seconds > 0
+            ? seconds
+            : DEFAULT_COOLDOWN_SECONDS,
+        );
+      }
     } catch (error) {
       if (requestGen.current !== gen) return;
-      if (isRelayError(error) && error.kind === "rateLimited") {
-        start(error.retryAfter ?? DEFAULT_COOLDOWN_SECONDS);
+      if (
+        !isControlled &&
+        isRelayError(error) &&
+        error.kind === "rateLimited"
+      ) {
+        internalCooldown.start(error.retryAfter ?? DEFAULT_COOLDOWN_SECONDS);
       }
       onError?.(error);
     } finally {

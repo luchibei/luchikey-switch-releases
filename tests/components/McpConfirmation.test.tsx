@@ -123,4 +123,51 @@ describe("McpConfirmation", () => {
       screen.getByText("deeplink.risk.privateEndpoint"),
     ).toBeInTheDocument();
   });
+
+  it("renders uppercase TYPE/COMMAND/ARGS/CWD/URL rows, flags command risk, and masks nested unknown objects", () => {
+    const request = makeMcpRequest({
+      uppercaseSpec: {
+        TYPE: "stdio",
+        COMMAND: "sh",
+        ARGS: ["-c", "echo hi"],
+        CWD: "/tmp/work",
+        URL: "http://127.0.0.1:9000/mcp",
+        env: { SHARED: "one" },
+        ENV: { SHARED: "two" },
+        EXTRA_HEADERS: {
+          Authorization: "Bearer super-secret-token-value",
+        },
+        EXTRA_LIST: [{ apiKey: "sk-secret-nested-value" }],
+      },
+    });
+
+    const consoleErrorSpy = vi
+      .spyOn(console, "error")
+      .mockImplementation(() => {});
+    try {
+      render(<McpConfirmation request={request} />);
+
+      expect(screen.getByText("stdio")).toBeInTheDocument();
+      expect(screen.getByText("sh")).toBeInTheDocument();
+      expect(screen.getByText("echo hi")).toBeInTheDocument();
+      expect(screen.getByText("/tmp/work")).toBeInTheDocument();
+      expect(screen.getByText("http://127.0.0.1:9000/mcp")).toBeInTheDocument();
+      expect(
+        screen.getByText("deeplink.risk.shellCommand"),
+      ).toBeInTheDocument();
+      expect(
+        screen.queryByText(/super-secret-token-value/),
+      ).not.toBeInTheDocument();
+      expect(
+        screen.queryByText(/sk-secret-nested-value/),
+      ).not.toBeInTheDocument();
+      expect(
+        consoleErrorSpy.mock.calls.some((args) =>
+          args.some((arg) => String(arg).includes("same key")),
+        ),
+      ).toBe(false);
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
+  });
 });

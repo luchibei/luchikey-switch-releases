@@ -12,7 +12,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         atomic::{AtomicBool, Ordering},
-        Arc,
+        Arc, Mutex,
     },
     thread,
     time::{Duration, SystemTime},
@@ -29,9 +29,11 @@ pub(super) fn refresh_supported() -> bool {
     !cfg!(windows) && std::env::var("KIMI_DISABLE_OAUTH_LOCK").as_deref() != Ok("1")
 }
 
-/// Held lock; dropping it stops the heartbeat and removes the lock directory.
+/// Held lock; dropping it stops the heartbeat and removes the lock directory
+/// only if its mtime still matches our last recorded ownership timestamp.
 pub(super) struct CredentialLock {
     dir: PathBuf,
+    owned_mtime: Arc<Mutex<Option<SystemTime>>>,
     stop: Arc<AtomicBool>,
     heartbeat: Option<thread::JoinHandle<()>>,
 }
@@ -42,7 +44,19 @@ impl Drop for CredentialLock {
         if let Some(heartbeat) = self.heartbeat.take() {
             let _ = heartbeat.join();
         }
-        let _ = fs::remove_dir(&self.dir);
+        let expected = *self
+            .owned_mtime
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let current = mtime_of(&self.dir);
+        if current.is_some() && current == expected {
+            let _ = fs::remove_dir(&self.dir);
+        } else if current.is_some() {
+            log::warn!(
+                "[KimiOAuth] 锁已被其他进程接管，不删除: {}",
+                self.dir.display()
+            );
+        }
     }
 }
 
@@ -66,10 +80,20 @@ fn prepare(home: &Path, name: &str) -> Result<PathBuf, String> {
     Ok(dir.into())
 }
 
+fn mtime_of(dir: &Path) -> Option<SystemTime> {
+    fs::metadata(dir).and_then(|meta| meta.modified()).ok()
+}
+
 fn touch(dir: &Path) {
     if let Ok(file) = fs::File::open(dir) {
         let _ = file.set_modified(SystemTime::now());
     }
+}
+
+/// Remove a stale lock only if its mtime has not changed since we observed it,
+/// preventing two concurrent contenders from deleting each other's freshly created lock.
+fn take_over_stale(dir: &Path, seen: SystemTime) -> bool {
+    mtime_of(dir) == Some(seen) && fs::remove_dir(dir).is_ok()
 }
 
 /// One acquisition attempt: `Ok(true)` when the lock is ours.
@@ -80,17 +104,17 @@ fn try_acquire(dir: &Path) -> Result<bool, String> {
             Ok(true)
         }
         Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-            let stale = fs::metadata(dir)
-                .and_then(|meta| meta.modified())
-                .map(|modified| {
+            let should_retry_create = match mtime_of(dir) {
+                Some(seen) => {
                     SystemTime::now()
-                        .duration_since(modified)
+                        .duration_since(seen)
                         .is_ok_and(|age| age > STALE)
-                })
-                // Vanished between mkdir and stat: retry right away.
-                .unwrap_or(true);
-            if stale {
-                let _ = fs::remove_dir(dir);
+                        && take_over_stale(dir, seen)
+                }
+                // Vanished between mkdir and stat: retry create_dir right away.
+                None => true,
+            };
+            if should_retry_create {
                 return match fs::create_dir(dir) {
                     Ok(()) => {
                         touch(dir);
@@ -107,29 +131,42 @@ fn try_acquire(dir: &Path) -> Result<bool, String> {
 }
 
 fn hold(dir: PathBuf) -> CredentialLock {
+    let owned_mtime = Arc::new(Mutex::new(mtime_of(&dir)));
     let stop = Arc::new(AtomicBool::new(false));
     let heartbeat = {
         let stop = stop.clone();
         let dir = dir.clone();
+        let owned_mtime = owned_mtime.clone();
         thread::spawn(move || {
             while !stop.load(Ordering::SeqCst) {
                 thread::sleep(Duration::from_millis(100));
                 if stop.load(Ordering::SeqCst) {
                     break;
                 }
-                if fs::metadata(&dir)
-                    .and_then(|meta| meta.modified())
-                    .ok()
+                let expected = *owned_mtime
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let current = mtime_of(&dir);
+                if current.is_none() || current != expected {
+                    // 锁已被其他进程接管或移除：立刻停止续命，避免给新持有者的锁刷新 mtime
+                    break;
+                }
+                if current
                     .and_then(|modified| SystemTime::now().duration_since(modified).ok())
                     .is_some_and(|age| age >= TOUCH_EVERY)
                 {
                     touch(&dir);
+                    let mut guard = owned_mtime
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    *guard = mtime_of(&dir);
                 }
             }
         })
     };
     CredentialLock {
         dir,
+        owned_mtime,
         stop,
         heartbeat: Some(heartbeat),
     }
@@ -217,5 +254,32 @@ mod tests {
         let second = waiter.await.unwrap().unwrap().unwrap();
         drop(second);
         assert!(!dir.exists());
+    }
+
+    #[test]
+    fn renewed_stale_lock_is_not_removed_and_displaced_drop_keeps_new_lock() {
+        let home = tempfile::tempdir().unwrap();
+        let dir = prepare(home.path(), "kimi-race").unwrap();
+        fs::create_dir(&dir).unwrap();
+        let old = SystemTime::now() - Duration::from_secs(10);
+        fs::File::open(&dir).unwrap().set_modified(old).unwrap();
+        let seen = mtime_of(&dir).unwrap();
+
+        // Another contender renewed the lock before take_over_stale runs
+        let renewed = SystemTime::now();
+        fs::File::open(&dir).unwrap().set_modified(renewed).unwrap();
+        assert!(!take_over_stale(&dir, seen));
+        assert!(dir.is_dir());
+
+        // Simulate our held lock being taken over by another process (mtime changes)
+        let lock = hold(dir.clone());
+        let newer = SystemTime::now() + Duration::from_secs(2);
+        fs::File::open(&dir).unwrap().set_modified(newer).unwrap();
+        drop(lock);
+        assert!(
+            dir.is_dir(),
+            "dropping a displaced lock must not remove the new holder's lock"
+        );
+        let _ = fs::remove_dir(&dir);
     }
 }

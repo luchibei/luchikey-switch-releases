@@ -68,16 +68,141 @@ pub fn install(app: &AppHandle) {
     }
 }
 
-static LAST_SETTING_CHANGE: Mutex<Option<Instant>> = Mutex::new(None);
+const SETTING_CHANGE_DEBOUNCE: Duration = Duration::from_millis(500);
+const SETTING_CHANGE_MAX_WAIT: Duration = Duration::from_millis(1500);
+const MAX_SETTING_CHANGE_AREA_UNITS: usize = 128;
 
-fn should_handle_setting_change() -> bool {
-    let now = Instant::now();
-    let mut guard = LAST_SETTING_CHANGE.lock_recover();
-    if guard.is_some_and(|prev| now.duration_since(prev) < Duration::from_millis(500)) {
-        return false;
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct SettingChangeInterest {
+    theme: bool,
+    proxy: bool,
+}
+
+impl SettingChangeInterest {
+    fn is_any(self) -> bool {
+        self.theme || self.proxy
     }
-    *guard = Some(now);
-    true
+}
+
+#[derive(Default)]
+struct SettingChangeState {
+    pending_theme: bool,
+    pending_proxy: bool,
+    last_event: Option<Instant>,
+    scheduled: bool,
+}
+
+static SETTING_CHANGE_STATE: Mutex<SettingChangeState> = Mutex::new(SettingChangeState {
+    pending_theme: false,
+    pending_proxy: false,
+    last_event: None,
+    scheduled: false,
+});
+
+fn decode_setting_change_area(lparam: LPARAM) -> Option<String> {
+    if lparam == 0 || (lparam as usize) % std::mem::align_of::<u16>() != 0 {
+        return None;
+    }
+    let ptr = lparam as *const u16;
+    let mut len = 0usize;
+    while len < MAX_SETTING_CHANGE_AREA_UNITS {
+        // SAFETY: Windows 在 WM_SETTINGCHANGE 非空 lParam 中传入以 NUL 结尾的 UTF-16 缓冲区，
+        // 这里只在窗口过程同步读取并设置上限 MAX_SETTING_CHANGE_AREA_UNITS。
+        let unit = unsafe { *ptr.add(len) };
+        if unit == 0 {
+            break;
+        }
+        len += 1;
+    }
+    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
+    Some(String::from_utf16_lossy(slice))
+}
+
+fn classify_setting_change(area: Option<&str>) -> SettingChangeInterest {
+    match area {
+        None | Some("") => SettingChangeInterest {
+            theme: true,
+            proxy: true,
+        },
+        Some(s)
+            if s.eq_ignore_ascii_case("ImmersiveColorSet")
+                || s.eq_ignore_ascii_case("WindowsThemeElement") =>
+        {
+            SettingChangeInterest {
+                theme: true,
+                proxy: false,
+            }
+        }
+        Some(s) if s.eq_ignore_ascii_case("InternetSettings") => SettingChangeInterest {
+            theme: false,
+            proxy: true,
+        },
+        Some(_) => SettingChangeInterest {
+            theme: false,
+            proxy: false,
+        },
+    }
+}
+
+fn schedule_setting_change(interest: SettingChangeInterest) {
+    if !interest.is_any() {
+        return;
+    }
+    let should_spawn = {
+        let mut state = SETTING_CHANGE_STATE.lock_recover();
+        state.pending_theme |= interest.theme;
+        state.pending_proxy |= interest.proxy;
+        state.last_event = Some(Instant::now());
+        if state.scheduled {
+            false
+        } else {
+            state.scheduled = true;
+            true
+        }
+    };
+    if !should_spawn {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        let mut batch_started = Instant::now();
+        loop {
+            let wait = {
+                let state = SETTING_CHANGE_STATE.lock_recover();
+                let debounce_left = state
+                    .last_event
+                    .map(|t| SETTING_CHANGE_DEBOUNCE.saturating_sub(t.elapsed()))
+                    .unwrap_or(Duration::ZERO);
+                let max_left = SETTING_CHANGE_MAX_WAIT.saturating_sub(batch_started.elapsed());
+                debounce_left.min(max_left)
+            };
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            let (run_theme, run_proxy) = {
+                let mut state = SETTING_CHANGE_STATE.lock_recover();
+                let theme = std::mem::take(&mut state.pending_theme);
+                let proxy = std::mem::take(&mut state.pending_proxy);
+                if !theme && !proxy {
+                    state.scheduled = false;
+                    return;
+                }
+                (theme, proxy)
+            };
+            if run_theme {
+                if let Some(app) = APP.get() {
+                    crate::tray::refresh_tray_theme_if_changed(app);
+                }
+            }
+            if run_proxy {
+                let _ = tauri::async_runtime::spawn_blocking(|| {
+                    crate::proxy::http_client::refresh_if_system_proxy_changed();
+                })
+                .await;
+            }
+            batch_started = Instant::now();
+        }
+    });
 }
 
 unsafe extern "system" fn subclass_proc(
@@ -114,13 +239,10 @@ unsafe extern "system" fn subclass_proc(
                 }
                 return Some(0);
             }
-            WM_SETTINGCHANGE if should_handle_setting_change() => {
-                if let Some(app) = APP.get() {
-                    crate::tray::refresh_tray_theme_if_changed(app);
-                }
-                tauri::async_runtime::spawn_blocking(|| {
-                    crate::proxy::http_client::refresh_if_system_proxy_changed();
-                });
+            WM_SETTINGCHANGE => {
+                let area = decode_setting_change_area(lparam);
+                let interest = classify_setting_change(area.as_deref());
+                schedule_setting_change(interest);
             }
             WM_POWERBROADCAST if wparam == PBT_APMRESUMEAUTOMATIC => {
                 tauri::async_runtime::spawn_blocking(|| {
@@ -226,6 +348,64 @@ fn show_native_menu(hwnd: isize, x: i32, y: i32) {
             0,
             hwnd as HWND,
             std::ptr::null(),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classify_setting_change_filters_unrelated_broadcasts() {
+        assert_eq!(
+            classify_setting_change(None),
+            SettingChangeInterest {
+                theme: true,
+                proxy: true,
+            }
+        );
+        assert_eq!(
+            classify_setting_change(Some("")),
+            SettingChangeInterest {
+                theme: true,
+                proxy: true,
+            }
+        );
+        assert_eq!(
+            classify_setting_change(Some("ImmersiveColorSet")),
+            SettingChangeInterest {
+                theme: true,
+                proxy: false,
+            }
+        );
+        assert_eq!(
+            classify_setting_change(Some("windowsthemeelement")),
+            SettingChangeInterest {
+                theme: true,
+                proxy: false,
+            }
+        );
+        assert_eq!(
+            classify_setting_change(Some("InternetSettings")),
+            SettingChangeInterest {
+                theme: false,
+                proxy: true,
+            }
+        );
+        assert_eq!(
+            classify_setting_change(Some("Environment")),
+            SettingChangeInterest {
+                theme: false,
+                proxy: false,
+            }
+        );
+        assert_eq!(
+            classify_setting_change(Some("intl")),
+            SettingChangeInterest {
+                theme: false,
+                proxy: false,
+            }
         );
     }
 }

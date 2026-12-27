@@ -9,6 +9,7 @@ import {
 } from "@/lib/api/relayKeyEdit";
 import { allowedModelsPermitCodexImage } from "@/lib/luchikey/keyTools";
 import { CODEX_IMAGE_EXTENSION_HEADERS_LINE } from "@/utils/codexConfigUtils";
+import { buildRelayCodexCatalogUrl } from "@/utils/codexRelayCatalog";
 import {
   cleanCmdValue,
   cleanEnvValue,
@@ -427,9 +428,10 @@ export function buildCodexQuickSetupScript(
     return [
       `$dir = Join-Path $env:USERPROFILE ".codex"`,
       `New-Item -ItemType Directory -Force -Path $dir | Out-Null`,
-      `@'`,
+      `$toml = @'`,
       configToml,
-      `'@ | Set-Content -Encoding UTF8 (Join-Path $dir "config.toml")`,
+      `'@`,
+      `[System.IO.File]::WriteAllText((Join-Path $dir "config.toml"), $toml, [System.Text.UTF8Encoding]::new($false))`,
     ].join("\n");
   }
   if (shell === "cmd") {
@@ -457,11 +459,12 @@ function curlChatCode(
   if (shell === "cmd") {
     const cleanUrl = cleanCmdValue(url);
     const cleanKey = cleanCmdValue(key);
+    const cleanModel = cleanCmdValue(model).replace(/["\\]/g, "");
     return [
       `curl "${cleanUrl}" ^`,
       `  -H "Content-Type: application/json" ^`,
       `  -H "Authorization: Bearer ${cleanKey}" ^`,
-      `  -d "{\\"model\\":\\"${model}\\",\\"messages\\":[{\\"role\\":\\"user\\",\\"content\\":\\"Hi\\"}]}"`,
+      `  -d "{\\"model\\":\\"${cleanModel}\\",\\"messages\\":[{\\"role\\":\\"user\\",\\"content\\":\\"Hi\\"}]}"`,
     ].join("\n");
   }
   const bin = shell === "powershell" ? "curl.exe" : "curl";
@@ -576,6 +579,10 @@ export function buildClientBlocks(
         allowedModelsPermitCodexImage(allowedModels);
       const useWs = (options.codexTransport ?? "ws") === "ws";
       const remoteCatalog = (options.codexCatalogMode ?? "remote") === "remote";
+      const codexCatalogUrl =
+        buildRelayCodexCatalogUrl(baseUrl, codexModel, {
+          pinModel: Boolean(allowedModels?.some((m) => m.trim())),
+        }) ?? `${baseUrl}/models?format=codex`;
       const tomlFor = (k: string) =>
         [
           `model_provider = "OpenAI"`,
@@ -596,7 +603,7 @@ export function buildClientBlocks(
           `name = ${JSON.stringify(EDITION.relayName)}`,
           `base_url = ${JSON.stringify(baseUrl)}`,
           ...(remoteCatalog
-            ? [`model_catalog_url = ${JSON.stringify(`${baseUrl}/models`)}`]
+            ? [`model_catalog_url = ${JSON.stringify(codexCatalogUrl)}`]
             : []),
           `wire_api = "responses"`,
           ...(useWs ? [`supports_websockets = true`] : []),
@@ -921,11 +928,15 @@ export function buildClientBlocks(
       const curlFor = (k: string) => {
         const url = `${endpoints.openai}/images/generations`;
         if (shell === "cmd") {
+          const cleanImageModel = cleanCmdValue(imageModel).replace(
+            /["\\]/g,
+            "",
+          );
           return [
             `curl -X POST "${cleanCmdValue(url)}" ^`,
             `  -H "Authorization: Bearer ${cleanCmdValue(k)}" ^`,
             `  -H "Content-Type: application/json" ^`,
-            `  -d "{\\"model\\":\\"${imageModel}\\",\\"prompt\\":\\"Clean studio product shot\\",\\"size\\":\\"1024x1024\\",\\"n\\":1}"`,
+            `  -d "{\\"model\\":\\"${cleanImageModel}\\",\\"prompt\\":\\"Clean studio product shot\\",\\"size\\":\\"1024x1024\\",\\"n\\":1}"`,
           ].join("\n");
         }
         if (shell === "powershell") {
@@ -946,9 +957,9 @@ export function buildClientBlocks(
         [
           "from openai import OpenAI",
           "",
-          `client = OpenAI(base_url="${cleanEnvValue(endpoints.openai)}", api_key="${cleanEnvValue(k)}")`,
+          `client = OpenAI(base_url=${JSON.stringify(cleanEnvValue(endpoints.openai))}, api_key=${JSON.stringify(cleanEnvValue(k))})`,
           "img = client.images.generate(",
-          `    model="${imageModel}",`,
+          `    model=${JSON.stringify(imageModel)},`,
           '    prompt="Clean studio product shot",',
           '    size="1024x1024",',
           ")",
@@ -958,9 +969,9 @@ export function buildClientBlocks(
         [
           'import OpenAI from "openai";',
           "",
-          `const client = new OpenAI({ baseURL: "${cleanEnvValue(endpoints.openai)}", apiKey: "${cleanEnvValue(k)}" });`,
+          `const client = new OpenAI({ baseURL: ${JSON.stringify(cleanEnvValue(endpoints.openai))}, apiKey: ${JSON.stringify(cleanEnvValue(k))} });`,
           "const img = await client.images.generate({",
-          `  model: "${imageModel}",`,
+          `  model: ${JSON.stringify(imageModel)},`,
           '  prompt: "Clean studio product shot",',
           '  size: "1024x1024",',
           "});",

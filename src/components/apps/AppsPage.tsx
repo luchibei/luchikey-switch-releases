@@ -2263,8 +2263,15 @@ function ElapsedTime({ since }: { since: number }) {
   const { t } = useTranslation();
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const timer = window.setInterval(() => setNow(Date.now()), 1000);
-    return () => window.clearInterval(timer);
+    const updateNow = () => {
+      if (!document.hidden) setNow(Date.now());
+    };
+    const timer = window.setInterval(updateNow, 1000);
+    document.addEventListener("visibilitychange", updateNow);
+    return () => {
+      window.clearInterval(timer);
+      document.removeEventListener("visibilitychange", updateNow);
+    };
   }, []);
   return (
     <span className="shrink-0 tabular-nums">

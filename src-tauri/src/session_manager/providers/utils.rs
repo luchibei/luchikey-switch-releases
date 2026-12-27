@@ -207,11 +207,25 @@ pub fn read_head_tail_lines(
 pub fn parse_timestamp_to_ms(value: &Value) -> Option<i64> {
     // Integer: milliseconds (>1e12) or seconds
     if let Some(n) = value.as_i64() {
-        return Some(if n > 1_000_000_000_000 { n } else { n * 1000 });
+        return Some(if n > 1_000_000_000_000 {
+            n
+        } else {
+            n.saturating_mul(1000)
+        });
     }
     if let Some(n) = value.as_f64() {
-        let n = n as i64;
-        return Some(if n > 1_000_000_000_000 { n } else { n * 1000 });
+        if !n.is_finite() {
+            return None;
+        }
+        let scaled = if n.abs() > 1_000_000_000_000.0 {
+            n
+        } else {
+            n * 1000.0
+        };
+        if !scaled.is_finite() || scaled < (i64::MIN as f64) || scaled >= (i64::MAX as f64) {
+            return None;
+        }
+        return Some(scaled.round() as i64);
     }
     // RFC3339 string
     let raw = value.as_str()?;
@@ -639,5 +653,23 @@ mod tests {
             extract_text(&json!([{ "type": "toolCall", "name": "read" }])),
             "[Tool: read]"
         );
+    }
+
+    #[test]
+    fn parse_timestamp_to_ms_handles_overflow_and_subsecond_floats() {
+        assert_eq!(parse_timestamp_to_ms(&json!(i64::MIN)), Some(i64::MIN));
+        assert_eq!(
+            parse_timestamp_to_ms(&json!(1_700_000_000)),
+            Some(1_700_000_000_000)
+        );
+        assert_eq!(
+            parse_timestamp_to_ms(&json!(1_700_000_000.256)),
+            Some(1_700_000_000_256)
+        );
+        assert_eq!(
+            parse_timestamp_to_ms(&json!(1_700_000_000_123.0)),
+            Some(1_700_000_000_123)
+        );
+        assert_eq!(parse_timestamp_to_ms(&json!(f64::MAX)), None);
     }
 }

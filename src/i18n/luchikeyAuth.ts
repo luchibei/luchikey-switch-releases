@@ -25,6 +25,10 @@ const zh: Messages = {
     emailInvalid: "邮箱格式不对，请检查一下",
     passwordHint: "至少 6 个字符",
     passwordTooLong: "密码太长了：最多 72 个字节（一个汉字算 3 个字节）",
+    passwordBytesOver:
+      "已超出上限（{{bytes}}/{{max}} 字节；中文占 3 字节、表情占 4 字节）",
+    passwordBytesNear:
+      "剩余 {{remaining}} 字节可用（{{bytes}}/{{max}} UTF-8 字节；中文占 3 字节、表情占 4 字节）",
     confirmRequired: "请再输入一次密码",
     passwordMismatch: "两次输入的密码不一致",
     checkFailed: "暂时没检查成，提交时站点会再核对",
@@ -191,6 +195,10 @@ const zhTW: Messages = {
     emailInvalid: "信箱格式不對，請檢查一下",
     passwordHint: "至少 6 個字元",
     passwordTooLong: "密碼太長了：最多 72 個位元組（一個中文字算 3 個位元組）",
+    passwordBytesOver:
+      "已超出上限（{{bytes}}/{{max}} 位元組；中文占 3 位元組、表情占 4 位元組）",
+    passwordBytesNear:
+      "剩餘 {{remaining}} 位元組可用（{{bytes}}/{{max}} UTF-8 位元組；中文占 3 位元組、表情占 4 位元組）",
     confirmRequired: "請再輸入一次密碼",
     passwordMismatch: "兩次輸入的密碼不一致",
     checkFailed: "暫時沒檢查成，送出時網站會再核對",
@@ -360,6 +368,10 @@ const en: Messages = {
     passwordHint: "At least 6 characters",
     passwordTooLong:
       "The password is too long: at most 72 bytes (a Chinese character counts as 3)",
+    passwordBytesOver:
+      "Limit exceeded ({{bytes}}/{{max}} bytes; CJK characters use 3 bytes, emoji 4)",
+    passwordBytesNear:
+      "{{remaining}} bytes remaining ({{bytes}}/{{max}} UTF-8 bytes; CJK characters use 3 bytes, emoji 4)",
     confirmRequired: "Enter the password again",
     passwordMismatch: "The passwords do not match",
     checkFailed:

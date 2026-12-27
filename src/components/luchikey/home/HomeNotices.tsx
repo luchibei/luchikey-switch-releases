@@ -7,6 +7,7 @@ import type { RelaySubscription } from "@/lib/api/relaySubscriptions";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import {
   daysUntilExpiry,
+  effectiveSubscriptionStatus,
   subscriptionWindowProgress,
 } from "@/lib/luchikey/subscription";
 import { useTopUpState } from "../wallet/payment/useTopUpState";
@@ -81,13 +82,14 @@ export function SignedOutCard({ onSignIn }: { onSignIn: () => void }) {
 
 interface SubscriptionNotice {
   id: number;
+  groupId: number;
   kind: "exhausted" | "expiring";
   text: string;
 }
 
 /**
  * 到期提醒的文案；关了在线支付时不劝续费，改说可以用兑换码续期。daysUntilExpiry 把 24 小时
- * 以内算作 0（今日到期），再往后和网关一样向上取整（至少 2），所以没有「1 天后」。
+ * 以内算作 0（24 小时内到期），再往后和网关一样向上取整（至少 2），所以没有「1 天后」。
  */
 function expiringText(
   t: TFunction,
@@ -96,9 +98,16 @@ function expiringText(
   viaRedeem: boolean,
 ): string {
   const key = days === 0 ? "homeNoticeExpiringToday" : "homeNoticeExpiring";
+  const fallback =
+    days === 0
+      ? viaRedeem
+        ? `${group} 将在 24 小时内到期，可使用兑换码续期`
+        : `${group} 将在 24 小时内到期，记得及时续费`
+      : undefined;
   return t(`luchikey.subscriptions.${key}${viaRedeem ? "Redeem" : ""}`, {
     group,
     n: days,
+    ...(fallback ? { defaultValue: fallback } : {}),
   });
 }
 
@@ -109,13 +118,14 @@ function subscriptionNotices(
   viaRedeem: boolean,
 ): SubscriptionNotice[] {
   return subscriptions.flatMap<SubscriptionNotice>((sub) => {
-    if (sub.status !== "active") return [];
+    if (effectiveSubscriptionStatus(sub) !== "active") return [];
     const group = sub.group?.name ?? `#${sub.groupId}`;
     const windows = subscriptionWindowProgress(sub);
     if (windows.some((w) => w.limitUsd !== null && w.percent >= 100)) {
       return [
         {
           id: sub.id,
+          groupId: sub.groupId,
           kind: "exhausted",
           text: t("luchikey.subscriptions.homeNoticeExhausted", { group }),
         },
@@ -126,6 +136,7 @@ function subscriptionNotices(
     return [
       {
         id: sub.id,
+        groupId: sub.groupId,
         kind: "expiring",
         text: expiringText(t, group, days, viaRedeem),
       },
@@ -141,9 +152,11 @@ function subscriptionNotices(
 export function SubscriptionNotices({
   subscriptions,
   onOpenWallet,
+  onRenewGroup,
 }: {
   subscriptions: readonly RelaySubscription[];
   onOpenWallet: () => void;
+  onRenewGroup?: (groupId: number) => void;
 }) {
   const { t } = useTranslation();
   const viaRedeem = useTopUpState() === "paymentOff";
@@ -183,7 +196,16 @@ export function SubscriptionNotices({
               {t("luchikey.subscriptions.redeemAction")}
             </PillButton>
           ) : (
-            <PillButton size="sm" onClick={onOpenWallet}>
+            <PillButton
+              size="sm"
+              onClick={() => {
+                if (onRenewGroup) {
+                  onRenewGroup(notice.groupId);
+                } else {
+                  onOpenWallet();
+                }
+              }}
+            >
               {t("luchikey.subscriptions.renewAction")}
             </PillButton>
           )}

@@ -281,12 +281,19 @@ export const PriceGroupCard = memo(function PriceGroupCard({
             )}
             {peakValid && (
               <StatusPill tone={peak.active ? "warn" : "off"}>
-                {peak.active ? t("luchikey.pricing.peakActiveNow") : ""}
+                {peak.active
+                  ? t("luchikey.pricing.peakActiveNow")
+                  : !peak.known
+                    ? `${t("luchikey.pricing.peakTimezoneUnknown", { defaultValue: "时区未配置 · " })}`
+                    : ""}
                 {t("luchikey.pricing.peakWindowBadge", {
                   start: group.peakStart,
                   end: group.peakEnd,
                   multiplier: formatMultiplier(group.peakRateMultiplier),
                 })}
+                {serverTimezone || serverUtcOffset
+                  ? ` (${serverTimezone || serverUtcOffset})`
+                  : ""}
               </StatusPill>
             )}
           </div>
@@ -302,6 +309,11 @@ export const PriceGroupCard = memo(function PriceGroupCard({
                 end: group.peakEnd,
                 multiplier: formatMultiplier(group.peakRateMultiplier),
               })}
+              {serverTimezone || serverUtcOffset
+                ? ` (${serverTimezone || serverUtcOffset})`
+                : !peak.known
+                  ? ` (${t("luchikey.pricing.peakTimezoneUnknownHint", { defaultValue: "服务器时区未配置，暂按常规倍率展示" })})`
+                  : ""}
             </p>
           )}
           {showLongContextDisabled && (

@@ -146,6 +146,19 @@ function TicketsBody({
         : { kind: "list" },
   );
   const [filter, setFilter] = useState<TicketFilter>(readFilter);
+  const [savedDraftBackup, setSavedDraftBackup] = useState<CreateDraft | null>(
+    () => {
+      if (!prefill) return null;
+      const existing = readCreateDraft(userId);
+      if (
+        existing &&
+        (existing.title.trim() !== "" || existing.body.trim() !== "")
+      ) {
+        return existing;
+      }
+      return null;
+    },
+  );
   const [draft, setDraftState] = useState<CreateDraft>(() =>
     prefill
       ? draftFromPrefill(prefill)
@@ -158,7 +171,9 @@ function TicketsBody({
   const setDraft = (action: SetStateAction<CreateDraft>) => {
     setDraftState((current) => {
       const next = typeof action === "function" ? action(current) : action;
-      writeCreateDraft(userId, next);
+      if (savedDraftBackup === null) {
+        writeCreateDraft(userId, next);
+      }
       return next;
     });
   };
@@ -207,9 +222,26 @@ function TicketsBody({
             }}
             onCreated={(id) => {
               clearCreateDraft(userId);
+              setSavedDraftBackup(null);
               setDraftState(EMPTY_DRAFT);
               openThread(id);
             }}
+            savedDraftBanner={
+              savedDraftBackup
+                ? {
+                    onRestore: () => {
+                      const restored = savedDraftBackup;
+                      setSavedDraftBackup(null);
+                      setDraftState(restored);
+                      writeCreateDraft(userId, restored);
+                    },
+                    onDiscard: () => {
+                      setSavedDraftBackup(null);
+                      writeCreateDraft(userId, draft);
+                    },
+                  }
+                : undefined
+            }
             onClose={onClose}
           />
         );

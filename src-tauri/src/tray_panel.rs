@@ -1654,24 +1654,29 @@ pub fn tray_panel_hide(app: AppHandle) {
 }
 
 /// 面板里点了一行：按原生菜单的事件 id 处理。切换供应商、项目、轻量模式之后面板留着
-/// （看得到勾移到哪家），其余（打开页面、退出）先收起面板。
+/// （看得到勾移到哪家）；其余（打开页面、外链、退出）仅在执行成功后收起面板，
+/// 失败时保留面板让前端把错误提示展现给用户。
 ///
 /// 必须是 async 命令：轻量模式下打开主窗口要新建窗口，Windows 上在同步命令里
 /// `WebviewWindowBuilder::build()` 会死锁（WebView2 限制）。原生菜单的事件回调没有这个问题。
 #[tauri::command]
 pub async fn tray_panel_action(app: AppHandle, id: String) -> Result<(), String> {
-    let stays_open =
-        id.starts_with("prov:") || id.starts_with("profile_") || id == "lightweight_mode";
-    if !stays_open {
+    let stays_open = id.starts_with("prov:")
+        || id.starts_with("profile_")
+        || id == "lightweight_mode"
+        || id == OPEN_PANEL_ID;
+    let action_app = app.clone();
+    let result = tauri::async_runtime::spawn_blocking(move || {
+        crate::tray::handle_tray_panel_action_blocking(&action_app, &id)
+    })
+    .await
+    .map_err(|e| format!("tray action task failed: {e}"))?;
+    if result.is_ok() && !stays_open {
         if let Some(window) = panel_window(&app) {
             hide_window(&window, HideReason::Action);
         }
     }
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::tray::handle_tray_panel_action_blocking(&app, &id)
-    })
-    .await
-    .map_err(|e| format!("tray action task failed: {e}"))?
+    result
 }
 
 /// 面板里点失败额度的「重试」：绕过 10 秒悬停防抖与面板脚本查询间隔，立即重查目标应用 /

@@ -19,6 +19,10 @@ export function usePromptActions(
   const [prompts, setPrompts] = useState<Record<string, Prompt>>({});
   const [promptsAppId, setPromptsAppId] = useState<AppId | null>(null);
   const [loading, setLoading] = useState(false);
+  const [loadErrorState, setLoadErrorState] = useState<{
+    appId: AppId;
+    error: unknown;
+  } | null>(null);
   const [currentFileContent, setCurrentFileContent] = useState<string | null>(
     null,
   );
@@ -35,6 +39,8 @@ export function usePromptActions(
   currentAppIdRef.current = appId;
 
   const visiblePrompts = promptsAppId === appId ? prompts : EMPTY_PROMPTS;
+  const visibleLoadError =
+    loadErrorState?.appId === appId ? loadErrorState.error : null;
   const visibleCurrentFileContent =
     currentFileAppId === appId ? currentFileContent : null;
 
@@ -78,9 +84,15 @@ export function usePromptActions(
       updatePromptsForApp(requestAppId, () => cached);
     }
     setLoading(!cached);
+    setLoadErrorState((current) =>
+      current?.appId === requestAppId ? null : current,
+    );
     try {
       const data = await promptsApi.getPrompts(requestAppId);
       if (!isCurrentRequest()) return false;
+      setLoadErrorState((current) =>
+        current?.appId === requestAppId ? null : current,
+      );
       latestLoadedRef.current = { appId: requestAppId, prompts: data };
       updatePromptsForApp(requestAppId, () => data);
       writeLocalCache(cacheKey, data);
@@ -97,8 +109,9 @@ export function usePromptActions(
         }
       }
       return true;
-    } catch {
+    } catch (error) {
       if (isCurrentRequest()) {
+        setLoadErrorState({ appId: requestAppId, error });
         toast.error(t("prompts.loadFailed"));
       }
       return false;
@@ -313,6 +326,7 @@ export function usePromptActions(
   return {
     prompts: visiblePrompts,
     loading,
+    loadError: visibleLoadError,
     currentFileContent: visibleCurrentFileContent,
     togglingId,
     reload,

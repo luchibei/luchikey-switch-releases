@@ -168,7 +168,8 @@ export function SwitchModePanel({
   const { data: agyAdminGatewayPath } = useQuery({
     queryKey: ["agyAdminGatewayPath"],
     queryFn: () => settingsApi.getAgyAdminGatewayPath(),
-    refetchInterval: 5000,
+    refetchOnWindowFocus: true,
+    staleTime: 0,
     enabled: app === "agy",
   });
 

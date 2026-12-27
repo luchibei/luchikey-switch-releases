@@ -46,10 +46,12 @@ import {
   type FieldProblem,
 } from "./ticketForm";
 import { useDialogTicketSummary } from "./ticketQueries";
+import { useCooldown } from "../account/useCooldown";
 import {
   summaryIsStale,
   ticketBanMessage,
   ticketErrorMessage,
+  ticketTooFastRetrySeconds,
 } from "./ticketText";
 
 interface TicketCreateViewProps {
@@ -67,6 +69,11 @@ interface TicketCreateViewProps {
   onShowOpen: () => void;
   /** 提交成功：直接进新工单的对话 */
   onCreated: (id: number) => void;
+  /** 已存在的旧草稿提示（从订单/失败请求预填打开且存在未提交草稿时） */
+  savedDraftBanner?: {
+    onRestore: () => void;
+    onDiscard: () => void;
+  };
   onClose: () => void;
 }
 
@@ -83,6 +90,7 @@ export function TicketCreateView({
   onBack,
   onShowOpen,
   onCreated,
+  savedDraftBanner,
   onClose,
 }: TicketCreateViewProps) {
   const { t, i18n } = useTranslation();
@@ -91,6 +99,8 @@ export function TicketCreateView({
   const summary = useDialogTicketSummary();
   const [showProblems, setShowProblems] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const cooldown = useCooldown();
+  const coolingDown = cooldown.remaining > 0;
   const categoryRef = useRef<HTMLDivElement>(null);
   const titleRef = useRef<HTMLInputElement>(null);
   const bodyRef = useRef<HTMLTextAreaElement>(null);
@@ -125,7 +135,7 @@ export function TicketCreateView({
 
   const update = (patch: Partial<CreateDraft>) => {
     onDraftChange((current) => ({ ...current, ...patch }));
-    setSubmitError(null);
+    if (!coolingDown) setSubmitError(null);
   };
 
   const fieldError = (
@@ -149,11 +159,12 @@ export function TicketCreateView({
   };
 
   const submit = async () => {
-    // 概况还没取到（不知道要不要选分类）、被禁用、到了上限、正在提交或已提交成功：不发
+    // 概况还没取到（不知道要不要选分类）、被禁用、冷却中、到了上限、正在提交或已提交成功：不发
     if (
       submittingRef.current ||
       submittedRef.current ||
       sending ||
+      coolingDown ||
       writeBlocked ||
       atLimit ||
       summaryMissing
@@ -185,6 +196,10 @@ export function TicketCreateView({
     } catch (error) {
       if (!mountedRef.current || !isSameSessionTarget(queryClient, target)) {
         return;
+      }
+      const retrySeconds = ticketTooFastRetrySeconds(error);
+      if (retrySeconds !== null) {
+        cooldown.start(retrySeconds);
       }
       setSubmitError(
         ticketErrorMessage(t, error, {
@@ -219,6 +234,41 @@ export function TicketCreateView({
           </div>
         ) : (
           <div className="flex flex-col gap-3.5 px-7 pb-3 pt-2">
+            {savedDraftBanner && (
+              <div
+                role="status"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-[14px] bg-[var(--lk-status-info-bg)] px-3.5 py-2 text-[12px] leading-[17px] text-[var(--lk-ink-1)]"
+              >
+                <span>
+                  {t("luchikey.tickets.create.savedDraftDetected", {
+                    defaultValue:
+                      "检测到未提交的草稿，当前内容暂未覆盖旧草稿。",
+                  })}
+                </span>
+                <div className="flex shrink-0 items-center gap-2">
+                  <PillButton
+                    size="sm"
+                    variant="outline"
+                    disabled={sending}
+                    onClick={savedDraftBanner.onRestore}
+                  >
+                    {t("luchikey.tickets.create.restoreDraft", {
+                      defaultValue: "恢复旧草稿",
+                    })}
+                  </PillButton>
+                  <PillButton
+                    size="sm"
+                    variant="link"
+                    disabled={sending}
+                    onClick={savedDraftBanner.onDiscard}
+                  >
+                    {t("luchikey.tickets.create.replaceDraft", {
+                      defaultValue: "用当前内容覆盖",
+                    })}
+                  </PillButton>
+                </div>
+              </div>
+            )}
             {ban && (
               <FormErrorAlert>
                 {ticketBanMessage(t, ban, i18n.language)}
@@ -312,10 +362,21 @@ export function TicketCreateView({
           <PillButton
             icon={Send}
             loading={sending}
-            disabled={sending || writeBlocked || atLimit || summaryMissing}
+            disabled={
+              sending ||
+              coolingDown ||
+              writeBlocked ||
+              atLimit ||
+              summaryMissing
+            }
             onClick={() => void submit()}
           >
-            {t("luchikey.tickets.create.submit")}
+            {coolingDown
+              ? t("luchikey.tickets.create.submitCooldown", {
+                  seconds: cooldown.remaining,
+                  defaultValue: `${cooldown.remaining}s 后可提交`,
+                })
+              : t("luchikey.tickets.create.submit")}
           </PillButton>
         )}
       </DialogActions>

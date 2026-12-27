@@ -223,11 +223,26 @@ pub async fn launch_session_terminal(
     custom_config: Option<String>,
 ) -> Result<bool, String> {
     // Antigravity 第三方 Key 的会话：命令里只有私有目录、没有 Key，按「打开终端」的方式补上
-    // 那张卡的 Key 再恢复。
-    if let Some((provider, conversation)) =
-        crate::services::provider::agy_direct::key_resume_target(&state.db, &command)?
-    {
-        crate::commands::terminal_launch::open_agy_resume_terminal(&provider, &conversation, cwd)?;
+    // 那张卡的 Key 再恢复。DB 查询与进程拉起统一放到阻塞线程池，避免阻塞 Tokio worker。
+    let db = state.db.clone();
+    let agy_command = command.clone();
+    let agy_cwd = cwd.clone();
+    let launched_agy = tauri::async_runtime::spawn_blocking(move || -> Result<bool, String> {
+        if let Some((provider, conversation)) =
+            crate::services::provider::agy_direct::key_resume_target(&db, &agy_command)?
+        {
+            crate::commands::terminal_launch::open_agy_resume_terminal(
+                &provider,
+                &conversation,
+                agy_cwd,
+            )?;
+            return Ok(true);
+        }
+        Ok(false)
+    })
+    .await
+    .map_err(|e| format!("Failed to launch terminal: {e}"))??;
+    if launched_agy {
         return Ok(true);
     }
     let command = with_resume_proxy(
@@ -338,6 +353,10 @@ pub async fn export_session_markdown<R: tauri::Runtime>(
     let path = picked
         .into_path()
         .map_err(|e| format!("无效的保存路径: {e}"))?;
-    crate::config::write_text_file(&path, &content)?;
-    Ok(Some(path.to_string_lossy().into_owned()))
+    let path_str = path.to_string_lossy().into_owned();
+    tauri::async_runtime::spawn_blocking(move || crate::config::write_text_file(&path, &content))
+        .await
+        .map_err(|e| format!("写入 Markdown 文件任务失败: {e}"))?
+        .map_err(|e| e.to_string())?;
+    Ok(Some(path_str))
 }

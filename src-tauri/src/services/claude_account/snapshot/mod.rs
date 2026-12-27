@@ -24,7 +24,7 @@
 //! 移动，CC Switch 自己的文件里只有指纹和过期时间。
 
 mod creds;
-mod files;
+pub(super) mod files;
 mod recover;
 mod state;
 pub mod store;

@@ -6,6 +6,7 @@ use crate::app_config::AppType;
 use crate::error::AppError;
 use crate::proxy::types::*;
 use rusqlite::OptionalExtension;
+use std::collections::HashMap;
 
 use super::super::{lock_conn, lock_recovering, Database};
 
@@ -511,6 +512,53 @@ impl Database {
         }
     }
 
+    /// 批量获取指定应用下所有已记录的 Provider 健康状态（key 为 `provider_id`）
+    pub async fn get_providers_health(
+        &self,
+        app_type: &AppType,
+    ) -> Result<HashMap<String, ProviderHealth>, AppError> {
+        let app_type = app_type.clone();
+        self.run_blocking(move |db| db.get_providers_health_sync(&app_type))
+            .await
+    }
+
+    fn get_providers_health_sync(
+        &self,
+        app_type: &AppType,
+    ) -> Result<HashMap<String, ProviderHealth>, AppError> {
+        let conn = lock_conn!(self.conn);
+        let mut stmt = conn
+            .prepare(
+                "SELECT provider_id, app_type, is_healthy, consecutive_failures,
+                        last_success_at, last_failure_at, last_error, updated_at
+                 FROM provider_health
+                 WHERE app_type = ?1",
+            )
+            .map_err(|e| AppError::Database(e.to_string()))?;
+
+        let rows = stmt
+            .query_map(rusqlite::params![app_type], |row| {
+                Ok(ProviderHealth {
+                    provider_id: row.get(0)?,
+                    app_type: row.get(1)?,
+                    is_healthy: row.get::<_, i64>(2)? != 0,
+                    consecutive_failures: row.get::<_, i64>(3)? as u32,
+                    last_success_at: row.get(4)?,
+                    last_failure_at: row.get(5)?,
+                    last_error: row.get(6)?,
+                    updated_at: row.get(7)?,
+                })
+            })
+            .map_err(|e| AppError::Database(e.to_string()))?;
+
+        let mut health_map = HashMap::new();
+        for row in rows {
+            let health = row.map_err(|e| AppError::Database(e.to_string()))?;
+            health_map.insert(health.provider_id.clone(), health);
+        }
+        Ok(health_map)
+    }
+
     /// 更新Provider健康状态（带阈值参数）
     ///
     /// # Arguments
@@ -737,9 +785,15 @@ impl Database {
                 .query_row(
                     "SELECT listen_address, listen_port FROM proxy_config WHERE app_type = 'claude'",
                     [],
-                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)? as u16)),
+                    |row| Ok((row.get::<_, String>(0)?, row.get::<_, i32>(1)?)),
                 )
-                .unwrap_or_else(|_| fallback()),
+                .ok()
+                .and_then(|(addr, port)| {
+                    u16::try_from(port)
+                        .ok()
+                        .map(|valid_port| (addr, valid_port))
+                })
+                .unwrap_or_else(fallback),
             Err(_) => fallback(),
         };
         let host = crate::settings::get_proxy_client_host().unwrap_or(listen_address);

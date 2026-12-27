@@ -980,10 +980,9 @@ fn validate_and_sanitize_usage_csv(
     }
 
     let sanitized = sanitize_csv_formula_injection(text);
-    let mut out = Vec::with_capacity(sanitized.len() + usize::from(has_bom) * 3);
-    if has_bom {
-        out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
-    }
+    // 无论上游是否携带 UTF-8 BOM，均统一前置 UTF-8 BOM，确保 Windows Excel 正确按 UTF-8 解码中文列
+    let mut out = Vec::with_capacity(sanitized.len() + 3);
+    out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
     out.extend_from_slice(sanitized.as_bytes());
     Ok(out)
 }
@@ -1889,6 +1888,13 @@ mod tests {
             text,
             "Time,API Key Name,Model,Notes\r\n2026-12-20,'=CMD|' /C calc'!A0,gpt-5,\"'+1+1, \"\"quoted\"\"\"\r\n2026-12-20,'-2+3,'@SUM(A1),\"'\tsecret\"\r\n2026-12-20,\"'\rlead\",normal,\"'  =1+1\"\r\n"
         );
+
+        // Input without BOM must still receive a leading UTF-8 BOM for Windows Excel compatibility
+        let no_bom_input = "Time,API Key Name,Billing Mode\r\n2026-12-27,主账号密钥,按量计费\r\n";
+        let no_bom_out =
+            validate_and_sanitize_usage_csv(no_bom_input.as_bytes(), Some("text/csv")).unwrap();
+        assert!(no_bom_out.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(std::str::from_utf8(&no_bom_out[3..]).unwrap(), no_bom_input);
     }
 
     #[test]

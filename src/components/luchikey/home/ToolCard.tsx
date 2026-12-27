@@ -148,7 +148,7 @@ export const ToolCard = memo(function ToolCard({
       ? codexImageGroupSelection(state.accountKey, accountGroups, codexFallback)
       : undefined;
   const codexImageSelection =
-    rawCodexImageSelection && publicSettings?.apiKeyMultiGroupEnabled === false
+    rawCodexImageSelection && publicSettings?.apiKeyMultiGroupEnabled !== true
       ? { ...rawCodexImageSelection, canSwitch: false }
       : rawCodexImageSelection;
   const codexGroupImageSupport = codexImageInfo?.allowed;

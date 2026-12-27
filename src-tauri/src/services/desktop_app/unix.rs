@@ -542,7 +542,11 @@ impl ProcessTracker for LinuxProcessTracker {
 }
 
 #[cfg(any(target_os = "linux", test))]
-const CLAUDE_PACKAGES: &[&str] = &["/opt/Claude/claude", "/opt/claude-desktop/claude"];
+const CLAUDE_PACKAGES: &[&str] = &[
+    "/opt/Claude/claude",
+    "/opt/claude-desktop/claude",
+    "/usr/lib/claude-desktop/claude",
+];
 
 #[cfg(any(target_os = "linux", test))]
 #[derive(Default)]
@@ -829,7 +833,11 @@ impl LinuxTarget {
             return None;
         }
         let resolved = std::fs::canonicalize(launcher).ok()?;
-        if linux_gui_command(&resolved)? != app {
+        let matched = linux_gui_command(&resolved) == Some(app)
+            || (app == "claude-desktop"
+                && launcher.file_name().and_then(|n| n.to_str()) == Some("claude-desktop")
+                && has_linux_gui_resources(&resolved));
+        if !matched {
             return None;
         }
         if app == "agy"
@@ -1138,5 +1146,43 @@ mod tests {
         assert!(!is_appimage_mount_exe(Path::new("/usr/bin/bash")));
         assert!(!is_appimage_mount_exe(Path::new("/usr/bin/firefox")));
         assert!(!is_appimage_mount_exe(Path::new("/usr/local/bin/node")));
+    }
+
+    #[test]
+    fn linux_claude_packages_includes_usr_lib_path() {
+        assert_eq!(
+            linux_gui_command(Path::new("/usr/lib/claude-desktop/claude")),
+            Some("claude-desktop")
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn linux_claude_symlink_launcher_resolves_when_target_has_gui_resources() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg_dir = dir.path().join("usr/lib/claude-desktop");
+        fs::create_dir_all(pkg_dir.join("resources")).unwrap();
+        let real_bin = pkg_dir.join("electron");
+        write_executable(&real_bin, b"");
+        fs::write(pkg_dir.join("resources/app.asar"), b"").unwrap();
+
+        let bin_dir = dir.path().join("usr/bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let symlink = bin_dir.join("claude-desktop");
+        std::os::unix::fs::symlink(&real_bin, &symlink).unwrap();
+
+        let target = LinuxTarget::resolve("claude-desktop", &symlink)
+            .expect("claude-desktop symlink to electron with GUI resources must resolve");
+        assert_eq!(target.launcher, symlink);
+        assert_eq!(target.executable, fs::canonicalize(&real_bin).unwrap());
+
+        // Without GUI resources, a symlink to an arbitrary binary must still be rejected.
+        let bare_dir = dir.path().join("bare");
+        fs::create_dir_all(&bare_dir).unwrap();
+        let bare_bin = bare_dir.join("claude-desktop-bin");
+        write_executable(&bare_bin, b"");
+        let bad_link = bare_dir.join("claude-desktop");
+        std::os::unix::fs::symlink(&bare_bin, &bad_link).unwrap();
+        assert!(LinuxTarget::resolve("claude-desktop", &bad_link).is_none());
     }
 }

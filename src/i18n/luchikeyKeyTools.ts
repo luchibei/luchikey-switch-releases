@@ -447,6 +447,8 @@ const zh: Messages = {
       editHint: "勾选要改的项，没勾选的保持原样。",
       groupHint:
         "只改主分组时，各 Key 原来的其他分组保留，原来的主分组会被去掉",
+      disjointGroupModels:
+        "所选 Key 分属不同分组且无共同分组，请先统一分组或分别修改模型白名单。",
       extraGroupsToggle: "同时设置其他分组",
       limitHint: "填 0 表示不限；已用的花费不变。",
       ipHint: "一行一个 IP 或网段；留空会清空所选 Key 的这份名单。",
@@ -904,6 +906,8 @@ const zhTW: Messages = {
       editHint: "勾選要改的項，沒勾選的保持原樣。",
       groupHint:
         "只改主分組時，各 Key 原來的其他分組保留，原來的主分組會被去掉",
+      disjointGroupModels:
+        "所選 Key 分屬不同分組且無共同分組，請先統一分組或分別修改模型白名單。",
       extraGroupsToggle: "同時設定其他分組",
       limitHint: "填 0 表示不限；已用的花費不變。",
       ipHint: "一行一個 IP 或網段；留空會清空所選 Key 的這份名單。",
@@ -1376,6 +1380,8 @@ const en: Messages = {
       editHint: "Check fields to update; unchecked fields stay unchanged.",
       groupHint:
         "Changing only the primary group keeps each key's other groups and removes the old primary group",
+      disjointGroupModels:
+        "Selected keys belong to disjoint groups with no common group. Unify groups first or edit model allowlists individually.",
       extraGroupsToggle: "Also set extra groups",
       limitHint: "Enter 0 for no limit; existing usage stays unchanged.",
       ipHint:

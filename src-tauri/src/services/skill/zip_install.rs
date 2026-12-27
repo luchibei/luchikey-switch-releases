@@ -145,7 +145,13 @@ impl SkillService {
             if let Err(err) = Self::copy_dir_recursive(&skill_dir, &dest) {
                 let _ = Self::remove_path(&dest);
                 if let Some(bak) = stale_backup.as_ref() {
-                    let _ = fs::rename(bak, &dest);
+                    if let Err(restore_err) = fs::rename(bak, &dest) {
+                        log::error!(
+                            "回滚 SSOT Skill 备份目录失败 {} -> {}: {restore_err}",
+                            bak.display(),
+                            dest.display()
+                        );
+                    }
                 }
                 return Err(err);
             }
@@ -173,7 +179,13 @@ impl SkillService {
             if let Err(err) = Self::persist_and_sync_new_skill(db, &skill, current_app) {
                 let _ = Self::remove_path(&dest);
                 if let Some(bak) = stale_backup.as_ref() {
-                    let _ = fs::rename(bak, &dest);
+                    if let Err(restore_err) = fs::rename(bak, &dest) {
+                        log::error!(
+                            "回滚 SSOT Skill 备份目录失败 {} -> {}: {restore_err}",
+                            bak.display(),
+                            dest.display()
+                        );
+                    }
                 }
                 return Err(err);
             }

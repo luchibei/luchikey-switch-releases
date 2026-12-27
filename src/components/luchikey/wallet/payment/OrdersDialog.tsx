@@ -210,6 +210,14 @@ function OrdersBody({
     }
     return map;
   }, [invoiceStatusQuery.data?.items]);
+  const coveredInvoiceOrderIds = useMemo(
+    () => new Set<number>(invoiceStatusQuery.data?.coveredIds ?? []),
+    [invoiceStatusQuery.data?.coveredIds],
+  );
+  const hasPartialInvoiceFailure =
+    (invoiceStatusQuery.data?.failedIds?.length ?? 0) > 0;
+  const invoiceStatusFailed =
+    invoiceStatusQuery.isError || hasPartialInvoiceFailure;
 
   const lastFocusRefetchRef = useRef(0);
   const ordersRefetchRef = useRef(orders.refetch);
@@ -291,7 +299,7 @@ function OrdersBody({
               }
             }}
           />
-          {(refundable.isError || invoiceStatusQuery.isError) &&
+          {(refundable.isError || invoiceStatusFailed) &&
             completedOrderIds.length > 0 && (
               <div
                 role="status"
@@ -317,7 +325,7 @@ function OrdersBody({
                   }
                   onClick={() => {
                     if (refundable.isError) void refundable.refetch();
-                    if (invoiceStatusQuery.isError) {
+                    if (invoiceStatusFailed) {
                       void invoiceStatusQuery.refetch();
                     }
                   }}
@@ -396,6 +404,7 @@ function OrdersBody({
                     order.status.toUpperCase() === "COMPLETED" &&
                     order.providerInstanceId !== null &&
                     invoiceStatusQuery.isSuccess &&
+                    coveredInvoiceOrderIds.has(order.id) &&
                     !isOrderLockedByInvoice(invoiceByOrderId.get(order.id)) &&
                     (refundable.data ?? []).includes(order.providerInstanceId)
                   }

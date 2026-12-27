@@ -6,6 +6,7 @@
  * 系统的 WebView 组件出错）退回到系统浏览器。
  */
 import { relayConsoleApi, settingsApi } from "@/lib/api";
+import { reportFrontendError } from "@/lib/frontendLogger";
 import {
   EDITION,
   mapEditionUrlForHost,
@@ -52,7 +53,10 @@ export async function openRelayConsolePath(
     relayHostOrUrl,
   );
   if (path !== undefined && !isSafeConsolePath(path, consoleOrigin)) {
-    console.error("[luchikey] Refusing unsafe console path");
+    reportFrontendError(
+      "[luchikey] Refusing unsafe console path",
+      new Error("Unsafe console path"),
+    );
     return "failed";
   }
   await pendingClear;
@@ -60,14 +64,17 @@ export async function openRelayConsolePath(
     await relayConsoleApi.open(path, title);
     return "app";
   } catch (error) {
-    console.error("[luchikey] Failed to open the console window", error);
+    reportFrontendError("[luchikey] Failed to open the console window", error);
   }
   try {
     const url = new URL(path ?? "/", consoleOrigin).toString();
     await settingsApi.openExternal(url);
     return "browser";
   } catch (error) {
-    console.error("[luchikey] Failed to open the console in a browser", error);
+    reportFrontendError(
+      "[luchikey] Failed to open the console in a browser",
+      error,
+    );
     return "failed";
   }
 }

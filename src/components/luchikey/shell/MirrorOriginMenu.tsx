@@ -102,7 +102,22 @@ export function useMirrorOriginSwitch(
         (nextStatus.preferredOrigin ?? null) !== preferredOrigin ||
         (nextStatus.effectiveOrigin ?? null) !== effectiveOrigin;
       setPreferredRelayOrigin(nextStatus.effectiveOrigin ?? target ?? null);
-      queryClient?.setQueryData(relayQueryKeys.status, nextStatus);
+      if (!nextStatus.transientSnapshot) {
+        queryClient?.setQueryData(relayQueryKeys.status, nextStatus);
+      } else {
+        queryClient?.setQueryData<RelayAccountStatus | undefined>(
+          relayQueryKeys.status,
+          (current) =>
+            current
+              ? {
+                  ...current,
+                  effectiveOrigin: nextStatus.effectiveOrigin,
+                  preferredOrigin: nextStatus.preferredOrigin,
+                  availableOrigins: nextStatus.availableOrigins,
+                }
+              : current,
+        );
+      }
       relayAccount?.dismissGatewayError?.();
       void queryClient?.invalidateQueries({ queryKey: relayQueryKeys.status });
       void queryClient?.invalidateQueries({

@@ -14,12 +14,14 @@ import {
   isSameSessionTarget,
 } from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
+import { useCooldown } from "../account/useCooldown";
 import { replyProblem, sendingMessage } from "./ticketForm";
 import { refreshTicketOverview } from "./ticketQueries";
 import {
   summaryIsStale,
   threadIsStale,
   ticketErrorMessage,
+  ticketTooFastRetrySeconds,
 } from "./ticketText";
 
 type Busy = "close" | "reopen" | null;
@@ -55,6 +57,7 @@ export function useThreadActions({
   } | null>(null);
   const [busy, setBusy] = useState<Busy>(null);
   const [error, setError] = useState<string | null>(null);
+  const cooldown = useCooldown();
   const working = useRef(false);
   const mountedRef = useRef(true);
   useEffect(() => {
@@ -82,6 +85,10 @@ export function useThreadActions({
   };
 
   const fail = (failure: unknown) => {
+    const retrySeconds = ticketTooFastRetrySeconds(failure);
+    if (retrySeconds !== null && mountedRef.current) {
+      cooldown.start(retrySeconds);
+    }
     if (mountedRef.current) {
       setError(ticketErrorMessage(t, failure, { maxOpen }));
     }
@@ -107,7 +114,9 @@ export function useThreadActions({
         : TICKET_BODY_MAX;
     const problem = replyProblem(body, maxChars);
     // 空的不发（发送按钮本来就是灰的）
-    if (problem === "required" || working.current) return;
+    if (problem === "required" || working.current || cooldown.remaining > 0) {
+      return;
+    }
     if (problem === "tooLong") {
       setError(t("luchikey.tickets.thread.replyTooLong", { max: maxChars }));
       return;
@@ -170,9 +179,9 @@ export function useThreadActions({
     }
   };
 
-  /** 用户改了回复：上一次的出错提示（太长、发得太快……）跟着去掉，不留着误导人 */
+  /** 用户改了回复：非限流冷却期间，上一次的出错提示跟着去掉，不留着误导人 */
   const editReply = (text: string) => {
-    setError(null);
+    if (cooldown.remaining <= 0) setError(null);
     onReplyChange(text);
   };
 
@@ -184,6 +193,7 @@ export function useThreadActions({
         ? pendingReply.message
         : null,
     busy,
+    cooldownRemaining: cooldown.remaining,
     /** 有操作还没做完（回复、关闭、重新打开） */
     running: sending || busy !== null,
     error,

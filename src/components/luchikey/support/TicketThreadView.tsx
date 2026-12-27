@@ -173,10 +173,20 @@ export function TicketThreadView({
             <PillButton
               icon={Send}
               loading={actions.sending}
-              disabled={reply.trim() === "" || actions.running || writeBlocked}
+              disabled={
+                reply.trim() === "" ||
+                actions.running ||
+                actions.cooldownRemaining > 0 ||
+                writeBlocked
+              }
               onClick={send}
             >
-              {t("luchikey.tickets.thread.send")}
+              {actions.cooldownRemaining > 0
+                ? t("luchikey.tickets.thread.sendCooldown", {
+                    seconds: actions.cooldownRemaining,
+                    defaultValue: `${actions.cooldownRemaining}s 后可发送`,
+                  })
+                : t("luchikey.tickets.thread.send")}
             </PillButton>
           ))}
       </DialogActions>

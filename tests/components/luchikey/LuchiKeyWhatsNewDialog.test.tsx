@@ -129,6 +129,27 @@ describe("LuchiKeyWhatsNewDialog", () => {
     expect(isPopupsDeferredThisSession()).toBe(true);
   });
 
+  it("waits for waitForDeferred and does not close mid-read if deferred turns true after opening", async () => {
+    window.localStorage.setItem(LUCHIKEY_WHATS_NEW_STORAGE_KEY, "1.0.56");
+    getVersionMock.mockResolvedValue("1.0.57");
+
+    const { rerender } = render(
+      <LuchiKeyWhatsNewDialog waitForDeferred deferred={false} />,
+    );
+    await waitFor(() => {
+      expect(getVersionMock).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+    rerender(
+      <LuchiKeyWhatsNewDialog waitForDeferred={false} deferred={false} />,
+    );
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+
+    rerender(<LuchiKeyWhatsNewDialog waitForDeferred={false} deferred />);
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+  });
+
   it("defines non-empty zh, zh-TW, and en copy for every whats-new entry", () => {
     for (const [version, entry] of Object.entries(LUCHIKEY_WHATS_NEW)) {
       expect(entry.version).toBe(version);

@@ -19,6 +19,125 @@ use crate::services::claude_account::layout;
 
 const SECURITY: &str = "/usr/bin/security";
 const TIMEOUT: Duration = Duration::from_secs(5);
+
+/// 公共 macOS `/usr/bin/security` 执行结果。
+pub(crate) struct SecurityOutput {
+    pub(crate) code: Option<i32>,
+    pub(crate) stdout: Vec<u8>,
+    pub(crate) stderr: Vec<u8>,
+}
+
+impl SecurityOutput {
+    pub(crate) fn success(&self) -> bool {
+        self.code == Some(0)
+    }
+}
+
+/// 公共 macOS `/usr/bin/security` 执行错误。
+#[derive(Debug)]
+pub(crate) enum SecurityRunError {
+    Io(std::io::Error),
+    Timeout,
+}
+
+/// 统一执行 macOS `/usr/bin/security`（固定 5 秒超时）：
+/// - 写 stdin 失败或等待超时均会 `kill()` + `wait()` 回收子进程，防止僵尸进程泄漏；
+/// - 并发线程排空 stdout（及可选 stderr），防止输出填满管道缓冲导致死锁。
+pub(crate) fn run_security(
+    args: &[&str],
+    stdin: Option<&[u8]>,
+    capture_stderr: bool,
+) -> Result<SecurityOutput, SecurityRunError> {
+    let mut command = Command::new(SECURITY);
+    command
+        .args(args)
+        .stdin(if stdin.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
+        .stdout(Stdio::piped())
+        .stderr(if capture_stderr {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        });
+    let mut child = command.spawn().map_err(SecurityRunError::Io)?;
+    if let Some(input) = stdin {
+        let Some(mut pipe) = child.stdin.take() else {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SecurityRunError::Io(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "security stdin pipe unavailable",
+            )));
+        };
+        if let Err(err) = pipe.write_all(input) {
+            drop(pipe);
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(SecurityRunError::Io(err));
+        }
+        // 关掉 stdin，`security -i` 读到 EOF 才退出
+        drop(pipe);
+    }
+    let stdout_reader = child.stdout.take().map(|mut stdout| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stdout.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let stderr_reader = child.stderr.take().map(|mut stderr| {
+        std::thread::spawn(move || {
+            let mut buf = Vec::new();
+            let _ = stderr.read_to_end(&mut buf);
+            buf
+        })
+    });
+    let started = Instant::now();
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if started.elapsed() < TIMEOUT => {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            Ok(None) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(handle) = stdout_reader {
+                    let _ = handle.join();
+                }
+                if let Some(handle) = stderr_reader {
+                    let _ = handle.join();
+                }
+                return Err(SecurityRunError::Timeout);
+            }
+            Err(err) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                if let Some(handle) = stdout_reader {
+                    let _ = handle.join();
+                }
+                if let Some(handle) = stderr_reader {
+                    let _ = handle.join();
+                }
+                return Err(SecurityRunError::Io(err));
+            }
+        }
+    };
+    let stdout = stdout_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    let stderr = stderr_reader
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    Ok(SecurityOutput {
+        code: status.code(),
+        stdout,
+        stderr,
+    })
+}
 /// `security -i` 一行的上限（它按 4096 字节的缓冲读行，超出的部分会被当成下一条命令）。
 /// 超过时和 Claude Code 一样改走命令行参数：令牌会短暂出现在进程列表里，但这一条 Claude Code
 /// 自己每次刷新令牌也是这么写的，拒绝写入只会让切换失败（#9002）。
@@ -33,14 +152,14 @@ pub struct KeychainStore;
 impl CredentialStore for KeychainStore {
     fn read(&self, slot: &Slot) -> Result<Option<Secret>, AppError> {
         let output = run(
-            Command::new(SECURITY).args([
+            &[
                 "find-generic-password",
                 "-a",
                 &layout::keychain_account(),
                 "-s",
                 &slot.keychain_service(),
                 "-w",
-            ]),
+            ],
             None,
         )?;
         match output.code {
@@ -71,15 +190,14 @@ impl CredentialStore for KeychainStore {
             &slot.keychain_service(),
             &hex,
         ) {
-            AddInvocation::Stdin(line) => {
-                run(Command::new(SECURITY).arg("-i"), Some(line.as_bytes()))?
-            }
+            AddInvocation::Stdin(line) => run(&["-i"], Some(line.as_bytes()))?,
             AddInvocation::Args(args) => {
                 log::warn!(
                     "[ClaudeAccount] 登录信息超出 security -i 缓冲（{} 字节），改经命令行参数写入钥匙串",
                     hex.len() / 2
                 );
-                run(Command::new(SECURITY).args(&args), None)?
+                let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+                run(&arg_refs, None)?
             }
         };
         match output.code {
@@ -91,13 +209,13 @@ impl CredentialStore for KeychainStore {
 
     fn delete(&self, slot: &Slot) -> Result<(), AppError> {
         let output = run(
-            Command::new(SECURITY).args([
+            &[
                 "delete-generic-password",
                 "-a",
                 &layout::keychain_account(),
                 "-s",
                 &slot.keychain_service(),
-            ]),
+            ],
             None,
         )?;
         match output.code {
@@ -143,52 +261,19 @@ struct Output {
 }
 
 /// 跑一次 `security`，最多等 [`TIMEOUT`]。stderr 丢掉（可能回显内容）。
-fn run(command: &mut Command, stdin: Option<&[u8]>) -> Result<Output, AppError> {
-    let mut child = command
-        .stdin(if stdin.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| failed("spawn"))?;
-    if let Some(input) = stdin {
-        let mut pipe = child.stdin.take().ok_or_else(|| failed("stdin"))?;
-        pipe.write_all(input).map_err(|_| failed("stdin"))?;
-        // 关掉 stdin，`security -i` 读到 EOF 才退出
-        drop(pipe);
+fn run(args: &[&str], stdin: Option<&[u8]>) -> Result<Output, AppError> {
+    match run_security(args, stdin, false) {
+        Ok(output) => Ok(Output {
+            code: output.code.unwrap_or(-1),
+            stdout: output.stdout,
+        }),
+        Err(SecurityRunError::Timeout) => Err(AppError::localized(
+            "claude.snapshot.keychain_timeout",
+            "访问钥匙串超时（可能在等你确认弹窗），没有切换",
+            "Keychain access timed out (it may be waiting for you to confirm a prompt), so nothing was switched.",
+        )),
+        Err(SecurityRunError::Io(_)) => Err(failed("run")),
     }
-    let mut stdout = child.stdout.take().ok_or_else(|| failed("stdout"))?;
-    let reader = std::thread::spawn(move || {
-        let mut buf = Vec::new();
-        let _ = stdout.read_to_end(&mut buf);
-        buf
-    });
-    let started = Instant::now();
-    let status = loop {
-        match child.try_wait() {
-            Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(20))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(AppError::localized(
-                    "claude.snapshot.keychain_timeout",
-                    "访问钥匙串超时（可能在等你确认弹窗），没有切换",
-                    "Keychain access timed out (it may be waiting for you to confirm a prompt), so nothing was switched.",
-                ));
-            }
-        }
-    };
-    let stdout = reader.join().unwrap_or_default();
-    Ok(Output {
-        code: status.code().unwrap_or(-1),
-        stdout,
-    })
 }
 
 fn locked() -> AppError {

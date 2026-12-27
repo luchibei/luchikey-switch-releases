@@ -413,6 +413,8 @@ function createOrderSchema(consoleOrigin?: string | null) {
       completed_at: optionalStr(),
       refund_amount: optionalNum(),
       refund_reason: optionalStr(),
+      refund_requested_at: optionalStr(),
+      refund_request_reason: optionalStr(),
       fail_reason: optionalStr(),
       payment_review_required: bool(),
       coupon: OrderCouponSchema.nullish().transform((value) => value ?? null),
@@ -458,6 +460,8 @@ function createOrderSchema(consoleOrigin?: string | null) {
         completedAt: order.completed_at,
         refundAmount: order.refund_amount,
         refundReason: order.refund_reason,
+        refundRequestedAt: order.refund_requested_at,
+        refundRequestReason: order.refund_request_reason,
         failReason: order.fail_reason,
         /** 付了款但优惠券冲突，平台在人工核对（别再付一次） */
         reviewRequired:
@@ -488,6 +492,8 @@ export type PaymentOrder = Omit<
   | "invoiceNo"
   | "amountCurrency"
   | "paymentSubtype"
+  | "refundRequestedAt"
+  | "refundRequestReason"
   | "failReason"
   | "cryptoAmount"
   | "cryptoAddress"
@@ -501,6 +507,8 @@ export type PaymentOrder = Omit<
   invoiceNo?: string | null;
   amountCurrency?: string | null;
   paymentSubtype?: string | null;
+  refundRequestedAt?: string | null;
+  refundRequestReason?: string | null;
   failReason?: string | null;
   cryptoAmount?: string | null;
   cryptoAddress?: string | null;

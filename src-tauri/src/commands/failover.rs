@@ -160,22 +160,29 @@ pub async fn get_failover_queue(
     app_type: String,
 ) -> Result<Vec<FailoverQueueItem>, String> {
     let app_enum = require_failover_app(&app_type)?;
-    let queue = state.db.get_failover_queue(&app_enum)?;
-    if !matches!(app_enum, AppType::Codex | AppType::Agy) {
-        return Ok(queue);
-    }
-    let providers = state
-        .db
-        .get_provider_rows(&app_enum)?
-        .into_readable("故障转移队列");
-    Ok(queue
-        .into_iter()
-        .filter(|item| {
-            providers.get(&item.provider_id).is_some_and(|provider| {
-                crate::proxy::provider_router::provider_supports_failover(&app_enum, provider)
+    super::run_db_task(&state, move |state| {
+        let queue = state
+            .db
+            .get_failover_queue(&app_enum)
+            .map_err(|e| e.to_string())?;
+        if !matches!(app_enum, AppType::Codex | AppType::Agy) {
+            return Ok::<_, String>(queue);
+        }
+        let providers = state
+            .db
+            .get_provider_rows(&app_enum)
+            .map_err(|e| e.to_string())?
+            .into_readable("故障转移队列");
+        Ok(queue
+            .into_iter()
+            .filter(|item| {
+                providers.get(&item.provider_id).is_some_and(|provider| {
+                    crate::proxy::provider_router::provider_supports_failover(&app_enum, provider)
+                })
             })
-        })
-        .collect())
+            .collect())
+    })
+    .await
 }
 
 /// 添加供应商到故障转移队列。托盘的故障转移子菜单只列队列成员：队列一变就重建。
@@ -187,8 +194,19 @@ pub async fn add_to_failover_queue(
     provider_id: String,
 ) -> Result<(), String> {
     let app_enum = require_failover_app(&app_type)?;
-    require_failover_provider(&state.db, &app_enum, &provider_id)?;
-    state.db.add_to_failover_queue(&app_enum, &provider_id)?;
+    // 先持 lock_settled 再在阻塞线程校验并写入队列，消除与路由切换/开启故障转移的竞态
+    let _guard = crate::mode::controller::lock_settled(state.inner(), &app_enum)
+        .await
+        .map_err(|e| e.to_string())?;
+    super::run_db_task(&state, move |state| {
+        require_failover_provider(&state.db, &app_enum, &provider_id)?;
+        state
+            .db
+            .add_to_failover_queue(&app_enum, &provider_id)
+            .map_err(|e| e.to_string())
+    })
+    .await?;
+    drop(_guard);
     crate::tray::refresh_tray_menu(&app);
     Ok(())
 }
@@ -250,65 +268,81 @@ pub async fn set_auto_failover_enabled(
     }
 
     // 队列为空时把当前供应商自动加入作为 P1，避免用户陷入"必须先加队列才能开启"的死锁
-    let mut auto_added_provider_id: Option<String> = None;
-    let p1_provider_id = if enabled {
-        let all_providers = state
-            .db
-            .get_provider_rows(&app_enum)?
-            .into_readable("开启故障转移");
-        let mut queue = state
-            .db
-            .get_failover_queue(&app_enum)?
-            .into_iter()
-            .filter(|item| {
-                all_providers
-                    .get(&item.provider_id)
-                    .is_some_and(|provider| {
-                        crate::proxy::provider_router::provider_supports_failover(
-                            &app_enum, provider,
-                        )
-                    })
-            })
-            .collect::<Vec<_>>();
-
-        if queue.is_empty() {
-            let current_id = crate::mode::current::provider_for(
-                &state.db,
-                &app_enum,
-                crate::mode::current::Purpose::InUse,
-            )?;
-
-            let Some(current_id) = current_id else {
-                return Err("故障转移队列为空，且未设置当前供应商，无法开启故障转移".to_string());
-            };
-
-            require_failover_provider(&state.db, &app_enum, &current_id)?;
-
-            state.db.add_to_failover_queue(&app_enum, &current_id)?;
-            auto_added_provider_id = Some(current_id);
-
-            queue = state
+    let (p1_provider_id, auto_added_provider_id) = if enabled {
+        let app_for_db = app_enum.clone();
+        super::run_db_task(&state, move |state| {
+            let all_providers = state
                 .db
-                .get_failover_queue(&app_enum)?
+                .get_provider_rows(&app_for_db)
+                .map_err(|e| e.to_string())?
+                .into_readable("开启故障转移");
+            let mut queue = state
+                .db
+                .get_failover_queue(&app_for_db)
+                .map_err(|e| e.to_string())?
                 .into_iter()
                 .filter(|item| {
                     all_providers
                         .get(&item.provider_id)
                         .is_some_and(|provider| {
                             crate::proxy::provider_router::provider_supports_failover(
-                                &app_enum, provider,
+                                &app_for_db,
+                                provider,
                             )
                         })
                 })
-                .collect();
-        }
+                .collect::<Vec<_>>();
 
-        queue
-            .first()
-            .map(|item| item.provider_id.clone())
-            .ok_or_else(|| "故障转移队列为空，无法开启故障转移".to_string())?
+            let mut auto_added_provider_id: Option<String> = None;
+            if queue.is_empty() {
+                let current_id = crate::mode::current::provider_for(
+                    &state.db,
+                    &app_for_db,
+                    crate::mode::current::Purpose::InUse,
+                )
+                .map_err(|e| e.to_string())?;
+
+                let Some(current_id) = current_id else {
+                    return Err(
+                        "故障转移队列为空，且未设置当前供应商，无法开启故障转移".to_string()
+                    );
+                };
+
+                require_failover_provider(&state.db, &app_for_db, &current_id)?;
+
+                state
+                    .db
+                    .add_to_failover_queue(&app_for_db, &current_id)
+                    .map_err(|e| e.to_string())?;
+                auto_added_provider_id = Some(current_id);
+
+                queue = state
+                    .db
+                    .get_failover_queue(&app_for_db)
+                    .map_err(|e| e.to_string())?
+                    .into_iter()
+                    .filter(|item| {
+                        all_providers
+                            .get(&item.provider_id)
+                            .is_some_and(|provider| {
+                                crate::proxy::provider_router::provider_supports_failover(
+                                    &app_for_db,
+                                    provider,
+                                )
+                            })
+                    })
+                    .collect();
+            }
+
+            let p1 = queue
+                .first()
+                .map(|item| item.provider_id.clone())
+                .ok_or_else(|| "故障转移队列为空，无法开启故障转移".to_string())?;
+            Ok::<_, String>((p1, auto_added_provider_id))
+        })
+        .await?
     } else {
-        String::new()
+        (String::new(), None)
     };
 
     // 开启前先切到 P1。只有切换成功后才写入 auto_failover_enabled=true，

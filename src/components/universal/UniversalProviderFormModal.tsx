@@ -344,6 +344,7 @@ requires_openai_auth = true`;
     geminiEnabled,
     models,
     selectedPreset,
+    defaultFallbackPreset,
   ]);
 
   // 打开保存并同步确认弹窗

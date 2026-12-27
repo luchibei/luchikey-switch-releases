@@ -302,8 +302,9 @@ export function feeWaiverMinForMethod(
 ): number {
   if (!waivers) return 0;
   const name = methodName ? visibleMethod(methodName).toLowerCase() : "";
+  // 对齐网关 PaymentConfig.waivesRechargeFee：仅 binance_pay / okx_pay / usdt.* 走 USDT 免手续费门槛
   const isUsdtOrUid =
-    (name !== "" && isUidTransferMethod(name)) || /^usdt[_.]/.test(name);
+    name === "binance_pay" || name === "okx_pay" || name.startsWith("usdt.");
   const raw = isUsdtOrUid
     ? waivers.usdtRechargeFeeWaiverMin
     : waivers.rechargeFeeWaiverMin;

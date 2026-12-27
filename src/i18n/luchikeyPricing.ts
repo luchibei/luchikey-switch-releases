@@ -86,6 +86,9 @@ const zh: Messages = {
     freeRate: "0×（免费）",
     peakWindowBadge: "高峰 {{start}}–{{end}} {{multiplier}}×",
     peakActiveNow: "当前高峰时段 · ",
+    peakTimezoneUnknownShort: "时区未配置",
+    peakTimezoneUnknown: "时区未配置 · ",
+    peakTimezoneUnknownHint: "服务器时区未配置，暂按常规倍率展示",
     peakDeferredNote: "高峰时段（{{start}}–{{end}}）实付再乘 {{multiplier}} 倍",
     periodActiveNow: "当前时段 {{multiplier}}×",
     periodWeekdaysShort: "工作日",
@@ -154,6 +157,7 @@ const zh: Messages = {
     goSignInButton: "登录查看个人价格",
     emptyGroups: "当前还没有可用的分组",
     emptyFilter: "没有符合条件的模型",
+    emptyNoModels: "当前分组暂无可展示的模型",
     staleBanner: "暂时没能更新到最新报价，当前显示上一次读取的结果",
     errors: {
       unavailable: "暂时无法确认你可用的模型与价格，请稍后重试",
@@ -283,6 +287,9 @@ const zhTW: Messages = {
     freeRate: "0×（免費）",
     peakWindowBadge: "尖峰 {{start}}–{{end}} {{multiplier}}×",
     peakActiveNow: "目前尖峰時段 · ",
+    peakTimezoneUnknownShort: "時區未設定",
+    peakTimezoneUnknown: "時區未設定 · ",
+    peakTimezoneUnknownHint: "伺服器時區未設定，暫按常規倍率顯示",
     peakDeferredNote: "尖峰時段（{{start}}–{{end}}）實付再乘 {{multiplier}} 倍",
     periodActiveNow: "目前時段 {{multiplier}}×",
     periodWeekdaysShort: "工作日",
@@ -351,6 +358,7 @@ const zhTW: Messages = {
     goSignInButton: "登入查看個人價格",
     emptyGroups: "目前還沒有可用的分組",
     emptyFilter: "沒有符合條件的模型",
+    emptyNoModels: "目前分組暫無可顯示的模型",
     staleBanner: "暫時未能更新至最新報價，目前顯示上次讀取的結果",
     errors: {
       unavailable: "暫時無法確認你可用的模型與價格，請稍後重試",
@@ -482,6 +490,10 @@ const en: Messages = {
     freeRate: "0× (Free)",
     peakWindowBadge: "Peak {{start}}–{{end}} {{multiplier}}×",
     peakActiveNow: "Peak active · ",
+    peakTimezoneUnknownShort: "Timezone unconfigured",
+    peakTimezoneUnknown: "Timezone unconfigured · ",
+    peakTimezoneUnknownHint:
+      "Server timezone not configured; showing standard rates",
     peakDeferredNote:
       "Requests during peak ({{start}}–{{end}}) are multiplied by {{multiplier}}×",
     periodActiveNow: "Active window {{multiplier}}×",
@@ -553,6 +565,7 @@ const en: Messages = {
     goSignInButton: "Sign in",
     emptyGroups: "No accessible groups yet",
     emptyFilter: "No matching models found",
+    emptyNoModels: "No models available in this group",
     staleBanner: "Could not refresh latest pricing; showing cached snapshot",
     errors: {
       unavailable: "Pricing is temporarily unavailable; please retry later",

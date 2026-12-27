@@ -38,14 +38,18 @@ import { maybePromptAutostartForLocalRouting } from "./localRoutingAutostart";
  * - 不影响官方账号或其他第三方供应商，也不重复开启或打扰用户。
  */
 export function LocalRoutingNotice({
+  deferred = false,
   onOpenChange,
+  onPendingChange,
 }: {
+  deferred?: boolean;
   onOpenChange?: (open: boolean) => void;
+  onPendingChange?: (pending: boolean) => void;
 } = {}) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
   const mountedRef = useMountedRef();
-  const { data: settings } = useSettingsQuery();
+  const { data: settings, isError: settingsError } = useSettingsQuery();
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const tRef = useRef(t);
@@ -57,7 +61,7 @@ export function LocalRoutingNotice({
     (settings.codexAutoLocalRoutingPending === true ||
       settings.localRoutingNoticeConfirmed !== true);
 
-  const { data: mode } = useAppMode("codex", needsDecision);
+  const { data: mode, isError: modeError } = useAppMode("codex", needsDecision);
   const providersQuery = useQuery({
     ...providersQueryOptions("codex"),
     enabled:
@@ -180,7 +184,22 @@ export function LocalRoutingNotice({
     })();
   }, [directProviderId, mountedRef, offer, persistSettled, queryClient]);
 
-  const isOpen = !closed && (worthAsking || autoFallbackToAsk);
+  const isOpen = !closed && !deferred && (worthAsking || autoFallbackToAsk);
+  const isDecisionPending =
+    !closed &&
+    !isOpen &&
+    (settings == null
+      ? !settingsError
+      : needsDecision &&
+        (mode === undefined
+          ? !modeError
+          : mode.mode === "direct" &&
+              Boolean(mode.directProviderId) &&
+              isCodexRelayActive === undefined
+            ? !providersQuery.isError
+            : offer === "ask"
+              ? codexWebSocketPending
+              : offer === "auto" && !markedRef.current && !autoFallbackToAsk));
 
   // 邀请弹窗打开时顺延同会话的公告弹窗，避免两个模态框叠在一起
   useEffect(() => {
@@ -191,10 +210,15 @@ export function LocalRoutingNotice({
   }, [isOpen, onOpenChange]);
 
   useEffect(() => {
+    onPendingChange?.(isDecisionPending);
+  }, [isDecisionPending, onPendingChange]);
+
+  useEffect(() => {
     return () => {
       onOpenChange?.(false);
+      onPendingChange?.(false);
     };
-  }, [onOpenChange]);
+  }, [onOpenChange, onPendingChange]);
 
   const handleLater = async () => {
     if (busy || markedRef.current) return;

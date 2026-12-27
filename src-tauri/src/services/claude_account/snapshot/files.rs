@@ -19,7 +19,7 @@ const STORAGE_LOCK: LockSpec = LockSpec {
     stale: Duration::from_secs(15),
     wait: Duration::from_secs(10),
 };
-const CONFIG_LOCK: LockSpec = LockSpec {
+pub(crate) const CONFIG_LOCK: LockSpec = LockSpec {
     stale: Duration::from_secs(10),
     wait: Duration::from_secs(8),
 };

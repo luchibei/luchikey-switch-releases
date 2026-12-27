@@ -453,8 +453,17 @@ impl RelayAccount {
             res = self.client.send(&exchange_request, None) => res?,
         };
         check_tokens(&tokens)?;
-        if *cancel_rx.borrow() {
-            return Err(cancelled_err());
+        // 在 ACTIVE_AUTH 锁内原子复核取消态并摘除本 flow_id：
+        // 一旦决定进入 establish_async 提交阶段，并发的 cancel_browser_auth() 将返回 false，
+        // 避免 UI 误报「已取消」而会话仍被落盘的 TOCTOU 竞态。
+        {
+            let mut guard = ACTIVE_AUTH
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if *cancel_rx.borrow() || guard.as_ref().map(|a| a.flow_id) != Some(flow_id) {
+                return Err(cancelled_err());
+            }
+            *guard = None;
         }
         self.establish_async(tokens, None).await
     }
@@ -931,5 +940,96 @@ mod tests {
         let err = login_task.await.unwrap().unwrap_err();
         assert_eq!(err.reason.as_deref(), Some("BROWSER_AUTH_CANCELLED"));
         assert!(!account.status().await.signed_in);
+    }
+
+    #[tokio::test]
+    async fn browser_auth_cancel_returns_false_once_establish_commit_begins() {
+        use crate::relay_account::secrets::SecretStore;
+        use std::sync::{Arc, Mutex as StdMutex};
+
+        struct BlockingSaveStore {
+            entered_tx: StdMutex<Option<std::sync::mpsc::Sender<()>>>,
+            release_rx: StdMutex<std::sync::mpsc::Receiver<()>>,
+        }
+        impl SecretStore for BlockingSaveStore {
+            fn read(&self) -> anyhow::Result<Option<String>> {
+                Ok(None)
+            }
+            fn write(&self, _value: &str) -> anyhow::Result<()> {
+                if let Some(tx) = self.entered_tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+                let _ = self.release_rx.lock().unwrap().recv();
+                Ok(())
+            }
+            fn delete(&self) -> anyhow::Result<()> {
+                Ok(())
+            }
+        }
+
+        let _guard = TEST_FLOW_LOCK.lock().await;
+        let origin = spawn_mock_exchange_server().await;
+        let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let dir = tempfile::tempdir().unwrap();
+        let store = SessionStore::new(
+            Some(dir.path().join("relay-account.json")),
+            Some(Box::new(BlockingSaveStore {
+                entered_tx: StdMutex::new(Some(entered_tx)),
+                release_rx: StdMutex::new(release_rx),
+            }) as Box<dyn SecretStore>),
+            "127.0.0.1".to_string(),
+        );
+        let account = Arc::new(RelayAccount::new(
+            GatewayClient::new(&origin).unwrap(),
+            store,
+        ));
+        let acc_clone = Arc::clone(&account);
+        let login_task = tokio::spawn(async move {
+            acc_clone
+                .login_via_browser_with(
+                    BrowserAuthMode::OAuth,
+                    None,
+                    Duration::from_secs(5),
+                    |auth_url| {
+                        let parsed = Url::parse(auth_url).unwrap();
+                        let state = parsed
+                            .query_pairs()
+                            .find(|(k, _)| k == "state")
+                            .unwrap()
+                            .1
+                            .into_owned();
+                        async move {
+                            tokio::spawn(async move {
+                                tokio::time::sleep(Duration::from_millis(10)).await;
+                                let cb = format!(
+                                    "luchikey://auth/callback?code=handoff_code_1234567890&state={state}"
+                                );
+                                assert!(deliver_browser_auth_deeplink(&cb));
+                            });
+                            Ok(())
+                        }
+                    },
+                )
+                .await
+        });
+
+        // 等 establish_async 已开始持久化凭据：此时 ACTIVE_AUTH 已被原子清空，
+        // 并发 cancel_browser_auth() 必须返回 false，不能误导 UI「已取消」。
+        tokio::task::spawn_blocking(move || {
+            entered_rx
+                .recv_timeout(Duration::from_secs(5))
+                .expect("save must be entered");
+        })
+        .await
+        .unwrap();
+        assert!(
+            !cancel_browser_auth(),
+            "cancel_browser_auth must return false after establish_async commit starts"
+        );
+        let _ = release_tx.send(());
+
+        let status = login_task.await.unwrap().expect("commit completes");
+        assert!(status.signed_in);
     }
 }

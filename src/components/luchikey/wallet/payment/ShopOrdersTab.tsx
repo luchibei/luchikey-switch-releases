@@ -73,13 +73,15 @@ function shopOrderTone(status: string): StatusTone {
     code === "paid" ||
     code === "processing" ||
     code === "delivering" ||
+    code === "fulfilling" ||
     code === "pending" ||
+    code === "pending_payment" ||
     code === "paying"
   ) {
     return "info";
   }
   if (code === "failed") return "exhausted";
-  if (code.includes("refund")) return "warn";
+  if (code === "partially_delivered" || code.includes("refund")) return "warn";
   return "off";
 }
 
@@ -97,14 +99,20 @@ function shopOrderStatusLabel(t: TFunction, status: string): string {
         defaultValue: "处理中",
       });
     case "delivering":
+    case "fulfilling":
       return t("luchikey.shopOrders.statusDelivering", {
         defaultValue: "发货中",
+      });
+    case "partially_delivered":
+      return t("luchikey.shopOrders.statusPartiallyDelivered", {
+        defaultValue: "部分发货",
       });
     case "delivered":
       return t("luchikey.shopOrders.statusDelivered", {
         defaultValue: "已发货",
       });
     case "pending":
+    case "pending_payment":
     case "paying":
       return t("luchikey.shopOrders.statusPending", { defaultValue: "待支付" });
     case "refunding":

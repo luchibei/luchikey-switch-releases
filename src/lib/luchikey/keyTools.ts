@@ -290,7 +290,9 @@ export function codexImageGroupSelection(
       canSwitch,
       currentId: matchesDefault ? "default" : active.id,
       currentName: active.name,
-      currentPrice: active.imagePrice1k ?? null,
+      currentPrice: matchesDefault
+        ? (fallback?.price ?? active.imagePrice1k ?? null)
+        : (active.imagePrice1k ?? null),
       options,
     };
   }
