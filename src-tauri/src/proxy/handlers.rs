@@ -317,7 +317,15 @@ pub async fn handle_messages(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ProxyError> {
-    handle_messages_for_app(state, request, AppType::Claude, "Claude", "claude", None).await
+    Box::pin(handle_messages_for_app(
+        state,
+        request,
+        AppType::Claude,
+        "Claude",
+        "claude",
+        None,
+    ))
+    .await
 }
 
 pub async fn handle_claude_desktop_messages(
@@ -325,14 +333,14 @@ pub async fn handle_claude_desktop_messages(
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ProxyError> {
     validate_claude_desktop_gateway_auth(&state, request.headers()).await?;
-    handle_messages_for_app(
+    Box::pin(handle_messages_for_app(
         state,
         request,
         AppType::ClaudeDesktop,
         "Claude Desktop",
         "claude-desktop",
         Some("/claude-desktop"),
-    )
+    ))
     .await
 }
 
@@ -1355,14 +1363,14 @@ pub async fn handle_responses(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_for_app(
+    Box::pin(handle_responses_for_app(
         state,
         request,
         AppType::Codex,
         "Codex",
         "codex",
         ResponsesEndpoint::Responses,
-    )
+    ))
     .await
 }
 
@@ -1370,14 +1378,14 @@ pub async fn handle_grokbuild_responses(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_for_app(
+    Box::pin(handle_responses_for_app(
         state,
         request,
         AppType::GrokBuild,
         "Grok Build",
         "grokbuild",
         ResponsesEndpoint::Responses,
-    )
+    ))
     .await
 }
 
@@ -1448,8 +1456,10 @@ async fn handle_responses_for_app(
                         app_type_str,
                         target: None,
                     };
-                    reroute_preturn_switch_compaction(&state, replay, failed, &endpoint, is_stream)
-                        .await
+                    Box::pin(reroute_preturn_switch_compaction(
+                        &state, replay, failed, &endpoint, is_stream,
+                    ))
+                    .await
                 }
                 _ => None,
             };
@@ -1489,12 +1499,12 @@ async fn handle_responses_for_app(
                 )
                 .await
             {
-                Ok(result) => ForwardedResponses {
+                Ok(result) => Box::new(ForwardedResponses {
                     ctx,
                     result,
                     tool_context,
                     namespace_restore_map,
-                },
+                }),
                 Err(mut err) => {
                     if let Some(provider) = err.provider.take() {
                         ctx.provider = provider;
@@ -1508,9 +1518,9 @@ async fn handle_responses_for_app(
                                 app_type_str,
                                 target: Some((&ctx.provider, ctx.outbound_model.as_deref())),
                             };
-                            reroute_preturn_switch_compaction(
+                            Box::pin(reroute_preturn_switch_compaction(
                                 &state, replay, failed, &endpoint, is_stream,
-                            )
+                            ))
                             .await
                         }
                         _ => None,
@@ -1533,7 +1543,7 @@ async fn handle_responses_for_app(
         mut result,
         tool_context: codex_tool_context,
         namespace_restore_map,
-    } = forwarded;
+    } = *forwarded;
     // V2 压缩回合走的是普通 `/responses`；`/responses/compact` 原样透传。
     let compaction_request = responses_endpoint == ResponsesEndpoint::Responses
         && codex_tool_context.is_compaction_request();
@@ -1704,7 +1714,7 @@ async fn reroute_preturn_switch_compaction(
     failed: FailedPreturnCompaction<'_>,
     endpoint: &str,
     is_stream: bool,
-) -> Option<ForwardedResponses> {
+) -> Option<Box<ForwardedResponses>> {
     let app_type = AppType::Codex;
     if failed.target.is_some() && !crate::mode::stack::stack_mode_now(&app_type) {
         return None;
@@ -1783,12 +1793,12 @@ async fn reroute_preturn_switch_compaction(
         )
         .await;
     match outcome {
-        Ok(result) => Some(ForwardedResponses {
+        Ok(result) => Some(Box::new(ForwardedResponses {
             ctx,
             result,
             tool_context,
             namespace_restore_map,
-        }),
+        })),
         Err(mut err) => {
             if let Some(provider) = err.provider.take() {
                 ctx.provider = provider;
@@ -1897,14 +1907,14 @@ pub async fn handle_responses_compact(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_for_app(
+    Box::pin(handle_responses_for_app(
         state,
         request,
         AppType::Codex,
         "Codex",
         "codex",
         ResponsesEndpoint::Compact,
-    )
+    ))
     .await
 }
 
@@ -2020,14 +2030,14 @@ pub async fn handle_grokbuild_responses_compact(
     State(state): State<ProxyState>,
     request: axum::extract::Request,
 ) -> Result<axum::response::Response, ProxyError> {
-    handle_responses_for_app(
+    Box::pin(handle_responses_for_app(
         state,
         request,
         AppType::GrokBuild,
         "Grok Build",
         "grokbuild",
         ResponsesEndpoint::Compact,
-    )
+    ))
     .await
 }
 
@@ -9837,5 +9847,46 @@ mod stack_tests {
         }
 
         server_task.abort();
+    }
+
+    #[test]
+    fn responses_and_forwarder_futures_stay_bounded() {
+        fn future_size<Args, F: std::future::Future>(_: impl FnOnce(Args) -> F) -> usize {
+            std::mem::size_of::<F>()
+        }
+
+        let handle_responses_size = future_size(|(s, r)| handle_responses(s, r));
+        let handle_messages_size = future_size(|(s, r)| handle_messages(s, r));
+        let reroute_size =
+            future_size(|(s, r, f, e, st)| reroute_preturn_switch_compaction(s, r, f, e, st));
+        let forward_with_retry_size = future_size(
+            |(fwd, app, m, ep, body, h, ext, ps): (
+                &crate::proxy::forwarder::RequestForwarder,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+                _,
+            )| fwd.forward_with_retry(app, m, ep, body, h, ext, ps),
+        );
+
+        assert!(
+            handle_responses_size <= 2048,
+            "handle_responses future is {handle_responses_size} bytes (> 2048); keep Box::pin boundary to prevent 2 MiB stack overflows"
+        );
+        assert!(
+            handle_messages_size <= 2048,
+            "handle_messages future is {handle_messages_size} bytes (> 2048)"
+        );
+        assert!(
+            reroute_size <= 10_240,
+            "reroute_preturn_switch_compaction future is {reroute_size} bytes (> 10240)"
+        );
+        assert!(
+            forward_with_retry_size <= 2048,
+            "forward_with_retry future is {forward_with_retry_size} bytes (> 2048)"
+        );
     }
 }

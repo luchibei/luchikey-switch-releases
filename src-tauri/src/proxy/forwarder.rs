@@ -793,24 +793,20 @@ impl RequestForwarder {
         extensions: Extensions,
         providers: &[Provider],
     ) -> Result<ForwardResult, ForwardError> {
-        if !self.routing_state_enabled() {
-            return self
-                .forward_with_retry_inner(
-                    app_type, method, endpoint, body, headers, extensions, providers,
-                )
-                .await;
-        }
-        let guard = ActiveConnectionGuard::acquire(self.status_counters.clone());
-        let result = self
-            .forward_with_retry_inner(
-                app_type, method, endpoint, body, headers, extensions, providers,
-            )
-            .await;
+        let guard = self
+            .routing_state_enabled()
+            .then(|| ActiveConnectionGuard::acquire(self.status_counters.clone()));
+        let result = Box::pin(self.forward_with_retry_inner(
+            app_type, method, endpoint, body, headers, extensions, providers,
+        ))
+        .await;
         // 把 guard 注入到 Ok 结果，让它随响应一起流转到 response_processor，
         // 在流式 body 的 future 内才真正 drop。
         // Err 路径：guard 在函数 scope 内随返回值落地时自动 drop。
         result.map(|mut fr| {
-            fr.connection_guard = Some(guard);
+            if let Some(guard) = guard {
+                fr.connection_guard = Some(guard);
+            }
             fr
         })
     }
@@ -1508,16 +1504,15 @@ impl RequestForwarder {
             .then(|| original_body.and_then(ForwardBody::raw_bytes))
             .flatten();
         let mut retry_auto = false;
-        let result = self
-            .forward_once(
-                attempt,
-                body,
-                unmodified_raw_bytes,
-                codex_upstream_format_out,
-                started,
-                &mut retry_auto,
-            )
-            .await;
+        let result = Box::pin(self.forward_once(
+            attempt,
+            body,
+            unmodified_raw_bytes,
+            codex_upstream_format_out,
+            started,
+            &mut retry_auto,
+        ))
+        .await;
         if retry_auto {
             let body = if let Some(original) = original_body {
                 let mut replay = original.replay()?;
@@ -1529,14 +1524,14 @@ impl RequestForwarder {
                 })?
             };
             log::info!("[Copilot/Auto] Upstream returned 401, retrying with a fresh route");
-            self.forward_once(
+            Box::pin(self.forward_once(
                 attempt,
                 body,
                 None,
                 codex_upstream_format_out,
                 started,
                 &mut false,
-            )
+            ))
             .await
         } else {
             result

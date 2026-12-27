@@ -1253,19 +1253,18 @@ impl RequestForwarder {
                     configured_idx,
                     order: &plan.order,
                 };
-                return self
-                    .send_upstream_candidates(
-                        candidates,
-                        Some((health, &family_key, configured_idx, &plan)),
-                        method,
-                        headers,
-                        extensions,
-                        body_bytes,
-                        request_is_streaming,
-                        preserve_exact_header_case,
-                        deadline,
-                    )
-                    .await;
+                return Box::pin(self.send_upstream_candidates(
+                    candidates,
+                    Some((health, &family_key, configured_idx, &plan)),
+                    method,
+                    headers,
+                    extensions,
+                    body_bytes,
+                    request_is_streaming,
+                    preserve_exact_header_case,
+                    deadline,
+                ))
+                .await;
             }
         }
 
@@ -1279,7 +1278,7 @@ impl RequestForwarder {
             host_header: None,
             domain_index: None,
         };
-        self.send_upstream_candidates(
+        Box::pin(self.send_upstream_candidates(
             CandidatePlan::Single(Some(single)),
             None,
             method,
@@ -1289,7 +1288,7 @@ impl RequestForwarder {
             request_is_streaming,
             preserve_exact_header_case,
             deadline,
-        )
+        ))
         .await
     }
 

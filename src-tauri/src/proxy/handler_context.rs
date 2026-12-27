@@ -235,6 +235,27 @@ impl RequestContext {
         app_type_str: &'static str,
         stack: Option<StackTarget>,
     ) -> Result<Self, ProxyError> {
+        Box::pin(Self::new_inner(
+            state,
+            body,
+            headers,
+            app_type,
+            tag,
+            app_type_str,
+            stack,
+        ))
+        .await
+    }
+
+    async fn new_inner(
+        state: &ProxyState,
+        body: &serde_json::Value,
+        headers: &HeaderMap,
+        app_type: AppType,
+        tag: &'static str,
+        app_type_str: &'static str,
+        stack: Option<StackTarget>,
+    ) -> Result<Self, ProxyError> {
         let start_time = Instant::now();
         let route_revision = state.db.route_revision(&app_type);
 
