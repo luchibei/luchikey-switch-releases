@@ -141,21 +141,53 @@ flock -x -w 30 201 || { echo "ERROR: timeout waiting for luchikey-frontend-accel
 
 BACKUP="$TARGET_ROOT/.backup-rollback-${VERSION}-$$"
 VER_DIR="$TARGET_ROOT/v${VERSION}"
+ROOT_MANAGED_FILES=(
+  logo.png
+  index.html
+  index.html.gz
+  latest.json
+  latest.json.gz
+  downloads.json
+  downloads.json.gz
+)
+PREV_PORTABLE_LINK=""
+HAD_PORTABLE_LINK=0
+PORTABLE_LINK_SWAPPED=0
 SWAPPED=0
 
 rollback_ptr() {
   local rc=$?
   if [ "$SWAPPED" -eq 1 ]; then
-    for f in logo.png index.html latest.json; do
+    for f in "${ROOT_MANAGED_FILES[@]}"; do
       if [ -f "$BACKUP/$f" ]; then
         mv -f "$BACKUP/$f" "$TARGET_ROOT/$f" || true
+      else
+        rm -f "$TARGET_ROOT/$f" || true
       fi
     done
+    if [ "$PORTABLE_LINK_SWAPPED" -eq 1 ]; then
+      if [ "$HAD_PORTABLE_LINK" -eq 1 ]; then
+        rm -f "$TARGET_ROOT/.LuchiKey-Switch-portable.zip.rollback.$$" || true
+        ln -s "$PREV_PORTABLE_LINK" "$TARGET_ROOT/.LuchiKey-Switch-portable.zip.rollback.$$" && \
+          mv -Tf "$TARGET_ROOT/.LuchiKey-Switch-portable.zip.rollback.$$" "$TARGET_ROOT/LuchiKey-Switch-portable.zip" || true
+      else
+        rm -f "$TARGET_ROOT/LuchiKey-Switch-portable.zip" || true
+      fi
+    fi
   fi
   exit "$rc"
 }
 cleanup() {
-  rm -rf "$BACKUP" "$SELF_SCRIPT"
+  rm -rf "$BACKUP" "$SELF_SCRIPT" \
+    "$TARGET_ROOT/logo.png.next.$$" \
+    "$TARGET_ROOT/index.html.next.$$" \
+    "$TARGET_ROOT/index.html.next.$$.gz" \
+    "$TARGET_ROOT/latest.json.next.$$" \
+    "$TARGET_ROOT/latest.json.next.$$.gz" \
+    "$TARGET_ROOT/downloads.json.next.$$" \
+    "$TARGET_ROOT/downloads.json.next.$$.gz" \
+    "$TARGET_ROOT/.LuchiKey-Switch-portable.zip.next.$$" \
+    "$TARGET_ROOT/.LuchiKey-Switch-portable.zip.rollback.$$"
 }
 trap rollback_ptr ERR
 trap cleanup EXIT
@@ -179,20 +211,55 @@ fi
 (cd "$VER_DIR" && sha256sum -c SHA256SUMS.txt)
 
 mkdir -p "$BACKUP"
-for f in logo.png index.html latest.json; do
+for f in "${ROOT_MANAGED_FILES[@]}"; do
   if [ -f "$TARGET_ROOT/$f" ]; then
     cp -a "$TARGET_ROOT/$f" "$BACKUP/$f"
   fi
 done
+if [ -L "$TARGET_ROOT/LuchiKey-Switch-portable.zip" ]; then
+  PREV_PORTABLE_LINK="$(readlink "$TARGET_ROOT/LuchiKey-Switch-portable.zip")"
+  HAD_PORTABLE_LINK=1
+fi
+
+cp -f "$VER_DIR/logo.png" "$TARGET_ROOT/logo.png.next.$$"
+chmod 0644 "$TARGET_ROOT/logo.png.next.$$"
+for f in index.html latest.json; do
+  cp -f "$VER_DIR/$f" "$TARGET_ROOT/${f}.next.$$"
+  chmod 0644 "$TARGET_ROOT/${f}.next.$$"
+  gzip -k -9 -f "$TARGET_ROOT/${f}.next.$$"
+  chmod 0644 "$TARGET_ROOT/${f}.next.$$.gz"
+done
+if [ -f "$VER_DIR/downloads.json" ]; then
+  cp -f "$VER_DIR/downloads.json" "$TARGET_ROOT/downloads.json.next.$$"
+  chmod 0644 "$TARGET_ROOT/downloads.json.next.$$"
+  gzip -k -9 -f "$TARGET_ROOT/downloads.json.next.$$"
+  chmod 0644 "$TARGET_ROOT/downloads.json.next.$$.gz"
+fi
 
 SWAPPED=1
-cp -f "$VER_DIR/logo.png" "$TARGET_ROOT/logo.png.next.$$"
-cp -f "$VER_DIR/index.html" "$TARGET_ROOT/index.html.next.$$"
-cp -f "$VER_DIR/latest.json" "$TARGET_ROOT/latest.json.next.$$"
-chmod 0644 "$TARGET_ROOT/logo.png.next.$$" "$TARGET_ROOT/index.html.next.$$" "$TARGET_ROOT/latest.json.next.$$"
+rm -f \
+  "$TARGET_ROOT/index.html.br" \
+  "$TARGET_ROOT/latest.json.br" \
+  "$TARGET_ROOT/downloads.json.br"
 mv -f "$TARGET_ROOT/logo.png.next.$$" "$TARGET_ROOT/logo.png"
 mv -f "$TARGET_ROOT/index.html.next.$$" "$TARGET_ROOT/index.html"
+mv -f "$TARGET_ROOT/index.html.next.$$.gz" "$TARGET_ROOT/index.html.gz"
 mv -f "$TARGET_ROOT/latest.json.next.$$" "$TARGET_ROOT/latest.json"
+mv -f "$TARGET_ROOT/latest.json.next.$$.gz" "$TARGET_ROOT/latest.json.gz"
+if [ -f "$TARGET_ROOT/downloads.json.next.$$" ]; then
+  mv -f "$TARGET_ROOT/downloads.json.next.$$" "$TARGET_ROOT/downloads.json"
+  mv -f "$TARGET_ROOT/downloads.json.next.$$.gz" "$TARGET_ROOT/downloads.json.gz"
+else
+  rm -f "$TARGET_ROOT/downloads.json" "$TARGET_ROOT/downloads.json.gz"
+fi
+PORTABLE_REL="v${VERSION}/LuchiKey-Switch_${VERSION}_x64-portable.zip"
+if [ -f "$TARGET_ROOT/$PORTABLE_REL" ]; then
+  TMP_PORTABLE_LINK="$TARGET_ROOT/.LuchiKey-Switch-portable.zip.next.$$"
+  rm -f "$TMP_PORTABLE_LINK"
+  ln -s "$PORTABLE_REL" "$TMP_PORTABLE_LINK"
+  PORTABLE_LINK_SWAPPED=1
+  mv -Tf "$TMP_PORTABLE_LINK" "$TARGET_ROOT/LuchiKey-Switch-portable.zip"
+fi
 SWAPPED=0
 echo "PUBLISH_ROLLBACK_REMOTE_OK version=${VERSION}"
 '@ -replace "`r`n", "`n"
@@ -351,10 +418,12 @@ if notes_text and downloads_path.is_file():
         sums_path.write_text('\n'.join(new_lines) + '\n', encoding='utf-8', newline='\n')
 "@ $stageManifestPath $stageDownloadsPath $stageSumsPath $baseTrimmed $Version $notesResolvedForStage
     if ($LASTEXITCODE -ne 0) { throw "Failed preparing staged latest.json / downloads.json" }
-    if (Test-Path -LiteralPath $stageDownloadsPath -PathType Leaf) {
-      # the release notes were just written into it; the public check has to expect this version
-      $localHashes['downloads.json'] = (Get-FileHash -LiteralPath $stageDownloadsPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if (-not (Test-Path -LiteralPath $stageDownloadsPath -PathType Leaf)) {
+      throw "Version downloads.json not found in staged release: $stageDownloadsPath"
     }
+    # Keep root downloads.json byte-identical to v<Version>/downloads.json after notes injection.
+    Copy-Item -LiteralPath $stageDownloadsPath -Destination (Join-Path $stageDir "downloads.json") -Force
+    $localHashes['downloads.json'] = (Get-FileHash -LiteralPath $stageDownloadsPath -Algorithm SHA256).Hash.ToLowerInvariant()
     Copy-Item -LiteralPath $stageManifestPath -Destination (Join-Path $stageVerDir "latest.json") -Force
     Copy-Item -LiteralPath $logoResolved -Destination (Join-Path $stageDir "logo.png") -Force
     Copy-Item -LiteralPath $logoResolved -Destination (Join-Path $stageVerDir "logo.png") -Force
@@ -409,17 +478,40 @@ flock -x -w 30 201 || { echo "ERROR: timeout waiting for luchikey-frontend-accel
 
 STAGE="$TARGET_ROOT/.staging-${VERSION}-$$"
 BACKUP="$TARGET_ROOT/.backup-${VERSION}-$$"
+ROOT_MANAGED_FILES=(
+  logo.png
+  index.html
+  index.html.gz
+  latest.json
+  latest.json.gz
+  downloads.json
+  downloads.json.gz
+)
+PREV_PORTABLE_LINK=""
+HAD_PORTABLE_LINK=0
+PORTABLE_LINK_SWAPPED=0
 SWAPPED=0
 
 rollback() {
   local rc=$?
   if [ "$SWAPPED" -eq 1 ]; then
     echo "ERROR: deploy failed after swap, restoring previous state..." >&2
-    for f in logo.png index.html latest.json; do
+    for f in "${ROOT_MANAGED_FILES[@]}"; do
       if [ -f "$BACKUP/$f" ]; then
         mv -f "$BACKUP/$f" "$TARGET_ROOT/$f" || true
+      else
+        rm -f "$TARGET_ROOT/$f" || true
       fi
     done
+    if [ "$PORTABLE_LINK_SWAPPED" -eq 1 ]; then
+      if [ "$HAD_PORTABLE_LINK" -eq 1 ]; then
+        rm -f "$TARGET_ROOT/.LuchiKey-Switch-portable.zip.rollback.$$" || true
+        ln -s "$PREV_PORTABLE_LINK" "$TARGET_ROOT/.LuchiKey-Switch-portable.zip.rollback.$$" && \
+          mv -Tf "$TARGET_ROOT/.LuchiKey-Switch-portable.zip.rollback.$$" "$TARGET_ROOT/LuchiKey-Switch-portable.zip" || true
+      else
+        rm -f "$TARGET_ROOT/LuchiKey-Switch-portable.zip" || true
+      fi
+    fi
     if [ -d "$BACKUP/v${VERSION}" ]; then
       rm -rf "$TARGET_ROOT/v${VERSION}" || true
       mv -f "$BACKUP/v${VERSION}" "$TARGET_ROOT/v${VERSION}" || true
@@ -431,7 +523,9 @@ rollback() {
 }
 
 cleanup() {
-  rm -rf "$STAGE" "$BACKUP" "$REMOTE_TAR" "$SELF_SCRIPT"
+  rm -rf "$STAGE" "$BACKUP" "$REMOTE_TAR" "$SELF_SCRIPT" \
+    "$TARGET_ROOT/.LuchiKey-Switch-portable.zip.next.$$" \
+    "$TARGET_ROOT/.LuchiKey-Switch-portable.zip.rollback.$$"
 }
 
 trap rollback ERR
@@ -447,30 +541,74 @@ tar -xzf "$REMOTE_TAR" -C "$STAGE"
 test -f "$STAGE/v${VERSION}/SHA256SUMS.txt"
 test -f "$STAGE/v${VERSION}/logo.png"
 test -f "$STAGE/v${VERSION}/latest.json"
+test -f "$STAGE/v${VERSION}/downloads.json"
 test -f "$STAGE/v${VERSION}/index.html"
 test -f "$STAGE/latest.json"
+test -f "$STAGE/downloads.json"
 test -f "$STAGE/index.html"
 test -f "$STAGE/logo.png"
 
 (cd "$STAGE/v${VERSION}" && sha256sum -c SHA256SUMS.txt)
+cmp -s "$STAGE/downloads.json" "$STAGE/v${VERSION}/downloads.json" || {
+  echo "ERROR: root downloads.json differs from v${VERSION}/downloads.json" >&2
+  exit 18
+}
+
+# Remove stale brotli sidecars for managed text files before promoting gzip sidecars.
+rm -f \
+  "$STAGE/v${VERSION}/index.html.br" \
+  "$STAGE/v${VERSION}/latest.json.br" \
+  "$STAGE/v${VERSION}/downloads.json.br" \
+  "$STAGE/v${VERSION}/SHA256SUMS.txt.br"
+
+# Generate gzip_static sidecars without adding them to SHA256SUMS.txt.
+GZ_TARGETS=(
+  "$STAGE/index.html"
+  "$STAGE/latest.json"
+  "$STAGE/downloads.json"
+  "$STAGE/v${VERSION}/index.html"
+  "$STAGE/v${VERSION}/latest.json"
+  "$STAGE/v${VERSION}/downloads.json"
+  "$STAGE/v${VERSION}/SHA256SUMS.txt"
+)
+for gz_src in "${GZ_TARGETS[@]}"; do
+  gzip -k -9 -f "$gz_src"
+  chmod 0644 "${gz_src}.gz"
+done
 
 chmod 0755 "$STAGE" "$STAGE/v${VERSION}"
 find "$STAGE" -type f -exec chmod 0644 {} +
 
-for f in logo.png index.html latest.json; do
+for f in "${ROOT_MANAGED_FILES[@]}"; do
   if [ -f "$TARGET_ROOT/$f" ]; then
     cp -a "$TARGET_ROOT/$f" "$BACKUP/$f"
   fi
 done
+if [ -L "$TARGET_ROOT/LuchiKey-Switch-portable.zip" ]; then
+  PREV_PORTABLE_LINK="$(readlink "$TARGET_ROOT/LuchiKey-Switch-portable.zip")"
+  HAD_PORTABLE_LINK=1
+fi
 SWAPPED=1
 if [ -d "$TARGET_ROOT/v${VERSION}" ]; then
   mv "$TARGET_ROOT/v${VERSION}" "$BACKUP/v${VERSION}"
 fi
 
 mv "$STAGE/v${VERSION}" "$TARGET_ROOT/v${VERSION}"
-mv -f "$STAGE/logo.png" "$TARGET_ROOT/logo.png"
-mv -f "$STAGE/index.html" "$TARGET_ROOT/index.html"
-mv -f "$STAGE/latest.json" "$TARGET_ROOT/latest.json"
+rm -f \
+  "$TARGET_ROOT/index.html.br" \
+  "$TARGET_ROOT/latest.json.br" \
+  "$TARGET_ROOT/downloads.json.br"
+for f in "${ROOT_MANAGED_FILES[@]}"; do
+  mv -f "$STAGE/$f" "$TARGET_ROOT/$f"
+done
+PORTABLE_REL="v${VERSION}/LuchiKey-Switch_${VERSION}_x64-portable.zip"
+if [ -f "$TARGET_ROOT/$PORTABLE_REL" ]; then
+  TMP_PORTABLE_LINK="$TARGET_ROOT/.LuchiKey-Switch-portable.zip.next.$$"
+  rm -f "$TMP_PORTABLE_LINK"
+  ln -s "$PORTABLE_REL" "$TMP_PORTABLE_LINK"
+  PORTABLE_LINK_SWAPPED=1
+  mv -Tf "$TMP_PORTABLE_LINK" "$TARGET_ROOT/LuchiKey-Switch-portable.zip"
+fi
 chmod 0755 "$TARGET_ROOT"
 
 (cd "$TARGET_ROOT/v${VERSION}" && sha256sum -c SHA256SUMS.txt)
@@ -639,6 +777,22 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
   if ($localHashes.ContainsKey($portableName) -and $downloadedPortableHash -ne $localHashes[$portableName]) {
     throw "Public portable ZIP SHA-256 mismatch: expected=$($localHashes[$portableName]) actual=$downloadedPortableHash"
   }
+  if (Test-Path -LiteralPath $downloadedPortable -PathType Leaf) {
+    $expectedPortableSize = (Get-Item -LiteralPath $downloadedPortable).Length
+    $rootPortableUrl = "${baseTrimmed}/LuchiKey-Switch-portable.zip"
+    $rootPortableHeaders = Invoke-CurlHead $rootPortableUrl
+    $lastPortableHdr = (($rootPortableHeaders -split "(?:\r?\n){2}") | Where-Object { $_ -match '^HTTP/' } | Select-Object -Last 1)
+    if ($lastPortableHdr -notmatch '(?m)^HTTP/\S+\s+200\b') {
+      throw "Expected HTTP 200 for $rootPortableUrl`n$rootPortableHeaders"
+    }
+    if ($lastPortableHdr -notmatch '(?im)^content-length:\s*(\d+)\s*$') {
+      throw "Missing Content-Length header for $rootPortableUrl`n$rootPortableHeaders"
+    }
+    $rootPortableSize = [int64]$matches[1]
+    if ($rootPortableSize -ne $expectedPortableSize) {
+      throw "Root portable ZIP size mismatch for ${rootPortableUrl}: expected=$expectedPortableSize actual=$rootPortableSize"
+    }
+  }
 
   foreach ($leaf in ($localHashes.Keys | Where-Object { $_ -like '*.dmg' -or $_ -like '*.deb' -or $_ -like '*.rpm' -or $_ -like '*.AppImage' -or $_ -like '*linux*.tar.gz' } | Sort-Object)) {
     $pkgUrl = "${baseTrimmed}/v${Version}/${leaf}"
@@ -662,6 +816,41 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
     if ($dlMeta.version -ne $Version) {
       throw "Public downloads.json version mismatch: expected '$Version', got '$($dlMeta.version)'"
     }
+
+    $rootDlJsonUrl = "${baseTrimmed}/downloads.json"
+    $rootDlJsonIdentityPath = Join-Path $verifyTmp "public-root-downloads.identity.json"
+    & curl.exe -fsSL --max-time 30 -H "Accept-Encoding: identity" $rootDlJsonUrl -o $rootDlJsonIdentityPath
+    if ($LASTEXITCODE -ne 0) { throw "Failed to download $rootDlJsonUrl (identity)" }
+    $rootDlIdentityActual = (Get-FileHash -LiteralPath $rootDlJsonIdentityPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($rootDlIdentityActual -ne $localHashes['downloads.json']) {
+      throw "Public root downloads.json (identity) SHA-256 mismatch: expected=$($localHashes['downloads.json']) actual=$rootDlIdentityActual"
+    }
+    $rootDlIdentityMeta = Get-Content -LiteralPath $rootDlJsonIdentityPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($rootDlIdentityMeta.version -ne $Version) {
+      throw "Public root downloads.json (identity) version mismatch: expected '$Version', got '$($rootDlIdentityMeta.version)'"
+    }
+
+    $rootDlJsonGzipRaw = Join-Path $verifyTmp "public-root-downloads.gz.raw"
+    $rootDlJsonGzipHdr = Join-Path $verifyTmp "public-root-downloads.gz.hdr"
+    $rootDlJsonGzipPath = Join-Path $verifyTmp "public-root-downloads.gzip.json"
+    & curl.exe -fsSL --max-time 30 -H "Accept-Encoding: gzip" -D $rootDlJsonGzipHdr $rootDlJsonUrl -o $rootDlJsonGzipRaw
+    if ($LASTEXITCODE -ne 0) { throw "Failed to download $rootDlJsonUrl (gzip)" }
+    $gzHdrText = Get-Content -LiteralPath $rootDlJsonGzipHdr -Raw -Encoding UTF8
+    $gzLastHdr = (($gzHdrText -split "(?:\r?\n){2}") | Where-Object { $_ -match '^HTTP/' } | Select-Object -Last 1)
+    if ($gzLastHdr -match '(?im)^content-encoding:\s*gzip\b') {
+      & python -c "import gzip, pathlib, sys; pathlib.Path(sys.argv[2]).write_bytes(gzip.decompress(pathlib.Path(sys.argv[1]).read_bytes()))" $rootDlJsonGzipRaw $rootDlJsonGzipPath
+      if ($LASTEXITCODE -ne 0) { throw "Failed to decompress gzip response from $rootDlJsonUrl" }
+    } else {
+      Copy-Item -LiteralPath $rootDlJsonGzipRaw -Destination $rootDlJsonGzipPath -Force
+    }
+    $rootDlGzipActual = (Get-FileHash -LiteralPath $rootDlJsonGzipPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($rootDlGzipActual -ne $localHashes['downloads.json']) {
+      throw "Public root downloads.json (gzip) SHA-256 mismatch: expected=$($localHashes['downloads.json']) actual=$rootDlGzipActual"
+    }
+    $rootDlGzipMeta = Get-Content -LiteralPath $rootDlJsonGzipPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($rootDlGzipMeta.version -ne $Version) {
+      throw "Public root downloads.json (gzip) version mismatch: expected '$Version', got '$($rootDlGzipMeta.version)'"
+    }
   }
 
   if (-not [string]::IsNullOrWhiteSpace($CnPublicBaseUrl) -and $CnPublicBaseUrl.TrimEnd('/') -ne $baseTrimmed) {
@@ -684,6 +873,20 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
         if (-not $platUrl.StartsWith("${cnTrimmed}/v${Version}/")) {
           throw "Public ${cnTrimmed}/${manifestRel} platform '$($prop.Name)' URL '$platUrl' does not point to ${cnTrimmed}/v${Version}/"
         }
+      }
+    }
+    if ($localHashes.ContainsKey('downloads.json')) {
+      $cnDlUrl = "${cnTrimmed}/downloads.json"
+      $cnDlFile = Join-Path $verifyTmp "cn-downloads.json"
+      & curl.exe -fsSL --max-time 30 -H "Accept-Encoding: identity" $cnDlUrl -o $cnDlFile
+      if ($LASTEXITCODE -ne 0) { throw "Failed to download $cnDlUrl" }
+      $cnDlActual = (Get-FileHash -LiteralPath $cnDlFile -Algorithm SHA256).Hash.ToLowerInvariant()
+      if ($cnDlActual -ne $localHashes['downloads.json']) {
+        throw "Public ${cnDlUrl} SHA-256 mismatch: expected=$($localHashes['downloads.json']) actual=$cnDlActual"
+      }
+      $cnDlMeta = Get-Content -LiteralPath $cnDlFile -Raw -Encoding UTF8 | ConvertFrom-Json
+      if ($cnDlMeta.version -ne $Version) {
+        throw "Public ${cnDlUrl} version mismatch: expected '$Version', got '$($cnDlMeta.version)'"
       }
     }
     Write-Host "PUBLISH_CN_MIRROR_VERIFY_OK version=$Version base=$cnTrimmed"

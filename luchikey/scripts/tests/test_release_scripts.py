@@ -983,6 +983,577 @@ console.log("HOST_SWITCHER_OK");
             self.assertIn(f"Get-FileHash .\\{msi.name} -Algorithm SHA256", rendered)
 
 
+class PublishStaticReleaseScriptTests(unittest.TestCase):
+    @staticmethod
+    def _extract_here_string(ps1_text: str, var_name: str) -> str:
+        import re
+
+        pattern = rf"\${re.escape(var_name)}\s*=\s*@'\r?\n(.*?)\r?\n'@\s*-replace"
+        match = re.search(pattern, ps1_text, flags=re.DOTALL)
+        if not match:
+            raise AssertionError(f"Could not extract PowerShell here-string ${var_name}")
+        return match.group(1).replace("\r\n", "\n") + "\n"
+
+    def _find_bash(self) -> str:
+        import os
+        import shutil
+        import subprocess
+
+        candidates: list[str] = []
+        if os.name == "nt":
+            git_bin = shutil.which("git")
+            if git_bin:
+                git_root = pathlib.Path(git_bin).resolve().parent.parent
+                for rel in ("bin/bash.exe", "usr/bin/bash.exe"):
+                    p = git_root / rel
+                    if p.is_file():
+                        candidates.append(str(p))
+            for fallback in (
+                r"C:\Program Files\Git\bin\bash.exe",
+                r"C:\Program Files\Git\usr\bin\bash.exe",
+            ):
+                if pathlib.Path(fallback).is_file() and fallback not in candidates:
+                    candidates.append(fallback)
+        bash_on_path = shutil.which("bash")
+        if bash_on_path and bash_on_path not in candidates:
+            candidates.append(bash_on_path)
+        for cand in candidates:
+            probe = subprocess.run(
+                [cand, "-c", "printf ok"],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            if probe.returncode == 0 and probe.stdout == "ok":
+                return cand
+        self.skipTest("No working POSIX/Git bash available")
+
+    @staticmethod
+    def _to_posix_path(bash_bin: str, path: pathlib.Path) -> str:
+        import os
+        import subprocess
+
+        if os.name != "nt":
+            return str(path)
+        proc = subprocess.run(
+            [bash_bin, "-c", 'cygpath -u "$1"', "_", str(path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    def _prepare_bash_env(self, root: pathlib.Path, bash_bin: str) -> tuple[dict[str, str], str]:
+        import os
+        import stat
+        import sys
+
+        fake_bin = root / "fake-bin"
+        fake_bin.mkdir(exist_ok=True)
+        flock_shim = fake_bin / "flock"
+        flock_shim.write_text("#!/usr/bin/env bash\nexit 0\n", encoding="utf-8", newline="\n")
+        flock_shim.chmod(flock_shim.stat().st_mode | stat.S_IXUSR)
+
+        env = dict(os.environ)
+        fake_bin_posix = self._to_posix_path(bash_bin, fake_bin)
+        if os.name == "nt":
+            py_posix = self._to_posix_path(bash_bin, pathlib.Path(sys.executable))
+            py3_shim = fake_bin / "python3"
+            py3_shim.write_text(
+                "\n".join(
+                    [
+                        "#!/usr/bin/env bash",
+                        'if [ "$#" -ge 2 ] && [ "$1" = "-" ] && [ -e "$2" ]; then',
+                        f'  exec "{py_posix}" "$1" "$(cygpath -w "$2")" "${{@:3}}"',
+                        "fi",
+                        f'exec "{py_posix}" "$@"',
+                        "",
+                    ]
+                ),
+                encoding="utf-8",
+                newline="\n",
+            )
+            py3_shim.chmod(py3_shim.stat().st_mode | stat.S_IXUSR)
+            env["MSYS"] = "winsymlinks:sys"
+            env["MSYS2_ARG_CONV_EXCL"] = ""
+            env["PATH"] = f"{fake_bin};{env.get('PATH', '')}"
+        else:
+            env["PATH"] = f"{fake_bin_posix}:{env.get('PATH', '')}"
+        lock_posix = self._to_posix_path(bash_bin, root / "test.lock")
+        return env, lock_posix
+
+    @staticmethod
+    def _make_release_tar(
+        root: pathlib.Path,
+        version: str,
+        *,
+        include_br_in_stage: bool = False,
+        root_downloads_override: bytes | None = None,
+        include_portable: bool = True,
+    ) -> tuple[pathlib.Path, dict[str, bytes]]:
+        import hashlib
+        import tarfile
+
+        stage = root / f"stage-{version}"
+        vdir = stage / f"v{version}"
+        vdir.mkdir(parents=True, exist_ok=True)
+
+        files: dict[str, bytes] = {
+            "logo.png": f"PNG-{version}".encode("utf-8"),
+            "index.html": f"<html><body>v{version}</body></html>\n".encode("utf-8"),
+            "latest.json": (
+                json.dumps({"version": version, "platforms": {}}, ensure_ascii=False, indent=2) + "\n"
+            ).encode("utf-8"),
+            "downloads.json": (
+                json.dumps(
+                    {"version": version, "notes": f"notes {version}", "artifacts": []},
+                    ensure_ascii=False,
+                    indent=2,
+                )
+                + "\n"
+            ).encode("utf-8"),
+        }
+        portable_name = f"LuchiKey-Switch_{version}_x64-portable.zip"
+        if include_portable:
+            files[portable_name] = f"PORTABLE-ZIP-{version}".encode("utf-8")
+
+        sum_lines: list[str] = []
+        for name, data in sorted(files.items()):
+            (vdir / name).write_bytes(data)
+            if name != "logo.png":
+                sum_lines.append(f"{hashlib.sha256(data).hexdigest()}  {name}")
+        (vdir / "SHA256SUMS.txt").write_bytes(("\n".join(sum_lines) + "\n").encode("utf-8"))
+        files["SHA256SUMS.txt"] = (vdir / "SHA256SUMS.txt").read_bytes()
+
+        for root_name in ("logo.png", "index.html", "latest.json", "downloads.json"):
+            data = root_downloads_override if (root_name == "downloads.json" and root_downloads_override is not None) else files[root_name]
+            (stage / root_name).write_bytes(data)
+
+        if include_br_in_stage:
+            for br_name in ("index.html.br", "latest.json.br", "downloads.json.br", "SHA256SUMS.txt.br"):
+                (vdir / br_name).write_bytes(b"stale-br")
+
+        tar_path = root / f"bundle-{version}.tgz"
+        with tarfile.open(tar_path, "w:gz") as tf:
+            for item in sorted(stage.rglob("*")):
+                arcname = item.relative_to(stage).as_posix()
+                tf.add(item, arcname=arcname, recursive=False)
+        return tar_path, files
+
+    def _run_bash_script(
+        self,
+        bash_bin: str,
+        script_path: pathlib.Path,
+        args: list[str],
+        env: dict[str, str],
+    ):
+        import subprocess
+
+        return subprocess.run(
+            [bash_bin, self._to_posix_path(bash_bin, script_path), *args],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+
+    def _readlink(self, bash_bin: str, target_root: pathlib.Path, name: str, env: dict[str, str]) -> str:
+        import subprocess
+
+        link_posix = self._to_posix_path(bash_bin, target_root / name)
+        proc = subprocess.run(
+            [bash_bin, "-c", 'test -L "$1" && readlink "$1"', "_", link_posix],
+            env=env,
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, f"{name} is not a symlink: stdout={proc.stdout!r} stderr={proc.stderr!r}")
+        return proc.stdout.strip()
+
+    def _assert_gz_matches(self, path: pathlib.Path, expected: bytes) -> None:
+        import gzip
+
+        gz_path = path.with_name(path.name + ".gz")
+        self.assertTrue(gz_path.is_file(), f"Missing gzip sidecar: {gz_path}")
+        self.assertEqual(gzip.decompress(gz_path.read_bytes()), expected)
+
+    def test_publish_script_contracts_for_downloads_gzip_br_and_portable_symlink(self) -> None:
+        ps1 = (SCRIPTS_DIR / "publish-static-release.ps1").read_text(encoding="utf-8")
+        # Staging copies versioned downloads.json to root after notes injection.
+        self.assertIn(
+            'Copy-Item -LiteralPath $stageDownloadsPath -Destination (Join-Path $stageDir "downloads.json") -Force',
+            ps1,
+        )
+        # remote-deploy.sh checks, compresses 7 files, cleans 7 .br files, and swaps symlink atomically.
+        deploy_sh = self._extract_here_string(ps1, "remoteScript")
+        self.assertIn('test -f "$STAGE/downloads.json"', deploy_sh)
+        self.assertIn('cmp -s "$STAGE/downloads.json" "$STAGE/v${VERSION}/downloads.json"', deploy_sh)
+        self.assertIn('gzip -k -9 -f "$gz_src"', deploy_sh)
+        for rel in (
+            "$STAGE/index.html",
+            "$STAGE/latest.json",
+            "$STAGE/downloads.json",
+            "$STAGE/v${VERSION}/index.html",
+            "$STAGE/v${VERSION}/latest.json",
+            "$STAGE/v${VERSION}/downloads.json",
+            "$STAGE/v${VERSION}/SHA256SUMS.txt",
+        ):
+            self.assertIn(rel, deploy_sh)
+        for br_rel in (
+            "$TARGET_ROOT/index.html.br",
+            "$TARGET_ROOT/latest.json.br",
+            "$TARGET_ROOT/downloads.json.br",
+            "$STAGE/v${VERSION}/index.html.br",
+            "$STAGE/v${VERSION}/latest.json.br",
+            "$STAGE/v${VERSION}/downloads.json.br",
+            "$STAGE/v${VERSION}/SHA256SUMS.txt.br",
+        ):
+            self.assertIn(br_rel, deploy_sh)
+        self.assertIn('mv -Tf "$TMP_PORTABLE_LINK" "$TARGET_ROOT/LuchiKey-Switch-portable.zip"', deploy_sh)
+
+        # remote-rollback.sh restores downloads.json, rebuilds gzip sidecars atomically, clears .br, swaps symlink.
+        rollback_sh = self._extract_here_string(ps1, "rollbackScript")
+        self.assertIn('gzip -k -9 -f "$TARGET_ROOT/${f}.next.$$"', rollback_sh)
+        self.assertIn('gzip -k -9 -f "$TARGET_ROOT/downloads.json.next.$$"', rollback_sh)
+        self.assertIn('mv -Tf "$TMP_PORTABLE_LINK" "$TARGET_ROOT/LuchiKey-Switch-portable.zip"', rollback_sh)
+        for br_rel in (
+            "$TARGET_ROOT/index.html.br",
+            "$TARGET_ROOT/latest.json.br",
+            "$TARGET_ROOT/downloads.json.br",
+        ):
+            self.assertIn(br_rel, rollback_sh)
+
+        # Public verification checks root downloads.json (identity + gzip), root portable ZIP, and CN mirror downloads.json.
+        self.assertIn('$rootDlJsonUrl = "${baseTrimmed}/downloads.json"', ps1)
+        self.assertIn('"Accept-Encoding: identity"', ps1)
+        self.assertIn('"Accept-Encoding: gzip"', ps1)
+        self.assertIn('gzip.decompress(', ps1)
+        self.assertIn('$rootPortableUrl = "${baseTrimmed}/LuchiKey-Switch-portable.zip"', ps1)
+        self.assertIn('$cnDlUrl = "${cnTrimmed}/downloads.json"', ps1)
+
+    def test_remote_deploy_and_rollback_sandbox_end_to_end(self) -> None:
+        bash_bin = self._find_bash()
+        ps1 = (SCRIPTS_DIR / "publish-static-release.ps1").read_text(encoding="utf-8")
+        deploy_tpl = self._extract_here_string(ps1, "remoteScript")
+        rollback_tpl = self._extract_here_string(ps1, "rollbackScript")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target_root = root / "webroot"
+            target_root.mkdir()
+            env, lock_posix = self._prepare_bash_env(root, bash_bin)
+            target_posix = self._to_posix_path(bash_bin, target_root)
+
+            deploy_sh = root / "remote-deploy.sh"
+            deploy_sh.write_text(
+                deploy_tpl.replace("/run/luchikey-frontend-acceleration.lock", lock_posix),
+                encoding="utf-8",
+                newline="\n",
+            )
+            rollback_sh = root / "remote-rollback.sh"
+            rollback_sh.write_text(
+                rollback_tpl.replace("/run/luchikey-frontend-acceleration.lock", lock_posix),
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            # Seed stale root .br files before deploying v1.0.66.
+            for br_name in ("index.html.br", "latest.json.br", "downloads.json.br"):
+                (target_root / br_name).write_bytes(b"stale-root-br")
+
+            tar_66, files_66 = self._make_release_tar(root, "1.0.66", include_br_in_stage=True)
+            self_66 = root / "self-deploy-66.sh"
+            self_66.write_text("# dummy\n", encoding="utf-8", newline="\n")
+            res_66 = self._run_bash_script(
+                bash_bin,
+                deploy_sh,
+                [
+                    "1.0.66",
+                    self._to_posix_path(bash_bin, tar_66),
+                    target_posix,
+                    "0",
+                    self._to_posix_path(bash_bin, self_66),
+                ],
+                env,
+            )
+            self.assertEqual(res_66.returncode, 0, f"deploy 1.0.66 failed:\n{res_66.stdout}\n{res_66.stderr}")
+            self.assertIn("PUBLISH_REMOTE_OK version=1.0.66", res_66.stdout)
+
+            # Verify root files, 7 gzip sidecars, removed .br files, and portable symlink.
+            self.assertEqual((target_root / "downloads.json").read_bytes(), files_66["downloads.json"])
+            self.assertEqual((target_root / "downloads.json").read_bytes(), (target_root / "v1.0.66" / "downloads.json").read_bytes())
+            for name in ("index.html", "latest.json", "downloads.json"):
+                self._assert_gz_matches(target_root / name, files_66[name])
+                self.assertFalse((target_root / f"{name}.br").exists())
+            for name in ("index.html", "latest.json", "downloads.json", "SHA256SUMS.txt"):
+                self._assert_gz_matches(target_root / "v1.0.66" / name, files_66[name])
+                self.assertFalse((target_root / "v1.0.66" / f"{name}.br").exists())
+            self.assertEqual(
+                self._readlink(bash_bin, target_root, "LuchiKey-Switch-portable.zip", env),
+                "v1.0.66/LuchiKey-Switch_1.0.66_x64-portable.zip",
+            )
+            self.assertNotIn(".gz", (target_root / "v1.0.66" / "SHA256SUMS.txt").read_text(encoding="utf-8"))
+
+            # Deploy v1.0.67 over v1.0.66 with stale .br files re-planted.
+            for br_name in ("index.html.br", "latest.json.br", "downloads.json.br"):
+                (target_root / br_name).write_bytes(b"stale-root-br-67")
+            tar_67, files_67 = self._make_release_tar(root, "1.0.67", include_br_in_stage=True)
+            self_67 = root / "self-deploy-67.sh"
+            self_67.write_text("# dummy\n", encoding="utf-8", newline="\n")
+            res_67 = self._run_bash_script(
+                bash_bin,
+                deploy_sh,
+                [
+                    "1.0.67",
+                    self._to_posix_path(bash_bin, tar_67),
+                    target_posix,
+                    "0",
+                    self._to_posix_path(bash_bin, self_67),
+                ],
+                env,
+            )
+            self.assertEqual(res_67.returncode, 0, f"deploy 1.0.67 failed:\n{res_67.stdout}\n{res_67.stderr}")
+            self.assertIn("PUBLISH_REMOTE_OK version=1.0.67", res_67.stdout)
+            self.assertEqual((target_root / "downloads.json").read_bytes(), files_67["downloads.json"])
+            for name in ("index.html", "latest.json", "downloads.json"):
+                self._assert_gz_matches(target_root / name, files_67[name])
+                self.assertFalse((target_root / f"{name}.br").exists())
+            self.assertEqual(
+                self._readlink(bash_bin, target_root, "LuchiKey-Switch-portable.zip", env),
+                "v1.0.67/LuchiKey-Switch_1.0.67_x64-portable.zip",
+            )
+
+            # Corrupt/remove root gz and re-plant stale .br, then rollback to v1.0.66.
+            (target_root / "downloads.json.gz").unlink()
+            for br_name in ("index.html.br", "latest.json.br", "downloads.json.br"):
+                (target_root / br_name).write_bytes(b"stale-br-before-rollback")
+            self_rb = root / "self-rb.sh"
+            self_rb.write_text("# dummy\n", encoding="utf-8", newline="\n")
+            res_rb = self._run_bash_script(
+                bash_bin,
+                rollback_sh,
+                ["1.0.66", target_posix, self._to_posix_path(bash_bin, self_rb)],
+                env,
+            )
+            self.assertEqual(res_rb.returncode, 0, f"rollback 1.0.66 failed:\n{res_rb.stdout}\n{res_rb.stderr}")
+            self.assertIn("PUBLISH_ROLLBACK_REMOTE_OK version=1.0.66", res_rb.stdout)
+            for name in ("logo.png", "index.html", "latest.json", "downloads.json"):
+                self.assertEqual((target_root / name).read_bytes(), files_66[name])
+            for name in ("index.html", "latest.json", "downloads.json"):
+                self._assert_gz_matches(target_root / name, files_66[name])
+                self.assertFalse((target_root / f"{name}.br").exists())
+            self.assertEqual(
+                self._readlink(bash_bin, target_root, "LuchiKey-Switch-portable.zip", env),
+                "v1.0.66/LuchiKey-Switch_1.0.66_x64-portable.zip",
+            )
+            leftovers = [p.name for p in target_root.iterdir() if ".next." in p.name or ".backup-" in p.name or ".staging-" in p.name]
+            self.assertEqual(leftovers, [])
+
+    def test_remote_deploy_failure_after_swap_rolls_back_completely(self) -> None:
+        bash_bin = self._find_bash()
+        ps1 = (SCRIPTS_DIR / "publish-static-release.ps1").read_text(encoding="utf-8")
+        deploy_tpl = self._extract_here_string(ps1, "remoteScript")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target_root = root / "webroot"
+            target_root.mkdir()
+            env, lock_posix = self._prepare_bash_env(root, bash_bin)
+            target_posix = self._to_posix_path(bash_bin, target_root)
+
+            deploy_sh = root / "remote-deploy.sh"
+            deploy_sh.write_text(
+                deploy_tpl.replace("/run/luchikey-frontend-acceleration.lock", lock_posix),
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            tar_66, files_66 = self._make_release_tar(root, "1.0.66")
+            self_66 = root / "self-66.sh"
+            self_66.write_text("# dummy\n", encoding="utf-8", newline="\n")
+            res_66 = self._run_bash_script(
+                bash_bin,
+                deploy_sh,
+                ["1.0.66", self._to_posix_path(bash_bin, tar_66), target_posix, "0", self._to_posix_path(bash_bin, self_66)],
+                env,
+            )
+            self.assertEqual(res_66.returncode, 0, res_66.stderr)
+
+            # Inject a post-swap failure right where final sha256sum verification runs.
+            failing_script = deploy_tpl.replace("/run/luchikey-frontend-acceleration.lock", lock_posix).replace(
+                '(cd "$TARGET_ROOT/v${VERSION}" && sha256sum -c SHA256SUMS.txt)',
+                "false",
+            )
+            self.assertIn("\nfalse\n", failing_script)
+            failing_sh = root / "remote-deploy-fail.sh"
+            failing_sh.write_text(failing_script, encoding="utf-8", newline="\n")
+
+            tar_67, _ = self._make_release_tar(root, "1.0.67")
+            self_67 = root / "self-67.sh"
+            self_67.write_text("# dummy\n", encoding="utf-8", newline="\n")
+            res_67 = self._run_bash_script(
+                bash_bin,
+                failing_sh,
+                ["1.0.67", self._to_posix_path(bash_bin, tar_67), target_posix, "0", self._to_posix_path(bash_bin, self_67)],
+                env,
+            )
+            self.assertNotEqual(res_67.returncode, 0)
+            self.assertIn("restoring previous state", res_67.stderr)
+
+            for name in ("logo.png", "index.html", "latest.json", "downloads.json"):
+                self.assertEqual((target_root / name).read_bytes(), files_66[name])
+            for name in ("index.html", "latest.json", "downloads.json"):
+                self._assert_gz_matches(target_root / name, files_66[name])
+            self.assertEqual(
+                self._readlink(bash_bin, target_root, "LuchiKey-Switch-portable.zip", env),
+                "v1.0.66/LuchiKey-Switch_1.0.66_x64-portable.zip",
+            )
+            self.assertFalse((target_root / "v1.0.67").exists())
+            leftovers = [p.name for p in target_root.iterdir() if ".next." in p.name or ".rollback." in p.name or ".backup-" in p.name or ".staging-" in p.name]
+            self.assertEqual(leftovers, [])
+
+    def test_remote_deploy_first_release_failure_cleans_up_new_files_and_symlink(self) -> None:
+        bash_bin = self._find_bash()
+        ps1 = (SCRIPTS_DIR / "publish-static-release.ps1").read_text(encoding="utf-8")
+        deploy_tpl = self._extract_here_string(ps1, "remoteScript")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target_root = root / "webroot"
+            target_root.mkdir()
+            env, lock_posix = self._prepare_bash_env(root, bash_bin)
+            target_posix = self._to_posix_path(bash_bin, target_root)
+
+            failing_sh = root / "remote-deploy-fail.sh"
+            failing_sh.write_text(
+                deploy_tpl.replace("/run/luchikey-frontend-acceleration.lock", lock_posix).replace(
+                    '(cd "$TARGET_ROOT/v${VERSION}" && sha256sum -c SHA256SUMS.txt)',
+                    "false",
+                ),
+                encoding="utf-8",
+                newline="\n",
+            )
+            tar_66, _ = self._make_release_tar(root, "1.0.66")
+            self_66 = root / "self-66.sh"
+            self_66.write_text("# dummy\n", encoding="utf-8", newline="\n")
+            res = self._run_bash_script(
+                bash_bin,
+                failing_sh,
+                ["1.0.66", self._to_posix_path(bash_bin, tar_66), target_posix, "0", self._to_posix_path(bash_bin, self_66)],
+                env,
+            )
+            self.assertNotEqual(res.returncode, 0)
+            self.assertEqual(list(target_root.iterdir()), [])
+
+    def test_remote_deploy_rejects_mismatched_root_downloads_json(self) -> None:
+        bash_bin = self._find_bash()
+        ps1 = (SCRIPTS_DIR / "publish-static-release.ps1").read_text(encoding="utf-8")
+        deploy_tpl = self._extract_here_string(ps1, "remoteScript")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target_root = root / "webroot"
+            target_root.mkdir()
+            env, lock_posix = self._prepare_bash_env(root, bash_bin)
+
+            deploy_sh = root / "remote-deploy.sh"
+            deploy_sh.write_text(
+                deploy_tpl.replace("/run/luchikey-frontend-acceleration.lock", lock_posix),
+                encoding="utf-8",
+                newline="\n",
+            )
+            tar_68, _ = self._make_release_tar(
+                root,
+                "1.0.68",
+                root_downloads_override=b'{"version":"1.0.68","notes":"drift"}\n',
+            )
+            self_68 = root / "self-68.sh"
+            self_68.write_text("# dummy\n", encoding="utf-8", newline="\n")
+            res = self._run_bash_script(
+                bash_bin,
+                deploy_sh,
+                ["1.0.68", self._to_posix_path(bash_bin, tar_68), self._to_posix_path(bash_bin, target_root), "0", self._to_posix_path(bash_bin, self_68)],
+                env,
+            )
+            self.assertEqual(res.returncode, 18, f"stderr={res.stderr}")
+            self.assertIn("root downloads.json differs", res.stderr)
+            self.assertEqual(list(target_root.iterdir()), [])
+
+    def test_remote_rollback_without_archived_downloads_json_removes_stale_root_downloads(self) -> None:
+        import hashlib
+
+        bash_bin = self._find_bash()
+        ps1 = (SCRIPTS_DIR / "publish-static-release.ps1").read_text(encoding="utf-8")
+        deploy_tpl = self._extract_here_string(ps1, "remoteScript")
+        rollback_tpl = self._extract_here_string(ps1, "rollbackScript")
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            target_root = root / "webroot"
+            target_root.mkdir()
+            env, lock_posix = self._prepare_bash_env(root, bash_bin)
+            target_posix = self._to_posix_path(bash_bin, target_root)
+
+            deploy_sh = root / "remote-deploy.sh"
+            deploy_sh.write_text(
+                deploy_tpl.replace("/run/luchikey-frontend-acceleration.lock", lock_posix),
+                encoding="utf-8",
+                newline="\n",
+            )
+            rollback_sh = root / "remote-rollback.sh"
+            rollback_sh.write_text(
+                rollback_tpl.replace("/run/luchikey-frontend-acceleration.lock", lock_posix),
+                encoding="utf-8",
+                newline="\n",
+            )
+
+            tar_67, _ = self._make_release_tar(root, "1.0.67")
+            self_67 = root / "self-67.sh"
+            self_67.write_text("# dummy\n", encoding="utf-8", newline="\n")
+            res_67 = self._run_bash_script(
+                bash_bin,
+                deploy_sh,
+                ["1.0.67", self._to_posix_path(bash_bin, tar_67), target_posix, "0", self._to_posix_path(bash_bin, self_67)],
+                env,
+            )
+            self.assertEqual(res_67.returncode, 0, res_67.stderr)
+            self.assertTrue((target_root / "downloads.json").is_file())
+            self.assertTrue((target_root / "downloads.json.gz").is_file())
+
+            # Create an older v1.0.5 archive without downloads.json.
+            v5_dir = target_root / "v1.0.5"
+            v5_dir.mkdir()
+            v5_files = {
+                "logo.png": b"PNG-1.0.5",
+                "index.html": b"<html>v1.0.5</html>\n",
+                "latest.json": b'{"version": "1.0.5", "platforms": {}}\n',
+            }
+            sum_lines = []
+            for name, data in sorted(v5_files.items()):
+                (v5_dir / name).write_bytes(data)
+                if name != "logo.png":
+                    sum_lines.append(f"{hashlib.sha256(data).hexdigest()}  {name}")
+            (v5_dir / "SHA256SUMS.txt").write_bytes(("\n".join(sum_lines) + "\n").encode("utf-8"))
+
+            self_rb = root / "self-rb.sh"
+            self_rb.write_text("# dummy\n", encoding="utf-8", newline="\n")
+            res_rb = self._run_bash_script(
+                bash_bin,
+                rollback_sh,
+                ["1.0.5", target_posix, self._to_posix_path(bash_bin, self_rb)],
+                env,
+            )
+            self.assertEqual(res_rb.returncode, 0, f"{res_rb.stdout}\n{res_rb.stderr}")
+            self.assertIn("PUBLISH_ROLLBACK_REMOTE_OK version=1.0.5", res_rb.stdout)
+            for name in ("logo.png", "index.html", "latest.json"):
+                self.assertEqual((target_root / name).read_bytes(), v5_files[name])
+            for name in ("index.html", "latest.json"):
+                self._assert_gz_matches(target_root / name, v5_files[name])
+            self.assertFalse((target_root / "downloads.json").exists())
+            self.assertFalse((target_root / "downloads.json.gz").exists())
+
+
 class CspInlineScriptHashTests(unittest.TestCase):
     def test_html_inline_scripts_match_tauri_csp_sha256(self) -> None:
         import hashlib
