@@ -15,6 +15,7 @@ import _claudeapi from "./ClaudeApi.png";
 import _claudecn from "./claudecn.png";
 import _cherryin from "./cherryin.png";
 import _code0 from "./code0.png";
+import _deeprouter from "./deeprouter.png";
 import _dmxapi from "./dmxapi.png";
 import _eflowcode from "./eflowcode.png";
 import _etok from "./etok.png";
@@ -26,6 +27,7 @@ import _grooroute from "./grooroute.jpg";
 import _hermes from "./hermes.png";
 import _huoshan from "./huoshan.png";
 import _ikuncode from "./ikuncode.jpg";
+import _layso from "./layso.svg?url";
 import _modelflare from "./modelflare.jpg";
 import _modelgo from "./modelgo.svg?url";
 import _nekocode from "./nekocode-icon.png";
@@ -177,6 +179,7 @@ export const catalogIconUrls: Record<string, string> = {
   claudecn: _claudecn,
   cherryin: _cherryin,
   code0: _code0,
+  deeprouter: _deeprouter,
   dmxapi: _dmxapi,
   eflowcode: _eflowcode,
   etok: _etok,
@@ -188,6 +191,7 @@ export const catalogIconUrls: Record<string, string> = {
   hermes: _hermes,
   huoshan: _huoshan,
   ikuncode: _ikuncode,
+  layso: _layso,
   modelflare: _modelflare,
   modelgo: _modelgo,
   nekocode: _nekocode,

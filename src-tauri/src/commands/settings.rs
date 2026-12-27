@@ -702,6 +702,71 @@ mod tests {
     };
 
     #[test]
+    #[serial_test::serial]
+    fn frontend_save_keeps_latest_current_provider_of_every_app() {
+        use crate::app_config::AppType;
+        use crate::settings;
+
+        let _home = crate::test_support::TestHome::new();
+        let set_all = |id: Option<&str>| {
+            for app in AppType::all() {
+                settings::set_current_provider(&app, id).unwrap();
+            }
+        };
+        set_all(Some("old"));
+        // 没有当前供应商概念的应用写不进去，不用查。
+        let apps: Vec<AppType> = AppType::all()
+            .filter(|app| settings::get_current_provider(app).is_some())
+            .collect();
+        assert!(apps.contains(&AppType::Claude) && apps.contains(&AppType::Agy));
+        let mut stale = settings::get_settings_for_frontend();
+        stale.language = Some("en".into());
+
+        for target in [Some("new"), None] {
+            // 1. 生产路径：save_merged_settings 在写锁内原子合并并强制保留全部 11 个当前供应商。
+            set_all(target);
+            settings::save_merged_settings(stale.clone(), merge_settings_for_save).unwrap();
+            settings::reload_settings().unwrap();
+            for app in &apps {
+                assert_eq!(
+                    settings::get_current_provider(app).as_deref(),
+                    target,
+                    "save_merged_settings: {}",
+                    app.as_str()
+                );
+            }
+            assert_eq!(settings::get_settings().language.as_deref(), Some("en"));
+
+            // 即使自定义 merge 闭包未手动拷贝 current_provider_*，写锁内兜底仍保留最新值。
+            settings::save_merged_settings(stale.clone(), |inc, _| inc).unwrap();
+            settings::reload_settings().unwrap();
+            for app in &apps {
+                assert_eq!(
+                    settings::get_current_provider(app).as_deref(),
+                    target,
+                    "save_merged_settings fallback: {}",
+                    app.as_str()
+                );
+            }
+
+            // 2. 兼容上游测试语义：update_settings_from_frontend 在写锁内覆盖旧快照。
+            let merged = merge_settings_for_save(stale.clone(), &settings::get_settings());
+            set_all(target);
+            settings::update_settings_from_frontend(merged).unwrap();
+            settings::reload_settings().unwrap();
+            for app in &apps {
+                assert_eq!(
+                    settings::get_current_provider(app).as_deref(),
+                    target,
+                    "update_settings_from_frontend: {}",
+                    app.as_str()
+                );
+            }
+            assert_eq!(settings::get_settings().language.as_deref(), Some("en"));
+        }
+    }
+
+    #[test]
     fn save_settings_preserves_backend_owned_fields_and_sync_configs() {
         let existing = AppSettings {
             lightweight_mode: true,
