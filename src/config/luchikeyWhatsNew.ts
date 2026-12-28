@@ -34,6 +34,50 @@ export function resolveWhatsNewLang(
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.69": {
+    version: "1.0.69",
+    items: [
+      {
+        title: {
+          zh: "界面对比度、布局对齐与交互细节打磨",
+          "zh-TW": "介面對比度、版面配置對齊與互動細節打磨",
+          en: "Contrast, Layout Alignment & Interaction Polish",
+        },
+        detail: {
+          zh: "默认启动窗完整保留会员卡订阅进度条，控件边框与暗色开关对比度达标；补齐 3 个弹窗的关闭入口与加载骨架，统一页头消除切页跳动；消除双滚动条，并优化价格页筛选抽屉与吸顶目录。",
+          "zh-TW":
+            "預設啟動視窗完整保留會員卡訂閱進度條，控制項邊框與暗色開關對比度達標；補齊 3 個彈窗的關閉入口與載入骨架，統一頁首消除切頁跳動；消除雙捲軸，並最佳化價格頁篩選抽屜與置頂目錄。",
+          en: "Keeps the membership subscription progress bar visible in the default launch window and brings control borders and dark-mode switches up to contrast standards; adds close buttons and loading skeletons to 3 dialogs and unifies page headers to stop tab-switch shifts; removes double scrollbars and refines the pricing filter drawer and sticky table of contents.",
+        },
+      },
+      {
+        title: {
+          zh: "丝滑动效与页面流畅度全面升级",
+          "zh-TW": "絲滑動效與頁面流暢度全面升級",
+          en: "Smoother Motion & Page Responsiveness",
+        },
+        detail: {
+          zh: "修复全仓按钮按压过渡，分段切换新增滑动胶囊，钱包栏支持平滑折叠，弹窗防吞连点；大幅优化供应商卡片与日志表的重渲染及高亮性能，改用共享分钟时钟并补齐完整减少动态效果降级。",
+          "zh-TW":
+            "修復全倉按鈕按壓過渡，分段切換新增滑動膠囊，錢包列支援平滑收合，彈窗防吞連點；大幅最佳化供應商卡片與日誌表的重渲染及高亮效能，改用共用分鐘時鐘並補齊完整減少動態效果降級。",
+          en: "Fixes button press transitions across the app, adds sliding pills to segmented controls, smoothly collapses the wallet bar, and prevents dialogs from swallowing rapid clicks; significantly speeds up provider-card and log-table re-renders and highlighting, shares a single minute clock, and adds full reduced-motion fallbacks.",
+        },
+      },
+      {
+        title: {
+          zh: "冷启动与系统托盘大幅瘦身提速",
+          "zh-TW": "冷啟動與系統匣大幅瘦身提速",
+          en: "Faster Cold Start & Lighter System Tray",
+        },
+        detail: {
+          zh: "首帧必载减少约 231 KB 并消除语言包串行等待，vendor-zod 移出首屏，常规弹窗脱离 Motion 运行时；系统托盘体积直降 40%，编辑弹窗减重 48%，品牌图标优化 59%。",
+          "zh-TW":
+            "首幀必載減少約 231 KB 並消除語言套件序列等待，vendor-zod 移出首屏，常規彈窗脫離 Motion 執行階段；系統匣體積直降 40%，編輯彈窗減重 48%，品牌圖示最佳化 59%。",
+          en: "Trims ~231 KB from the initial load and removes serial locale-bundle waits; moves vendor-zod off the first screen and decouples standard dialogs from the Motion runtime; cuts tray size by 40%, editor dialog weight by 48%, and brand icon assets by 59%.",
+        },
+      },
+    ],
+  },
   "1.0.67": {
     version: "1.0.67",
     items: [
