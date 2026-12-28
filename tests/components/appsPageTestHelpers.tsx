@@ -48,9 +48,14 @@ const mocks = vi.hoisted(() => ({
   reportFrontendError: vi.fn(),
   settings: {} as {
     visibleApps?: Record<string, boolean>;
+    managedApps?: string[];
     appOrder?: string[];
     preferredTerminal?: string;
   },
+  setAppManaged: vi.fn(async (_app: string, _managed: boolean) => ({
+    changed: true,
+    exitedRouteMode: false,
+  })),
   updateSettings: vi.fn(),
   autoSaveSettings: vi.fn(async () => null),
   dragEndHandlers: [] as ((event: DragEndEvent) => void)[],

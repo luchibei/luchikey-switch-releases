@@ -1027,18 +1027,32 @@ export function LoginForm({
         </>
       )}
 
-      {agreement.query.isError ? (
-        <AgreementLoadFailed onRetry={handleAgreementRetry} />
-      ) : (
-        <AgreementGateField
-          gate={agreement}
-          disabled={formBusy}
-          attention={agreementAttention}
-          onAgreed={() =>
-            setErrorState((prev) => (prev?.kind === "agreement" ? null : prev))
-          }
-        />
-      )}
+      {(() => {
+        const agreementRecovery = {
+          showAutoMirror: preferredOrigin !== null,
+          mirrorSwitching,
+          onSwitchMirrorAuto: () => void selectMirror(null),
+          onOpenProxy,
+        };
+        return agreement.query.isError ? (
+          <AgreementLoadFailed
+            onRetry={handleAgreementRetry}
+            recovery={agreementRecovery}
+          />
+        ) : (
+          <AgreementGateField
+            gate={agreement}
+            disabled={formBusy}
+            attention={agreementAttention}
+            recovery={agreementRecovery}
+            onAgreed={() =>
+              setErrorState((prev) =>
+                prev?.kind === "agreement" ? null : prev,
+              )
+            }
+          />
+        );
+      })()}
 
       {error && (
         <div className="flex flex-col gap-1">

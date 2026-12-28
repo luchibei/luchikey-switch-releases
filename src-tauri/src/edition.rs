@@ -632,6 +632,7 @@ mod tests {
             assert!(!visible.codebuddy, "upgraded users keep codebuddy hidden");
             assert!(!visible.zcode, "upgraded users keep zcode hidden");
             assert!(!visible.qoder, "upgraded users keep qoder hidden");
+            assert!(!visible.stepcode, "upgraded users keep stepcode hidden");
             assert_eq!(
                 upgraded
                     .local_migrations
@@ -644,6 +645,13 @@ mod tests {
                     .local_migrations
                     .as_ref()
                     .and_then(|m| m.luchikey_hide_qoder_v1),
+                Some(true)
+            );
+            assert_eq!(
+                upgraded
+                    .local_migrations
+                    .as_ref()
+                    .and_then(|m| m.luchikey_hide_stepcode_v1),
                 Some(true)
             );
 
@@ -739,11 +747,19 @@ mod tests {
             let upgraded = crate::settings::get_settings();
             let visible = upgraded.visible_apps.clone().expect("visibleApps present");
             assert!(!visible.qoder, "upgraded users keep qoder hidden once");
+            assert!(!visible.stepcode, "upgraded users keep stepcode hidden once");
             assert_eq!(
                 upgraded
                     .local_migrations
                     .as_ref()
                     .and_then(|m| m.luchikey_hide_qoder_v1),
+                Some(true)
+            );
+            assert_eq!(
+                upgraded
+                    .local_migrations
+                    .as_ref()
+                    .and_then(|m| m.luchikey_hide_stepcode_v1),
                 Some(true)
             );
 
@@ -761,6 +777,58 @@ mod tests {
                     .expect("visibleApps present")
                     .qoder,
                 "user opt-in to qoder must persist"
+            );
+        }
+
+        #[test]
+        #[serial]
+        fn hides_stepcode_once_for_upgraded_luchikey_users() {
+            let _env = EnvVars::new().set("LUCHIKEY_EDITION_DEFAULTS", "1");
+            let home = TestHome::new();
+            let dir = home.path().join(".luchikey-switch");
+            std::fs::create_dir_all(&dir).expect("create data dir");
+            // 模拟 v1.0.67 老用户设置：已有 luchikeyHideQoderV1，
+            // visibleApps 中不含 stepcode，反序列化默认落成 true，升级后应隐藏一次。
+            std::fs::write(
+                dir.join("settings.json"),
+                r#"{
+                    "visibleApps": { "claude": true, "claude-desktop": true, "codex": true, "gemini": true },
+                    "localMigrations": {
+                        "luchikeyEditionDefaultsV1": true,
+                        "luchikeyHideV4047AppsV1": true,
+                        "luchikeyHideQoderV1": true,
+                        "luchikeyShowClaudeDesktopV1": true
+                    }
+                }"#,
+            )
+            .expect("write v1.0.67 settings");
+            crate::settings::reload_settings().expect("reload v1.0.67 settings");
+
+            let upgraded = crate::settings::get_settings();
+            let visible = upgraded.visible_apps.clone().expect("visibleApps present");
+            assert!(!visible.stepcode, "upgraded users keep stepcode hidden once");
+            assert_eq!(
+                upgraded
+                    .local_migrations
+                    .as_ref()
+                    .and_then(|m| m.luchikey_hide_stepcode_v1),
+                Some(true)
+            );
+
+            // 用户之后手动开启 StepCode，应保留其选择不再重置
+            let mut customized = upgraded;
+            let mut custom_visible = customized.visible_apps.clone().unwrap();
+            custom_visible.stepcode = true;
+            customized.visible_apps = Some(custom_visible);
+            crate::settings::update_settings(customized).expect("save customized settings");
+
+            crate::settings::reload_settings().expect("reload customized settings");
+            assert!(
+                crate::settings::get_settings()
+                    .visible_apps
+                    .expect("visibleApps present")
+                    .stepcode,
+                "user opt-in to stepcode must persist"
             );
         }
     }

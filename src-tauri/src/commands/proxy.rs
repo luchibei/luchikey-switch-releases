@@ -35,6 +35,9 @@ fn require_mode_app(app_type: &str) -> Result<crate::app_config::AppType, String
 pub async fn start_proxy_server(
     state: tauri::State<'_, AppState>,
 ) -> Result<ProxyServerInfo, String> {
+    crate::scope::Feature::Routing
+        .require()
+        .map_err(|error| error.to_string())?;
     state.proxy_service.start().await
 }
 
@@ -372,7 +375,7 @@ async fn get_pricing_model_source_internal(
     db.get_pricing_model_source(app_type).await
 }
 
-#[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
+#[doc(hidden)]
 pub async fn get_pricing_model_source_test_hook(
     state: &AppState,
     app_type: &AppType,
@@ -397,7 +400,7 @@ async fn set_pricing_model_source_internal(
     db.set_pricing_model_source(app_type, value).await
 }
 
-#[cfg_attr(not(feature = "test-hooks"), doc(hidden))]
+#[doc(hidden)]
 pub async fn set_pricing_model_source_test_hook(
     state: &AppState,
     app_type: &AppType,

@@ -32,6 +32,8 @@ const SHORT_NAME: Partial<Record<AppId, string>> = {
   kimi: "Kimi",
   dsh: "DeepSeek",
   copilot: "Copilot",
+  qoder: "Qoder",
+  stepcode: "Step",
 };
 
 /**

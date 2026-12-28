@@ -192,7 +192,7 @@ export function CryptoHashForm({
   }, [cooldownUntil]);
 
   const submit = async () => {
-    if (inFlightRef.current || submitting || cooldown > 0) return;
+    if (inFlightRef.current || submitting || blocked || cooldown > 0) return;
     const value = extractCryptoTxHash(hash, order.cryptoNetwork);
     if (value && value !== hash) {
       setHash(value);

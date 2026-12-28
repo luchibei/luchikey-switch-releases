@@ -25,7 +25,8 @@ export interface DeepLinkImportRequest {
     | "omp"
     | "workbuddy"
     | "zcode"
-    | "qoder";
+    | "qoder"
+    | "stepcode";
   name?: string;
   enabled?: boolean;
 

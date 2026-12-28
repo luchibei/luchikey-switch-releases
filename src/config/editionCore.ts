@@ -53,7 +53,7 @@ export const EDITION = {
   /** 上游的「界面改版了」「更新摘要」弹窗（内容讲的是 CC Switch 各版本的变化） */
   showUpstreamNotices: false,
   /** 本版本所基于的上游版本（关于页展示；合并上游新版本时更新） */
-  upstreamVersion: "4.0.63",
+  upstreamVersion: "4.0.64",
 } as const;
 
 export type LuchiKeyDomain =
@@ -438,6 +438,7 @@ const ALLOWED_EDITION_ICONS = new Set<string>([
   "huoshan",
   "byteplus",
   "stepfun",
+  "stepcode",
   "yi",
   "zeroone",
   "nvidia",

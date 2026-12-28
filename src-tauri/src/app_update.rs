@@ -1303,7 +1303,90 @@ pub async fn download_latest(app: &AppHandle) -> Result<Option<ReadyUpdate>, Str
     Ok(Some(ready_update))
 }
 
+/// 更新器留在临时目录里的安装包目录名：`{应用名}-{x.y.z}-updater-{6 位随机字母数字}`，
+/// 对得上就返回里面的版本号。
+#[cfg(any(target_os = "windows", test))]
+fn leftover_installer_version<'a>(dir_name: &'a str, app_name: &str) -> Option<&'a str> {
+    let (version, random) = dir_name
+        .strip_prefix(app_name)?
+        .strip_prefix('-')?
+        .rsplit_once("-updater-")?;
+    (random.len() == 6 && random.bytes().all(|b| b.is_ascii_alphanumeric())).then_some(version)
+}
+
+/// 只认 `x.y.z`：正式版的版本号都是这个格式。
+#[cfg(any(target_os = "windows", test))]
+fn parse_release_version(version: &str) -> Option<[u64; 3]> {
+    let parts = version
+        .split('.')
+        .map(|part| {
+            part.bytes()
+                .all(|b| b.is_ascii_digit())
+                .then(|| part.parse().ok())?
+        })
+        .collect::<Option<Vec<u64>>>()?;
+    parts.try_into().ok()
+}
+
+/// 删掉更新器留在临时目录里的旧安装包，返回清理掉的目录数。
+///
+/// Windows 上 `tauri-plugin-updater` 把 MSI 写进一个不会自动删除的临时目录，启动 msiexec 后
+/// 立刻退出进程，所以每次更新都留下一份。只处理名字完全对得上的目录，里面只删那一个 MSI，
+/// 目录空了才删；比当前版本新的可能正要安装，不碰。安装程序还占用着的，下次启动再删。
+#[cfg(any(target_os = "windows", test))]
+fn remove_leftover_installers(
+    temp_dir: &std::path::Path,
+    app_name: &str,
+    current: [u64; 3],
+) -> usize {
+    let Ok(entries) = std::fs::read_dir(temp_dir) else {
+        return 0;
+    };
+    let mut removed = 0;
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(version) = name
+            .to_str()
+            .and_then(|name| leftover_installer_version(name, app_name))
+        else {
+            continue;
+        };
+        if parse_release_version(version).is_none_or(|version| version > current)
+            || !entry.file_type().is_ok_and(|kind| kind.is_dir())
+        {
+            continue;
+        }
+
+        let dir = entry.path();
+        let installer = dir.join(format!("{app_name}-{version}-installer.msi"));
+        let result = match std::fs::remove_file(&installer) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => std::fs::remove_dir(&dir),
+        };
+        match result {
+            Ok(()) => removed += 1,
+            Err(e) => log::warn!("清理旧安装包失败 ({}): {e}", dir.display()),
+        }
+    }
+    removed
+}
+
+#[cfg(target_os = "windows")]
+fn clean_up_leftover_installers(app: &AppHandle) {
+    let package = app.package_info();
+    let version = &package.version;
+    let removed = remove_leftover_installers(
+        &std::env::temp_dir(),
+        &package.name,
+        [version.major, version.minor, version.patch],
+    );
+    if removed > 0 {
+        log::info!("已清理 {removed} 个旧的更新安装包");
+    }
+}
+
 /// 开关打开时，启动一分钟后检查一次，之后成功按 6 小时、失败按指数退避（15m..6h）重查。
+/// Windows 上第一次检查前先清掉以往更新留下的安装包（不看开关；等这一分钟也是让刚装完的安装程序先退出）。
 ///
 /// 开发构建不跑：dev 和正式版共用 `~/.cc-switch/settings.json`，开着开关的话每次 `pnpm dev`
 /// 都会下一遍正式安装包，而 dev 二进制根本装不了。需要时在关于页手动触发。
@@ -1313,6 +1396,11 @@ pub fn spawn_background_loop(app: AppHandle) {
     }
     tauri::async_runtime::spawn(async move {
         tokio::time::sleep(FIRST_CHECK_DELAY).await;
+        #[cfg(target_os = "windows")]
+        {
+            let app = app.clone();
+            tauri::async_runtime::spawn_blocking(move || clean_up_leftover_installers(&app));
+        }
         let mut consecutive_failures: u32 = 0;
         loop {
             if enabled() && auto_install_supported() {
@@ -1899,5 +1987,73 @@ mod tests {
         assert!(status(false).downloading);
         drop(bg_guard);
         assert!(!status(false).downloading);
+    }
+
+    const APP: &str = "LuchiKey Switch"; // luchikey-rebrand: keep
+
+    fn installer_dir(temp: &std::path::Path, version: &str, random: &str) -> std::path::PathBuf {
+        let dir = temp.join(format!("{APP}-{version}-updater-{random}"));
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::write(dir.join(format!("{APP}-{version}-installer.msi")), b"msi").unwrap();
+        dir
+    }
+
+    #[test]
+    fn leftover_installers_up_to_the_running_version_are_removed() {
+        let temp = tempfile::tempdir().unwrap();
+        let old = installer_dir(temp.path(), "1.0.9", "VJUvlP");
+        let same_version_again = installer_dir(temp.path(), "1.0.9", "a1B2c3");
+        let current = installer_dir(temp.path(), "1.0.67", "D3iWSF");
+        let newer = installer_dir(temp.path(), "1.0.68", "qXobOZ");
+        // 上次只删掉了 MSI、目录没删成
+        let empty = temp.path().join(format!("{APP}-1.0.8-updater-qXobOZ"));
+        std::fs::create_dir(&empty).unwrap();
+
+        assert_eq!(remove_leftover_installers(temp.path(), APP, [1, 0, 67]), 4);
+
+        for dir in [old, same_version_again, current, empty] {
+            assert!(!dir.exists(), "{} should be gone", dir.display());
+        }
+        assert!(newer
+            .join(format!("{APP}-1.0.68-installer.msi"))
+            .is_file());
+    }
+
+    #[test]
+    fn leftover_cleanup_leaves_everything_else_in_temp_alone() {
+        let temp = tempfile::tempdir().unwrap();
+        let lookalikes = [
+            format!("{APP}-1.0.61-updater-VJUvlPx"),
+            format!("{APP}-1.0.61-updater-VJU_lP"),
+            format!("{APP}-1.0.61-updater-"),
+            format!("{APP}-1.0-updater-VJUvlP"),
+            format!("{APP}-1.0.61-beta-updater-VJUvlP"),
+            format!("{APP}-+1.0.61-updater-VJUvlP"),
+            format!("{APP}-backup-updater-VJUvlP"),
+            format!("{APP} Dev-1.0.61-updater-VJUvlP"),
+            "LuchiKey-1.0.61-updater-VJUvlP".to_string(),
+            "CC Switch-1.0.61-updater-VJUvlP".to_string(), // luchikey-rebrand: keep
+            "Other-1.0.61-updater-VJUvlP".to_string(),
+            "claude-lsremote-1gRfnh".to_string(),
+        ];
+        for name in &lookalikes {
+            std::fs::create_dir(temp.path().join(name)).unwrap();
+        }
+        let same_name_file = temp.path().join(format!("{APP}-1.0.60-updater-VJUvlP"));
+        std::fs::write(&same_name_file, b"file").unwrap();
+        // 名字对得上、但里面还有别的东西：只删安装包，其余保留
+        let shared = installer_dir(temp.path(), "1.0.61", "VJUvlP");
+        std::fs::write(shared.join("notes.txt"), b"mine").unwrap();
+
+        assert_eq!(remove_leftover_installers(temp.path(), APP, [1, 0, 67]), 0);
+
+        for name in &lookalikes {
+            assert!(temp.path().join(name).is_dir(), "{name} should stay");
+        }
+        assert!(same_name_file.is_file());
+        assert!(shared.join("notes.txt").is_file());
+        assert!(!shared
+            .join(format!("{APP}-1.0.61-installer.msi"))
+            .exists());
     }
 }

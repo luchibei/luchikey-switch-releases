@@ -1024,4 +1024,13 @@ registry = https://registry.npmmirror.com/
             candidate_npm_registries_from("openclaw", None, Some("registry=ftp://bad"), None);
         assert_eq!(fallback, vec!["https://registry.npmjs.org".to_string()]);
     }
+
+    #[tokio::test]
+    async fn step_skips_node_requirement_gate() {
+        assert!(ensure_update_node("step").await.is_ok());
+        assert_eq!(
+            tool_version::npm_package_for_version("step", Some("1.0.0")),
+            None
+        );
+    }
 }

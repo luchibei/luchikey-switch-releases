@@ -126,6 +126,7 @@ fn parse_provider_deeplink(
             | "workbuddy"
             | "zcode"
             | "qoder"
+            | "stepcode"
     ) {
         return Err(AppError::InvalidInput(format!(
             "Invalid provider app type: '{app}'"
@@ -153,10 +154,10 @@ fn parse_provider_deeplink(
     // Extract optional fields
     let model = params.get("model").cloned();
     // 这几家的节点没有模型就选不到任何模型（见 `provider::build_pi_family_settings`）；
-    // WorkBuddy 的卡至少要一个模型才能保存，ZCode / Qoder 的自定义地址没有内置模型可回落
+    // WorkBuddy 的卡至少要一个模型才能保存，ZCode / Qoder / StepCode 的自定义地址没有内置模型可回落
     if matches!(
         app.as_str(),
-        "pi" | "mcode" | "kimi" | "dsh" | "omp" | "workbuddy" | "zcode" | "qoder"
+        "pi" | "mcode" | "kimi" | "dsh" | "omp" | "workbuddy" | "zcode" | "qoder" | "stepcode"
     ) && model.as_deref().is_none_or(|model| model.trim().is_empty())
     {
         return Err(AppError::InvalidInput(format!(
@@ -310,9 +311,10 @@ fn parse_prompt_deeplink(
             | "pi"
             | "mcode"
             | "copilot"
+            | "stepcode"
     ) {
         return Err(AppError::InvalidInput(format!(
-            "Invalid app type: must be 'claude', 'codex', 'gemini', 'agy', 'copilot', 'grokbuild', 'opencode', 'openclaw', 'hermes', 'pi', or 'mcode', got '{app}'"
+            "Invalid app type: must be 'claude', 'codex', 'gemini', 'agy', 'copilot', 'grokbuild', 'opencode', 'openclaw', 'hermes', 'pi', 'mcode', or 'stepcode', got '{app}'"
         )));
     }
 

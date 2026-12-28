@@ -608,6 +608,7 @@ export function PayStep({
               )}
               {kind === "crypto" && (
                 <CryptoDetails
+                  key={order.orderId}
                   order={order}
                   onCheckNow={() =>
                     void watch.checkNow().catch(() => undefined)

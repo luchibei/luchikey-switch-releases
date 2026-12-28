@@ -308,6 +308,16 @@ export function ToolCardDetails({
     mode === "relay" &&
     (codexWebSocket === "upgradable" || codexWebSocket === "blocked") &&
     Boolean(onUpgradeCodexWebSocket);
+  const modeStatusHint =
+    !missingCli && mode !== "relay"
+      ? t(
+          mode === "official"
+            ? "luchikey.tools.modeHintOfficial"
+            : mode === "other"
+              ? "luchikey.tools.modeHintOther"
+              : "luchikey.tools.modeHintNone",
+        )
+      : null;
 
   if (
     !keyInUse &&
@@ -319,7 +329,8 @@ export function ToolCardDetails({
     !showCodexImageRow &&
     !showProxyBadge &&
     !showCodexWsBadge &&
-    !showCodexWsUpgrade
+    !showCodexWsUpgrade &&
+    !modeStatusHint
   ) {
     return null;
   }
@@ -398,6 +409,15 @@ export function ToolCardDetails({
           title={t("luchikey.tools.keyName", { name: keyInUse.name })}
         >
           {t("luchikey.tools.keyName", { name: keyInUse.name })}
+        </p>
+      )}
+      {modeStatusHint && (
+        <p
+          data-testid="lk-tool-mode-hint"
+          title={modeStatusHint}
+          className={cn(LINE_CLASS, "text-[var(--lk-ink-3)]")}
+        >
+          {modeStatusHint}
         </p>
       )}
       {keyNotYours && (

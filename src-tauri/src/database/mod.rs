@@ -68,7 +68,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 /// 当前 Schema 版本号
 /// 每次修改表结构时递增，并在 schema.rs 中添加相应的迁移逻辑
-pub(crate) const SCHEMA_VERSION: i32 = 32;
+pub(crate) const SCHEMA_VERSION: i32 = 33;
 
 // 默认 4 KiB 页大小下，每批最多回收 2 MiB。
 const VACUUM_BATCH_PAGES: u32 = 512;
@@ -205,6 +205,7 @@ impl RecoverPoisoned for Option<crate::services::usage_stats::LogCountCache> {
 pub struct Database {
     pub(crate) conn: Arc<Mutex<Connection>>,
     pub(crate) read_cache: Arc<read_cache::ProxyReadCache>,
+    // 不看启用：只是按应用个数定数组长度
     pub(crate) route_revisions: Arc<[AtomicU64; AppType::ALL.len()]>,
     /// 请求日志总数缓存，见 `services::usage_stats::LogCountCache`
     pub(crate) log_count_cache: Arc<Mutex<Option<crate::services::usage_stats::LogCountCache>>>,
@@ -329,7 +330,17 @@ impl Database {
     ///
     /// 当磁盘上已存在更新版本的数据库（`user_version > SCHEMA_VERSION`）时，在任何 DDL / WAL
     /// 写入前立即返回 [`DatabaseInitOutcome::VersionTooNew`]，不触碰原库文件。
+    /// 升级已有库前必须先备份成功，否则返回 [`AppError::PreMigrationBackup`]，库保持原样。
     pub fn init_checked() -> Result<DatabaseInitOutcome, AppError> {
+        Self::init_checked_inner(true)
+    }
+
+    /// 同 [`Self::init_checked`]，但升级前备份失败时只记日志、继续升级。只在用户明确选择后调用。
+    pub(crate) fn init_checked_allowing_failed_backup() -> Result<DatabaseInitOutcome, AppError> {
+        Self::init_checked_inner(false)
+    }
+
+    fn init_checked_inner(require_backup: bool) -> Result<DatabaseInitOutcome, AppError> {
         let db_path = get_app_config_dir().join("cc-switch.db");
         let db_exists = db_path.exists();
 
@@ -379,9 +390,10 @@ impl Database {
 
         let schema_up_to_date =
             db_exists && stored_version == SCHEMA_VERSION && Self::has_core_schema_tables(&conn)?;
-        let needs_backup = db_exists
-            && stored_version < SCHEMA_VERSION
-            && (stored_version > 0 || Self::has_user_tables(&conn)?);
+        // An existing SQLite file may contain legacy user data even when
+        // PRAGMA user_version is 0. Back it up before any schema writes;
+        // only genuinely new installs may skip this safety gate.
+        let needs_backup = db_exists && stored_version < SCHEMA_VERSION;
 
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -392,33 +404,35 @@ impl Database {
 
         // 在 create_tables/migrate 改动旧库之前生成迁移前备份，
         // 避免新表或 DEFAULT 迁移在备份前已污染原始数据库映像。
+        // 备份失败默认 fail-closed 返回 PreMigrationBackup，仅用户显式确认时才放行。
         if needs_backup {
             log::info!(
-                "Creating pre-migration database backup (v{} → v{SCHEMA_VERSION})",
-                stored_version
+                "Creating pre-migration database backup (v{stored_version} → v{SCHEMA_VERSION})"
             );
             if let Err(e) = db.backup_database_file() {
                 let err_text = e.to_string();
-                log::error!(
-                    "Pre-migration backup failed (v{stored_version} → v{SCHEMA_VERSION}), continuing migration without backup snapshot: {err_text}"
-                );
                 pre_migration_backup_failures()
                     .lock()
                     .unwrap_or_else(|p| p.into_inner())
                     .push(PreMigrationBackupFailure {
                         from_version: stored_version,
                         to_version: SCHEMA_VERSION,
-                        error: err_text,
+                        error: err_text.clone(),
                     });
+                if require_backup {
+                    return Err(AppError::PreMigrationBackup(err_text));
+                }
+                log::warn!(
+                    "Pre-migration backup failed (v{stored_version} → v{SCHEMA_VERSION}), continuing at the user's request: {err_text}"
+                );
             }
         }
 
-        // 常规冷启动快路径：user_version == SCHEMA_VERSION 且全量核心表与必需索引齐全时跳过无条件 DDL 与迁移扫描。
+        // 常规冷启动快路径：user_version == SCHEMA_VERSION 且全量核心表、必需索引与最新列齐全时跳过无条件 DDL 与迁移扫描。
         if !schema_up_to_date {
             db.create_tables()?;
             db.apply_schema_migrations()?;
         }
-
         if let Err(e) = db.ensure_incremental_auto_vacuum() {
             log::warn!("Failed to ensure incremental auto-vacuum: {e}");
         }
@@ -439,9 +453,20 @@ impl Database {
 
     /// 初始化数据库连接并创建表
     ///
-    /// 数据库文件位于 `~/.cc-switch/cc-switch.db`
+    /// 数据库文件位于 `~/.luchikey-switch/cc-switch.db`。升级已有库前必须先备份成功，
+    /// 否则返回 [`AppError::PreMigrationBackup`]，库保持原样。
     pub fn init() -> Result<Self, AppError> {
-        match Self::init_checked()? {
+        Self::unwrap_init_outcome(Self::init_checked()?)
+    }
+
+    /// 同 [`Self::init`]，但升级前备份失败时只记日志、继续升级。只在用户明确选择后调用。
+    #[cfg_attr(not(test), allow(dead_code))]
+    pub(crate) fn init_allowing_failed_backup() -> Result<Self, AppError> {
+        Self::unwrap_init_outcome(Self::init_checked_allowing_failed_backup()?)
+    }
+
+    fn unwrap_init_outcome(outcome: DatabaseInitOutcome) -> Result<Self, AppError> {
+        match outcome {
             DatabaseInitOutcome::Ready(db) => Ok(db),
             DatabaseInitOutcome::VersionTooNew { version, supported } => {
                 Err(AppError::Database(format!(

@@ -269,6 +269,7 @@ fn import_codex_table(config: &mut MultiAppConfig, root: &toml::Table) -> Result
                             omp: false,
                             zcode: false,
                             qoder: false,
+                            stepcode: false,
                         },
                         description: None,
                         homepage: None,

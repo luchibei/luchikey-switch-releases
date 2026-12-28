@@ -233,4 +233,28 @@ describe("LoginForm mirror escape and synchronized prereq retries", () => {
       expect(usageApi.publicSettings).toHaveBeenCalledTimes(2);
     });
   });
+
+  it("shows auto-mirror and proxy recovery actions when agreement fails to load", async () => {
+    const user = userEvent.setup();
+    const onOpenProxy = vi.fn();
+    relayAccountApi.loginAgreement.mockRejectedValue(
+      relayError("timeout", "TIMEOUT"),
+    );
+
+    const pinnedClient = makeClient("https://sub2api.luchikey.com");
+    renderLoginForm(pinnedClient, { onOpenProxy });
+
+    const autoBtn = await screen.findByTestId("lk-agreement-auto-mirror");
+    expect(autoBtn).toHaveTextContent("切回自动选线");
+    const proxyBtn = screen.getByTestId("lk-agreement-open-proxy");
+    expect(proxyBtn).toHaveTextContent("检查代理设置");
+
+    await user.click(proxyBtn);
+    expect(onOpenProxy).toHaveBeenCalledTimes(1);
+
+    await user.click(autoBtn);
+    await waitFor(() =>
+      expect(relayAccountApi.setPreferredOrigin).toHaveBeenCalledWith(null),
+    );
+  });
 });

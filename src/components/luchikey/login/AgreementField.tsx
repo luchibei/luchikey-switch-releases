@@ -185,31 +185,130 @@ export function AgreementField({
   );
 }
 
-/** 协议还在加载时占位 */
-export function AgreementLoading() {
+export interface AgreementRecoveryOptions {
+  /** 当前锁定了手动线路：提供「切回自动选线」快捷操作 */
+  showAutoMirror?: boolean;
+  mirrorSwitching?: boolean;
+  onSwitchMirrorAuto?: () => void;
+  /** 打开网络与代理设置 */
+  onOpenProxy?: () => void;
+}
+
+const AGREEMENT_SLOW_LOAD_MS = 4_000;
+
+function AgreementRecoveryActions({
+  recovery,
+}: {
+  recovery?: AgreementRecoveryOptions;
+}) {
   const { t } = useTranslation();
+  const showAutoMirror = Boolean(
+    recovery?.showAutoMirror && recovery?.onSwitchMirrorAuto,
+  );
+  const showProxy = Boolean(recovery?.onOpenProxy);
+  if (!showAutoMirror && !showProxy) return null;
+
   return (
-    <div className="flex items-center gap-2 text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
-      <Loader2
-        className="lk-icon h-3.5 w-3.5 motion-safe:animate-spin"
-        aria-hidden="true"
-      />
-      {t("luchikey.login.agreePrefix")}…
+    <div className="flex flex-wrap items-center gap-1">
+      {showAutoMirror && (
+        <PillButton
+          type="button"
+          variant="link"
+          size="sm"
+          data-testid="lk-agreement-auto-mirror"
+          className="-ms-2 h-auto px-2 py-0.5 text-[12px]"
+          loading={recovery?.mirrorSwitching}
+          disabled={recovery?.mirrorSwitching}
+          onClick={recovery?.onSwitchMirrorAuto}
+        >
+          {t("luchikey.login.switchMirrorAuto")}
+        </PillButton>
+      )}
+      {showProxy && (
+        <PillButton
+          type="button"
+          variant="link"
+          size="sm"
+          data-testid="lk-agreement-open-proxy"
+          className={cn(
+            "h-auto px-2 py-0.5 text-[12px]",
+            !showAutoMirror && "-ms-2",
+          )}
+          onClick={recovery?.onOpenProxy}
+        >
+          {t("luchikey.nav.checkProxy")}
+        </PillButton>
+      )}
     </div>
   );
 }
 
-/** 协议没加载出来：点一下重新取（文字可能很长，用能换行的按钮，不用胶囊） */
-export function AgreementLoadFailed({ onRetry }: { onRetry: () => void }) {
+/** 协议还在加载时占位；持续较久时补出切线/代理排查引导 */
+export function AgreementLoading({
+  recovery,
+  slowAfterMs = AGREEMENT_SLOW_LOAD_MS,
+}: {
+  recovery?: AgreementRecoveryOptions;
+  slowAfterMs?: number;
+} = {}) {
+  const { t } = useTranslation();
+  const [slow, setSlow] = useState(false);
+  const hasRecovery = Boolean(
+    (recovery?.showAutoMirror && recovery?.onSwitchMirrorAuto) ||
+      recovery?.onOpenProxy,
+  );
+
+  useEffect(() => {
+    setSlow(false);
+    const timer = window.setTimeout(() => setSlow(true), slowAfterMs);
+    return () => window.clearTimeout(timer);
+  }, [slowAfterMs]);
+
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2 text-[12.5px] leading-[18px] text-[var(--lk-ink-3)]">
+        <Loader2
+          className="lk-icon h-3.5 w-3.5 shrink-0 motion-safe:animate-spin"
+          aria-hidden="true"
+        />
+        <span>{t("luchikey.login.agreementLoading")}</span>
+      </div>
+      {slow && (
+        <div
+          data-testid="lk-agreement-slow-hint"
+          className="flex flex-col gap-0.5 ps-[22px] text-[12px] leading-[17px] text-[var(--lk-ink-3)]"
+        >
+          <span>{t("luchikey.login.agreementLoadingSlow")}</span>
+          {hasRecovery && <AgreementRecoveryActions recovery={recovery} />}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** 协议没加载出来：点一下重新取，并附切回自动选线/检查代理引导 */
+export function AgreementLoadFailed({
+  onRetry,
+  recovery,
+}: {
+  onRetry: () => void;
+  recovery?: AgreementRecoveryOptions;
+}) {
   const { t } = useTranslation();
   return (
-    <button
-      type="button"
-      className="-my-1.5 flex min-h-9 items-center gap-2 self-start rounded-[10px] py-1.5 text-start text-[12.5px] font-semibold leading-[18px] text-[var(--lk-danger-fg)] hover:underline"
-      onClick={onRetry}
-    >
-      <RefreshCw className="lk-icon h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      {t("luchikey.login.agreementLoadFailed")}
-    </button>
+    <div className="flex flex-col gap-1">
+      <button
+        type="button"
+        className="-my-1.5 flex min-h-9 items-center gap-2 self-start rounded-[10px] py-1.5 text-start text-[12.5px] font-semibold leading-[18px] text-[var(--lk-danger-fg)] hover:underline"
+        onClick={onRetry}
+      >
+        <RefreshCw
+          className="lk-icon h-3.5 w-3.5 shrink-0"
+          aria-hidden="true"
+        />
+        {t("luchikey.login.agreementLoadFailed")}
+      </button>
+      <AgreementRecoveryActions recovery={recovery} />
+    </div>
   );
 }

@@ -4,18 +4,22 @@ import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { EDITION_MESSAGES } from "@/i18n/brand";
+import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import { createTestQueryClient } from "../../../utils/testQueryClient";
 import {
   AGREEMENT,
+  SIGNED_OUT,
   gatewaySettings,
   relayError,
   signedInAs,
 } from "./authFixtures";
 
 const relayAccountApi = vi.hoisted(() => ({
+  status: vi.fn(),
   loginAgreement: vi.fn(),
   captcha: vi.fn(),
   register: vi.fn(),
+  setPreferredOrigin: vi.fn(),
 }));
 const authApi = vi.hoisted(() => ({
   sendVerifyCode: vi.fn(),
@@ -88,6 +92,16 @@ beforeAll(() => {
 beforeEach(() => {
   localStorage.clear();
   localStorage.setItem("luchikey-login-agreement", "r1");
+  relayAccountApi.status.mockReset().mockResolvedValue(SIGNED_OUT);
+  relayAccountApi.setPreferredOrigin.mockReset().mockResolvedValue({
+    ...SIGNED_OUT,
+    preferredOrigin: null,
+    effectiveOrigin: "https://luchikeyai.com",
+    availableOrigins: [
+      "https://luchikeyai.com",
+      "https://sub2api.luchikey.com",
+    ],
+  });
   relayAccountApi.loginAgreement.mockReset().mockResolvedValue(AGREEMENT);
   relayAccountApi.captcha.mockReset().mockResolvedValue({
     captchaId: "cap-1",
@@ -549,5 +563,47 @@ describe("RegisterForm", () => {
     expect(
       screen.getByText("不支持使用临时或一次性邮箱，请换用常用邮箱"),
     ).toBeInTheDocument();
+  });
+
+  it("shows auto-mirror and proxy recovery actions when agreement fails to load", async () => {
+    const user = userEvent.setup();
+    const onOpenProxy = vi.fn();
+    relayAccountApi.loginAgreement.mockRejectedValueOnce(
+      relayError("timeout", "TIMEOUT"),
+    );
+
+    const qc = createTestQueryClient();
+    qc.setQueryData(relayQueryKeys.status, {
+      ...SIGNED_OUT,
+      preferredOrigin: "https://sub2api.luchikey.com",
+      effectiveOrigin: "https://sub2api.luchikey.com",
+      availableOrigins: [
+        "https://luchikeyai.com",
+        "https://sub2api.luchikey.com",
+      ],
+    });
+
+    render(
+      <QueryClientProvider client={qc}>
+        <RegisterForm
+          settings={gatewaySettings()}
+          initialEmail=""
+          onEmailChange={vi.fn()}
+          onRegistered={vi.fn()}
+          onSignIn={vi.fn()}
+          onOpenProxy={onOpenProxy}
+        />
+      </QueryClientProvider>,
+    );
+
+    const autoBtn = await screen.findByTestId("lk-agreement-auto-mirror");
+    expect(autoBtn).toHaveTextContent("切回自动选线");
+    await user.click(screen.getByTestId("lk-agreement-open-proxy"));
+    expect(onOpenProxy).toHaveBeenCalledTimes(1);
+
+    await user.click(autoBtn);
+    await waitFor(() =>
+      expect(relayAccountApi.setPreferredOrigin).toHaveBeenCalledWith(null),
+    );
   });
 });

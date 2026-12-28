@@ -135,7 +135,8 @@ impl Database {
             enabled_pi BOOLEAN NOT NULL DEFAULT 0,
             enabled_omp BOOLEAN NOT NULL DEFAULT 0,
             enabled_zcode BOOLEAN NOT NULL DEFAULT 0,
-            enabled_qoder BOOLEAN NOT NULL DEFAULT 0
+            enabled_qoder BOOLEAN NOT NULL DEFAULT 0,
+            enabled_stepcode BOOLEAN NOT NULL DEFAULT 0
         )",
             [],
         )
@@ -173,6 +174,7 @@ impl Database {
             enabled_codebuddy BOOLEAN NOT NULL DEFAULT 0,
             enabled_zcode BOOLEAN NOT NULL DEFAULT 0,
             enabled_qoder BOOLEAN NOT NULL DEFAULT 0,
+            enabled_stepcode BOOLEAN NOT NULL DEFAULT 0,
             enabled_hermes BOOLEAN NOT NULL DEFAULT 0,
             installed_at INTEGER NOT NULL DEFAULT 0,
             content_hash TEXT,
@@ -424,7 +426,7 @@ impl Database {
         Self::add_column_if_missing(conn, "session_log_sync", "parser_state", "TEXT")?;
 
         // 历史兼容补列（保留给旧版未完整建表的库；注意：init_checked() 在
-        // user_version == SCHEMA_VERSION 且全量核心表与索引齐全时会走启动快路径跳过 DDL，
+        // user_version == SCHEMA_VERSION 且全量核心表、索引与最新列齐全时会走启动快路径跳过 DDL，
         // 今后任何新增表/列/索引都必须递增 SCHEMA_VERSION 并在迁移中落地）。
         Self::add_column_if_missing(conn, "proxy_request_logs", "reasoning_effort", "TEXT")?;
         // Codex 的 Fast / 长上下文加价标签，同样只补可空列
@@ -435,6 +437,8 @@ impl Database {
             "reasoning_effort_synced",
             "INTEGER NOT NULL DEFAULT 0",
         )?;
+        // v33 快路径自愈补列：若 v33 库缺失 Step Code 开关列，快路径回退到 create_tables 时可自动修复。
+        Self::ensure_stepcode_columns(conn)?;
 
         // Session detail rows are pruned after rollup, so request IDs needed
         // for fork/rewrite deduplication live in a compact durable ledger.
@@ -843,21 +847,16 @@ impl Database {
                         Self::set_user_version(conn, 31)?;
                     }
                     31 => {
-                        log::info!(
-                            "迁移数据库从 v31 到 v32（添加 stream_check_logs 时间索引与零成本回填部分索引）"
-                        );
-                        if Self::table_exists(conn, "stream_check_logs")? {
-                            conn.execute(
-                                "CREATE INDEX IF NOT EXISTS idx_stream_check_logs_tested_at
-                                 ON stream_check_logs(tested_at)",
-                                [],
-                            )
-                            .map_err(|e| {
-                                AppError::Database(format!("创建连通检测日志时间索引失败: {e}"))
-                            })?;
-                        }
-                        Self::create_request_logs_usage_indexes_if_supported(conn)?;
+                        log::info!("迁移数据库从 v31 到 v32（MCP/Skills 添加 Step Code 支持）");
+                        Self::migrate_v31_to_v32(conn)?;
                         Self::set_user_version(conn, 32)?;
+                    }
+                    32 => {
+                        log::info!(
+                            "迁移数据库从 v32 到 v33（幂等补齐 Step Code 列、stream_check_logs 时间索引与零成本回填部分索引）"
+                        );
+                        Self::migrate_v32_to_v33(conn)?;
+                        Self::set_user_version(conn, 33)?;
                     }
                     _ => {
                         return Err(AppError::Database(format!(
@@ -882,6 +881,45 @@ impl Database {
                 Err(e)
             }
         }
+    }
+
+    /// 幂等确保 `mcp_servers` 与 `skills` 具备 `enabled_stepcode` 列。
+    fn ensure_stepcode_columns(conn: &Connection) -> Result<(), AppError> {
+        for table in ["mcp_servers", "skills"] {
+            if Self::table_exists(conn, table)? {
+                Self::add_column_if_missing(
+                    conn,
+                    table,
+                    "enabled_stepcode",
+                    "BOOLEAN NOT NULL DEFAULT 0",
+                )?;
+            }
+        }
+        Ok(())
+    }
+
+    /// v31 -> v32 迁移：Step Code 的 MCP 与 Skills 开关。
+    fn migrate_v31_to_v32(conn: &Connection) -> Result<(), AppError> {
+        Self::ensure_stepcode_columns(conn)
+    }
+
+    /// v32 -> v33 迁移：合并 LuchiKey v1.0.67 的 v32 索引迁移与上游 v4.0.64 的 v32 Step Code 迁移。
+    ///
+    /// LuchiKey v1.0.67 曾将 `stream_check_logs`/`proxy_request_logs` 索引记作 v32（无 `enabled_stepcode`），
+    /// 而上游 v4.0.64 将 `enabled_stepcode` 记作 v32（无上述索引）。
+    /// 本迁移按幂等方式同时补齐两侧变更，兼容全新库、v31 库、LuchiKey v1.0.67 v32 库及上游 v4.0.64 v32 库。
+    fn migrate_v32_to_v33(conn: &Connection) -> Result<(), AppError> {
+        Self::ensure_stepcode_columns(conn)?;
+        if Self::table_exists(conn, "stream_check_logs")? {
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_stream_check_logs_tested_at
+                 ON stream_check_logs(tested_at)",
+                [],
+            )
+            .map_err(|e| AppError::Database(format!("创建连通检测日志时间索引失败: {e}")))?;
+        }
+        Self::create_request_logs_usage_indexes_if_supported(conn)?;
+        Ok(())
     }
 
     /// v27 -> v28 迁移：CodeBuddy 的 MCP 与 Skills 开关。
@@ -4537,8 +4575,8 @@ impl Database {
         })
     }
 
-    /// 检查当前数据库是否已经包含全部 17 张核心业务表及全部必需索引
-    /// （用于 `user_version == SCHEMA_VERSION` 启动快路径的完整兜底校验；缺任一表或索引即回退执行 DDL/迁移）。
+    /// 检查当前数据库是否已经包含全部 17 张核心业务表、全部必需索引及最新 v33 关键列
+    /// （用于 `user_version == SCHEMA_VERSION` 启动快路径的完整兜底校验；缺任一表、索引或关键列即回退执行 DDL/迁移）。
     pub(crate) fn has_core_schema_tables(conn: &Connection) -> Result<bool, AppError> {
         const CORE_TABLES: &[&str] = &[
             "providers",
@@ -4597,7 +4635,11 @@ impl Database {
                 |row| row.get(0),
             )
             .map_err(|e| AppError::Database(format!("校验核心表与索引结构失败: {e}")))?;
-        Ok(count as usize == CORE_TABLES.len() + REQUIRED_INDEXES.len())
+        if count as usize != CORE_TABLES.len() + REQUIRED_INDEXES.len() {
+            return Ok(false);
+        }
+        Ok(Self::has_column(conn, "mcp_servers", "enabled_stepcode")?
+            && Self::has_column(conn, "skills", "enabled_stepcode")?)
     }
 
     /// 确保模型定价表具备默认数据
@@ -5274,6 +5316,39 @@ mod tests {
         Database::apply_schema_migrations_on_conn(&fresh)?;
         for table in ["mcp_servers", "skills"] {
             assert!(Database::has_column(&fresh, table, "enabled_qoder")?);
+        }
+        Ok(())
+    }
+
+    /// v31 库（还没有 Step Code）升级后两张表都有 `enabled_stepcode`，已有行默认 0；全新库同样有这一列。
+    #[test]
+    fn stepcode_migration_adds_enabled_stepcode_to_v31_and_fresh_databases() -> Result<(), AppError>
+    {
+        let conn = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&conn)?;
+        for table in ["mcp_servers", "skills"] {
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} DROP COLUMN enabled_stepcode;"
+            ))?;
+        }
+        conn.execute_batch("INSERT INTO mcp_servers (id, name, server_config, enabled_qoder) VALUES ('m', 'm', '{\"command\":\"echo\"}', 1); INSERT INTO skills (id, name, directory, enabled_qoder) VALUES ('s', 's', 's', 1);")?;
+        Database::set_user_version(&conn, 31)?;
+        Database::apply_schema_migrations_on_conn(&conn)?;
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+        for (table, id) in [("mcp_servers", "m"), ("skills", "s")] {
+            let flags = conn.query_row(
+                &format!("SELECT enabled_qoder, enabled_stepcode FROM {table} WHERE id = '{id}'"),
+                [],
+                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)),
+            )?;
+            assert_eq!(flags, (1, 0), "{table}");
+        }
+
+        let fresh = Connection::open_in_memory()?;
+        Database::create_tables_on_conn(&fresh)?;
+        Database::apply_schema_migrations_on_conn(&fresh)?;
+        for table in ["mcp_servers", "skills"] {
+            assert!(Database::has_column(&fresh, table, "enabled_stepcode")?);
         }
         Ok(())
     }
@@ -6292,6 +6367,17 @@ mod tests {
         );
         Database::create_tables_on_conn(&conn)?;
         assert!(Database::has_core_schema_tables(&conn)?);
+
+        // Dropping v33 enabled_stepcode columns must also invalidate fast-path and be repaired.
+        for table in ["mcp_servers", "skills"] {
+            conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN enabled_stepcode;"))?;
+            assert!(
+                !Database::has_core_schema_tables(&conn)?,
+                "missing {table}.enabled_stepcode must disable fast-path"
+            );
+            Database::create_tables_on_conn(&conn)?;
+            assert!(Database::has_core_schema_tables(&conn)?);
+        }
         Ok(())
     }
 }

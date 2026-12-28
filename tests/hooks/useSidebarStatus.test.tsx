@@ -9,8 +9,8 @@ import type { Settings } from "@/types";
 const mocks = vi.hoisted(() => ({
   getSettings: vi.fn(),
   authGetStatus: vi.fn(),
-  getAppMode: vi.fn(),
   getProxyStatus: vi.fn(),
+  appModes: {} as Record<string, "direct" | "route" | "stack">,
 }));
 
 vi.mock("@/lib/api/settings", () => ({
@@ -31,7 +31,6 @@ vi.mock("@/lib/api/auth", () => ({
 
 vi.mock("@/lib/api/proxy", () => ({
   proxyApi: {
-    getAppMode: (...args: unknown[]) => mocks.getAppMode(...args),
     getProxyStatus: (...args: unknown[]) => mocks.getProxyStatus(...args),
   },
 }));
@@ -39,6 +38,7 @@ vi.mock("@/lib/api/proxy", () => ({
 vi.mock("@/lib/query/proxy", () => ({
   proxyKeys: { status: ["proxy", "status"] },
   useProxyStatusQuery: () => ({ data: { running: false } }),
+  useAppModes: () => mocks.appModes,
 }));
 
 vi.mock("@/lib/query/usage", () => ({
@@ -85,7 +85,7 @@ function createWrapper(
 describe("useSidebarStatus authNeedsAttention", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.getAppMode.mockResolvedValue({ mode: "direct" });
+    mocks.appModes = {};
     mocks.getProxyStatus.mockResolvedValue({ running: false });
     mocks.authGetStatus.mockResolvedValue({ accounts: [] });
   });
@@ -176,7 +176,7 @@ describe("useSidebarStatus authNeedsAttention", () => {
 describe("useSidebarStatus proxyStatus polling deduplication (R1)", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mocks.getAppMode.mockResolvedValue({ mode: "route" });
+    mocks.appModes = { claude: "route" };
     mocks.getProxyStatus.mockResolvedValue({ running: true });
     mocks.authGetStatus.mockResolvedValue({ accounts: [] });
   });

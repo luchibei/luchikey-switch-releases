@@ -70,19 +70,20 @@ export function LuchiKeyWhatsNewDialog({
     }
   }, [deferred]);
 
+  const justReleased =
+    prevDeferredRef.current && !deferred && !hasShownRef.current;
+
   const visible =
     open &&
-    (hasShownRef.current || (!deferred && !waitForDeferred && !cooldownActive));
-
-  if (visible) {
-    hasShownRef.current = true;
-  }
+    (hasShownRef.current ||
+      (!deferred && !waitForDeferred && !cooldownActive && !justReleased));
 
   useEffect(() => {
-    onOpenChange?.(visible);
     if (visible) {
+      hasShownRef.current = true;
       deferPopupsThisSession();
     }
+    onOpenChange?.(visible);
   }, [onOpenChange, visible]);
 
   useEffect(() => {

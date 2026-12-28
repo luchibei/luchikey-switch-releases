@@ -6,6 +6,7 @@ import {
   AgreementLoading,
   readAgreedRevision,
   storeAgreedRevision,
+  type AgreementRecoveryOptions,
 } from "./AgreementField";
 
 /**
@@ -47,18 +48,25 @@ export function AgreementGateField({
   gate,
   disabled,
   attention,
+  recovery,
   onAgreed,
 }: {
   gate: AgreementGate;
   disabled: boolean;
   attention?: number;
+  recovery?: AgreementRecoveryOptions;
   /** 勾上了：表单可以清掉「请先勾选」的提示 */
   onAgreed: () => void;
 }) {
   const { query } = gate;
-  if (query.isLoading) return <AgreementLoading />;
+  if (query.isLoading) return <AgreementLoading recovery={recovery} />;
   if (query.isError) {
-    return <AgreementLoadFailed onRetry={() => void query.refetch()} />;
+    return (
+      <AgreementLoadFailed
+        onRetry={() => void query.refetch()}
+        recovery={recovery}
+      />
+    );
   }
   if (!query.data?.enabled) return null;
   return (

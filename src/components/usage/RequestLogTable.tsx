@@ -57,8 +57,6 @@ import {
 
 interface RequestLogTableProps {
   range: UsageRangeSelection;
-  /** 旧接口保留；时间范围由页面顶部的筛选统一控制 */
-  rangeLabel?: string;
   appType?: string;
   providerName?: string;
   model?: string;
@@ -137,6 +135,7 @@ const APP_SHORT_NAME: Record<AppId, string> = {
   workbuddy: "WorkBuddy",
   codebuddy: "CodeBuddy",
   zcode: "ZCode",
+  stepcode: "Step Code",
 };
 
 export function appShortName(appType: string): string {

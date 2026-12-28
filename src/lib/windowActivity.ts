@@ -37,8 +37,8 @@ export function initializeWindowActivity() {
   initialized = true;
 
   // Visible monitoring windows must keep refreshing while the user works in a
-  // terminal. Only hidden/minimized windows pause Query; focus controls the
-  // decorative heartbeat. Native visibility covers WebViews that remain
+  // terminal. Only hidden/minimized windows pause Query; focus only drives
+  // subscribeWindowFocus. Native visibility covers WebViews that remain
   // document-visible after being hidden.
   focusManager.setEventListener((handleFocus) => {
     const currentWindow = isTauri() ? getCurrentWindow() : undefined;
@@ -120,7 +120,7 @@ export function initializeWindowActivity() {
         ]);
         if (disposed) return;
         // Register before snapshots so transitions during setup cannot be lost.
-        // Visibility must not wait for the separate decorative focus snapshot.
+        // Visibility must not wait for the separate focus snapshot.
         void refreshVisibility();
         const revision = focusRevision;
         try {

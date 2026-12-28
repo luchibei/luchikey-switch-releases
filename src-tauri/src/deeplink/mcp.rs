@@ -306,6 +306,7 @@ pub fn import_mcp_from_deeplink(
             request.resource
         )));
     }
+    crate::scope::Feature::Mcp.require()?;
 
     // Extract and validate apps parameter
     let apps_str = request
@@ -443,6 +444,7 @@ pub(crate) fn parse_mcp_apps(apps_str: &str) -> Result<McpApps, AppError> {
         omp: false,
         zcode: false,
         qoder: false,
+        stepcode: false,
     };
 
     let mut saw_openclaw = false;
@@ -470,6 +472,7 @@ pub(crate) fn parse_mcp_apps(apps_str: &str) -> Result<McpApps, AppError> {
             "omp" => apps.omp = true,
             "zcode" => apps.zcode = true,
             "qoder" => apps.qoder = true,
+            "stepcode" => apps.stepcode = true,
             other => {
                 return Err(AppError::InvalidInput(format!(
                     "Invalid app in 'apps': {other}"

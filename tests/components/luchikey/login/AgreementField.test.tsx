@@ -5,7 +5,11 @@ import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import type { RelayLoginAgreement } from "@/lib/api/relayAccount";
-import { AgreementField } from "@/components/luchikey/login/AgreementField";
+import {
+  AgreementField,
+  AgreementLoadFailed,
+  AgreementLoading,
+} from "@/components/luchikey/login/AgreementField";
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
@@ -137,5 +141,64 @@ describe("AgreementField", () => {
     } finally {
       await i18n.changeLanguage("zh");
     }
+  });
+
+  it("shows explicit loading copy instead of truncated agreePrefix and exposes slow-load recovery actions", async () => {
+    vi.useFakeTimers();
+    try {
+      const onSwitchMirrorAuto = vi.fn();
+      const onOpenProxy = vi.fn();
+
+      render(
+        <AgreementLoading
+          recovery={{
+            showAutoMirror: true,
+            onSwitchMirrorAuto,
+            onOpenProxy,
+          }}
+        />,
+      );
+
+      expect(screen.getByText("正在加载服务协议…")).toBeInTheDocument();
+      expect(screen.queryByText("我已阅读并同意…")).toBeNull();
+      expect(screen.queryByTestId("lk-agreement-slow-hint")).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(screen.queryByTestId("lk-agreement-slow-hint")).toBeNull();
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(screen.getByTestId("lk-agreement-slow-hint")).toBeInTheDocument();
+      expect(screen.getByTestId("lk-agreement-auto-mirror")).toHaveTextContent(
+        "切回自动选线",
+      );
+      expect(screen.getByTestId("lk-agreement-open-proxy")).toHaveTextContent(
+        "检查代理设置",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("exposes auto-mirror and proxy recovery actions on AgreementLoadFailed", async () => {
+    const user = userEvent.setup();
+    const onRetry = vi.fn();
+    const onSwitchMirrorAuto = vi.fn();
+    const onOpenProxy = vi.fn();
+
+    render(
+      <AgreementLoadFailed
+        onRetry={onRetry}
+        recovery={{
+          showAutoMirror: true,
+          onSwitchMirrorAuto,
+          onOpenProxy,
+        }}
+      />,
+    );
+
+    await user.click(screen.getByTestId("lk-agreement-auto-mirror"));
+    expect(onSwitchMirrorAuto).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByTestId("lk-agreement-open-proxy"));
+    expect(onOpenProxy).toHaveBeenCalledTimes(1);
   });
 });

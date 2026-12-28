@@ -801,18 +801,30 @@ export function RegisterForm({
 
       {!settings.emailVerifyEnabled && showCaptcha && captchaField}
 
-      {gate.query.isError ? (
-        <AgreementLoadFailed onRetry={handleAgreementRetry} />
-      ) : (
-        <AgreementGateField
-          gate={gate}
-          disabled={formBusy}
-          attention={agreementAttention}
-          onAgreed={() =>
-            setFormError((current) => (current?.agreement ? null : current))
-          }
-        />
-      )}
+      {(() => {
+        const agreementRecovery = {
+          showAutoMirror: preferredOrigin !== null,
+          mirrorSwitching,
+          onSwitchMirrorAuto: () => void selectMirror(null),
+          onOpenProxy,
+        };
+        return gate.query.isError ? (
+          <AgreementLoadFailed
+            onRetry={handleAgreementRetry}
+            recovery={agreementRecovery}
+          />
+        ) : (
+          <AgreementGateField
+            gate={gate}
+            disabled={formBusy}
+            attention={agreementAttention}
+            recovery={agreementRecovery}
+            onAgreed={() =>
+              setFormError((current) => (current?.agreement ? null : current))
+            }
+          />
+        );
+      })()}
 
       {formError && (
         <FormAlert

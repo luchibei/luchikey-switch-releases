@@ -150,6 +150,37 @@ describe("LuchiKeyWhatsNewDialog", () => {
     expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
+  it("enforces the 450ms cooldown after deferred flips from true to false (hidden at 449ms, shown at 450ms)", async () => {
+    vi.useFakeTimers();
+    try {
+      window.localStorage.setItem(LUCHIKEY_WHATS_NEW_STORAGE_KEY, "1.0.56");
+      getVersionMock.mockResolvedValue("1.0.57");
+
+      const { rerender } = render(<LuchiKeyWhatsNewDialog deferred />);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(getVersionMock).toHaveBeenCalledTimes(1);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+
+      rerender(<LuchiKeyWhatsNewDialog deferred={false} />);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(isPopupsDeferredThisSession()).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(449);
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+      expect(isPopupsDeferredThisSession()).toBe(false);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+      expect(isPopupsDeferredThisSession()).toBe(true);
+
+      // Once shown, turning deferred back on does not close it mid-read
+      rerender(<LuchiKeyWhatsNewDialog deferred />);
+      expect(screen.getByRole("dialog")).toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("defines non-empty zh, zh-TW, and en copy for every whats-new entry", () => {
     for (const [version, entry] of Object.entries(LUCHIKEY_WHATS_NEW)) {
       expect(entry.version).toBe(version);

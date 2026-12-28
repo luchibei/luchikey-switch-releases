@@ -1,10 +1,36 @@
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import {
+  existsSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import picomatch from "picomatch";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
+
+function resolveBash(): { bin: string; extraPath?: string } {
+  if (process.platform === "win32") {
+    for (const candidate of [
+      "C:\\Program Files\\Git\\usr\\bin\\bash.exe",
+      "C:\\Program Files\\Git\\bin\\bash.exe",
+    ]) {
+      if (existsSync(candidate)) {
+        const usrBin = "C:\\Program Files\\Git\\usr\\bin";
+        return {
+          bin: candidate,
+          extraPath: existsSync(usrBin) ? usrBin : path.dirname(candidate),
+        };
+      }
+    }
+  }
+  return { bin: "bash" };
+}
+
+const BASH = resolveBash();
 
 interface Step {
   id?: string;
@@ -46,9 +72,17 @@ function executeStep(step: Step, env: Record<string, string>, prefix = "") {
   const dir = mkdtempSync(path.join(tmpdir(), "cc-switch-ci-scope-"));
   const output = path.join(dir, "outputs");
   try {
-    execFileSync("bash", ["-e", "-c", `${prefix}\n${step.run}`], {
+    const envWithPath: NodeJS.ProcessEnv = {
+      ...process.env,
+      ...env,
+      GITHUB_OUTPUT: output,
+    };
+    if (BASH.extraPath) {
+      envWithPath.PATH = `${BASH.extraPath}${path.delimiter}${envWithPath.PATH ?? ""}`;
+    }
+    execFileSync(BASH.bin, ["-e", "-c", `${prefix}\n${step.run}`], {
       cwd: root,
-      env: { ...process.env, ...env, GITHUB_OUTPUT: output },
+      env: envWithPath,
       stdio: "pipe",
     });
     return Object.fromEntries(

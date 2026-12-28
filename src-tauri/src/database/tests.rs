@@ -11,6 +11,151 @@ use serde_json::json;
 use std::collections::HashMap;
 use tempfile::NamedTempFile;
 
+// Startup must reject a database created by a newer app before create_tables
+// changes even one schema object. Test only uses a synthetic SQLite file.
+#[test]
+#[serial_test::serial]
+fn database_init_rejects_future_version_before_any_schema_write() -> Result<(), AppError> {
+    struct RestoreTestHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreTestHome {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("synthetic future-version home");
+    let _restore = RestoreTestHome(std::env::var_os("CC_SWITCH_TEST_HOME"));
+    std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+    let config_dir = crate::config::get_app_config_dir();
+    assert!(config_dir.starts_with(temp.path()));
+    std::fs::create_dir_all(&config_dir).expect("create synthetic config");
+    let db_path = config_dir.join("cc-switch.db");
+    let conn = Connection::open(&db_path)?;
+    conn.execute_batch(
+        "CREATE TABLE future_only_sentinel (marker TEXT NOT NULL);\
+         INSERT INTO future_only_sentinel VALUES ('preserve-newer-data');",
+    )?;
+    Database::set_user_version(&conn, SCHEMA_VERSION + 1)?;
+    drop(conn);
+
+    let rejected = Database::init();
+    assert!(
+        rejected.is_err(),
+        "unsupported future schema must be rejected"
+    );
+    let conn = Connection::open(&db_path)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION + 1);
+    assert!(
+        !Database::table_exists(&conn, "providers")?,
+        "future-version startup must not create even normal app tables"
+    );
+    let marker: String = conn.query_row("SELECT marker FROM future_only_sentinel", [], |row| {
+        row.get(0)
+    })?;
+    assert_eq!(marker, "preserve-newer-data");
+    Ok(())
+}
+
+// An upgrade safety backup must capture committed rows still living in the
+// source database's WAL, not merely the checkpointed main .db image.
+#[test]
+#[serial_test::serial]
+fn pre_migration_backup_wal_rows_remain_recoverable() -> Result<(), AppError> {
+    struct RestoreTestHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreTestHome {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("synthetic WAL database home");
+    let _restore = RestoreTestHome(std::env::var_os("CC_SWITCH_TEST_HOME"));
+    std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+    let config_dir = crate::config::get_app_config_dir();
+    assert!(config_dir.starts_with(temp.path()));
+    std::fs::create_dir_all(&config_dir).expect("create synthetic config");
+    let db_path = config_dir.join("cc-switch.db");
+
+    // Keep this writer connection open: its committed sentinel must still be
+    // available in the WAL when Database::init takes the safety snapshot.
+    let conn = Connection::open(&db_path)?;
+    let journal_mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+    assert_eq!(journal_mode.to_ascii_lowercase(), "wal");
+    Database::create_tables_on_conn(&conn)?;
+    conn.execute_batch("ALTER TABLE mcp_servers DROP COLUMN enabled_omp; ALTER TABLE mcp_servers DROP COLUMN enabled_dsh; ALTER TABLE skills DROP COLUMN enabled_dsh;")?;
+    conn.execute(
+        "INSERT INTO mcp_servers (id, name, server_config) VALUES (?1, ?2, ?3)",
+        params!["wal-safety-sentinel", "committed-in-wal", "{}"],
+    )?;
+    Database::set_user_version(&conn, 22)?;
+    assert!(
+        db_path.with_file_name("cc-switch.db-wal").exists(),
+        "fixture should retain WAL while writer connection is open"
+    );
+
+    // Block backup creation without touching a real profile or live DB.
+    let backup_dir = config_dir.join("backups");
+    std::fs::write(&backup_dir, b"synthetic blocked backups directory").expect("block backup");
+    let refused = Database::init();
+    assert!(
+        refused.is_err(),
+        "migration must refuse an existing WAL database when backup fails"
+    );
+    assert_eq!(Database::get_user_version(&conn)?, 22);
+    assert!(!Database::has_column(&conn, "mcp_servers", "enabled_omp")?);
+    assert!(!Database::has_column(&conn, "mcp_servers", "enabled_dsh")?);
+    let before: String = conn.query_row(
+        "SELECT name FROM mcp_servers WHERE id = 'wal-safety-sentinel'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(before, "committed-in-wal");
+
+    std::fs::remove_file(&backup_dir).expect("clear synthetic obstruction");
+    let upgraded = Database::init()?;
+    drop(upgraded);
+    let after = Connection::open(&db_path)?;
+    assert_eq!(Database::get_user_version(&after)?, SCHEMA_VERSION);
+    let marker: String = after.query_row(
+        "SELECT name FROM mcp_servers WHERE id = 'wal-safety-sentinel'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(marker, "committed-in-wal");
+
+    let mut found_recoverable_snapshot = false;
+    for entry in std::fs::read_dir(&backup_dir).expect("list synthetic backups") {
+        let path = entry.expect("backup entry").path();
+        if path.extension().is_none_or(|ext| ext != "db") {
+            continue;
+        }
+        let saved = Connection::open(&path)?;
+        if Database::get_user_version(&saved)? != 22 {
+            continue;
+        }
+        let preserved: String = saved.query_row(
+            "SELECT name FROM mcp_servers WHERE id = 'wal-safety-sentinel'",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(preserved, "committed-in-wal");
+        assert!(!Database::has_column(&saved, "mcp_servers", "enabled_omp")?);
+        assert!(!Database::has_column(&saved, "mcp_servers", "enabled_dsh")?);
+        found_recoverable_snapshot = true;
+    }
+    assert!(
+        found_recoverable_snapshot,
+        "pre-migration v22 safety backup must include committed WAL rows"
+    );
+    Ok(())
+}
+
 const LEGACY_SCHEMA_SQL: &str = r#"
     CREATE TABLE providers (
         id TEXT NOT NULL,
@@ -1861,8 +2006,8 @@ fn ensure_incremental_auto_vacuum_rebuilds_existing_file_db() {
 fn vacuum_fixture() -> (NamedTempFile, Mutex<Connection>) {
     let temp = NamedTempFile::new().expect("create temp db file");
     let conn = Connection::open(temp.path()).expect("open temp db");
-    conn.execute("PRAGMA auto_vacuum = INCREMENTAL;", [])
-        .expect("set incremental auto_vacuum");
+    conn.execute_batch("PRAGMA page_size = 4096; PRAGMA auto_vacuum = INCREMENTAL;")
+        .expect("set page size and incremental auto_vacuum");
     Database::configure_connection(&conn).expect("enable WAL");
     conn.execute_batch(
         "CREATE TABLE bulk (payload BLOB);
@@ -1955,6 +2100,273 @@ fn migration_v22_to_v23_adds_enabled_omp_to_mcp_servers_only() {
         )
         .expect("read mcp row");
     assert_eq!((pi, omp), (1, 0));
+}
+// The companion case is genuinely new installation: no existing DB means
+// there is no user data to protect, even when backups/ is obstructed.
+#[test]
+#[serial_test::serial]
+fn pre_migration_backup_gate_allows_brand_new_database() -> Result<(), AppError> {
+    struct RestoreTestHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreTestHome {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+    let temp = tempfile::tempdir().expect("synthetic new-install home");
+    let _restore = RestoreTestHome(std::env::var_os("CC_SWITCH_TEST_HOME"));
+    std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+    let config_dir = crate::config::get_app_config_dir();
+    assert!(config_dir.starts_with(temp.path()));
+    std::fs::create_dir_all(&config_dir).expect("make synthetic config");
+    let backup_dir = config_dir.join("backups");
+    std::fs::write(&backup_dir, b"synthetic directory obstruction").expect("block backups");
+    let db_path = config_dir.join("cc-switch.db");
+    assert!(
+        !db_path.exists(),
+        "fixture must represent a new installation"
+    );
+    let db = Database::init()?;
+    drop(db);
+    let conn = Connection::open(&db_path)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    assert_eq!(
+        std::fs::read(&backup_dir).expect("unchanged obstruction"),
+        b"synthetic directory obstruction"
+    );
+    Ok(())
+}
+
+// An existing unversioned SQLite file can contain real legacy records.
+// Treat it differently from a genuinely new install when deciding whether
+// a failed pre-migration backup may block startup.
+#[test]
+#[serial_test::serial]
+fn pre_migration_backup_failure_guards_existing_unversioned_database() -> Result<(), AppError> {
+    struct RestoreTestHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreTestHome {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+    let temp = tempfile::tempdir().expect("synthetic pre-migration home");
+    let _restore = RestoreTestHome(std::env::var_os("CC_SWITCH_TEST_HOME"));
+    std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+    let config_dir = crate::config::get_app_config_dir();
+    assert!(config_dir.starts_with(temp.path()));
+    std::fs::create_dir_all(&config_dir).expect("make synthetic config");
+    let db_path = config_dir.join("cc-switch.db");
+    let conn = Connection::open(&db_path)?;
+    Database::create_tables_on_conn(&conn)?;
+    conn.execute(
+        "INSERT INTO mcp_servers (id, name, server_config) VALUES (?1, ?2, ?3)",
+        params!["legacy-v0-sentinel", "unversioned", "{}"],
+    )?;
+    // SQLite defaults user_version to 0: no explicit PRAGMA write.
+    assert_eq!(Database::get_user_version(&conn)?, 0);
+    drop(conn);
+
+    let backup_dir = config_dir.join("backups");
+    std::fs::write(&backup_dir, b"synthetic directory obstruction").expect("block backup");
+    let attempted = Database::init();
+    assert!(
+        attempted.is_err(),
+        "existing unversioned DB must not upgrade without a backup"
+    );
+    let conn = Connection::open(&db_path)?;
+    assert_eq!(Database::get_user_version(&conn)?, 0);
+    let unchanged: String = conn.query_row(
+        "SELECT name FROM mcp_servers WHERE id = 'legacy-v0-sentinel'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(unchanged, "unversioned");
+    drop(conn);
+
+    std::fs::remove_file(&backup_dir).expect("clear synthetic obstruction");
+    let upgraded = Database::init()?;
+    drop(upgraded);
+    let conn = Connection::open(&db_path)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    let preserved: String = conn.query_row(
+        "SELECT name FROM mcp_servers WHERE id = 'legacy-v0-sentinel'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(preserved, "unversioned");
+    drop(conn);
+    let mut saw_v0_snapshot = false;
+    for entry in std::fs::read_dir(&backup_dir).expect("backups after successful upgrade") {
+        let path = entry.expect("backup entry").path();
+        if path.extension().is_some_and(|ext| ext == "db") {
+            let backup = Connection::open(path)?;
+            if Database::get_user_version(&backup)? == 0 {
+                saw_v0_snapshot = true;
+            }
+        }
+    }
+    assert!(
+        saw_v0_snapshot,
+        "recoverable v0 snapshot must exist before migration"
+    );
+    Ok(())
+}
+
+// An installed v23 database must not be upgraded to v24 unless a readable
+// pre-migration backup is secured. Both phases use only synthetic data.
+#[test]
+#[serial_test::serial]
+fn pre_migration_backup_failure_preserves_database_until_safe_retry() -> Result<(), AppError> {
+    struct RestoreTestHome(Option<std::ffi::OsString>);
+    impl Drop for RestoreTestHome {
+        fn drop(&mut self) {
+            match &self.0 {
+                Some(value) => std::env::set_var("CC_SWITCH_TEST_HOME", value),
+                None => std::env::remove_var("CC_SWITCH_TEST_HOME"),
+            }
+        }
+    }
+
+    let temp = tempfile::tempdir().expect("isolated test home");
+    let _restore = RestoreTestHome(std::env::var_os("CC_SWITCH_TEST_HOME"));
+    std::env::set_var("CC_SWITCH_TEST_HOME", temp.path());
+    let config_dir = crate::config::get_app_config_dir();
+    assert!(
+        config_dir.starts_with(temp.path()),
+        "must never use real user home"
+    );
+    std::fs::create_dir_all(&config_dir).expect("create synthetic config dir");
+    let db_path = config_dir.join("cc-switch.db");
+
+    // Published v23 fixture: the new v24 DSH columns have not been created.
+    let conn = Connection::open(&db_path)?;
+    Database::create_tables_on_conn(&conn)?;
+    conn.execute_batch("ALTER TABLE mcp_servers DROP COLUMN enabled_dsh; ALTER TABLE skills DROP COLUMN enabled_dsh;")?;
+    conn.execute(
+        "INSERT INTO mcp_servers (id, name, server_config) VALUES (?1, ?2, ?3)",
+        params!["synthetic-provider", "synthetic", "{}"],
+    )?;
+    Database::set_user_version(&conn, 23)?;
+    drop(conn);
+
+    // A regular file at the backup path deterministically makes mkdir fail.
+    let backup_dir = config_dir.join("backups");
+    std::fs::write(&backup_dir, b"synthetic directory obstruction").expect("set up backup failure");
+    let attempted = Database::init();
+    assert!(
+        attempted.is_err(),
+        "upgrading without a recoverable pre-migration backup must fail closed"
+    );
+
+    let conn = Connection::open(&db_path)?;
+    assert_eq!(
+        Database::get_user_version(&conn)?,
+        23,
+        "failed backup must leave schema version unchanged"
+    );
+    assert!(Database::has_column(&conn, "mcp_servers", "enabled_omp")?);
+    assert!(!Database::has_column(&conn, "mcp_servers", "enabled_dsh")?);
+    assert!(!Database::has_column(&conn, "skills", "enabled_dsh")?);
+    let sentinel: String = conn.query_row(
+        "SELECT name FROM mcp_servers WHERE id = 'synthetic-provider'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(sentinel, "synthetic");
+    drop(conn);
+
+    // Remove only the synthetic obstruction. A verified backup must then
+    // allow the migration, preserving user rows and the pre-upgrade snapshot.
+    std::fs::remove_file(&backup_dir).expect("clear synthetic obstruction");
+    let upgraded = Database::init()?;
+    drop(upgraded);
+    let conn = Connection::open(&db_path)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    assert!(Database::has_column(&conn, "mcp_servers", "enabled_omp")?);
+    assert!(Database::has_column(&conn, "mcp_servers", "enabled_dsh")?);
+    assert!(Database::has_column(&conn, "skills", "enabled_dsh")?);
+    let preserved: String = conn.query_row(
+        "SELECT name FROM mcp_servers WHERE id = 'synthetic-provider'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(preserved, "synthetic");
+
+    // The startup auto-vacuum path may create a later post-upgrade backup
+    // too. Require at least one original v23 snapshot, not that an arbitrary
+    // directory iteration entry is necessarily the pre-migration snapshot.
+    let mut found_pre_migration = false;
+    for entry in std::fs::read_dir(&backup_dir).expect("verified backup directory") {
+        let path = entry.expect("backup directory entry").path();
+        if path.extension().is_none_or(|ext| ext != "db") {
+            continue;
+        }
+        let saved = Connection::open(&path)?;
+        if Database::get_user_version(&saved)? == 23 {
+            assert!(Database::has_column(&saved, "mcp_servers", "enabled_omp")?);
+            assert!(!Database::has_column(&saved, "mcp_servers", "enabled_dsh")?);
+            assert!(!Database::has_column(&saved, "skills", "enabled_dsh")?);
+            found_pre_migration = true;
+        }
+    }
+    assert!(
+        found_pre_migration,
+        "at least one readable pre-upgrade v23 database backup must remain"
+    );
+    Ok(())
+}
+
+// Retrying cannot repair a damaged database, so the user must be able to
+// upgrade without the backup.
+#[test]
+#[serial_test::serial]
+fn pre_migration_backup_failure_can_be_skipped_for_a_damaged_database() -> Result<(), AppError> {
+    let _home = crate::test_support::TempUserHome::new();
+    let config_dir = crate::config::get_app_config_dir();
+    std::fs::create_dir_all(&config_dir).expect("create config dir");
+    let db_path = config_dir.join("cc-switch.db");
+    {
+        let conn = Connection::open(&db_path)?;
+        Database::create_tables_on_conn(&conn)?;
+        conn.execute(
+            "INSERT INTO mcp_servers (id, name, server_config) VALUES ('kept', 'kept', '{}')",
+            [],
+        )?;
+        // A NULL in a NOT NULL column makes `PRAGMA quick_check` fail.
+        conn.execute_batch(
+            "CREATE TABLE damaged (value TEXT);
+             INSERT INTO damaged VALUES (NULL);
+             PRAGMA writable_schema = ON;
+             UPDATE sqlite_master SET sql = 'CREATE TABLE damaged (value TEXT NOT NULL)'
+             WHERE name = 'damaged';",
+        )?;
+        Database::set_user_version(&conn, SCHEMA_VERSION - 1)?;
+    }
+
+    for _ in 0..2 {
+        assert!(matches!(
+            Database::init(),
+            Err(AppError::PreMigrationBackup(_))
+        ));
+        let conn = Connection::open(&db_path)?;
+        assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION - 1);
+    }
+
+    drop(Database::init_allowing_failed_backup()?);
+    let conn = Connection::open(&db_path)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    let kept: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM mcp_servers WHERE id = 'kept'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(kept, 1);
+    Ok(())
 }
 
 #[test]
@@ -2272,4 +2684,187 @@ fn proxy_config_rebuild_fills_nulls_left_in_legacy_rows() {
         )
         .expect("count agy rows");
     assert_eq!(agy_rows, 1);
+}
+
+#[test]
+fn migration_v31_to_v33_adds_stepcode_columns_and_v32_indexes() -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    Database::create_tables_on_conn(&conn)?;
+    conn.execute_batch(
+        "ALTER TABLE mcp_servers DROP COLUMN enabled_stepcode;
+         ALTER TABLE skills DROP COLUMN enabled_stepcode;
+         DROP INDEX IF EXISTS idx_stream_check_logs_tested_at;
+         DROP INDEX IF EXISTS idx_request_logs_zero_cost;
+         INSERT INTO mcp_servers (id, name, server_config, enabled_qoder)
+         VALUES ('m-v31', 'MCP v31', '{}', 1);
+         INSERT INTO skills (id, name, directory, enabled_qoder)
+         VALUES ('s-v31', 'Skill v31', 'skill-v31', 1);",
+    )?;
+    Database::set_user_version(&conn, 31)?;
+
+    Database::apply_schema_migrations_on_conn(&conn)?;
+
+    assert_eq!(Database::get_user_version(&conn)?, 33);
+    assert_eq!(SCHEMA_VERSION, 33);
+    assert!(Database::has_core_schema_tables(&conn)?);
+    for (table, id) in [("mcp_servers", "m-v31"), ("skills", "s-v31")] {
+        let flags: (i64, i64) = conn.query_row(
+            &format!("SELECT enabled_qoder, enabled_stepcode FROM {table} WHERE id = '{id}'"),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(flags, (1, 0), "{table}");
+    }
+    for index in [
+        "idx_stream_check_logs_tested_at",
+        "idx_request_logs_zero_cost",
+    ] {
+        let exists: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+            [index],
+            |row| row.get(0),
+        )?;
+        assert_eq!(exists, 1, "v31->v33 must create {index}");
+    }
+    Ok(())
+}
+
+/// LuchiKey v1.0.67 曾把索引迁移记作 v32（缺少上游 v32 的 `enabled_stepcode`）。
+/// 升到 v33 时必须幂等补齐 `enabled_stepcode` 且保留全部索引与既有行。
+#[test]
+fn migration_luchikey_v32_to_v33_backfills_stepcode_without_losing_indexes_or_data(
+) -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    Database::create_tables_on_conn(&conn)?;
+    conn.execute_batch(
+        "ALTER TABLE mcp_servers DROP COLUMN enabled_stepcode;
+         ALTER TABLE skills DROP COLUMN enabled_stepcode;
+         INSERT INTO mcp_servers (id, name, server_config, enabled_qoder)
+         VALUES ('m-lk32', 'MCP LK v32', '{}', 1);
+         INSERT INTO skills (id, name, directory, enabled_qoder)
+         VALUES ('s-lk32', 'Skill LK v32', 'skill-lk32', 1);",
+    )?;
+    Database::set_user_version(&conn, 32)?;
+    assert!(!Database::has_core_schema_tables(&conn)?);
+
+    Database::apply_schema_migrations_on_conn(&conn)?;
+
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    assert!(Database::has_core_schema_tables(&conn)?);
+    for (table, id) in [("mcp_servers", "m-lk32"), ("skills", "s-lk32")] {
+        let flags: (i64, i64) = conn.query_row(
+            &format!("SELECT enabled_qoder, enabled_stepcode FROM {table} WHERE id = '{id}'"),
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(flags, (1, 0), "{table}");
+    }
+    // 幂等验证：开启 StepCode 后重跑迁移不重置开关
+    conn.execute(
+        "UPDATE mcp_servers SET enabled_stepcode = 1 WHERE id = 'm-lk32'",
+        [],
+    )?;
+    conn.execute(
+        "UPDATE skills SET enabled_stepcode = 1 WHERE id = 's-lk32'",
+        [],
+    )?;
+    Database::apply_schema_migrations_on_conn(&conn)?;
+    for (table, id) in [("mcp_servers", "m-lk32"), ("skills", "s-lk32")] {
+        let stepcode: i64 = conn.query_row(
+            &format!("SELECT enabled_stepcode FROM {table} WHERE id = '{id}'"),
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(stepcode, 1, "{table} enabled_stepcode must remain set");
+    }
+    Ok(())
+}
+
+/// 上游 v4.0.64 的 v32 库已有 `enabled_stepcode` 但缺少 LuchiKey v32 索引；
+/// 升到 v33 时必须补齐索引且保留已设置的 `enabled_stepcode` 开关。
+#[test]
+fn migration_upstream_v32_to_v33_backfills_indexes_and_preserves_stepcode_flags(
+) -> Result<(), AppError> {
+    let conn = Connection::open_in_memory()?;
+    Database::create_tables_on_conn(&conn)?;
+    conn.execute_batch(
+        "DROP INDEX IF EXISTS idx_stream_check_logs_tested_at;
+         DROP INDEX IF EXISTS idx_request_logs_zero_cost;
+         INSERT INTO mcp_servers (id, name, server_config, enabled_stepcode)
+         VALUES ('m-up32', 'MCP Up v32', '{}', 1);
+         INSERT INTO skills (id, name, directory, enabled_stepcode)
+         VALUES ('s-up32', 'Skill Up v32', 'skill-up32', 1);",
+    )?;
+    Database::set_user_version(&conn, 32)?;
+
+    Database::apply_schema_migrations_on_conn(&conn)?;
+
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    assert!(Database::has_core_schema_tables(&conn)?);
+    for (table, id) in [("mcp_servers", "m-up32"), ("skills", "s-up32")] {
+        let stepcode: i64 = conn.query_row(
+            &format!("SELECT enabled_stepcode FROM {table} WHERE id = '{id}'"),
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(stepcode, 1, "{table} enabled_stepcode must be preserved");
+    }
+    Ok(())
+}
+
+#[test]
+#[serial_test::serial]
+fn init_checked_pre_migration_backup_fails_closed_on_luchikey_v32_and_allows_explicit_bypass(
+) -> Result<(), AppError> {
+    let _home = crate::test_support::TempUserHome::new();
+    let config_dir = crate::config::get_app_config_dir();
+    std::fs::create_dir_all(&config_dir).expect("create config dir");
+    let db_path = config_dir.join("cc-switch.db");
+    {
+        let conn = Connection::open(&db_path)?;
+        Database::create_tables_on_conn(&conn)?;
+        conn.execute_batch(
+            "ALTER TABLE mcp_servers DROP COLUMN enabled_stepcode;
+             ALTER TABLE skills DROP COLUMN enabled_stepcode;
+             INSERT INTO mcp_servers (id, name, server_config)
+             VALUES ('lk32-keep', 'LK32 Keep', '{}');",
+        )?;
+        Database::set_user_version(&conn, 32)?;
+    }
+
+    let backup_dir = config_dir.join("backups");
+    std::fs::write(&backup_dir, b"synthetic obstruction").expect("obstruct backups dir");
+
+    assert!(
+        matches!(
+            Database::init_checked(),
+            Err(AppError::PreMigrationBackup(_))
+        ),
+        "init_checked must fail closed with PreMigrationBackup when backup fails"
+    );
+    {
+        let conn = Connection::open(&db_path)?;
+        assert_eq!(Database::get_user_version(&conn)?, 32);
+        assert!(!Database::has_column(&conn, "mcp_servers", "enabled_stepcode")?);
+        assert!(!Database::has_column(&conn, "skills", "enabled_stepcode")?);
+    }
+
+    let db = match Database::init_checked_allowing_failed_backup()? {
+        crate::database::DatabaseInitOutcome::Ready(db) => db,
+        crate::database::DatabaseInitOutcome::VersionTooNew { .. } => {
+            panic!("unexpected VersionTooNew")
+        }
+    };
+    drop(db);
+
+    let conn = Connection::open(&db_path)?;
+    assert_eq!(Database::get_user_version(&conn)?, SCHEMA_VERSION);
+    assert!(Database::has_core_schema_tables(&conn)?);
+    let kept: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM mcp_servers WHERE id = 'lk32-keep'",
+        [],
+        |row| row.get(0),
+    )?;
+    assert_eq!(kept, 1);
+    Ok(())
 }

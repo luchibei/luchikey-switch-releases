@@ -5002,6 +5002,64 @@ fn copy_dir_recursive_and_hash_skip_symlinks_outside_root_and_cycles() {
     assert!(!hash.is_empty());
 }
 
+#[test]
+#[serial_test::serial]
+fn stepcode_skills_path_and_safe_sync() {
+    let home = tempdir().expect("home");
+    let _home = TestHomeGuard::set(home.path());
+    let _agent = crate::stepcode_config::test_support::TestAgentDir::new();
+
+    let expected_dir =
+        crate::stepcode_config::get_stepcode_skills_dir().expect("stepcode skills dir");
+    assert_eq!(
+        SkillService::get_app_skills_dir(&AppType::StepCode).expect("app skills dir"),
+        expected_dir
+    );
+
+    let ssot_dir = SkillService::get_ssot_dir().expect("ssot dir");
+    write_skill(&ssot_dir.join("demo-skill"), "managed");
+
+    let db = Arc::new(Database::memory().expect("memory db"));
+    let mut skill = poisoned_skill("owner/repo:demo", "demo-skill");
+    skill.name = "demo".to_string();
+    skill.apps = SkillApps::default();
+    db.save_skill(&skill).expect("seed skill");
+
+    // Pre-existing unmanaged skill with different content must be protected during bulk sync and toggle.
+    let native_path = expected_dir.join("demo-skill");
+    write_skill(&native_path, "user custom");
+    SkillService::sync_to_app(&db, &AppType::StepCode).expect("unselected native dir preserved");
+    assert!(native_path.join("SKILL.md").exists());
+    assert!(
+        SkillService::toggle_app(&db, &skill.id, &AppType::StepCode, true).is_err(),
+        "conflicting unmanaged Step Code skill must not be overwritten"
+    );
+
+    // Removing the conflict allows clean enable & disable via toggle_app.
+    fs::remove_dir_all(&native_path).unwrap();
+    SkillService::toggle_app(&db, &skill.id, &AppType::StepCode, true)
+        .expect("enable stepcode skill");
+    assert!(native_path.join("SKILL.md").exists());
+    assert!(
+        db.get_installed_skill(&skill.id)
+            .unwrap()
+            .unwrap()
+            .apps
+            .stepcode
+    );
+
+    SkillService::toggle_app(&db, &skill.id, &AppType::StepCode, false)
+        .expect("disable stepcode skill");
+    assert!(!native_path.exists() && !SkillService::is_symlink(&native_path));
+    assert!(
+        !db.get_installed_skill(&skill.id)
+            .unwrap()
+            .unwrap()
+            .apps
+            .stepcode
+    );
+}
+
 /// 没开开发者模式时 `create_symlink` 退回目录联接；检测、校验和删除都按 std 把 junction
 /// 当符号链接的语义写，这里直接建一个 junction 锁住这些前提。
 #[cfg(windows)]
@@ -5067,7 +5125,7 @@ fn agy_skills_dir_honors_override_dir() {
 
 #[cfg(unix)]
 #[test]
-fn update_skips_external_pi_symlink_instead_of_failing() {
+fn update_skips_external_pi_family_symlink_instead_of_failing() {
     let temp = tempdir().expect("tempdir");
     let source = temp.path().join("source");
     let external = temp.path().join("agents-skills").join("test-skill");
@@ -5077,10 +5135,12 @@ fn update_skips_external_pi_symlink_instead_of_failing() {
     fs::create_dir_all(destination.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&external, &destination).unwrap();
 
-    let pi =
-        SkillService::inspect_update_destination(&AppType::Pi, &source, &destination, "test-skill")
-            .expect("Pi conflict is skipped, not fatal");
-    assert!(pi.is_none());
+    for app in [AppType::Pi, AppType::Omp, AppType::StepCode] {
+        let deployment =
+            SkillService::inspect_update_destination(&app, &source, &destination, "test-skill")
+                .expect("external skill is skipped");
+        assert!(deployment.is_none(), "{app:?}");
+    }
     // 外部软链原样保留
     assert_eq!(fs::read_link(&destination).unwrap(), external);
 
@@ -5119,44 +5179,46 @@ impl Drop for SyncMethodGuard<'_> {
 #[test]
 #[serial_test::serial]
 fn agy_sync_uses_real_directory_copy_under_auto_and_respects_explicit_symlink() {
-    // 1. Auto 模式下 AGY 使用真实目录副本，其他应用保留 symlink/junction
-    {
+    // 1. Auto / Copy 模式下 AGY 使用真实目录副本；Auto 下其他应用保留 symlink/junction
+    for method in [SyncMethod::Auto, SyncMethod::Copy] {
         let temp = tempdir().expect("tempdir");
         let _home = TestHomeGuard::set(temp.path());
         let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
-        let _sync_method = SyncMethodGuard::set(&_home, SyncMethod::Auto);
+        let _sync_method = SyncMethodGuard::set(&_home, method);
 
         let ssot = SkillService::get_ssot_dir().unwrap().join("demo-skill");
         write_skill(&ssot, "demo");
 
         SkillService::sync_to_app_dir("demo-skill", &AppType::Agy)
-            .expect("agy sync must succeed as real directory copy under Auto");
+            .expect("agy sync must succeed as real directory copy");
         let agy_native = SkillService::get_app_skills_dir(&AppType::Agy)
             .unwrap()
             .join("demo-skill");
         assert!(
             agy_native.is_dir(),
-            "AGY skill directory must exist under Auto"
+            "AGY skill directory must exist under {method:?}"
         );
         assert!(
             !SkillService::is_symlink(&agy_native),
-            "AGY skill must be a real directory, not a symlink/junction under Auto"
+            "AGY skill must be a real directory, not a symlink/junction under {method:?}"
         );
         assert_eq!(
             fs::read(agy_native.join("SKILL.md")).unwrap(),
             fs::read(ssot.join("SKILL.md")).unwrap()
         );
 
-        // 其他应用在 Auto 下仍保留链接/junction 语义（#10081）
-        SkillService::sync_to_app_dir("demo-skill", &AppType::Claude)
-            .expect("claude sync should still succeed");
-        let claude_native = SkillService::get_app_skills_dir(&AppType::Claude)
-            .unwrap()
-            .join("demo-skill");
-        assert!(
-            SkillService::is_symlink(&claude_native),
-            "other apps keep symlink (junction on Windows) under Auto"
-        );
+        if method == SyncMethod::Auto {
+            // 其他应用在 Auto 下仍保留链接/junction 语义（#10081）
+            SkillService::sync_to_app_dir("demo-skill", &AppType::Claude)
+                .expect("claude sync should still succeed");
+            let claude_native = SkillService::get_app_skills_dir(&AppType::Claude)
+                .unwrap()
+                .join("demo-skill");
+            assert!(
+                SkillService::is_symlink(&claude_native),
+                "other apps keep symlink (junction on Windows) under Auto"
+            );
+        }
     }
 
     // 2. 显式选择 SyncMethod::Symlink 时，AGY 尊重软链接且 repair_agy_skill_links 跳过修复
@@ -5189,6 +5251,85 @@ fn agy_sync_uses_real_directory_copy_under_auto_and_respects_explicit_symlink() 
         );
         assert!(SkillService::is_symlink(&agy_native));
     }
+}
+
+#[test]
+#[serial_test::serial]
+fn agy_explicit_symlink_method_links_and_survives_startup_repair() {
+    let temp = tempdir().expect("tempdir");
+    let _home = TestHomeGuard::set(temp.path());
+    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+    let db = Arc::new(Database::memory().unwrap());
+
+    let mut skill = poisoned_skill("local:demo-skill", "demo-skill");
+    skill.apps.agy = true;
+    db.save_skill(&skill).unwrap();
+    let ssot = SkillService::get_ssot_dir().unwrap().join("demo-skill");
+    write_skill(&ssot, "demo");
+    let native = SkillService::get_app_skills_dir(&AppType::Agy)
+        .unwrap()
+        .join("demo-skill");
+
+    // 先在默认的 Auto 下落成副本
+    {
+        let _sync_method = SyncMethodGuard::set(&_home, SyncMethod::Auto);
+        SkillService::sync_to_app_dir("demo-skill", &AppType::Agy).unwrap();
+        assert!(native.is_dir() && !SkillService::is_symlink(&native));
+    }
+
+    let _sync_method = SyncMethodGuard::set(&_home, SyncMethod::Symlink);
+
+    // 重新同步把没改过的副本换成链接
+    SkillService::sync_to_app_dir("demo-skill", &AppType::Agy).unwrap();
+    assert!(SkillService::is_symlink(&native));
+    assert_eq!(native.canonicalize().unwrap(), ssot.canonicalize().unwrap());
+
+    // 启动修复不能把它换回副本
+    assert_eq!(SkillService::repair_agy_skill_links(&db).unwrap(), 0);
+    assert!(SkillService::is_symlink(&native));
+
+    // 更新 Skill 后仍是链接，读到的是新内容
+    let source = temp.path().join("download");
+    write_skill(&source, "updated");
+    let deployment =
+        SkillService::inspect_pi_skill_destination(&ssot, &native, "demo-skill", &AppType::Agy)
+            .unwrap()
+            .expect("link deployment detected");
+    SkillService::update_managed_skill_files(
+        &source,
+        &ssot,
+        "demo-skill",
+        &[(native.clone(), deployment, AppType::Agy)],
+        &[],
+        || Ok(()),
+    )
+    .unwrap();
+    assert!(SkillService::is_symlink(&native));
+    assert!(fs::read_to_string(native.join("SKILL.md"))
+        .unwrap()
+        .contains("name: updated"));
+}
+
+#[test]
+#[serial_test::serial]
+fn agy_explicit_symlink_method_keeps_edited_copy() {
+    let temp = tempdir().expect("tempdir");
+    let _home = TestHomeGuard::set(temp.path());
+    let _location = StorageLocationGuard::set(&_home, SkillStorageLocation::CcSwitch);
+    let _sync_method = SyncMethodGuard::set(&_home, SyncMethod::Symlink);
+
+    let ssot = SkillService::get_ssot_dir().unwrap().join("demo-skill");
+    write_skill(&ssot, "demo");
+    let native = SkillService::get_app_skills_dir(&AppType::Agy)
+        .unwrap()
+        .join("demo-skill");
+    write_skill(&native, "edited-in-agy");
+    let edited = fs::read(native.join("SKILL.md")).unwrap();
+
+    SkillService::sync_to_app_dir("demo-skill", &AppType::Agy)
+        .expect_err("edited copy must not be replaced by a link");
+    assert!(!SkillService::is_symlink(&native));
+    assert_eq!(fs::read(native.join("SKILL.md")).unwrap(), edited);
 }
 
 #[test]

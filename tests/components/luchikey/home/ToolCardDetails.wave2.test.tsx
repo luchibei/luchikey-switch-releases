@@ -233,4 +233,46 @@ describe("ToolCardDetails Wave 2 fixes (UX-03, P1-17, M1-07, UX-08)", () => {
     expect(hint.className).toContain("line-clamp-2");
     expect(hint.className).not.toContain("truncate");
   });
+
+  it.each([
+    ["official", "当前使用官方账号，可随时切回中转站"],
+    ["other", "当前使用第三方配置，可一键切回中转站"],
+    ["none", "点击下方按钮，一键配置中转站开始使用"],
+  ] as const)(
+    "renders a lightweight 1-line status hint for installed CLI in %s mode",
+    (mode, expectedText) => {
+      render(
+        <ToolCardDetails
+          appId="codex"
+          mode={mode}
+          accountKey={undefined}
+          keyNotYours={false}
+          model={undefined}
+          cliInstalled
+          onFixKey={vi.fn()}
+        />,
+      );
+
+      const hint = screen.getByTestId("lk-tool-mode-hint");
+      expect(hint).toHaveTextContent(expectedText);
+      expect(hint).toHaveAttribute("title", expectedText);
+    },
+  );
+
+  it("hides mode status hint when CLI is not installed and shows missing CLI badge instead", () => {
+    render(
+      <ToolCardDetails
+        appId="codex"
+        mode="official"
+        accountKey={undefined}
+        keyNotYours={false}
+        model={undefined}
+        cliInstalled={false}
+        onFixKey={vi.fn()}
+      />,
+    );
+
+    expect(screen.queryByTestId("lk-tool-mode-hint")).toBeNull();
+    expect(screen.getByText("未检测到本机 CLI")).toBeInTheDocument();
+  });
 });
