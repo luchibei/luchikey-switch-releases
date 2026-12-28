@@ -573,7 +573,18 @@ mod tests {
                 !settings.unify_codex_session_history,
                 "the user's choice survives a damaged file"
             );
+            assert!(
+                !settings.auto_update_enabled,
+                "lossy load must not force auto_update_enabled on"
+            );
             assert_eq!(defaults_applied(&settings), None);
+            assert_eq!(
+                settings
+                    .local_migrations
+                    .as_ref()
+                    .and_then(|m| m.luchikey_auto_update_default_on_v1),
+                None
+            );
         }
 
         /// 真实的首次启动（这里用环境变量打开）：读设置时套用，保存后落盘，之后用户的修改
@@ -829,6 +840,84 @@ mod tests {
                     .expect("visibleApps present")
                     .stepcode,
                 "user opt-in to stepcode must persist"
+            );
+        }
+
+        #[test]
+        fn enables_auto_update_on_fresh_luchikey_install() {
+            let mut settings = AppSettings::default();
+            assert!(
+                !settings.auto_update_enabled,
+                "AppSettings::default() stays false to match upstream tests"
+            );
+
+            settings.apply_edition_defaults();
+
+            assert!(settings.auto_update_enabled);
+            assert_eq!(
+                settings
+                    .local_migrations
+                    .as_ref()
+                    .and_then(|m| m.luchikey_auto_update_default_on_v1),
+                Some(true)
+            );
+        }
+
+        #[test]
+        #[serial]
+        fn enables_auto_update_once_for_upgraded_luchikey_users_and_persists_opt_out() {
+            let _env = EnvVars::new().set("LUCHIKEY_EDITION_DEFAULTS", "1");
+            let home = TestHome::new();
+            let dir = home.path().join(".luchikey-switch");
+            std::fs::create_dir_all(&dir).expect("create data dir");
+            // 模拟 <= v1.0.69 老用户设置：已有 luchikeyEditionDefaultsV1，autoUpdateEnabled 为 false，
+            // 且无 luchikeyAutoUpdateDefaultOnV1 标记。
+            std::fs::write(
+                dir.join("settings.json"),
+                r#"{
+                    "autoUpdateEnabled": false,
+                    "localMigrations": {
+                        "luchikeyEditionDefaultsV1": true,
+                        "luchikeyHideV4047AppsV1": true,
+                        "luchikeyHideQoderV1": true,
+                        "luchikeyHideStepcodeV1": true,
+                        "luchikeyShowClaudeDesktopV1": true
+                    }
+                }"#,
+            )
+            .expect("write v1.0.69 settings");
+            crate::settings::reload_settings().expect("reload v1.0.69 settings");
+
+            let upgraded = crate::settings::get_settings();
+            assert!(
+                upgraded.auto_update_enabled,
+                "upgraded users get auto_update_enabled turned on once"
+            );
+            assert_eq!(
+                upgraded
+                    .local_migrations
+                    .as_ref()
+                    .and_then(|m| m.luchikey_auto_update_default_on_v1),
+                Some(true)
+            );
+
+            // 用户手动关闭自动更新并保存重载后，必须永久保持关闭。
+            let mut opted_out = upgraded;
+            opted_out.auto_update_enabled = false;
+            crate::settings::update_settings(opted_out).expect("save opted-out settings");
+
+            crate::settings::reload_settings().expect("reload opted-out settings");
+            let reloaded = crate::settings::get_settings();
+            assert!(
+                !reloaded.auto_update_enabled,
+                "user opt-out from auto_update_enabled must persist"
+            );
+            assert_eq!(
+                reloaded
+                    .local_migrations
+                    .as_ref()
+                    .and_then(|m| m.luchikey_auto_update_default_on_v1),
+                Some(true)
             );
         }
     }

@@ -590,6 +590,9 @@ pub struct LocalMigrations {
     /// 老版本升级用户已有 `luchikey_edition_defaults_v1` 时统一默认显示一次 Claude Desktop，之后尊重用户选择。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub luchikey_show_claude_desktop_v1: Option<bool>,
+    /// LuchiKey 默认开启自动下载更新的一次性迁移标记：新装与从旧版升级时开启一次，之后尊重用户选择。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub luchikey_auto_update_default_on_v1: Option<bool>,
     /// macOS 旧版 AppleScript Login Item 清理迁移标记：仅执行一次，消除每次冷启 `osascript` TCC 弹窗。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos_legacy_login_item_cleaned_v1: Option<bool>,
@@ -1475,6 +1478,8 @@ impl AppSettings {
     ///   官方账号之间来回切的；Codex 桌面版 26.1103（CLI 0.167）起，两边不同组的会话切换后
     ///   只能查看、不能继续。迁移前自动备份，在设置里关掉开关时可以按备份还原。
     /// - 主页面默认只显示中转站支持的三个命令行工具（用户已经选过显示哪些应用时不动）。
+    /// - 后台自动下载更新默认开启（下好后提示一键安装重启，不中断当前使用，可在「设置 → 关于」随时关闭；
+    ///   便携版及不支持自更新环境保持手动下载）。
     ///
     /// 不改 `Default`：上游的测试按上游默认值写，两种取值各有专门的测试覆盖。
     pub(crate) fn apply_edition_defaults(&mut self) {
@@ -1485,8 +1490,10 @@ impl AppSettings {
             migrations.luchikey_hide_qoder_v1 = Some(true);
             migrations.luchikey_hide_stepcode_v1 = Some(true);
             migrations.luchikey_show_claude_desktop_v1 = Some(true);
+            migrations.luchikey_auto_update_default_on_v1 = Some(true);
             self.unify_codex_session_history = true;
             self.unify_codex_migrate_existing = Some(true);
+            self.auto_update_enabled = true;
             if self.visible_apps.is_none() {
                 self.visible_apps = Some(VisibleApps::edition_default());
             }
@@ -1516,6 +1523,10 @@ impl AppSettings {
             if let Some(visible) = self.visible_apps.as_mut() {
                 visible.claude_desktop = true;
             }
+        }
+        if migrations.luchikey_auto_update_default_on_v1.is_none() {
+            migrations.luchikey_auto_update_default_on_v1 = Some(true);
+            self.auto_update_enabled = true;
         }
     }
 }

@@ -34,6 +34,37 @@ export function resolveWhatsNewLang(
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.70": {
+    version: "1.0.70",
+    items: [
+      {
+        title: {
+          zh: "默认开启后台自动下载更新",
+          "zh-TW": "預設開啟背景自動下載更新",
+          en: "Background Auto-Download Updates Enabled by Default",
+        },
+        detail: {
+          zh: "新装及升级用户默认在后台静默下载新版本，下载完成后提示一键安装重启，不中断当前使用。",
+          "zh-TW":
+            "新安裝及升級使用者預設於背景靜默下載新版本，下載完成後提示一鍵安裝重啟，不中斷目前使用。",
+          en: "Fresh installs and upgraded users now silently download new versions in the background and see a one-click install & restart prompt once ready, without interrupting ongoing work.",
+        },
+      },
+      {
+        title: {
+          zh: "随时可控与环境兼容",
+          "zh-TW": "隨時可控與環境相容",
+          en: "Full User Control & Environment Compatibility",
+        },
+        detail: {
+          zh: "可在「设置 → 关于」中随时关闭自动更新；便携版及不支持自更新的环境仍保持手动下载。",
+          "zh-TW":
+            "可於「設定 → 關於」中隨時關閉自動更新；可攜版及不支援自動更新的環境仍維持手動下載。",
+          en: "You can turn off auto-updates anytime in Settings → About; portable builds and environments without self-update support stay on manual downloads.",
+        },
+      },
+    ],
+  },
   "1.0.69": {
     version: "1.0.69",
     items: [
