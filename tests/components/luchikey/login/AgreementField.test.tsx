@@ -201,4 +201,26 @@ describe("AgreementField", () => {
     await user.click(screen.getByTestId("lk-agreement-open-proxy"));
     expect(onOpenProxy).toHaveBeenCalledTimes(1);
   });
+
+  it("uses DialogHeading in the agreement modal matching AgreementDocumentsDialog (A7)", async () => {
+    const user = userEvent.setup();
+    render(
+      <Harness
+        agreement={{
+          enabled: true,
+          mode: "checkbox",
+          revision: "v1",
+          updatedAt: "2026-04-01",
+          documents: [{ id: "terms", title: "服务条款", contentMd: "正文" }],
+        }}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "《服务条款》" }));
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog.querySelector("[data-lk-badge]")).not.toBeNull();
+    expect(
+      within(dialog).getByRole("heading", { name: "服务条款" }),
+    ).toBeInTheDocument();
+  });
 });

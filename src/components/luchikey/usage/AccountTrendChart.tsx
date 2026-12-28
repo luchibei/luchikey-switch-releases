@@ -23,7 +23,7 @@ import {
   formatTokens,
 } from "@/lib/luchikey/usageFormat";
 import { cn } from "@/lib/utils";
-import { usePrefersReducedMotion } from "./usePrefersReducedMotion";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 
 const AXIS_TICK = { fill: "var(--lk-ink-3)", fontSize: 11 } as const;
 

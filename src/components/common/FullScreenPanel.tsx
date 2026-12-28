@@ -1,13 +1,12 @@
 import React from "react";
 import { createPortal } from "react-dom";
-import { m, AnimatePresence, useReducedMotion } from "framer-motion";
 import { ChevronLeft } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
-import { MotionScope } from "@/components/ui/MotionScope";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import {
   FULL_SCREEN_PANEL_ATTRIBUTE,
   isTextEditableTarget,
@@ -107,13 +106,27 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
   } = useScopedUnsavedChangesTracker(trackUnsavedChanges && isOpen);
   useUnsavedChangesFlag(isOpen && Boolean(dirty));
   const { t } = useTranslation();
-  const prefersReducedMotion = useReducedMotion();
-  const disableMotion = motionPreset === "none" || prefersReducedMotion;
+  const prefersReducedMotion = usePrefersReducedMotion();
   const shouldSlideFromRight =
     motionPreset === "slide-from-right" && !prefersReducedMotion;
+  const [rendered, setRendered] = React.useState(isOpen);
+  if (isOpen && !rendered) {
+    setRendered(true);
+  } else if (!isOpen && rendered && !shouldSlideFromRight) {
+    setRendered(false);
+  }
+  const isExiting = !isOpen && rendered && shouldSlideFromRight;
   const [confirmingDiscard, setConfirmingDiscard] = React.useState(false);
   const confirmingDiscardRef = React.useRef(false);
   confirmingDiscardRef.current = confirmingDiscard;
+
+  React.useEffect(() => {
+    if (!isExiting) return;
+    const timer = window.setTimeout(() => {
+      setRendered(false);
+    }, 260);
+    return () => window.clearTimeout(timer);
+  }, [isExiting]);
 
   React.useEffect(() => {
     if (!isOpen) {
@@ -201,77 +214,67 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
       : null;
 
   return createPortal(
-    <MotionScope>
-      <AnimatePresence>
-        {isOpen && (
-          <m.div
-            {...{ [FULL_SCREEN_PANEL_ATTRIBUTE]: "" }}
-            initial={
-              disableMotion
-                ? false
-                : shouldSlideFromRight
-                  ? { x: "100%" }
-                  : { opacity: 0 }
+    <>
+      {rendered && (
+        <div
+          {...(isOpen ? { [FULL_SCREEN_PANEL_ATTRIBUTE]: "" } : {})}
+          data-motion-preset={motionPreset}
+          data-state={isOpen ? "open" : "closed"}
+          style={{ opacity: 1 }}
+          onAnimationEnd={(event) => {
+            if (event.target === event.currentTarget && isExiting) {
+              setRendered(false);
             }
-            animate={shouldSlideFromRight ? { x: 0 } : { opacity: 1 }}
-            exit={
-              disableMotion
-                ? { opacity: 1 }
-                : shouldSlideFromRight
-                  ? { x: "100%" }
-                  : { opacity: 0 }
+          }}
+          className={cn(
+            "inset-0 z-[60] flex flex-col bg-app",
+            host ? "absolute" : "fixed",
+            shouldSlideFromRight &&
+              (isOpen
+                ? "fullscreen-panel-slide-in"
+                : "fullscreen-panel-slide-out pointer-events-none"),
+          )}
+        >
+          <AppPageHeader
+            variant="app"
+            title={title}
+            // 标题里常带用户起的名字，不限长度；必须能收缩截断，否则会把窗口按钮挤出可视区
+            truncateTitle
+            subtitle={subtitle}
+            actions={actions}
+            leading={
+              <HoverTip content={backLabel ?? t("common.back")}>
+                <Button
+                  type="button"
+                  variant="quiet"
+                  size="icon-compact"
+                  className="h-8 w-8"
+                  disabled={disableClose}
+                  onClick={requestClose}
+                  aria-label={backLabel ?? t("common.back")}
+                >
+                  <ChevronLeft className="h-4 w-4" strokeWidth={1.5} />
+                </Button>
+              </HoverTip>
             }
-            transition={
-              shouldSlideFromRight
-                ? { duration: 0.26, ease: [0.22, 1, 0.36, 1] }
-                : { duration: disableMotion ? 0 : 0.2 }
-            }
-            className={cn(
-              "inset-0 z-[60] flex flex-col bg-app",
-              host ? "absolute" : "fixed",
-            )}
-          >
-            <AppPageHeader
-              variant="app"
-              title={title}
-              // 标题里常带用户起的名字，不限长度；必须能收缩截断，否则会把窗口按钮挤出可视区
-              truncateTitle
-              subtitle={subtitle}
-              actions={actions}
-              leading={
-                <HoverTip content={backLabel ?? t("common.back")}>
-                  <Button
-                    type="button"
-                    variant="quiet"
-                    size="icon-compact"
-                    className="h-8 w-8"
-                    disabled={disableClose}
-                    onClick={requestClose}
-                    aria-label={backLabel ?? t("common.back")}
-                  >
-                    <ChevronLeft className="h-4 w-4" strokeWidth={1.5} />
-                  </Button>
-                </HoverTip>
-              }
-            />
+          />
 
-            <div className="flex-1 overflow-y-auto scroll-stable">
-              <div
-                className={cn("w-full space-y-6 px-6 py-6", contentClassName)}
-                {...unsavedChangesHandlers}
-              >
-                {children}
-              </div>
+          <div className="flex-1 overflow-y-auto scroll-stable">
+            <div
+              className={cn("w-full space-y-6 px-6 py-6", contentClassName)}
+              {...unsavedChangesHandlers}
+            >
+              {children}
             </div>
+          </div>
 
-            {renderedFooter && (
-              <div className="flex h-14 shrink-0 items-center justify-end gap-2 border-t border-border px-6">
-                {renderedFooter}
-              </div>
-            )}
-          </m.div>
-        )}
-      </AnimatePresence>
+          {renderedFooter && (
+            <div className="flex h-14 shrink-0 items-center justify-end gap-2 border-t border-border px-6">
+              {renderedFooter}
+            </div>
+          )}
+        </div>
+      )}
 
       <ConfirmDialog
         isOpen={confirmingDiscard}
@@ -287,7 +290,7 @@ export const FullScreenPanel: React.FC<FullScreenPanelProps> = ({
         }}
         onCancel={() => setConfirmingDiscard(false)}
       />
-    </MotionScope>,
+    </>,
     host ?? document.body,
   );
 };

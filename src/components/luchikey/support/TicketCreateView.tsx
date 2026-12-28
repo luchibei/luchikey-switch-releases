@@ -22,7 +22,7 @@ import {
   ticketsApi,
 } from "@/lib/api/relayTickets";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -95,7 +95,7 @@ export function TicketCreateView({
 }: TicketCreateViewProps) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const summary = useDialogTicketSummary();
   const [showProblems, setShowProblems] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);

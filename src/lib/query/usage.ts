@@ -5,7 +5,7 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { usageApi } from "@/lib/api/usage";
-import { pricingSyncConfigQueryOptions } from "@/lib/modelsDevAutoSync";
+import { pricingSyncConfigQueryOptions } from "@/lib/modelsDevSyncConfig";
 import { resolveUsageRange } from "@/lib/usageRange";
 import type {
   LogFilters,

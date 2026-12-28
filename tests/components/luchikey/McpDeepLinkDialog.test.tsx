@@ -45,6 +45,17 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
     openLogin: openLoginMock,
     reportError: vi.fn(),
   }),
+  useRelayAccountActions: () => ({
+    signedIn: accountState.signedIn,
+    openLogin: openLoginMock,
+    reportError: vi.fn(),
+  }),
+  useRelayErrorReporter: () =>
+    (() => ({
+      signedIn: accountState.signedIn,
+      openLogin: openLoginMock,
+      reportError: vi.fn(),
+    }))().reportError ?? (() => {}),
 }));
 
 import { McpDeepLinkDialog } from "@/components/luchikey/accountPage/mcp/McpDeepLinkDialog";

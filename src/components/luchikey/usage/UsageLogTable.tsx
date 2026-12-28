@@ -219,7 +219,7 @@ export function UsageLogTable({
         </Popover>
       </div>
 
-      <div ref={scrollRef} className="max-h-[70vh] overflow-auto">
+      <div ref={scrollRef} className="overflow-x-auto">
         <table
           className={cn(
             "w-full border-collapse text-start text-[12.5px]",

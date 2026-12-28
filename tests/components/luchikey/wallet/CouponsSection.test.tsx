@@ -58,6 +58,8 @@ vi.mock("@/components/luchikey/wallet/payment/PaymentCenter", () => ({
 // 订单详情里的那一行：工单没开时给「联系客服」
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => (() => account)().reportError ?? (() => {}),
 }));
 vi.mock("@/components/luchikey/support/SupportCenter", () => ({
   useSupportCenter: () => ({ enabled: false, openTickets: vi.fn() }),
@@ -508,9 +510,7 @@ describe("CouponsSection", () => {
       );
 
       await user.click(await screen.findByRole("button", { name: "已使用" }));
-      await user.click(
-        await screen.findByRole("button", { name: /查看订单/ }),
-      );
+      await user.click(await screen.findByRole("button", { name: /查看订单/ }));
       expect(await screen.findByRole("dialog")).toBeInTheDocument();
 
       account.status = { user: { id: 2 } };

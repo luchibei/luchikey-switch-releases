@@ -54,14 +54,16 @@ export function NavPill({
 }: NavPillProps) {
   const hintId = useId();
   const rail = useShellRail();
-  // 当前页是藏青胶囊：蓝点/红点放上去对比度不够，红点加高对比描边，默认蓝点改用胶囊文字色
+  // 当前页是藏青胶囊（深色下浅底 #e9edfa）：红点与绿点放上去对比度不够，均补 --lk-navy-fg 高对比描边环，默认蓝点改用胶囊文字色
   const dotFill =
     dotTone === "danger"
       ? current
         ? "bg-[var(--lk-danger)] ring-2 ring-[color:var(--lk-navy-fg)]"
         : "bg-[var(--lk-danger)]"
       : dotTone === "ok"
-        ? "bg-success"
+        ? current
+          ? "bg-success ring-2 ring-[color:var(--lk-navy-fg)]"
+          : "bg-success"
         : current
           ? "bg-[var(--lk-navy-fg)]"
           : "bg-[var(--lk-new-dot)]";
@@ -94,7 +96,7 @@ export function NavPill({
           aria-describedby={hint ? hintId : undefined}
           className={cn(
             "relative flex h-[var(--lk-pane-nav-h,40px)] w-full shrink-0 items-center justify-center rounded-full",
-            "motion-safe:transition-[background-color,box-shadow] motion-safe:duration-150",
+            "motion-safe:transition-[background-color,box-shadow,transform] motion-safe:[transition-duration:var(--lk-dur-fast)] motion-safe:[transition-timing-function:var(--lk-ease-out)] motion-safe:active:scale-[0.97]",
             current
               ? "lk-shadow-navy bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
               : "text-[var(--lk-ink-icon)] hover:bg-[var(--lk-window-hover)]",
@@ -151,7 +153,7 @@ export function NavPill({
       }
       className={cn(
         "flex h-[var(--lk-pane-nav-h,40px)] w-full shrink-0 items-center gap-3 rounded-full pe-3.5 ps-1.5 text-start text-[14px] leading-5",
-        "motion-safe:transition-[background-color,color,box-shadow] motion-safe:duration-150",
+        "motion-safe:transition-[background-color,color,box-shadow,transform] motion-safe:[transition-duration:var(--lk-dur-fast)] motion-safe:[transition-timing-function:var(--lk-ease-out)] motion-safe:active:scale-[0.97]",
         count !== undefined && "pe-2.5",
         current
           ? "lk-shadow-navy bg-[var(--lk-navy)] font-bold text-[var(--lk-navy-fg)]"

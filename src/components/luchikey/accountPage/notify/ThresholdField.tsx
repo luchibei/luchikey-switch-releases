@@ -21,7 +21,7 @@ import {
 import { toast } from "@/lib/toast";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import { cn } from "@/lib/utils";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   enqueueProfileWrite,
@@ -274,7 +274,7 @@ type SaveKind = "amount" | "default";
 function useThresholdSave() {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const [saving, setSaving] = useState<SaveKind | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
   const inFlight = useRef(false);

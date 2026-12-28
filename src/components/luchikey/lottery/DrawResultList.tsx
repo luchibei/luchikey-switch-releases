@@ -1,8 +1,9 @@
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { m, useReducedMotion } from "framer-motion";
+import { m } from "framer-motion";
 import { RoundBadge } from "@/components/luchikey/kit";
 import { MotionScope } from "@/components/ui/MotionScope";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import type { LotteryDraw } from "@/lib/api/relayLottery";
 import { formatUsd } from "@/lib/luchikey/format";
 import { PRIZE_ICON, PRIZE_TONE } from "./PrizeGrid";
@@ -38,7 +39,7 @@ function balanceTotal(draws: readonly LotteryDraw[]): number {
 export function DrawResultList({ draws }: { draws: readonly LotteryDraw[] }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   const hasBalance = draws.some((draw) => draw.prize.kind === "balance");
   const names = draws
     .map((draw) => draw.prize.name)

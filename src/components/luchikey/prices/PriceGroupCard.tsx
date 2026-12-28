@@ -31,6 +31,7 @@ import { GroupPerformanceStrip } from "./GroupPerformanceStrip";
 import { PriceModelRow } from "./PriceModelRow";
 import type { PriceTokenUnit } from "./priceLines";
 import type { PriceSortOption } from "./pricePrefs";
+import { usePeakClockSelector } from "./usePeakClock";
 
 const SECTION_ORDER: readonly BillingSection[] = [
   "token",
@@ -39,6 +40,54 @@ const SECTION_ORDER: readonly BillingSection[] = [
   "video",
   "other",
 ];
+
+const GroupPeakBadge = memo(function GroupPeakBadge({
+  group,
+  serverTimezone,
+  serverUtcOffset,
+  now,
+}: {
+  group: PricingGroup;
+  serverTimezone?: string;
+  serverUtcOffset?: string;
+  now?: Date;
+}) {
+  const { t } = useTranslation();
+  const liveActive = usePeakClockSelector(
+    now === undefined,
+    (nowMs) =>
+      resolvePeakMultiplier(
+        group,
+        serverTimezone,
+        serverUtcOffset,
+        new Date(nowMs),
+      ).active,
+  );
+  const peak = resolvePeakMultiplier(
+    group,
+    serverTimezone,
+    serverUtcOffset,
+    now,
+  );
+  const active = now !== undefined ? peak.active : liveActive;
+  return (
+    <StatusPill tone={active ? "warn" : "off"}>
+      {active
+        ? t("luchikey.pricing.peakActiveNow")
+        : !peak.known
+          ? `${t("luchikey.pricing.peakTimezoneUnknown", { defaultValue: "时区未配置 · " })}`
+          : ""}
+      {t("luchikey.pricing.peakWindowBadge", {
+        start: group.peakStart,
+        end: group.peakEnd,
+        multiplier: formatMultiplier(group.peakRateMultiplier),
+      })}
+      {serverTimezone || serverUtcOffset
+        ? ` (${serverTimezone || serverUtcOffset})`
+        : ""}
+    </StatusPill>
+  );
+});
 
 function sectionLabelKey(section: BillingSection): string {
   switch (section) {
@@ -140,12 +189,12 @@ export const PriceGroupCard = memo(function PriceGroupCard({
   const bindable = bindableGroupIds ? bindableGroupIds.has(group.id) : true;
   const showcaseOnly = isSubscription && !bindable;
 
-  const peak = resolvePeakMultiplier(
+  const peakKnown = resolvePeakMultiplier(
     group,
     serverTimezone,
     serverUtcOffset,
     now,
-  );
+  ).known;
   const peakValid = groupPeakWindow(group) !== null;
   const showLongContextDisabled =
     group.longContextPricingEnabled === false &&
@@ -280,21 +329,12 @@ export const PriceGroupCard = memo(function PriceGroupCard({
               </StatusPill>
             )}
             {peakValid && (
-              <StatusPill tone={peak.active ? "warn" : "off"}>
-                {peak.active
-                  ? t("luchikey.pricing.peakActiveNow")
-                  : !peak.known
-                    ? `${t("luchikey.pricing.peakTimezoneUnknown", { defaultValue: "时区未配置 · " })}`
-                    : ""}
-                {t("luchikey.pricing.peakWindowBadge", {
-                  start: group.peakStart,
-                  end: group.peakEnd,
-                  multiplier: formatMultiplier(group.peakRateMultiplier),
-                })}
-                {serverTimezone || serverUtcOffset
-                  ? ` (${serverTimezone || serverUtcOffset})`
-                  : ""}
-              </StatusPill>
+              <GroupPeakBadge
+                group={group}
+                serverTimezone={serverTimezone}
+                serverUtcOffset={serverUtcOffset}
+                now={now}
+              />
             )}
           </div>
           {displayDescription && (
@@ -311,7 +351,7 @@ export const PriceGroupCard = memo(function PriceGroupCard({
               })}
               {serverTimezone || serverUtcOffset
                 ? ` (${serverTimezone || serverUtcOffset})`
-                : !peak.known
+                : !peakKnown
                   ? ` (${t("luchikey.pricing.peakTimezoneUnknownHint", { defaultValue: "服务器时区未配置，暂按常规倍率展示" })})`
                   : ""}
             </p>

@@ -1,20 +1,18 @@
 import { useCallback, useMemo } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import {
-  markAllRead,
-  noticesApi,
-  type Announcement,
-} from "@/lib/api/relayNotices";
+import type { Announcement } from "@/lib/api/relayNotices";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../account/accountQueries";
-import { relayQueryKeys } from "../account/queries";
+import { lazyModule, relayQueryKeys } from "../account/queries";
 import { withReadAt } from "./noticeModel";
+
+const loadNoticesApi = lazyModule(() => import("@/lib/api/relayNotices"));
 
 export interface NoticeActions {
   /** 标一条已读：先在界面上改掉，没标上时改回来并提示。返回标上了没有 */
@@ -27,7 +25,7 @@ export interface NoticeActions {
 export function useNoticeActions(): NoticeActions {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
 
   /** 发请求前先在界面上改成已读 */
   const patchReadAt = useCallback(
@@ -70,6 +68,7 @@ export function useNoticeActions(): NoticeActions {
       const readAt = new Date().toISOString();
       await patchReadAt([id], readAt);
       try {
+        const { noticesApi } = await loadNoticesApi();
         await noticesApi.markRead(id);
       } catch (error) {
         if (!isSameSessionTarget(queryClient, target)) return false;
@@ -97,6 +96,7 @@ export function useNoticeActions(): NoticeActions {
       const readAt = new Date().toISOString();
       await patchReadAt(ids, readAt);
       // 明确传入 noticesApi.markRead：测试替换的是导出的 noticesApi
+      const { markAllRead, noticesApi } = await loadNoticesApi();
       const { failed, error } = await markAllRead(
         ids,
         noticesApi.markRead,

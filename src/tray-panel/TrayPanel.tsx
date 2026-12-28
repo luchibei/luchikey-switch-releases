@@ -12,7 +12,6 @@ import {
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import i18n from "i18next";
 import {
   Activity,
   AlertTriangle,
@@ -35,7 +34,6 @@ import {
   X,
 } from "lucide-react";
 import { AppGlyph } from "@/components/shell/AppGlyph";
-import { AppTooltipProvider } from "@/components/ui/hover-tip";
 import { ProviderIcon } from "@/components/ProviderIcon";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { QuotaMeter } from "@/components/quota/QuotaMeter";
@@ -73,13 +71,28 @@ import { usePanelTheme } from "./usePanelTheme";
 
 const LANGUAGE_KEY = "language";
 
+type TrayI18nHandle = {
+  isInitialized?: boolean;
+  language?: string;
+  resolvedLanguage?: string;
+  t: (
+    key: string,
+    options?: { defaultValue: string; group?: string; percent?: number },
+  ) => string;
+  on?: (event: string, listener: () => void) => void;
+  off?: (event: string, listener: () => void) => void;
+};
+
+let loadedI18n: TrayI18nHandle | null = null;
 let trayI18nPromise: Promise<void> | null = null;
 
 async function ensureTrayI18n(): Promise<void> {
   if (!trayI18nPromise) {
     trayI18nPromise = (async () => {
-      const { i18nReady, syncLanguageFromSettings } = await import("@/i18n");
+      const mod = await import("@/i18n");
+      const { i18nReady, syncLanguageFromSettings } = mod;
       await i18nReady;
+      loadedI18n = (mod.default as TrayI18nHandle | undefined) ?? null;
       try {
         const stored = window.localStorage.getItem(LANGUAGE_KEY);
         const target = isLanguage(stored)
@@ -147,7 +160,7 @@ function syncLanguage() {
     const language = window.localStorage.getItem(LANGUAGE_KEY);
     if (!isLanguage(language)) return;
     syncDocumentLanguage(language);
-    if (i18n.isInitialized && language !== i18n.language) {
+    if (loadedI18n?.isInitialized && language !== loadedI18n.language) {
       void import("@/i18n")
         .then(({ syncLanguageFromSettings }) =>
           syncLanguageFromSettings(language),
@@ -1255,7 +1268,10 @@ export function TrayPanel() {
           ? stored
           : languageFromLocale(navigator.language ?? "");
         syncDocumentLanguage(targetLang);
-        if (stored && (readTab() === "usage" || i18n.isInitialized)) {
+        if (
+          stored &&
+          (readTab() === "usage" || Boolean(loadedI18n?.isInitialized))
+        ) {
           void import("@/i18n").then(({ syncLanguageFromSettings }) =>
             syncLanguageFromSettings(stored),
           );
@@ -1304,22 +1320,8 @@ export function TrayPanel() {
     [load, queryClient],
   );
 
-  // 已登录 LuchiKey 时在 config 页签也初始化 i18n，避免 LuchikeyTrayCard 冷启渲染原始键名
+  // 配置页使用后端下发文本与极简本地字典，不再急切加载主界面 i18n 词包；仅懒加载 UsageTab 时按需初始化
   const luchikeySignedIn = Boolean(state?.luchikey?.signedIn);
-  useEffect(() => {
-    if (!luchikeySignedIn) return;
-    let active = true;
-    void ensureTrayI18n()
-      .then(() => {
-        if (active) setLanguageTick((v) => v + 1);
-      })
-      .catch(() => {
-        // 降级使用兜底本地化文案
-      });
-    return () => {
-      active = false;
-    };
-  }, [luchikeySignedIn]);
 
   const relayStatusQuery = useQuery({
     queryKey: [
@@ -1383,7 +1385,8 @@ export function TrayPanel() {
     const offs: Array<() => void> = [];
     syncLanguage();
     const onLanguageChanged = () => setLanguageTick((v) => v + 1);
-    i18n.on("languageChanged", onLanguageChanged);
+    const activeI18n = loadedI18n;
+    activeI18n?.on?.("languageChanged", onLanguageChanged);
     const onStorage = (event: StorageEvent) => {
       if (event.key === LANGUAGE_KEY) {
         syncLanguage();
@@ -1453,7 +1456,7 @@ export function TrayPanel() {
       if (scrollRafRef.current !== undefined) {
         window.cancelAnimationFrame(scrollRafRef.current);
       }
-      i18n.off("languageChanged", onLanguageChanged);
+      activeI18n?.off?.("languageChanged", onLanguageChanged);
       window.removeEventListener("storage", onStorage);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -1889,369 +1892,375 @@ export function TrayPanel() {
   const fallbackTexts = getFallbackPanelTexts(texts);
 
   return (
-    <AppTooltipProvider>
+    <div
+      className="relative h-full w-full"
+      data-platform={placement.platform}
+      onMouseDown={(event) => {
+        // 点到两块卡片之外的透明处：先收起子面板，再点一次收起面板
+        if (event.target !== event.currentTarget) return;
+        if (openApp) openSub(null);
+        else {
+          markHidden();
+          void Promise.resolve(trayPanelApi.hide()).catch(
+            reportTrayInvokeError("hide"),
+          );
+        }
+      }}
+    >
       <div
-        className="relative h-full w-full"
-        data-platform={placement.platform}
-        onMouseDown={(event) => {
-          // 点到两块卡片之外的透明处：先收起子面板，再点一次收起面板
-          if (event.target !== event.currentTarget) return;
-          if (openApp) openSub(null);
-          else {
-            markHidden();
-            void Promise.resolve(trayPanelApi.hide()).catch(
-              reportTrayInvokeError("hide"),
-            );
-          }
+        ref={mainRef}
+        className="tp-card"
+        onMouseOver={hoverOtherItem}
+        style={{
+          width: placement.mainWidth,
+          maxHeight: mainMaxHeight,
+          ...cornerStyle("main"),
         }}
       >
         <div
-          ref={mainRef}
-          className="tp-card"
-          onMouseOver={hoverOtherItem}
-          style={{
-            width: placement.mainWidth,
-            maxHeight: mainMaxHeight,
-            ...cornerStyle("main"),
-          }}
+          data-other-item
+          className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3"
+        >
+          <img
+            src={luchikeyLogo}
+            alt=""
+            draggable={false}
+            className="h-5 w-5 shrink-0 rounded-md"
+          />
+          <span className="text-[15px] font-semibold">LuchiKey</span>
+          <button
+            type="button"
+            title={texts.settings}
+            aria-label={texts.settings}
+            onClick={() => action("nav:settings:general")}
+            className={cn(
+              "ms-auto flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground",
+              FOCUS_RING,
+              ROW_HOVER,
+            )}
+          >
+            <Settings className="h-4 w-4" />
+          </button>
+        </div>
+
+        <div
+          data-other-item
+          className={cn("shrink-0 px-3 pb-2", !usageTabOn && "hidden")}
         >
           <div
-            data-other-item
-            className="flex shrink-0 items-center gap-2 px-4 pb-2 pt-3"
+            role="tablist"
+            aria-label={fallbackTexts.tabsLabel}
+            onKeyDown={(event) => {
+              let nextTab: Tab | null = null;
+              if (event.key === "Home") {
+                nextTab = "config";
+              } else if (event.key === "End") {
+                nextTab = "usage";
+              } else if (
+                event.key === "ArrowLeft" ||
+                event.key === "ArrowRight"
+              ) {
+                nextTab = tab === "config" ? "usage" : "config";
+              }
+              if (!nextTab) return;
+              event.preventDefault();
+              changeTab(nextTab);
+              const tabs =
+                event.currentTarget.querySelectorAll<HTMLElement>(
+                  '[role="tab"]',
+                );
+              tabs[nextTab === "config" ? 0 : 1]?.focus();
+            }}
+            className="flex rounded-lg bg-black/[0.06] p-0.5 dark:bg-white/[0.08]"
           >
-            <img
-              src={luchikeyLogo}
-              alt=""
-              draggable={false}
-              className="h-5 w-5 shrink-0 rounded-md"
-            />
-            <span className="text-[15px] font-semibold">LuchiKey</span>
-            <button
-              type="button"
-              title={texts.settings}
-              aria-label={texts.settings}
-              onClick={() => action("nav:settings:general")}
-              className={cn(
-                "ms-auto flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground",
-                FOCUS_RING,
-                ROW_HOVER,
-              )}
-            >
-              <Settings className="h-4 w-4" />
-            </button>
+            {(["config", "usage"] as const).map((value) => (
+              <button
+                key={value}
+                type="button"
+                role="tab"
+                aria-selected={tab === value}
+                tabIndex={tab === value ? 0 : -1}
+                onClick={() => changeTab(value)}
+                className={cn(
+                  "flex-1 rounded-md py-1 text-xs font-medium transition-colors",
+                  FOCUS_RING,
+                  tab === value
+                    ? "bg-white text-foreground shadow-sm ring-1 ring-black/[0.08] dark:bg-white/[0.16] dark:ring-white/[0.14]"
+                    : "text-muted-foreground hover:text-foreground",
+                )}
+              >
+                {value === "config" ? texts.configTab : texts.usageTab}
+              </button>
+            ))}
           </div>
+        </div>
 
-          <div
-            data-other-item
-            className={cn("shrink-0 px-3 pb-2", !usageTabOn && "hidden")}
-          >
+        <div className="tp-scroll min-h-0 flex-1" onScroll={handleScroll}>
+          {panelError && (
             <div
-              role="tablist"
-              aria-label={fallbackTexts.tabsLabel}
-              onKeyDown={(event) => {
-                let nextTab: Tab | null = null;
-                if (event.key === "Home") {
-                  nextTab = "config";
-                } else if (event.key === "End") {
-                  nextTab = "usage";
-                } else if (
-                  event.key === "ArrowLeft" ||
-                  event.key === "ArrowRight"
-                ) {
-                  nextTab = tab === "config" ? "usage" : "config";
-                }
-                if (!nextTab) return;
-                event.preventDefault();
-                changeTab(nextTab);
-                const tabs =
-                  event.currentTarget.querySelectorAll<HTMLElement>(
-                    '[role="tab"]',
-                  );
-                tabs[nextTab === "config" ? 0 : 1]?.focus();
-              }}
-              className="flex rounded-lg bg-black/[0.06] p-0.5 dark:bg-white/[0.08]"
+              role="alert"
+              data-testid="tray-panel-error"
+              className="mx-2.5 mb-1.5 flex items-start justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-400"
             >
-              {(["config", "usage"] as const).map((value) => (
+              <span className="min-w-0 flex-1 break-words">
+                {panelError.message}
+              </span>
+              <div className="flex shrink-0 items-center gap-1">
+                {panelError.retryActionId && (
+                  <button
+                    type="button"
+                    data-nav="error"
+                    data-testid="tray-panel-error-retry"
+                    onClick={() => action(panelError.retryActionId!)}
+                    className={cn(
+                      "rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-black/10 dark:hover:bg-white/10",
+                      FOCUS_RING,
+                    )}
+                  >
+                    {fallbackTexts.retry}
+                  </button>
+                )}
                 <button
-                  key={value}
                   type="button"
-                  role="tab"
-                  aria-selected={tab === value}
-                  tabIndex={tab === value ? 0 : -1}
-                  onClick={() => changeTab(value)}
+                  data-nav="error"
+                  onClick={() => setPanelError(null)}
+                  aria-label={fallbackTexts.close}
                   className={cn(
-                    "flex-1 rounded-md py-1 text-xs font-medium transition-colors",
+                    "shrink-0 rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10",
                     FOCUS_RING,
-                    tab === value
-                      ? "bg-white text-foreground shadow-sm ring-1 ring-black/[0.08] dark:bg-white/[0.16] dark:ring-white/[0.14]"
-                      : "text-muted-foreground hover:text-foreground",
                   )}
                 >
-                  {value === "config" ? texts.configTab : texts.usageTab}
+                  <X className="h-3.5 w-3.5" />
                 </button>
-              ))}
+              </div>
             </div>
-          </div>
-
-          <div className="tp-scroll min-h-0 flex-1" onScroll={handleScroll}>
-            {panelError && (
-              <div
-                role="alert"
-                data-testid="tray-panel-error"
-                className="mx-2.5 mb-1.5 flex items-start justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-400"
-              >
-                <span className="min-w-0 flex-1 break-words">
-                  {panelError.message}
-                </span>
-                <div className="flex shrink-0 items-center gap-1">
-                  {panelError.retryActionId && (
+          )}
+          {tab === "config" ? (
+            <div className="flex flex-col gap-0.5 px-1.5 pb-1.5">
+              {/* 数据没到：列表区先转圈；冷启失败时提供重试按钮，避免死转圈 */}
+              {!state &&
+                (panelError ? (
+                  <div className="flex justify-center py-4">
                     <button
                       type="button"
                       data-nav="error"
-                      data-testid="tray-panel-error-retry"
-                      onClick={() => action(panelError.retryActionId!)}
+                      onClick={() => void load()}
                       className={cn(
-                        "rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-black/10 dark:hover:bg-white/10",
+                        "rounded-md bg-white px-3 py-1 text-xs font-medium text-foreground shadow-sm hover:bg-white/90 dark:bg-white/[0.16] dark:hover:bg-white/[0.24]",
                         FOCUS_RING,
                       )}
                     >
                       {fallbackTexts.retry}
                     </button>
+                  </div>
+                ) : (
+                  <div className="flex justify-center py-6">
+                    <Loader2 className="h-4 w-4 motion-safe:animate-spin text-muted-foreground" />
+                  </div>
+                ))}
+              {state?.update && (
+                <button
+                  key={state.update.id}
+                  type="button"
+                  data-nav="update"
+                  data-other-item
+                  onClick={() => action(state.update!.id)}
+                  className={cn(
+                    "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-blue-700 dark:text-blue-400",
+                    FOCUS_RING,
+                    ROW_HOVER,
                   )}
-                  <button
-                    type="button"
-                    data-nav="error"
-                    onClick={() => setPanelError(null)}
-                    aria-label={fallbackTexts.close}
-                    className={cn(
-                      "shrink-0 rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10",
-                      FOCUS_RING,
-                    )}
-                  >
-                    <X className="h-3.5 w-3.5" />
-                  </button>
+                >
+                  <Download className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{state.update.text}</span>
+                </button>
+              )}
+              {state?.problems.map((problem) => (
+                <button
+                  key={problem.id}
+                  type="button"
+                  data-nav="problem"
+                  data-other-item
+                  onClick={() => action(problem.id)}
+                  className={cn(
+                    "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-amber-700 dark:text-amber-400",
+                    FOCUS_RING,
+                    ROW_HOVER,
+                  )}
+                >
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                  <span>{problem.text}</span>
+                </button>
+              ))}
+              {state?.feedback && (
+                <div className="px-2.5 py-1 text-[11.5px] text-muted-foreground">
+                  {state.feedback}
                 </div>
-              </div>
-            )}
-            {tab === "config" ? (
-              <div className="flex flex-col gap-0.5 px-1.5 pb-1.5">
-                {/* 数据没到：列表区先转圈；冷启失败时提供重试按钮，避免死转圈 */}
-                {!state &&
-                  (panelError ? (
-                    <div className="flex justify-center py-4">
-                      <button
-                        type="button"
-                        data-nav="error"
-                        onClick={() => void load()}
-                        className={cn(
-                          "rounded-md bg-white px-3 py-1 text-xs font-medium text-foreground shadow-sm hover:bg-white/90 dark:bg-white/[0.16] dark:hover:bg-white/[0.24]",
-                          FOCUS_RING,
-                        )}
-                      >
-                        {fallbackTexts.retry}
-                      </button>
-                    </div>
-                  ) : (
-                    <div className="flex justify-center py-6">
-                      <Loader2 className="h-4 w-4 motion-safe:animate-spin text-muted-foreground" />
-                    </div>
-                  ))}
-                {state?.update && (
-                  <button
-                    key={state.update.id}
-                    type="button"
-                    data-nav="update"
-                    data-other-item
-                    onClick={() => action(state.update!.id)}
-                    className={cn(
-                      "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-blue-700 dark:text-blue-400",
-                      FOCUS_RING,
-                      ROW_HOVER,
-                    )}
-                  >
-                    <Download className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>{state.update.text}</span>
-                  </button>
-                )}
-                {state?.problems.map((problem) => (
-                  <button
-                    key={problem.id}
-                    type="button"
-                    data-nav="problem"
-                    data-other-item
-                    onClick={() => action(problem.id)}
-                    className={cn(
-                      "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-amber-700 dark:text-amber-400",
-                      FOCUS_RING,
-                      ROW_HOVER,
-                    )}
-                  >
-                    <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                    <span>{problem.text}</span>
-                  </button>
-                ))}
-                {state?.feedback && (
-                  <div className="px-2.5 py-1 text-[11.5px] text-muted-foreground">
-                    {state.feedback}
-                  </div>
-                )}
-                {state?.luchikey && (
-                  <LuchikeyTrayCard
-                    luchikey={state.luchikey}
-                    visible={panelVisible}
-                    relayUserId={relayUserId}
-                    relayOrigin={relayOrigin}
-                    relayStatusReady={relayStatusReady}
-                    relayStatusError={relayStatusError}
-                    relaySessionExpired={relaySessionExpired}
-                    onRelaySessionExpired={() => setRelaySessionExpired(true)}
-                    onRetryRelayStatus={handleRetryRelayStatus}
-                    languageTick={languageTick}
-                    onAction={action}
-                  />
-                )}
-                {apps.map((app) => (
-                  <AppRow
-                    key={app.app}
-                    app={app}
-                    now={now}
-                    texts={texts}
-                    active={openEntry?.app === app.app}
-                    side={placement.side}
-                    reserveResetCol={mainHasReset}
-                    labelWidth={mainLabelWidth}
-                    retryingQuota={retryingQuota}
-                    retryQuotaLabel={translateTrayKey(
-                      "luchikey.shell.tray.retryQuota",
-                      { defaultValue: fallbackTexts.retry },
-                    )}
-                    onRetryQuota={handleRetryQuota}
-                    onHover={() => hoverApp(app)}
-                    onLeave={leaveApp}
-                    onOpen={() =>
-                      app.addId
-                        ? action(app.addId)
-                        : openSub(openApp === app.app ? null : app)
-                    }
-                  />
-                ))}
-              </div>
-            ) : (
-              <Suspense
-                fallback={
-                  <div className="flex h-40 items-center justify-center text-muted-foreground">
-                    <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
-                  </div>
-                }
-              >
-                <LazyUsageTab
-                  refreshKey={shownCount}
-                  visible={panelVisible && tab === "usage"}
-                  luchikeySignedIn={Boolean(state?.luchikey?.signedIn)}
-                  luchikeyAccountLabel={state?.luchikey?.accountLabel ?? null}
-                  luchikeyUserId={relayUserId}
-                  luchikeyOrigin={relayOrigin}
+              )}
+              {state?.luchikey && (
+                <LuchikeyTrayCard
+                  luchikey={state.luchikey}
+                  visible={panelVisible}
+                  relayUserId={relayUserId}
+                  relayOrigin={relayOrigin}
                   relayStatusReady={relayStatusReady}
                   relayStatusError={relayStatusError}
                   relaySessionExpired={relaySessionExpired}
                   onRelaySessionExpired={() => setRelaySessionExpired(true)}
                   onRetryRelayStatus={handleRetryRelayStatus}
+                  languageTick={languageTick}
                   onAction={action}
                 />
-              </Suspense>
-            )}
-          </div>
-
-          <div
-            data-other-item
-            className="shrink-0 border-t border-black/[0.08] px-1.5 py-1.5 dark:border-white/[0.08]"
-          >
-            {/* 开关要显示当前是否开着，数据到了再出 */}
-            {state && (
-              <button
-                type="button"
-                data-nav="footer"
-                role="switch"
-                aria-checked={state.lightweight}
-                onClick={() => action("lightweight_mode")}
-                className={cn(
-                  "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px]",
-                  FOCUS_RING,
-                  ROW_HOVER,
-                )}
-              >
-                <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
-                  <Feather className="h-4 w-4" />
-                </span>
-                <span className="flex-1">{texts.lightweightMode}</span>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    "tp-switch-track relative h-[18px] w-8 shrink-0 rounded-full border motion-safe:transition-colors",
-                    state.lightweight
-                      ? "border-blue-600 bg-blue-600"
-                      : "border-[#747e9b] bg-[#747e9b] dark:border-[#838daa] dark:bg-[#838daa]",
+              )}
+              {apps.map((app) => (
+                <AppRow
+                  key={app.app}
+                  app={app}
+                  now={now}
+                  texts={texts}
+                  active={openEntry?.app === app.app}
+                  side={placement.side}
+                  reserveResetCol={mainHasReset}
+                  labelWidth={mainLabelWidth}
+                  retryingQuota={retryingQuota}
+                  retryQuotaLabel={translateTrayKey(
+                    "luchikey.shell.tray.retryQuota",
+                    {
+                      defaultValue: trayFallbackTexts(
+                        document.documentElement.lang || "en",
+                      ).retryQuota,
+                    },
                   )}
-                >
-                  <span
-                    className={cn(
-                      "tp-switch-thumb absolute top-[1px] h-[14px] w-[14px] rounded-full bg-white shadow motion-safe:transition-[left]",
-                      state.lightweight ? "left-[15px]" : "left-[1px]",
-                    )}
-                  />
-                </span>
-              </button>
-            )}
-            <div className="flex">
-              <FooterButton
-                className="flex-1"
-                icon={<ExternalLink className="h-4 w-4" />}
-                text={texts.openMain}
-                onClick={() => action("show_main")}
-              />
-              <FooterButton
-                icon={<Power className="h-4 w-4" />}
-                text={texts.quit}
-                title={state?.quitHint ?? undefined}
-                onClick={() => action("quit")}
-              />
+                  onRetryQuota={handleRetryQuota}
+                  onHover={() => hoverApp(app)}
+                  onLeave={leaveApp}
+                  onOpen={() =>
+                    app.addId
+                      ? action(app.addId)
+                      : openSub(openApp === app.app ? null : app)
+                  }
+                />
+              ))}
             </div>
-          </div>
+          ) : (
+            <Suspense
+              fallback={
+                <div className="flex h-40 items-center justify-center text-muted-foreground">
+                  <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
+                </div>
+              }
+            >
+              <LazyUsageTab
+                refreshKey={shownCount}
+                visible={panelVisible && tab === "usage"}
+                luchikeySignedIn={Boolean(state?.luchikey?.signedIn)}
+                luchikeyAccountLabel={state?.luchikey?.accountLabel ?? null}
+                luchikeyUserId={relayUserId}
+                luchikeyOrigin={relayOrigin}
+                relayStatusReady={relayStatusReady}
+                relayStatusError={relayStatusError}
+                relaySessionExpired={relaySessionExpired}
+                onRelaySessionExpired={() => setRelaySessionExpired(true)}
+                onRetryRelayStatus={handleRetryRelayStatus}
+                onAction={action}
+              />
+            </Suspense>
+          )}
         </div>
 
-        {openEntry && (
-          <div
-            ref={subRef}
-            className="tp-card tp-sub"
-            data-side={placement.side}
-            data-swap={swapped || undefined}
-            onMouseEnter={() => window.clearTimeout(hoverTimer.current)}
-            style={{
-              width: placement.subWidth,
-              maxHeight: joined ? mainMaxHeight : subMaxHeight,
-              ...cornerStyle("sub"),
-            }}
-          >
-            <SubPanel
-              key={openEntry.app}
-              app={openEntry}
-              now={now}
-              texts={texts}
-              query={query}
-              onQuery={setQuery}
-              retryingQuota={retryingQuota}
-              retryQuotaLabel={translateTrayKey(
-                "luchikey.shell.tray.retryQuota",
-                { defaultValue: fallbackTexts.retry },
+        <div
+          data-other-item
+          className="shrink-0 border-t border-black/[0.08] px-1.5 py-1.5 dark:border-white/[0.08]"
+        >
+          {/* 开关要显示当前是否开着，数据到了再出 */}
+          {state && (
+            <button
+              type="button"
+              data-nav="footer"
+              role="switch"
+              aria-checked={state.lightweight}
+              onClick={() => action("lightweight_mode")}
+              className={cn(
+                "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px]",
+                FOCUS_RING,
+                ROW_HOVER,
               )}
-              onRetryQuota={handleRetryQuota}
-              onAction={action}
-              searchRef={searchRef}
+            >
+              <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
+                <Feather className="h-4 w-4" />
+              </span>
+              <span className="flex-1">{texts.lightweightMode}</span>
+              <span
+                aria-hidden="true"
+                className={cn(
+                  "tp-switch-track relative h-[18px] w-8 shrink-0 rounded-full border motion-safe:transition-colors",
+                  state.lightweight
+                    ? "border-blue-600 bg-blue-600 dark:border-[#3f6fea] dark:bg-[#3f6fea]"
+                    : "border-[#747e9b] bg-[#747e9b] dark:border-[#838daa] dark:bg-[#838daa]",
+                )}
+              >
+                <span
+                  className={cn(
+                    "tp-switch-thumb absolute left-[1px] top-[1px] h-[14px] w-[14px] rounded-full bg-white shadow motion-safe:transition-transform",
+                    state.lightweight ? "translate-x-[14px]" : "translate-x-0",
+                  )}
+                />
+              </span>
+            </button>
+          )}
+          <div className="flex">
+            <FooterButton
+              className="flex-1"
+              icon={<ExternalLink className="h-4 w-4" />}
+              text={texts.openMain}
+              onClick={() => action("show_main")}
+            />
+            <FooterButton
+              icon={<Power className="h-4 w-4" />}
+              text={texts.quit}
+              title={state?.quitHint ?? undefined}
+              onClick={() => action("quit")}
             />
           </div>
-        )}
+        </div>
       </div>
-    </AppTooltipProvider>
+
+      {openEntry && (
+        <div
+          ref={subRef}
+          className="tp-card tp-sub"
+          data-side={placement.side}
+          data-swap={swapped || undefined}
+          onMouseEnter={() => window.clearTimeout(hoverTimer.current)}
+          style={{
+            width: placement.subWidth,
+            maxHeight: joined ? mainMaxHeight : subMaxHeight,
+            ...cornerStyle("sub"),
+          }}
+        >
+          <SubPanel
+            key={openEntry.app}
+            app={openEntry}
+            now={now}
+            texts={texts}
+            query={query}
+            onQuery={setQuery}
+            retryingQuota={retryingQuota}
+            retryQuotaLabel={translateTrayKey(
+              "luchikey.shell.tray.retryQuota",
+              {
+                defaultValue: trayFallbackTexts(
+                  document.documentElement.lang || "en",
+                ).retryQuota,
+              },
+            )}
+            onRetryQuota={handleRetryQuota}
+            onAction={action}
+            searchRef={searchRef}
+          />
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -2287,7 +2296,7 @@ function trayFallbackTexts(locale: string) {
   const isTw = lower.startsWith("zh-tw") || lower.startsWith("zh-hant");
   const isZh = lower.startsWith("zh");
   return {
-    todayCost: isTw ? "今日花費" : isZh ? "今日花费" : "Today",
+    todayCost: isTw ? "今日花費" : isZh ? "今日花费" : "Today's spend",
     subscriptionLeft: (group: string, percent: number) =>
       isTw
         ? `${group} 剩 ${percent}%`
@@ -2317,6 +2326,11 @@ function trayFallbackTexts(locale: string) {
         : "Session expired",
     reSignIn: isTw ? "重新登入" : isZh ? "重新登录" : "Sign in",
     retry: isTw ? "重試" : isZh ? "重试" : "Retry",
+    retryQuota: isTw
+      ? "重試查詢額度"
+      : isZh
+        ? "重试查询额度"
+        : "Retry quota check",
   };
 }
 
@@ -2324,8 +2338,8 @@ function translateTrayKey(
   key: string,
   options: { defaultValue: string; group?: string; percent?: number },
 ): string {
-  if (!i18n.isInitialized) return options.defaultValue;
-  return i18n.t(key, options);
+  if (!loadedI18n?.isInitialized) return options.defaultValue;
+  return loadedI18n.t(key, options);
 }
 
 /** 托盘面板顶部的 LuchiKey 账号余额、今日花费/订阅余量与快捷导航卡（遵循 Apple HIG 紧凑层级） */
@@ -2358,8 +2372,8 @@ function LuchikeyTrayCard({
   void languageTick;
   const docLang =
     typeof document !== "undefined" ? document.documentElement.lang : "";
-  const locale = i18n.isInitialized
-    ? i18n.resolvedLanguage || i18n.language || docLang || "en"
+  const locale = loadedI18n?.isInitialized
+    ? loadedI18n.resolvedLanguage || loadedI18n.language || docLang || "en"
     : docLang || "en";
   const fallback = trayFallbackTexts(locale);
   const cacheIdentity =
@@ -2507,7 +2521,7 @@ function LuchikeyTrayCard({
             >
               <span
                 className={cn(
-                  "truncate",
+                  "truncate tabular-nums",
                   subExhausted && "font-medium text-red-700 dark:text-red-400",
                 )}
               >

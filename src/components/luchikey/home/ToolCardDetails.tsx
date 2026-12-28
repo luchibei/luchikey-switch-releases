@@ -245,7 +245,6 @@ export function ToolCardDetails({
           );
         } else {
           setTestResult({ kind: "ok", models, ms });
-          toast.success(t("luchikey.tools.connectionOk", { models, ms }));
         }
       } else if (res.status === "invalid") {
         setTestResult({ kind: "invalid" });

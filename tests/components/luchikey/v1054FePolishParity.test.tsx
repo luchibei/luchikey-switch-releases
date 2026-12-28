@@ -94,6 +94,15 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
     ...hoisted.relayAccountState,
     dismissGatewayError: hoisted.dismissGatewayError,
   }),
+  useRelayAccountActions: () => ({
+    ...hoisted.relayAccountState,
+    dismissGatewayError: hoisted.dismissGatewayError,
+  }),
+  useRelayErrorReporter: () =>
+    (() => ({
+      ...hoisted.relayAccountState,
+      dismissGatewayError: hoisted.dismissGatewayError,
+    }))().reportError ?? (() => {}),
 }));
 
 vi.mock("@/components/luchikey/useRelayActions", async (importOriginal) => ({

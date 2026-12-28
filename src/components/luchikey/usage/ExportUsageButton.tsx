@@ -15,7 +15,7 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { ExportCancelled, usageCsvName } from "@/lib/luchikey/usageCsv";
 import type { DateSpan } from "@/lib/luchikey/usageRange";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -84,7 +84,7 @@ export function ExportUsageButton({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const reportExportBusy = useContext(ExportBusyContext);
   const [exportState, setExportState] = useState<ExportState | null>(null);
   const controller = useRef<AbortController | null>(null);

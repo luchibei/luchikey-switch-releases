@@ -27,6 +27,8 @@ vi.mock("@/lib/api/relayKeyEdit", async (importOriginal) => ({
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => (() => account)().reportError ?? (() => {}),
 }));
 vi.mock("@/lib/toast", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },

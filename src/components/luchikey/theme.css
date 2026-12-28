@@ -58,9 +58,14 @@
   --lk-radius-inner: 16px;
   --lk-radius-pill: 999px;
   /* 外壳开着时上游 rounded-control / panel / dialog 换成的圆角（见下面的 data-lk-shell 规则） */
-  --lk-ui-radius-control: 10px;
+  --lk-ui-radius-control: 12px;
   --lk-ui-radius-panel: 18px;
   --lk-ui-radius-dialog: 24px;
+
+  /* 动效曲线与时长：标准减速曲线，按压/微交互用 fast，滑块/折叠用 base */
+  --lk-ease-out: cubic-bezier(0.2, 0, 0, 1);
+  --lk-dur-fast: 140ms;
+  --lk-dur-base: 200ms;
 
   /* 底色与线 */
   --lk-window: #f3f5fb;
@@ -77,6 +82,9 @@
   --lk-line: #e4e8f1;
   --lk-line-soft: #e8ecf4;
   --lk-line-strong: #d5dceb;
+  /* 表单控件描边（输入框 / 复选框 / 单选框）：对 #f1f4fa = 3.21:1、对 #fff = 3.54:1（WCAG 1.4.11 >= 3:1），
+     独立于轻盈的普通分割线 --lk-line */
+  --lk-control-border: #7e88a3;
   --lk-dash: #c8d1e3;
   --lk-dash-hover: #9eaed3;
   --lk-overlay: rgba(14, 22, 48, 0.36);
@@ -196,6 +204,13 @@
   --lk-card-ink-mono: #e6ecfb;
   /* 卡面上的危险胶囊底色（白字 5.74:1，深浅主题一致，不随 .dark --lk-danger 变浅） */
   --lk-card-danger: #c81e1e;
+  /* 卡面上的余额状态提示胶囊（会员卡底色恒深蓝 #163686，三组浅底对卡面均 >= 9.1:1，文字均 >= 5.45:1） */
+  --lk-card-warn-bg: #ffefd5;
+  --lk-card-warn-fg: #8a4f06;
+  --lk-card-danger-bg: #fee4e2;
+  --lk-card-danger-fg: #b42318;
+  --lk-card-neutral-bg: #f1f4fa;
+  --lk-card-neutral-fg: #3b4462;
   --lk-chip-from: #f6e3a8;
   --lk-chip-mid: #ddb75e;
   --lk-chip-to: #b98a34;
@@ -304,6 +319,8 @@
   --lk-line: #2a3149;
   --lk-line-soft: #252c42;
   --lk-line-strong: #3a4363;
+  /* 深色控件描边：对弹窗输入框底 #262e48 = 3.07:1、对面板 #1c2236 = 3.62:1（WCAG 1.4.11 >= 3:1） */
+  --lk-control-border: #6d789c;
   --lk-dash: #3a4363;
   --lk-dash-hover: #56628a;
   --lk-overlay: rgba(3, 6, 16, 0.6);
@@ -470,7 +487,7 @@
   --bg-subtle: var(--lk-fill);
   --bg-selected: var(--lk-selected);
   --bg-card: var(--lk-page);
-  --border-strong: var(--lk-line-strong);
+  --border-strong: var(--lk-control-border);
   --text-1: var(--lk-ink-1);
   --text-2: var(--lk-ink-2);
   --text-3: var(--lk-ink-3);
@@ -624,6 +641,14 @@
 
 .dark .lk-seg > button[aria-pressed="true"] {
   background: var(--lk-fill-hover);
+}
+
+.dark .lk-seg > .lk-seg-thumb {
+  background: var(--lk-fill-hover);
+}
+
+.dark .lk-seg[data-lk-seg-thumb="on"] > button[aria-pressed="true"] {
+  background: transparent;
 }
 
 /* 深色下上游分段控件与 ModeTabs：轨道采用窗口深底 + 细描边避免融入 .lk-sheet (#151a2b)，
@@ -789,6 +814,7 @@ pre,
     --lk-line: #8a93ad;
     --lk-line-soft: #9aa5bf;
     --lk-line-strong: #64718f;
+    --lk-control-border: #5a6480;
     --lk-dash: #8a93ad;
     --lk-ink-2: #1f2744;
     --lk-ink-3: var(--lk-ink-2);
@@ -802,6 +828,7 @@ pre,
     --lk-line: #6b7593;
     --lk-line-soft: #505a78;
     --lk-line-strong: #838daa;
+    --lk-control-border: #8a95b5;
     --lk-dash: #6b7593;
     --lk-ink-2: #e2e6f3;
     --lk-ink-3: var(--lk-ink-2);

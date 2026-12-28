@@ -48,6 +48,8 @@ vi.mock("@/lib/api/settings", () => ({ settingsApi }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
   useOptionalRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => (() => account)().reportError ?? (() => {}),
 }));
 
 import { OrdersDialog } from "@/components/luchikey/wallet/payment/OrdersDialog";

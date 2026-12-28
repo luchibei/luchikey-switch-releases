@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { m, useReducedMotion } from "framer-motion";
+import { m } from "framer-motion";
 import { FastForward, PartyPopper } from "lucide-react";
 import {
   DialogActions,
@@ -11,6 +11,7 @@ import {
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { MotionScope } from "@/components/ui/MotionScope";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import type { LotteryDraw, LotteryPrize } from "@/lib/api/relayLottery";
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import { DrawReel } from "./DrawReel";
@@ -45,7 +46,7 @@ export function DrawResultDialog({
   onClose,
 }: DrawResultDialogProps) {
   const { t } = useTranslation();
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   const fresh = variant === "fresh";
   const open = draws.length > 0;
   const first = draws[0];
@@ -121,7 +122,7 @@ export function DrawResultDialog({
 
 function ResultBody({ draw, fresh }: { draw: LotteryDraw; fresh: boolean }) {
   const { t, i18n } = useTranslation();
-  const reduceMotion = useReducedMotion();
+  const reduceMotion = usePrefersReducedMotion();
   const animate = fresh && !reduceMotion;
   const { prize } = draw;
   return (

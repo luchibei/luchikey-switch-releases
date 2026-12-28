@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { Shield } from "lucide-react";
 import {
@@ -8,6 +7,7 @@ import {
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { usePlatformQuotas } from "../account/subscriptionQueries";
 import { PlatformQuotaBars } from "./PlatformQuotaBars";
+import { useSharedMinuteClock } from "./useSharedMinuteClock";
 
 export function PlatformQuotasSection() {
   const { t } = useTranslation();
@@ -16,32 +16,7 @@ export function PlatformQuotasSection() {
   // 任一档限额不为 null（含 limit <= 0 表示禁用）即显示
   const configured = quotas.filter(hasConfiguredQuota);
   const needsCountdown = hasResetCountdown(configured);
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    if (!needsCountdown) return;
-    let timer: number | null = null;
-    const tick = () => {
-      if (document.hidden) return;
-      setNowMs(Date.now());
-    };
-    const syncVisibility = () => {
-      if (!document.hidden) {
-        setNowMs(Date.now());
-        if (timer === null) {
-          timer = window.setInterval(tick, 60_000);
-        }
-      } else if (timer !== null) {
-        window.clearInterval(timer);
-        timer = null;
-      }
-    };
-    syncVisibility();
-    document.addEventListener("visibilitychange", syncVisibility);
-    return () => {
-      if (timer !== null) window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", syncVisibility);
-    };
-  }, [needsCountdown]);
+  const nowMs = useSharedMinuteClock(needsCountdown);
 
   if (configured.length === 0) return null;
 

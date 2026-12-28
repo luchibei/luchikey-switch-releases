@@ -14,7 +14,7 @@ import { paymentApi, type PaymentOrder } from "@/lib/api/relayPayment";
 import { formatDateTime, formatUsd } from "@/lib/luchikey/format";
 import { formatPayAmount } from "@/lib/luchikey/payment";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -34,7 +34,7 @@ export function RefundDialog({
 }) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const reasonId = useId();
   const errorId = useId();
   const [reason, setReason] = useState("");

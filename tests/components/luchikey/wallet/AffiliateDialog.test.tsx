@@ -37,6 +37,8 @@ vi.mock("@/lib/api/relayQr", () => ({ qrApi }));
 vi.mock("@/lib/clipboard", () => ({ copyText }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => (() => account)().reportError ?? (() => {}),
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 

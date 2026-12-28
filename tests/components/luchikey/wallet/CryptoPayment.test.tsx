@@ -46,6 +46,8 @@ vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
   useOptionalRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => (() => account)().reportError ?? (() => {}),
 }));
 
 import { CryptoHashForm } from "@/components/luchikey/wallet/payment/CryptoPayment";

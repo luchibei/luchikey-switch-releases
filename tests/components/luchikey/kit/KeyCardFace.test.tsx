@@ -70,7 +70,20 @@ describe("KeyCardFace", () => {
     expect(badge.className).not.toContain("bg-[var(--lk-danger)]");
     expect(badge.className).toContain("text-white");
     expect(badge.className).toContain("text-badge");
+    expect(badge.className).toContain("lk-num");
     expect(badge.className).not.toContain("text-[10.5px]");
+  });
+
+  it("applies lk-num tabular figures on normal expiry date text", () => {
+    render(
+      <KeyCardFace
+        tone="codex"
+        name="主力"
+        maskedKey="sk-act…1234"
+        expiry="12/31 23:59 到期"
+      />,
+    );
+    expect(screen.getByText("12/31 23:59 到期").className).toContain("lk-num");
   });
 });
 

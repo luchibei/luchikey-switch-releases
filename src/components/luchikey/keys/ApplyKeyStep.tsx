@@ -19,7 +19,7 @@ import {
   relayBaseUrlFor,
   supportedTools,
 } from "@/lib/luchikey/keyTools";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -37,12 +37,8 @@ import { useKeyTests } from "./useKeyTests";
 
 const TOOL_MARK_SIZE = 32;
 
-function useSafeReportError(): ((error: unknown) => void) | undefined {
-  try {
-    return useRelayAccount().reportError;
-  } catch {
-    return undefined;
-  }
+function useSafeReportError(): (error: unknown) => void {
+  return useRelayErrorReporter();
 }
 
 interface ApplyKeyStepProps {

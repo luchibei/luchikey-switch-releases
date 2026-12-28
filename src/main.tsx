@@ -25,12 +25,6 @@ import {
   installGlobalErrorHandlers,
   reportFrontendError,
 } from "./lib/frontendLogger";
-import {
-  getLastPricingSyncSource,
-  MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
-  syncModelsDevPricingOnStartup,
-} from "./lib/modelsDevAutoSync";
-import { notifyBackgroundTaskFailed } from "@/lib/backgroundTaskNotice";
 import { initializeWindowActivity } from "@/lib/windowActivity";
 import { initializeInputModality } from "@/lib/inputModality";
 import { initializeInterfacePrefs } from "@/lib/interfacePrefs";
@@ -168,27 +162,63 @@ async function bootstrap() {
     </React.StrictMode>,
   );
 
-  void syncModelsDevPricingOnStartup()
-    .then((result) => {
-      if (!result.skipped) {
-        return Promise.all([
-          queryClient.invalidateQueries({ queryKey: ["usage"] }),
-          queryClient.invalidateQueries({
-            queryKey: MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
-          }),
-        ]);
-      }
-    })
-    .catch((error) => {
-      // 离线或数据源暂时不可用不应阻塞应用启动，但要说清楚是哪个请求失败了。
-      reportFrontendError("models_dev_startup_sync", error);
-      notifyBackgroundTaskFailed("modelsDevSync", error, {
-        source: getLastPricingSyncSource(),
-      });
-      void queryClient.invalidateQueries({
-        queryKey: MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
-      });
-    });
+  const scheduleModelsDevStartupSync = () => {
+    const run = () => {
+      void import("./lib/modelsDevAutoSync")
+        .then(
+          ({
+            getLastPricingSyncSource,
+            MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
+            syncModelsDevPricingOnStartup,
+          }) =>
+            syncModelsDevPricingOnStartup()
+              .then((result) => {
+                if (!result.skipped) {
+                  return Promise.all([
+                    queryClient.invalidateQueries({ queryKey: ["usage"] }),
+                    queryClient.invalidateQueries({
+                      queryKey: MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
+                    }),
+                  ]);
+                }
+              })
+              .catch((error) => {
+                // 离线或数据源暂时不可用不应阻塞应用启动，但要说清楚是哪个请求失败了。
+                reportFrontendError("models_dev_startup_sync", error);
+                void import("@/lib/backgroundTaskNotice")
+                  .then(({ notifyBackgroundTaskFailed }) => {
+                    notifyBackgroundTaskFailed("modelsDevSync", error, {
+                      source: getLastPricingSyncSource(),
+                    });
+                  })
+                  .catch((noticeError) => {
+                    reportFrontendError(
+                      "models_dev_startup_sync_notice",
+                      noticeError,
+                    );
+                  });
+                void queryClient.invalidateQueries({
+                  queryKey: MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
+                });
+              }),
+        )
+        .catch((error) => {
+          reportFrontendError("models_dev_startup_sync_load", error);
+        });
+    };
+    const win = window as Window & {
+      requestIdleCallback?: (
+        cb: () => void,
+        options?: { timeout?: number },
+      ) => number;
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      win.requestIdleCallback(run, { timeout: 2000 });
+    } else {
+      window.setTimeout(run, 0);
+    }
+  };
+  scheduleModelsDevStartupSync();
 }
 
 void bootstrap();

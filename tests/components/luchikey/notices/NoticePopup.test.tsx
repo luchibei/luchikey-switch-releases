@@ -49,6 +49,8 @@ vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => (() => account)().reportError ?? (() => {}),
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 // 不等真实的 1.5 秒：马上弹，别的对话框开着时每 20 毫秒再看一次

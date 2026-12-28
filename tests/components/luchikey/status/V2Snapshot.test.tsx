@@ -96,9 +96,10 @@ describe("V2 overall metrics", () => {
     );
     expect(within(region).getByText("20")).toBeInTheDocument();
     expect(within(region).getByText("RPM")).toBeInTheDocument();
-    // 5 格 KPI 使用 2/3/5 列响应式网格，消除 900px 下 4+1 孤卡（C3-P2-5）
-    expect(region.className).toContain("sm:grid-cols-3");
-    expect(region.className).toContain("xl:grid-cols-5");
+    // 5 格 KPI 使用容器自适应网格（A4），窄窗口/中屏下均不挤压变形
+    expect(region.className).toContain(
+      "grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))]",
+    );
   });
 
   it("names the summary for the filtered scope once a filter applies", async () => {

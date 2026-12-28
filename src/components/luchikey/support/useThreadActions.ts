@@ -8,7 +8,7 @@ import {
   type TicketMessage,
 } from "@/lib/api/relayTickets";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -49,7 +49,7 @@ export function useThreadActions({
 }: ThreadActionsOptions) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const [sending, setSending] = useState(false);
   const [pendingReply, setPendingReply] = useState<{
     ticketId: number;

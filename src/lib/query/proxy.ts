@@ -88,7 +88,7 @@ export function useProxyTakeoverStatus(poll = false) {
   return useQuery({
     queryKey: proxyKeys.takeoverStatus,
     queryFn: () => proxyApi.getProxyTakeoverStatus(),
-    refetchInterval: poll ? 2000 : false,
+    refetchInterval: poll ? 10_000 : false,
     ...(poll
       ? {}
       : {

@@ -292,6 +292,13 @@ export function ProviderList({
     [checkProvider],
   );
 
+  const handleConfigureUsage = useCallback(
+    (provider: Provider) => {
+      onConfigureUsage?.(provider);
+    },
+    [onConfigureUsage],
+  );
+
   const queryClient = useQueryClient();
   const importMutation = useMutation({
     mutationFn: async (): Promise<boolean> => {
@@ -744,9 +751,7 @@ export function ProviderList({
       onEdit={onEdit}
       onDelete={onDelete}
       onDuplicate={onDuplicate}
-      onConfigureUsage={
-        onConfigureUsage ? (item) => onConfigureUsage(item) : () => undefined
-      }
+      onConfigureUsage={handleConfigureUsage}
       onOpenWebsite={onOpenWebsite}
       // Copilot CLI 官方卡的「打开终端」已经是主按钮，「更多」菜单里不再重复
       onOpenTerminal={
@@ -959,12 +964,14 @@ function SortableProviderCard(props: SortableProviderCardProps) {
     zIndex: isDragging ? 10 : undefined,
   };
 
+  const dragHandleProps = useMemo(
+    () => ({ attributes, listeners, isDragging }),
+    [attributes, listeners, isDragging],
+  );
+
   return (
     <div ref={setNodeRef} style={style}>
-      <ProviderCard
-        {...props}
-        dragHandleProps={{ attributes, listeners, isDragging }}
-      />
+      <ProviderCard {...props} dragHandleProps={dragHandleProps} />
     </div>
   );
 }

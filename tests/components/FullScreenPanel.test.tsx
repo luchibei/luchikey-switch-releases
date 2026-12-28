@@ -46,8 +46,8 @@ describe("FullScreenPanel motion", () => {
     expect(surface()).toHaveStyle({ opacity: "1" });
   });
 
-  it("keeps the explicit horizontal navigation transition", () => {
-    render(
+  it("keeps the explicit horizontal navigation transition via CSS keyframes", async () => {
+    const view = render(
       <FullScreenPanel
         isOpen
         title="Authorization"
@@ -59,9 +59,67 @@ describe("FullScreenPanel motion", () => {
     );
     const surface = screen
       .getByText("authorization content")
-      .closest(".bg-app");
-    expect(surface).toHaveStyle({ transform: "translateX(100%)" });
+      .closest(".bg-app") as HTMLElement;
+    expect(surface).toHaveClass("fullscreen-panel-slide-in");
+    expect(surface).toHaveAttribute("data-motion-preset", "slide-from-right");
+    expect(surface).toHaveStyle({ opacity: "1" });
     expect(surface).not.toHaveStyle({ opacity: "0" });
+
+    view.rerender(
+      <FullScreenPanel
+        isOpen={false}
+        title="Authorization"
+        onClose={() => undefined}
+        motionPreset="slide-from-right"
+      >
+        authorization content
+      </FullScreenPanel>,
+    );
+    expect(surface).toHaveClass("fullscreen-panel-slide-out");
+    fireEvent.animationEnd(surface);
+    expect(screen.queryByText("authorization content")).toBeNull();
+  });
+
+  it("disables slide-from-right motion when prefers-reduced-motion is active", () => {
+    const originalMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+    });
+    try {
+      const view = render(
+        <FullScreenPanel
+          isOpen
+          title="Authorization"
+          onClose={() => undefined}
+          motionPreset="slide-from-right"
+        >
+          authorization content
+        </FullScreenPanel>,
+      );
+      const surface = screen
+        .getByText("authorization content")
+        .closest(".bg-app");
+      expect(surface).not.toHaveClass("fullscreen-panel-slide-in");
+      expect(surface).toHaveStyle({ opacity: "1" });
+
+      view.rerender(
+        <FullScreenPanel
+          isOpen={false}
+          title="Authorization"
+          onClose={() => undefined}
+          motionPreset="slide-from-right"
+        >
+          authorization content
+        </FullScreenPanel>,
+      );
+      expect(screen.queryByText("authorization content")).toBeNull();
+    } finally {
+      window.matchMedia = originalMatchMedia;
+    }
   });
 });
 

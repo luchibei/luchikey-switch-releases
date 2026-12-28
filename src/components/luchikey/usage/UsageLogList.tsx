@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { memo, useCallback, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type {
   InfiniteData,
@@ -46,10 +46,16 @@ export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
   const [open, setOpen] = useState<number | null>(null);
   const { showCacheRate, showUpstreamResponseModel, showLongContextBadge } =
     useUsageDisplaySettings();
-  const pages = logs.data?.pages ?? [];
+  const pages = logs.data?.pages;
   // 分页按偏移量：翻页之间有新记录时同一条会出现两次，按 id 去掉
-  const items = uniqueById(pages.flatMap((page) => page.items));
-  const total = pages[0]?.total ?? 0;
+  const items = useMemo(
+    () => uniqueById((pages ?? []).flatMap((page) => page.items)),
+    [pages],
+  );
+  const total = pages?.[0]?.total ?? 0;
+  const handleToggle = useCallback((id: number) => {
+    setOpen((current) => (current === id ? null : id));
+  }, []);
 
   if (logs.isError && items.length === 0) {
     return (
@@ -108,9 +114,7 @@ export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
             showUpstreamResponseModel={showUpstreamResponseModel}
             showLongContextBadge={showLongContextBadge}
             expanded={open === log.id}
-            onToggle={() =>
-              setOpen((current) => (current === log.id ? null : log.id))
-            }
+            onToggle={handleToggle}
           />
         ))}
       </ul>
@@ -150,7 +154,7 @@ export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
   );
 }
 
-function UsageLogRow({
+const UsageLogRow = memo(function UsageLogRow({
   log,
   showCacheRate,
   showUpstreamResponseModel,
@@ -163,7 +167,7 @@ function UsageLogRow({
   showUpstreamResponseModel: boolean;
   showLongContextBadge: boolean;
   expanded: boolean;
-  onToggle: () => void;
+  onToggle: (id: number) => void;
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
@@ -181,7 +185,7 @@ function UsageLogRow({
         type="button"
         aria-expanded={expanded}
         aria-controls={expanded ? detailId : undefined}
-        onClick={onToggle}
+        onClick={() => onToggle(log.id)}
         className="grid w-full grid-cols-[minmax(0,1fr)_auto_16px] items-center gap-x-3 gap-y-1.5 text-start md:grid-cols-[minmax(0,1.6fr)_minmax(0,1.1fr)_minmax(88px,auto)_minmax(0,auto)_16px] md:gap-x-4 md:gap-y-1"
       >
         <span className="flex min-w-0 flex-col">
@@ -268,4 +272,4 @@ function UsageLogRow({
       {expanded && <UsageLogDetail log={log} id={detailId} />}
     </li>
   );
-}
+});

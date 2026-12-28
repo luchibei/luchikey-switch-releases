@@ -9,17 +9,54 @@ import type {
   ZCodeModel,
 } from "@/types";
 import type { HermesModel } from "@/config/hermesProviderPresets";
-import {
-  workbuddyThinkingFields,
-  type WorkBuddyModel,
+import type {
+  WorkBuddyEffort,
+  WorkBuddyModel,
 } from "@/config/workbuddyProviderPresets";
 import type { CodebuddyModelConfig } from "@/config/codebuddyProviderPresets";
 import type { KimiProviderConfig } from "@/config/kimiProviderPresets";
 import type { QoderModel } from "@/lib/api/qoder";
 import {
   PI_THINKING_LEVELS,
+  clonePiThinkingLevelMap,
+  isPiThinkingLevelMap,
   type PiThinkingLevelMap,
 } from "@/config/piThinkingProfiles";
+
+const WORKBUDDY_EFFORTS: readonly WorkBuddyEffort[] = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+];
+
+function workbuddyThinkingFields(
+  map: unknown,
+): Pick<WorkBuddyModel, "reasoning" | "thinkingLevelMap"> {
+  if (!isPiThinkingLevelMap(map) || Object.keys(map).length === 0) return {};
+  const supported = PI_THINKING_LEVELS.filter((level) => {
+    const value = map[level];
+    return (
+      value !== null &&
+      (level === "xhigh" || level === "max" ? value !== undefined : true)
+    );
+  });
+  const supportedEfforts = WORKBUDDY_EFFORTS.filter((effort) =>
+    supported.includes(effort),
+  );
+  if (supportedEfforts.length === 0) return {};
+  return {
+    reasoning: {
+      supportedEfforts,
+      defaultEffort: supportedEfforts.includes("high")
+        ? "high"
+        : supportedEfforts[supportedEfforts.length - 1],
+      canDisableThinking: supported.includes("off"),
+    },
+    thinkingLevelMap: clonePiThinkingLevelMap(map),
+  };
+}
 
 /** 补全前后是否不同：没补上任何字段时不提示用户。 */
 export const metadataFilledAnything = (before: unknown, after: unknown) =>

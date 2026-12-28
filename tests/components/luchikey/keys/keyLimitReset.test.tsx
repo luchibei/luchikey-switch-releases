@@ -20,6 +20,9 @@ vi.mock("@/lib/api/relayKeyEdit", async (importOriginal) => ({
 vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({ reportError: vi.fn() }),
+  useRelayAccountActions: () => ({ reportError: vi.fn() }),
+  useRelayErrorReporter: () =>
+    (() => ({ reportError: vi.fn() }))().reportError ?? (() => {}),
 }));
 
 const group: RelayGroup = {

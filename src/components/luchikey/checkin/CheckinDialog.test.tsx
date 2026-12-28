@@ -62,6 +62,8 @@ vi.mock("@/lib/api/relayCheckin", async () => {
 vi.mock("../account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({ reportError: vi.fn() }),
   useOptionalRelayAccount: () => null,
+  useRelayAccountActions: () => ({ reportError: vi.fn() }),
+  useRelayErrorReporter: () => vi.fn(),
 }));
 
 vi.mock("../account/accountQueries", () => ({

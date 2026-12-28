@@ -38,6 +38,42 @@ const HOUR_MS = 60 * MINUTE_MS;
 const DAY_MS = 24 * HOUR_MS;
 const iso = (ms: number) => new Date(ms).toISOString();
 
+/** 只统计 30s 业务刷新定时器，排除 fake-timers 为 requestAnimationFrame 创建的 16.67ms 帧定时器 */
+function spyQuotaIntervals() {
+  const handles = new Set<ReturnType<typeof setInterval>>();
+  const realSetInterval = globalThis.setInterval;
+  const startSpy = vi
+    .spyOn(globalThis, "setInterval")
+    .mockImplementation((...args: Parameters<typeof setInterval>) => {
+      const id = realSetInterval(...args);
+      if (args[1] === 30_000) handles.add(id);
+      return id;
+    });
+  const realClearInterval = globalThis.clearInterval;
+  let cleared = 0;
+  const clearSpy = vi
+    .spyOn(globalThis, "clearInterval")
+    .mockImplementation((id?: Parameters<typeof clearInterval>[0]) => {
+      if (
+        id !== undefined &&
+        handles.delete(id as ReturnType<typeof setInterval>)
+      ) {
+        cleared += 1;
+      }
+      return realClearInterval(id);
+    });
+  return {
+    startedCount: () =>
+      startSpy.mock.calls.filter((call) => call[1] === 30_000).length,
+    clearedCount: () => cleared,
+    activeCount: () => handles.size,
+    restore: () => {
+      startSpy.mockRestore();
+      clearSpy.mockRestore();
+    },
+  };
+}
+
 const testI18n = createInstance();
 
 beforeAll(async () => {
@@ -413,21 +449,20 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
       vi.advanceTimersByTime(15 * MINUTE_MS);
     });
 
-    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
-    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+    const intervals = spyQuotaIntervals();
 
     const trigger = screen.getByRole("button", { name: "查看各档额度" });
     fireEvent.click(trigger);
     const dialog = screen.getByRole("dialog", { name: "各档额度" });
     expect(within(dialog).getByText("45m后重置")).toBeInTheDocument();
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(intervals.startedCount()).toBe(1);
 
     // Closing the popover cleans up the interval.
     fireEvent.keyDown(dialog, { key: "Escape" });
     expect(
       screen.queryByRole("dialog", { name: "各档额度" }),
     ).not.toBeInTheDocument();
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(intervals.clearedCount()).toBe(1);
     act(() => {
       vi.advanceTimersByTime(1000);
     });
@@ -441,7 +476,7 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
     const reopened = screen.getByRole("dialog", { name: "各档额度" });
     expect(within(reopened).queryByText(/后重置/)).not.toBeInTheDocument();
     expect(reopened.querySelector("[data-pace-badge]")).toBeNull();
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(intervals.startedCount()).toBe(1);
     act(() => {
       vi.advanceTimersByTime(1000);
     });
@@ -585,7 +620,7 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
       { name: "agy_third_party_weekly", utilization: 20, resetsAt: null },
     ];
 
-    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    const intervals = spyQuotaIntervals();
     renderWithI18n(
       <SubscriptionQuotaView
         quota={makeQuota(agyTiers, { tool: "agy", queriedAt: START_MS })}
@@ -595,7 +630,7 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
       />,
     );
 
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(intervals.startedCount()).toBe(1);
 
     // Advance 15s (mid-interval): QuotaLines' tick.now is still START_MS,
     // while agy_gemini_weekly already expired at +10s.
@@ -606,7 +641,7 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
     fireEvent.click(screen.getByRole("button", { name: "查看各档额度" }));
     const dialog = screen.getByRole("dialog", { name: "各档额度" });
     // Still only 1 setInterval call (BreakdownItems reuses QuotaLines' liveNow instead of starting a second timer).
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(intervals.startedCount()).toBe(1);
     // Already-expired weekly tier does not flash a stale countdown on open.
     expect(within(dialog).getAllByText(/后重置/)).toHaveLength(1);
     expect(within(dialog).getByText("1h00m后重置")).toBeInTheDocument();
@@ -624,7 +659,7 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
     });
     expect(screen.getByText("59m")).toBeInTheDocument();
     expect(within(dialog).getByText("59m后重置")).toBeInTheDocument();
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(intervals.startedCount()).toBe(1);
   });
 
   it("hands off ticking from QuotaLines to BreakdownItems when card resets expire while a hidden breakdown tier is still pending", () => {
@@ -643,8 +678,7 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
       { name: "agy_third_party_weekly", utilization: 20, resetsAt: null },
     ];
 
-    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
-    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+    const intervals = spyQuotaIntervals();
 
     renderWithI18n(
       <SubscriptionQuotaView
@@ -657,8 +691,8 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "查看各档额度" }));
     const dialog = screen.getByRole("dialog", { name: "各档额度" });
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(0);
+    expect(intervals.startedCount()).toBe(1);
+    expect(intervals.clearedCount()).toBe(0);
     expect(within(dialog).getByText("1h00m后重置")).toBeInTheDocument();
 
     // After 60s the card's 5h tier expires and QuotaLines stops its timer;
@@ -667,8 +701,8 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
       vi.advanceTimersByTime(60_000);
     });
     expect(within(dialog).getByText("59m后重置")).toBeInTheDocument();
-    expect(setIntervalSpy).toHaveBeenCalledTimes(2);
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(intervals.startedCount()).toBe(2);
+    expect(intervals.clearedCount()).toBe(1);
 
     act(() => {
       vi.advanceTimersByTime(2 * MINUTE_MS);
@@ -680,14 +714,13 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
       vi.advanceTimersByTime(57 * MINUTE_MS);
     });
     expect(within(dialog).queryByText(/后重置/)).not.toBeInTheDocument();
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(2);
+    expect(intervals.clearedCount()).toBe(2);
     expect(vi.getTimerCount()).toBe(0);
   });
 
   it("handles blank or invalid resetsAt with paceLine and static hint fallback in QuotaBreakdownRow", () => {
     const futureReset = iso(START_MS + HOUR_MS);
-    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
-    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+    const intervals = spyQuotaIntervals();
 
     renderWithI18n(
       <QuotaBreakdownRow
@@ -728,7 +761,7 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
     expect(within(dialog).getByText("1h00m后重置")).toBeInTheDocument();
     expect(within(dialog).getByText("Static hint")).toBeInTheDocument();
     expect(dialog.querySelector("[data-pace-badge]")).not.toBeNull();
-    expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(intervals.startedCount()).toBe(1);
 
     act(() => {
       vi.advanceTimersByTime(HOUR_MS);
@@ -736,7 +769,7 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
     expect(within(dialog).queryByText(/后重置/)).not.toBeInTheDocument();
     expect(within(dialog).getByText("Static hint")).toBeInTheDocument();
     expect(dialog.querySelector("[data-pace-badge]")).toBeNull();
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+    expect(intervals.clearedCount()).toBe(1);
     expect(vi.getTimerCount()).toBe(0);
   });
 

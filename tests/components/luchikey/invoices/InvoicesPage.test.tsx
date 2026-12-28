@@ -80,6 +80,8 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => ({
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
   useOptionalRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => (() => account)().reportError ?? (() => {}),
 }));
 vi.mock("@/components/luchikey/support/SupportCenter", () => ({
   useSupportCenter: () => support,

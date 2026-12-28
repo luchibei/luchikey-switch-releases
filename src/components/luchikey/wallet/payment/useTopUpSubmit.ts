@@ -13,7 +13,7 @@ import {
   rememberPayment,
   saveOrderAttempt,
 } from "@/lib/luchikey/paymentStore";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayAccountActions } from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -58,7 +58,7 @@ export function useTopUpSubmit({
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { watchRecharge, reportError } = useRelayAccount();
+  const { watchRecharge, reportError } = useRelayAccountActions();
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [pendingLimit, setPendingLimit] = useState(false);

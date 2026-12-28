@@ -1,5 +1,5 @@
 import { useTranslation } from "react-i18next";
-import { useState } from "react";
+import { lazy, Suspense, useState } from "react";
 import type { ReactNode } from "react";
 import {
   FormControl,
@@ -12,12 +12,15 @@ import { ImeSafeInput } from "@/components/ui/ime-safe-input";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { ProviderIconBox } from "@/components/ProviderIconBox";
-import { IconPicker } from "@/components/IconPicker";
 import { getIconMetadata } from "@/icons/extracted/metadata";
 import { useWatch, type UseFormReturn } from "react-hook-form";
 import type { ProviderFormData } from "@/lib/schemas/provider";
 import { NAME_FIELD } from "./helpers/formIssues";
 import { FieldError, fieldErrorProps } from "./shared/FieldError";
+
+const IconPicker = lazy(() =>
+  import("@/components/IconPicker").then((m) => ({ default: m.IconPicker })),
+);
 
 /**
  * 必填标签：红色「*」画在伪元素里（不进标签文字），输入框另带 aria-required 给读屏。
@@ -93,12 +96,16 @@ export function BasicFormFields({
         })}
         onClose={() => setIconDialogOpen(false)}
       >
-        <IconPicker
-          value={currentIcon}
-          onValueChange={handleIconSelect}
-          color={effectiveIconColor}
-          defaultName={watchedName ?? ""}
-        />
+        {iconDialogOpen ? (
+          <Suspense fallback={null}>
+            <IconPicker
+              value={currentIcon}
+              onValueChange={handleIconSelect}
+              color={effectiveIconColor}
+              defaultName={watchedName ?? ""}
+            />
+          </Suspense>
+        ) : null}
       </FullScreenPanel>
     </>
   );

@@ -36,7 +36,10 @@ import {
   showFetchModelsError,
   type FetchedModel,
 } from "@/lib/api/model-fetch";
-import { opencodeNpmPackages } from "@/config/opencodeProviderPresets";
+import {
+  opencodeNpmPackages,
+  opencodeProviderPresets,
+} from "@/config/opencodeProviderPresets";
 import { cn } from "@/lib/utils";
 import { isPlainObject } from "@/lib/requestOverrides";
 import {
@@ -66,9 +69,23 @@ import type { ProviderCategory, OpenCodeModel } from "@/types";
 import { useCommittableRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
 import type { PresetModelSource } from "@/lib/modelMetadata";
-import { opencodePresetModelSources } from "@/config/presetModelMetadata";
+import {
+  buildPresetModelSources,
+  memoizePresetSources,
+  openCodeModelMetadata,
+} from "./helpers/presetModelSources";
 import { fillOpenCodeModel, metadataFilledAnything } from "./modelMetadataFill";
 import { reportFrontendError } from "@/lib/frontendLogger";
+
+const opencodePresetModelSources = memoizePresetSources(() =>
+  opencodeProviderPresets.flatMap((preset) =>
+    buildPresetModelSources(
+      [preset.settingsConfig.options?.baseURL],
+      Object.entries(preset.settingsConfig.models ?? {}),
+      openCodeModelMetadata,
+    ),
+  ),
+);
 
 // 拉模型列表时按接口格式选认证头，和客户端自己发请求时一致：Anthropic 用 x-api-key，
 // Gemini 用 x-goog-api-key。npm 包名（OpenCode）和 api 名（MiniMax Code、DSH）都认。

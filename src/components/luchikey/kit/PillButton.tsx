@@ -18,7 +18,7 @@ export type PillVariant =
   | "danger"
   | "link";
 
-/** sm 高 32、md 高 36、lg 高 44 */
+/** sm 随 --h-control（紧凑 32 / 舒适 36）、md 随 --h-control + 4（紧凑 36 / 舒适 40）、lg 高 44 */
 export type PillSize = "sm" | "md" | "lg";
 
 const VARIANT_CLASS: Record<PillVariant, string> = {
@@ -41,8 +41,8 @@ const VARIANT_CLASS: Record<PillVariant, string> = {
 // 字号用字体角色（随「界面密度」变）：sm 辅助字、md 正文、lg 强调。字重由 VARIANT_CLASS 定
 // （压过 text-strong 自带的 500）。行高写在字号后面：tailwind-merge 遇到后出现的字号类会去掉前面的行高类
 const SIZE_CLASS: Record<PillSize, string> = {
-  sm: "h-8 gap-1.5 px-3 text-caption leading-none",
-  md: "h-9 gap-1.5 px-4 text-body leading-none",
+  sm: "h-[var(--h-control)] gap-1.5 px-3 text-caption leading-none",
+  md: "h-[calc(var(--h-control)_+_4px)] gap-1.5 px-4 text-body leading-none",
   lg: "h-11 gap-2 px-[18px] text-strong leading-none",
 };
 
@@ -124,7 +124,7 @@ export const PillButton = forwardRef<HTMLButtonElement, PillButtonProps>(
           // lk-pill-button：Windows 对比度主题里补边框（kit.css）
           "lk-pill-button inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap rounded-full",
           "disabled:cursor-not-allowed disabled:opacity-45",
-          "motion-safe:transition-[background-color,color,box-shadow,transform] motion-safe:duration-150 motion-safe:enabled:active:scale-[0.97] [&[aria-haspopup]]:active:scale-100",
+          "motion-safe:transition-[background-color,color,box-shadow,transform] motion-safe:[transition-duration:var(--lk-dur-fast)] motion-safe:[transition-timing-function:var(--lk-ease-out)] motion-safe:enabled:active:scale-[0.97] [&[aria-haspopup]]:active:scale-100",
           SIZE_CLASS[size],
           VARIANT_CLASS[variant],
           badge && !loading ? BADGE_PAD[size] : lead ? ICON_PAD[size] : null,

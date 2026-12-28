@@ -54,6 +54,8 @@ vi.mock("@/lib/clipboard", () => ({ copyText }));
 vi.mock("@/lib/luchikey/secretClipboard", () => ({ copySecret }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => (() => account)().reportError ?? (() => {}),
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 

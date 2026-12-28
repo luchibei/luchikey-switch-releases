@@ -1,0 +1,213 @@
+@config "./tailwind.tray.cjs";
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  /* 托盘面板轻量独立入口：仅保留托盘实际使用的 LuchiKey 色彩、密度与字体变量，脱离主窗口 154 KB index.css */
+  :root {
+    --lk-font-sans:
+      "Plus Jakarta Sans", "PingFang SC", "Hiragino Sans GB", -apple-system,
+      BlinkMacSystemFont, "SF Pro Text", "Microsoft YaHei UI",
+      "Microsoft YaHei", "Segoe UI Variable Text", "Segoe UI", Roboto,
+      "Helvetica Neue", Arial, system-ui, sans-serif;
+    --lk-font-mono:
+      "JetBrains Mono", "Cascadia Mono", Consolas, ui-monospace, SFMono-Regular,
+      "SF Mono", Menlo, "Liberation Mono", monospace;
+
+    --background: 225 50% 96.9%;
+    --foreground: 226.9 44.4% 14.1%;
+    --card: 0 0% 100%;
+    --card-foreground: 226.9 44.4% 14.1%;
+    --popover: 0 0% 100%;
+    --popover-foreground: 226.9 44.4% 14.1%;
+    --primary: 226.2 54.2% 18.8%;
+    --primary-foreground: 0 0% 100%;
+    --secondary: 220 47.4% 96.3%;
+    --secondary-foreground: 226.9 44.4% 14.1%;
+    --muted: 225 44.4% 96.5%;
+    --muted-foreground: 225.8 17.4% 42.7%;
+    --accent: 221.5 61.9% 95.9%;
+    --accent-foreground: 226.9 44.4% 14.1%;
+    --destructive: 0 72.2% 50.6%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 221.5 31.7% 92%;
+    --input: 220 34.6% 89.8%;
+    --ring: 224.2 66.5% 47.1%;
+    --radius: 0.5rem;
+
+    --bg-card: #f3f5fb;
+    --border-strong: #d5dceb;
+    --text-3: #5b647d;
+
+    --direct-text: #2448c8;
+    --route-text: #0a6b60;
+    --stack-text: #5a3fcb;
+
+    --warning: #d97706;
+    --danger: #dc2626;
+    --danger-text: #b91c1c;
+    --chart-grid: #e4e8f1;
+    --quota-pace-track: rgba(15, 23, 42, 0.11);
+    --quota-pace-over: var(--warning);
+    --quota-pace-deficit: color-mix(in srgb, var(--warning) 28%, transparent);
+    --quota-pace-fast: var(--danger);
+    --quota-pace-fast-deficit: color-mix(
+      in srgb,
+      var(--danger) 28%,
+      transparent
+    );
+
+    --fs-badge: 11px;
+    --lh-badge: 16px;
+    --fs-caption: 12px;
+    --lh-caption: 18px;
+    --fs-body: 13px;
+    --lh-body: 20px;
+    --fs-strong: 14px;
+    --lh-strong: 20px;
+    --fs-section: 15px;
+    --lh-section: 22px;
+    --fs-title: 16px;
+    --lh-title: 24px;
+    --fs-page: 18px;
+    --lh-page: 26px;
+    --fs-xs: 12px;
+    --lh-xs: 16px;
+    --h-control: 32px;
+    --h-control-sm: 28px;
+    --h-nav-row: 28px;
+    --h-card: 58px;
+    --card-py: 10px;
+    --w-sidebar-rail-item: 36px;
+  }
+
+  .dark {
+    /* 对齐 LuchiKey 深色 #1c2236 / #232a42，取代主窗默认炭灰 #1c1c1e */
+    --background: 226.2 31.7% 16.1%;
+    --foreground: 223.6 47.8% 95.5%;
+    --card: 226.2 31.7% 16.1%;
+    --card-foreground: 223.6 47.8% 95.5%;
+    --popover: 226.5 30.7% 19.8%;
+    --popover-foreground: 223.6 47.8% 95.5%;
+    --primary: 225.9 63% 94.7%;
+    --primary-foreground: 226.3 52.2% 13.1%;
+    --secondary: 226.5 30.7% 19.8%;
+    --secondary-foreground: 223.6 47.8% 95.5%;
+    --muted: 226.5 30.7% 19.8%;
+    --muted-foreground: 223.3 25.4% 72.2%;
+    --accent: 225.5 29.3% 19.4%;
+    --accent-foreground: 223.6 47.8% 95.5%;
+    --destructive: 4 74% 48%;
+    --destructive-foreground: 0 0% 100%;
+    --border: 226.5 27% 22.5%;
+    --input: 226.5 27% 22.5%;
+    --ring: 226.6 100% 78%;
+
+    --bg-card: #1c2236;
+    --border-strong: #3a4363;
+    --text-3: #9aa3bd;
+
+    --direct-text: #9db4ff;
+    --route-text: #7dd3c7;
+    --stack-text: #b9a7ff;
+
+    --warning: #fbbf24;
+    --danger: #f87171;
+    --danger-text: #fca5a5;
+    --chart-grid: #2a3149;
+    --quota-pace-track: rgba(255, 255, 255, 0.14);
+    --quota-pace-over: var(--warning);
+    --quota-pace-deficit: color-mix(in srgb, var(--warning) 24%, transparent);
+    --quota-pace-fast: var(--danger);
+    --quota-pace-fast-deficit: color-mix(
+      in srgb,
+      var(--danger) 24%,
+      transparent
+    );
+  }
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html {
+  font-family: var(--lk-font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  line-height: 1.5;
+  color-scheme: light;
+  overscroll-behavior: none;
+}
+
+html.dark {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  padding: 0;
+  font-size: 14px;
+  color: hsl(var(--foreground));
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: default;
+}
+
+input,
+textarea,
+select,
+[contenteditable="true"],
+[contenteditable=""],
+pre,
+code,
+.selectable {
+  user-select: text;
+  -webkit-user-select: text;
+  cursor: auto;
+}
+
+/* 细滚动条常显：不设 scrollbar-width / scrollbar-color，避免 WebView2 忽略自定义样式 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 9999px;
+  background-clip: padding-box;
+  background-color: var(--border-strong);
+}
+
+::-webkit-scrollbar-thumb:hover,
+::-webkit-scrollbar-thumb:active {
+  border-width: 1px;
+  background-color: var(--text-3);
+}
+
+*:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+html:not([data-keyboard])
+  :is(*:not(input, textarea, select, [contenteditable="true"])):focus-visible,
+html:not([data-keyboard]) button:focus,
+html:not([data-keyboard]) [role="tab"]:focus,
+html:not([data-keyboard]) [tabindex]:focus {
+  outline: none;
+  --tw-ring-shadow: 0 0 #0000 !important;
+  --tw-ring-offset-shadow: 0 0 #0000 !important;
+}
+
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear {
+  display: none;
+}

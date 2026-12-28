@@ -244,8 +244,8 @@ export function RequestLogTable({
     if (pageOutOfRange) setPage(totalPages - 1);
   }, [pageOutOfRange, totalPages]);
 
-  // 刷新带来新请求时：旧行从原位置滑到新位置，新行淡入并留一段渐隐的底色，
-  // 看着的那行往哪走了一眼就能跟上。只在第一页、筛选没变时做；减少动态效果时只留底色
+  // 刷新带来新请求时：旧行从原位置滑到新位置，新行淡入并留一段纯合成层 opacity 高亮淡出，
+  // 看着的那行往哪走了一眼就能跟上。只在第一页、筛选没变且未开启减少动态效果时做
   const tbodyRef = useRef<HTMLTableSectionElement>(null);
   const shownRef = useRef<{ view: string; ids: string[] } | null>(null);
   // 翻页、换每页条数、换筛选都算换了一屏：多出来的行不是「新来的」，不播进场动画
@@ -275,45 +275,42 @@ export function RequestLogTable({
     ) {
       return;
     }
-    const before = new Map(shown.ids.map((id, index) => [id, index]));
     const reduceMotion = window.matchMedia?.(
       "(prefers-reduced-motion: reduce)",
     ).matches;
-    const highlight = getComputedStyle(tbody)
-      .getPropertyValue("--action-soft")
-      .trim();
+    if (reduceMotion) return;
+
+    const before = new Map(shown.ids.map((id, index) => [id, index]));
+    const cleanups: Array<() => void> = [];
     ids.forEach((id, index) => {
       const row = tbody.rows[index];
       const from = before.get(id);
       if (!row) return;
       if (from === undefined) {
-        // 底色画在每个单元格上（盖得住固定列自己的底色）；
-        // 叠在格子原有的阴影上（贴左列滚动后的分隔线），动画期间不把它冲掉
-        for (const cell of Array.from(row.cells)) {
-          const own = getComputedStyle(cell).boxShadow;
-          const keep = own && own !== "none" ? `, ${own}` : "";
-          cell.animate(
-            [
-              { boxShadow: `inset 0 0 0 100vmax ${highlight}${keep}` },
-              { boxShadow: `inset 0 0 0 100vmax transparent${keep}` },
-            ],
-            {
-              duration: 1200,
-              delay: 300,
-              easing: "ease-in",
-              fill: "backwards",
-            },
-          );
-        }
-        if (!reduceMotion) {
-          row.animate([{ opacity: 0 }, { opacity: 1 }], {
-            duration: 240,
-            delay: 160,
-            easing: "ease-out",
-            fill: "backwards",
-          });
-        }
-      } else if (from !== index && !reduceMotion) {
+        // 行级纯合成层 opacity 高亮淡出（::after 覆盖固定列且不触碰单元格 boxShadow / getComputedStyle）
+        row.classList.add("request-log-row-highlight");
+        const clearHighlight = () => {
+          row.classList.remove("request-log-row-highlight");
+        };
+        const onAnimationEnd = (event: AnimationEvent) => {
+          if (event.animationName === "request-log-row-highlight") {
+            clearHighlight();
+          }
+        };
+        row.addEventListener("animationend", onAnimationEnd);
+        const timer = window.setTimeout(clearHighlight, 1600);
+        cleanups.push(() => {
+          window.clearTimeout(timer);
+          row.removeEventListener("animationend", onAnimationEnd);
+          clearHighlight();
+        });
+        row.animate([{ opacity: 0 }, { opacity: 1 }], {
+          duration: 240,
+          delay: 160,
+          easing: "ease-out",
+          fill: "backwards",
+        });
+      } else if (from !== index) {
         // 行等高，按自身高度的倍数位移
         row.animate(
           [
@@ -324,6 +321,9 @@ export function RequestLogTable({
         );
       }
     });
+    return () => {
+      cleanups.forEach((fn) => fn());
+    };
   }, [result, isPlaceholderData, view, page]);
 
   useEffect(() => {

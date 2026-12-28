@@ -8,7 +8,6 @@ import {
   TriangleAlert,
   X,
 } from "lucide-react";
-import i18n from "i18next";
 import { LUCHIKEY_SHELL_ENABLED } from "@/config/editionCore";
 import {
   isLanguage,
@@ -18,8 +17,24 @@ import {
 import { reportFrontendError } from "@/lib/frontendLogger";
 import { VIEW_STORAGE_KEY } from "@/lib/navigation";
 import { isWindows } from "@/lib/platform";
-import { Button } from "@/components/ui/button";
-import { WindowControls } from "@/components/shell/WindowControls";
+
+const LazyWindowControls = React.lazy(() =>
+  import("@/components/shell/WindowControls").then((m) => ({
+    default: m.WindowControls,
+  })),
+);
+
+const PRIMARY_BTN_CLASS =
+  "inline-flex h-10 w-full items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50";
+
+const OUTLINE_BTN_CLASS =
+  "inline-flex h-10 w-full items-center justify-center rounded-md border border-input bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50";
+
+const INLINE_OUTLINE_BTN_CLASS =
+  "inline-flex h-10 items-center justify-center rounded-md border border-input bg-background px-4 py-2 text-sm font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
+
+const INLINE_PRIMARY_BTN_CLASS =
+  "inline-flex h-10 items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2";
 
 interface FrontendErrorBoundaryProps extends React.PropsWithChildren {
   /** 所在窗口面：托盘面板隐藏被 ACL/ipc_guard 限制的窗口控制条与诊断包导出 */
@@ -99,27 +114,19 @@ type FallbackKey = keyof typeof FALLBACK_COPY;
 
 function resolveFallbackLocale(): FallbackLocale {
   let candidate = "";
-  if (
-    i18n.isInitialized &&
-    typeof i18n.language === "string" &&
-    i18n.language
-  ) {
-    candidate = i18n.language;
-  } else {
-    try {
-      const stored =
-        typeof localStorage !== "undefined"
-          ? localStorage.getItem("language")
-          : null;
-      if (stored && stored.trim()) {
-        candidate = stored.trim();
-      }
-    } catch {
-      // 存储不可用时退回系统语言
+  try {
+    const stored =
+      typeof localStorage !== "undefined"
+        ? localStorage.getItem("language")
+        : null;
+    if (stored && stored.trim()) {
+      candidate = stored.trim();
     }
-    if (!candidate && typeof navigator !== "undefined" && navigator.language) {
-      candidate = navigator.language;
-    }
+  } catch {
+    // 存储不可用时退回系统语言
+  }
+  if (!candidate && typeof navigator !== "undefined" && navigator.language) {
+    candidate = navigator.language;
   }
   const lang = isLanguage(candidate)
     ? candidate
@@ -143,19 +150,7 @@ function safeTranslate(
   options?: Record<string, unknown>,
 ): string {
   const locale = resolveFallbackLocale();
-  const fallback = interpolateFallback(FALLBACK_COPY[key][locale], options);
-  if (!i18n.isInitialized) {
-    return fallback;
-  }
-  try {
-    const value = i18n.t(key, { ...options, defaultValue: fallback });
-    if (typeof value === "string" && value.trim().length > 0) {
-      return value;
-    }
-  } catch {
-    // 崩溃兜底页不再向外抛出翻译异常
-  }
-  return fallback;
+  return interpolateFallback(FALLBACK_COPY[key][locale], options);
 }
 
 export class FrontendErrorBoundary extends React.Component<
@@ -257,7 +252,9 @@ export class FrontendErrorBoundary extends React.Component<
           >
             {isWindows() && (
               <div className="flex items-center gap-0.5">
-                <WindowControls />
+                <React.Suspense fallback={null}>
+                  <LazyWindowControls />
+                </React.Suspense>
               </div>
             )}
           </div>
@@ -280,23 +277,27 @@ export class FrontendErrorBoundary extends React.Component<
             </div>
           </div>
           <div className="space-y-2.5">
-            <Button className="w-full" onClick={this.handleRecoverReload}>
+            <button
+              type="button"
+              className={PRIMARY_BTN_CLASS}
+              onClick={this.handleRecoverReload}
+            >
               <RefreshCw className="mr-2 size-4" />
               {safeTranslate("errors.reloadInterface")}
-            </Button>
+            </button>
             {isTray ? (
-              <Button
-                variant="outline"
-                className="w-full"
+              <button
+                type="button"
+                className={OUTLINE_BTN_CLASS}
                 onClick={this.handleCloseTray}
               >
                 <X className="mr-2 size-4" />
                 {safeTranslate("common.close")}
-              </Button>
+              </button>
             ) : (
-              <Button
-                variant="outline"
-                className="w-full"
+              <button
+                type="button"
+                className={OUTLINE_BTN_CLASS}
                 disabled={this.state.exportingBundle}
                 onClick={() => void this.handleExportDiagnosticBundle()}
               >
@@ -306,7 +307,7 @@ export class FrontendErrorBoundary extends React.Component<
                   <Download className="mr-2 size-4" />
                 )}
                 {safeTranslate("settings.advanced.logConfig.exportBundle")}
-              </Button>
+              </button>
             )}
           </div>
           {!isTray && this.state.bundleFeedback && (
@@ -386,15 +387,18 @@ export class PageErrorBoundary extends React.Component<
             </div>
           </div>
           <div className="flex flex-wrap gap-2">
-            <Button
-              variant="outline"
+            <button
+              type="button"
+              className={INLINE_OUTLINE_BTN_CLASS}
               onClick={() => this.setState({ hasError: false })}
             >
               <RefreshCw className="mr-2 size-4" />
               {safeTranslate("common.retry")}
-            </Button>
+            </button>
             {this.props.onGoHome && (
-              <Button
+              <button
+                type="button"
+                className={INLINE_PRIMARY_BTN_CLASS}
                 onClick={() => {
                   this.setState({ hasError: false });
                   this.props.onGoHome?.();
@@ -402,7 +406,7 @@ export class PageErrorBoundary extends React.Component<
               >
                 <Home className="mr-2 size-4" />
                 {safeTranslate("luchikey.errors.backHome")}
-              </Button>
+              </button>
             )}
           </div>
         </section>

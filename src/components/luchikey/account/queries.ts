@@ -6,9 +6,24 @@ import {
   type QueryClient,
 } from "@tanstack/react-query";
 import { isRelayError, relayAccountApi } from "@/lib/api/relayAccount";
-import { checkinApi } from "@/lib/api/relayCheckin";
-import { usageApi } from "@/lib/api/relayUsage";
 import { isTransientError } from "@/lib/luchikey/relayErrors";
+
+/** 复用同一个动态模块加载 Promise：避免并发首载重复解析，也避免测试中异步 `vi.mock(importOriginal)` 并发竞态。 */
+export function lazyModule<T>(load: () => Promise<T>): () => Promise<T> {
+  let pending: Promise<T> | null = null;
+  return () => {
+    if (!pending) {
+      pending = load().catch((error) => {
+        pending = null;
+        throw error;
+      });
+    }
+    return pending;
+  };
+}
+
+const loadCheckinApi = lazyModule(() => import("@/lib/api/relayCheckin"));
+const loadUsageApi = lazyModule(() => import("@/lib/api/relayUsage"));
 
 /**
  * LuchiKey 账号数据的查询（react-query）。都以 `luchikey-relay` 开头：退出登录时整组清掉，
@@ -72,6 +87,7 @@ export const relayQueryKeys = {
   keyRisks: ["luchikey-relay", "key-risks"] as const,
   affiliate: ["luchikey-relay", "affiliate"] as const,
   redeemHistory: ["luchikey-relay", "redeem-history"] as const,
+  lottery: ["luchikey-relay", "lottery"] as const,
   // 第 4 批：账号与安全（两步验证的密钥、恢复码不进缓存，只有状态）
   profile: ["luchikey-relay", "profile"] as const,
   totpStatus: ["luchikey-relay", "totp-status"] as const,
@@ -426,7 +442,7 @@ export function useCheckinStatus() {
   }, [queryClient, signedIn]);
   return useQuery({
     queryKey: relayQueryKeys.checkin,
-    queryFn: () => checkinApi.status(),
+    queryFn: async () => (await loadCheckinApi()).checkinApi.status(),
     enabled: signedIn,
     staleTime: CHECKIN_STALE_MS,
     refetchOnWindowFocus: true,
@@ -450,7 +466,7 @@ export function usePublicSettings(enabled = true) {
 export function useGatewaySettings(enabled = true) {
   return useQuery({
     queryKey: relayQueryKeys.publicSettings,
-    queryFn: () => usageApi.publicSettings(),
+    queryFn: async () => (await loadUsageApi()).usageApi.publicSettings(),
     enabled,
     staleTime: SETTINGS_STALE_MS,
     retry: retryPublicNonTimeout,

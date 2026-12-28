@@ -1,7 +1,9 @@
 import {
   Suspense,
   lazy,
+  useEffect,
   useLayoutEffect,
+  useRef,
   useState,
   type ReactNode,
   type RefObject,
@@ -44,7 +46,17 @@ import {
   MirrorOriginMenuItems,
   useMirrorOriginSwitch,
 } from "./MirrorOriginMenu";
-import { ShellRailContext, useCollapsedWallet, useNarrowWindow } from "./rail";
+import {
+  PAGE_FADE_DURATION_MS,
+  ShellRailContext,
+  WALLET_EXPANDED_WIDTH,
+  WALLET_RAIL_WIDTH,
+  WALLET_TOGGLE_EASING,
+  animateWalletToggle,
+  cancelWalletToggle,
+  useCollapsedWallet,
+  useNarrowWindow,
+} from "./rail";
 import { SettingsPane } from "./SettingsPane";
 import { SHELL_FLAG_VALUE, SHELL_ROOT_PROPS } from "./shellRoot";
 import { TitleStrip } from "./TitleStrip";
@@ -108,6 +120,13 @@ export function LuchiKeyShell({
   const [collapsed, setCollapsed] = useCollapsedWallet();
   // 窗口窄时一定收起；宽窗口里听用户的
   const rail = narrow || collapsed;
+  const walletWidth = rail ? WALLET_RAIL_WIDTH : WALLET_EXPANDED_WIDTH;
+  const walletRef = useRef<HTMLDivElement>(null);
+  const animateFromWidthRef = useRef<number | null>(null);
+  const pageStageRef = useRef<HTMLDivElement>(null);
+  const pageKey = `${pane.view}:${pane.view === "settings" ? settingsSection : pane.activeApp}`;
+  const prevPageKeyRef = useRef(pageKey);
+  const pageFadeRef = useRef<Animation | null>(null);
   const inSettings = pane.view === "settings";
   const relayAccount = useOptionalRelayAccount();
   const signedIn = Boolean(relayAccount?.signedIn);
@@ -118,6 +137,59 @@ export function LuchiKeyShell({
   }
   const contact = useContactSupport();
   usePageScrollEdge();
+
+  // 手动收起/展开钱包栏时执行 200ms 纯合成层盖板过渡；拖窗口自动收起则直接到位并清理旧动画
+  useLayoutEffect(() => {
+    const fromWidth = animateFromWidthRef.current;
+    animateFromWidthRef.current = null;
+    if (fromWidth === null) {
+      cancelWalletToggle();
+      return;
+    }
+    if (walletRef.current) {
+      animateWalletToggle(
+        walletRef.current,
+        mainRef.current,
+        fromWidth,
+        walletWidth,
+      );
+    }
+  }, [mainRef, walletWidth]);
+
+  // 白纸主区切页加 120ms motion-safe GPU opacity 淡入（不重建子树，不影响冷启首帧）
+  useLayoutEffect(() => {
+    if (prevPageKeyRef.current === pageKey) return;
+    prevPageKeyRef.current = pageKey;
+    const stage = pageStageRef.current;
+    pageFadeRef.current?.cancel();
+    pageFadeRef.current = null;
+    if (
+      !stage ||
+      typeof stage.animate !== "function" ||
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return;
+    }
+    const animation = stage.animate([{ opacity: 0 }, { opacity: 1 }], {
+      duration: PAGE_FADE_DURATION_MS,
+      easing: WALLET_TOGGLE_EASING,
+    });
+    pageFadeRef.current = animation;
+    const clear = () => {
+      if (pageFadeRef.current === animation) pageFadeRef.current = null;
+    };
+    animation.onfinish = clear;
+    animation.oncancel = clear;
+  }, [pageKey]);
+
+  useEffect(
+    () => () => {
+      cancelWalletToggle();
+      pageFadeRef.current?.cancel();
+      pageFadeRef.current = null;
+    },
+    [],
+  );
 
   return (
     <ChromePlacementContext.Provider value="strip">
@@ -145,11 +217,18 @@ export function LuchiKeyShell({
             walletToggle={
               narrow
                 ? undefined
-                : { collapsed, onToggle: () => setCollapsed(!collapsed) }
+                : {
+                    collapsed,
+                    onToggle: () => {
+                      animateFromWidthRef.current = walletWidth;
+                      setCollapsed(!collapsed);
+                    },
+                  }
             }
           />
           <div className="flex min-h-0 flex-1 gap-3 pb-4 pe-4 ps-4 pt-2">
             <div
+              ref={walletRef}
               data-rail={rail ? "" : undefined}
               className={cn(
                 "lk-on-window flex shrink-0 flex-col",
@@ -270,7 +349,13 @@ export function LuchiKeyShell({
                     </PillButton>
                   </div>
                 )}
-              {children}
+              <div
+                ref={pageStageRef}
+                data-lk-page-stage=""
+                className="flex min-h-0 flex-1 flex-col"
+              >
+                {children}
+              </div>
             </main>
           </div>
           {(palette.open || paletteEverOpened) && (

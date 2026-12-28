@@ -57,6 +57,9 @@ vi.mock("@/lib/api/relayBilling", async (importOriginal) => ({
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account.current,
+  useRelayAccountActions: () => account.current,
+  useRelayErrorReporter: () =>
+    (() => account.current)().reportError ?? (() => {}),
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 // 别的任务做的几块：这里只看页面有没有把它们放上去

@@ -81,7 +81,7 @@ export function useStepcodeAccountQuota(
     },
     enabled: autoAllowed && enabled && Boolean(accountId),
     refetchInterval,
-    refetchIntervalInBackground: Boolean(refetchInterval),
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: Boolean(refetchInterval),
     staleTime: REFETCH_INTERVAL,
     retry: 1,

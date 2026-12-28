@@ -539,7 +539,7 @@ export function InvoicesPage({
         id="main-content"
         className="lk-page-scroll relative min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
-        <div className="flex flex-col gap-6 pb-20 pe-[22px] ps-[30px] pt-[22px]">
+        <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-6 pb-20 pe-[22px] ps-[30px] pt-[22px]">
           {!signedIn && !loading && (
             <div className="lk-panel flex flex-col items-center gap-3 px-6 py-10 text-center">
               <RoundBadge icon={ReceiptText} tone="blue" size={44} />

@@ -1,8 +1,22 @@
-import type { CSSProperties, ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { Check, Loader2 } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { KitIconSlot } from "./KitIconSlot";
 import type { KitIcon } from "./types";
+
+interface ThumbRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
 
 export interface SegmentedOption<T extends string> {
   value: T;
@@ -71,15 +85,66 @@ export function SegmentedSwitch<T extends string>({
   tone = "navy",
   className,
 }: SegmentedSwitchProps<T>) {
+  const groupRef = useRef<HTMLDivElement>(null);
+  const [thumb, setThumb] = useState<ThumbRect | null>(null);
+  const [thumbReady, setThumbReady] = useState(false);
+
+  useLayoutEffect(() => {
+    const container = groupRef.current;
+    if (!container) return;
+    const measure = () => {
+      const target = container.querySelector<HTMLButtonElement>(
+        'button[aria-pressed="true"]',
+      );
+      const next =
+        target && target.offsetWidth > 0 && target.offsetHeight > 0
+          ? {
+              x: target.offsetLeft,
+              y: target.offsetTop,
+              width: target.offsetWidth,
+              height: target.offsetHeight,
+            }
+          : null;
+      setThumb((prev) =>
+        prev &&
+        next &&
+        prev.x === next.x &&
+        prev.y === next.y &&
+        prev.width === next.width &&
+        prev.height === next.height
+          ? prev
+          : next,
+      );
+      if (!next) setThumbReady(false);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(container);
+    for (const child of Array.from(container.children)) {
+      if (child instanceof HTMLButtonElement) observer.observe(child);
+    }
+    return () => observer.disconnect();
+  }, [value, options.length, size, fullWidth]);
+
+  useEffect(() => {
+    if (!thumb || thumbReady) return;
+    const frame = requestAnimationFrame(() => setThumbReady(true));
+    return () => cancelAnimationFrame(frame);
+  }, [thumb, thumbReady]);
+
   const gridStyle: CSSProperties | undefined = fullWidth
     ? { gridTemplateColumns: `repeat(${options.length}, minmax(0, 1fr))` }
     : undefined;
   return (
     <div
+      ref={groupRef}
       role="group"
       aria-label={ariaLabel}
       aria-busy={busyValue !== null || undefined}
       data-tone={tone}
+      data-disabled={disabled ? "" : undefined}
+      data-lk-seg-thumb={thumb ? "on" : undefined}
       className={cn(
         "lk-seg min-w-0 rounded-full",
         fullWidth ? "grid w-full" : "inline-flex",
@@ -88,6 +153,19 @@ export function SegmentedSwitch<T extends string>({
       )}
       style={gridStyle}
     >
+      {thumb && (
+        <div
+          aria-hidden="true"
+          data-lk-seg-thumb=""
+          data-ready={thumbReady ? "true" : undefined}
+          className="lk-seg-thumb"
+          style={{
+            width: thumb.width,
+            height: thumb.height,
+            transform: `translate3d(${thumb.x}px, ${thumb.y}px, 0)`,
+          }}
+        />
+      )}
       {options.map((option) => (
         <SegmentButton
           key={option.value}

@@ -5,7 +5,7 @@ import type { RelayApiKey } from "@/lib/api/relayAccount";
 import { keyEditApi } from "@/lib/api/relayKeyEdit";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -19,7 +19,7 @@ export interface ChangeKeyGroupOptions {
 export function useChangeKeyGroup(onDone: () => void) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const [busy, setBusy] = useState(false);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);

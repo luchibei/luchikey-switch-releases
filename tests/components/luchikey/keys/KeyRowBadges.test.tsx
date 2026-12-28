@@ -8,6 +8,9 @@ import { createTestQueryClient } from "../../../utils/testQueryClient";
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({ reportError: vi.fn() }),
+  useRelayAccountActions: () => ({ reportError: vi.fn() }),
+  useRelayErrorReporter: () =>
+    (() => ({ reportError: vi.fn() }))().reportError ?? (() => {}),
 }));
 
 vi.mock("@/components/luchikey/keys/KeyRowActions", async (importOriginal) => ({

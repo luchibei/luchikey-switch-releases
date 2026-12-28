@@ -23,7 +23,7 @@ import type { Profile } from "@/lib/api/relayProfile";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -118,7 +118,7 @@ function McpConsentInner({
   onCompleted?: (result: McpConsentDecisionResult) => void;
 }) {
   const { t } = useTranslation();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const linkId = useId();
   const readOnlyId = useId();
   const queryClient = useQueryClient();

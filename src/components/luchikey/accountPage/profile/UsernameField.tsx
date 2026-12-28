@@ -12,7 +12,7 @@ import { Label } from "@/components/ui/label";
 import { useMountedRef } from "@/hooks/useMountedRef";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -33,7 +33,7 @@ const PROBLEM_KEYS: Record<UsernameProblem, string> = {
 export function UsernameField({ username }: { username: string }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const save = useProfileSave();
   const id = useId();
   const hintId = useId();

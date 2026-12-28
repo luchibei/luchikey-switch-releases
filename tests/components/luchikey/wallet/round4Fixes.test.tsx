@@ -113,6 +113,8 @@ vi.mock("@/lib/api/relayCoupons", async (importOriginal) => {
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => accountMock,
   useOptionalRelayAccount: () => accountMock,
+  useRelayAccountActions: () => accountMock,
+  useRelayErrorReporter: () => (() => accountMock)().reportError ?? (() => {}),
 }));
 vi.mock("@/components/luchikey/account/queries", async (importOriginal) => {
   const actual =

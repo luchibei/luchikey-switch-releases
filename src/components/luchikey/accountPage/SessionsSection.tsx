@@ -15,7 +15,7 @@ import {
 } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayAccountActions } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -48,7 +48,7 @@ const EFFECTS: readonly Effect[] = [
 export function SessionsSection({ email }: { email: string }) {
   const { t } = useTranslation();
   const queryClient = useContext(QueryClientContext);
-  const { endSession, reportError } = useRelayAccount();
+  const { endSession, reportError } = useRelayAccountActions();
   const [confirming, setConfirming] = useState(false);
   const [pending, setPending] = useState(false);
   const triggerRef = useRef<HTMLButtonElement>(null);

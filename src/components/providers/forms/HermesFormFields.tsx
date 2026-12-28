@@ -25,23 +25,70 @@ import {
   fieldErrorProps,
 } from "./shared";
 import { REQUIRED_LABEL } from "./BasicFormFields";
-import { positiveInteger } from "@/lib/modelMetadata";
+import { positiveInteger, type PresetModelSource } from "@/lib/modelMetadata";
 import {
   fetchModelsForConfig,
   showFetchModelsError,
   type FetchedModel,
 } from "@/lib/api/model-fetch";
-import {
-  hermesApiModes,
-  type HermesApiMode,
-  type HermesModel,
+import type {
+  HermesApiMode,
+  HermesModel,
+  HermesProviderPreset,
 } from "@/config/hermesProviderPresets";
 import type { ProviderCategory } from "@/types";
 import { useCommittableRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
-import { hermesPresetModelSources } from "@/config/presetModelMetadata";
+import { buildPresetModelSources } from "./helpers/presetModelSources";
+import { hermesModelIdField } from "./helpers/formIssues";
 import { fillHermesModel, metadataFilledAnything } from "./modelMetadataFill";
 import { reportFrontendError } from "@/lib/frontendLogger";
+
+const HERMES_API_MODES: Array<{
+  value: HermesApiMode;
+  labelKey: string;
+}> = [
+  { value: "chat_completions", labelKey: "hermes.form.apiModeChatCompletions" },
+  {
+    value: "anthropic_messages",
+    labelKey: "hermes.form.apiModeAnthropicMessages",
+  },
+  { value: "codex_responses", labelKey: "hermes.form.apiModeCodexResponses" },
+  {
+    value: "bedrock_converse",
+    labelKey: "hermes.form.apiModeBedrockConverse",
+  },
+];
+
+let cachedHermesPresetSources: PresetModelSource[] | null = null;
+let hermesPresetSourcesPromise: Promise<PresetModelSource[]> | null = null;
+
+function buildHermesSources(
+  presets: readonly HermesProviderPreset[],
+): PresetModelSource[] {
+  return presets.flatMap((preset) =>
+    buildPresetModelSources(
+      [preset.settingsConfig.base_url],
+      (preset.settingsConfig.models ?? []).map(
+        (model) => [model.id, model] as const,
+      ),
+      (model) => ({ contextWindow: positiveInteger(model.context_length) }),
+    ),
+  );
+}
+
+function preloadHermesPresetModelSources() {
+  if (cachedHermesPresetSources) return;
+  hermesPresetSourcesPromise ??= import("@/config/hermesProviderPresets").then(
+    (mod) => {
+      cachedHermesPresetSources = buildHermesSources(mod.hermesProviderPresets);
+      return cachedHermesPresetSources;
+    },
+  );
+}
+
+const getHermesPresetModelSources = (): readonly PresetModelSource[] =>
+  cachedHermesPresetSources ?? [];
 
 interface HermesFormFieldsProps {
   baseUrl: string;
@@ -64,7 +111,7 @@ interface HermesFormFieldsProps {
 }
 
 /** 一行模型 ID 输入框的元素 id，表单校验按它定位 */
-export const hermesModelIdField = (index: number) => `hermes-model-${index}-id`;
+export { hermesModelIdField };
 
 type BaseUrlErrorCode = "invalid" | "scheme";
 
@@ -165,6 +212,7 @@ export function HermesFormFields({
       return;
     }
     setIsFetchingModels(true);
+    preloadHermesPresetModelSources();
     fetchModelsForConfig(baseUrl, apiKey)
       .then((fetched) => {
         setFetchedModels(fetched);
@@ -211,7 +259,7 @@ export function HermesFormFields({
   const [modelsRef, commitModels] = useCommittableRef(models, onModelsChange);
   const fillModelMetadata = useModelMetadataFill({
     baseUrl,
-    presets: hermesPresetModelSources,
+    presets: getHermesPresetModelSources,
     prefetch: fetchedModels.length > 0,
   });
   const handleSelectFetchedModel = (index: number, id: string) => {
@@ -249,7 +297,7 @@ export function HermesFormFields({
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
-            {hermesApiModes.map((mode) => (
+            {HERMES_API_MODES.map((mode) => (
               <SelectItem key={mode.value} value={mode.value}>
                 {t(mode.labelKey)}
               </SelectItem>

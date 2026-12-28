@@ -14,7 +14,10 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { useProfile, useSecuritySummary } from "../account/accountQueries";
 import { relayQueryKeys } from "../account/queries";
 import { staleText } from "../account/staleText";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  useRelayAccount,
+  useRelayAccountActions,
+} from "../account/RelayAccountProvider";
 import { AccountJumpBar } from "./AccountJumpBar";
 import {
   scrollToAccountSection,
@@ -127,7 +130,7 @@ export function AccountPage() {
         className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         {/* 右边少 8px：常显的滚动条槽占着 8px，内容右边和页头右边对齐 */}
-        <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
+        <div className="mx-auto flex w-full max-w-[960px] flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
           {!signedIn && !loading && <SignedOutAccount />}
           {signedIn && profile.isPending && (
             <div role="status" className="flex flex-col gap-3">
@@ -244,7 +247,7 @@ export function AccountPage() {
 /** 没登录：一句说明 + 登录按钮 */
 function SignedOutAccount() {
   const { t } = useTranslation();
-  const { openLogin } = useRelayAccount();
+  const { openLogin } = useRelayAccountActions();
   return (
     <div className="lk-row flex flex-wrap items-center gap-4 px-5 py-4">
       <p className="m-0 min-w-0 flex-1 text-[13.5px] leading-[21px] text-[var(--lk-ink-2)]">

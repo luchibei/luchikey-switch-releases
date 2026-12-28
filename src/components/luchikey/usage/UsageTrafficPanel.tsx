@@ -44,7 +44,7 @@ import {
 import { localDay } from "@/lib/luchikey/usageRange";
 import { cn } from "@/lib/utils";
 import { SearchableSelect } from "./SearchableSelect";
-import { usePrefersReducedMotion } from "./usePrefersReducedMotion";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
 import {
   useTrafficDetails,
   useTrafficKeys,

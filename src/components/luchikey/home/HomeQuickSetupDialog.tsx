@@ -39,7 +39,7 @@ import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -153,7 +153,7 @@ function QuickSetupBody({
   const { t } = useTranslation();
   const appName = APP_DISPLAY_NAME[appId];
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const applyKey = useApplyRelayKey();
   const nameId = useId();
   const mountedRef = useRef(true);

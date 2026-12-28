@@ -17,8 +17,9 @@ import {
 } from "./statusFormat";
 
 const GRID_BASE_CLASS = "grid gap-3 rounded-[22px] p-3";
-const GRID_CLASS_THREE = `${GRID_BASE_CLASS} grid-cols-1 sm:grid-cols-3`;
-const GRID_CLASS_FIVE = `${GRID_BASE_CLASS} grid-cols-2 sm:grid-cols-3 xl:grid-cols-5`;
+const GRID_CLASS_ADAPTIVE = `${GRID_BASE_CLASS} grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))]`;
+const GRID_CLASS_THREE = GRID_CLASS_ADAPTIVE;
+const GRID_CLASS_FIVE = GRID_CLASS_ADAPTIVE;
 
 interface SnapshotQuery {
   data?: V2SnapshotData;

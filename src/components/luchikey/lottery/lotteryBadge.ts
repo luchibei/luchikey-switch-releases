@@ -1,4 +1,3 @@
-import { totalDrawsAvailable } from "@/lib/api/relayLottery";
 import {
   useLotteryEnabled,
   useLotteryPools,
@@ -16,5 +15,8 @@ export function useLotteryDrawsAvailable(
   const { enabled } = useLotteryEnabled();
   const pools = useLotteryPools(enabled, options);
   if (!enabled || !pools.data) return 0;
-  return totalDrawsAvailable(pools.data);
+  return pools.data.reduce(
+    (sum, pool) => sum + (pool.drawEnabled ? pool.available : 0),
+    0,
+  );
 }

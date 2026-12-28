@@ -1,10 +1,12 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { lotteryApi } from "@/lib/api/relayLottery";
 import {
+  lazyModule,
   retryTransient,
   usePublicSettings,
   useRelayStatus,
 } from "../account/queries";
+
+const loadLotteryApi = lazyModule(() => import("@/lib/api/relayLottery"));
 
 /**
  * 抽奖页的查询。键都以 `luchikey-relay` 开头：退出登录、换账号时整组清掉。
@@ -58,7 +60,7 @@ export function useLotteryPools(
 ) {
   return useQuery({
     queryKey: lotteryQueryKeys.pools,
-    queryFn: () => lotteryApi.pools(),
+    queryFn: async () => (await loadLotteryApi()).lotteryApi.pools(),
     enabled,
     staleTime: POOLS_STALE_MS,
     refetchOnWindowFocus: true,
@@ -75,7 +77,8 @@ export function useLotteryRecords(
 ) {
   return useQuery({
     queryKey: lotteryQueryKeys.records(page, poolId),
-    queryFn: () => lotteryApi.records(page, poolId),
+    queryFn: async () =>
+      (await loadLotteryApi()).lotteryApi.records(page, poolId),
     enabled,
     staleTime: RECORDS_STALE_MS,
     retry: retryTransient,
@@ -87,7 +90,7 @@ export function useLotteryRecords(
 export function useLotteryInvite(poolId: number, enabled: boolean) {
   return useQuery({
     queryKey: lotteryQueryKeys.invite(poolId),
-    queryFn: () => lotteryApi.invite(poolId),
+    queryFn: async () => (await loadLotteryApi()).lotteryApi.invite(poolId),
     enabled,
     staleTime: INVITE_STALE_MS,
     retry: retryTransient,

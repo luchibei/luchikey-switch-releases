@@ -29,7 +29,28 @@ import {
 } from "@/config/codebuddyProviderPresets";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { generateUUID } from "@/utils/uuid";
-import { codebuddyPresetModelSources } from "@/config/presetModelMetadata";
+import { positiveInteger } from "@/lib/modelMetadata";
+import {
+  buildPresetModelSources,
+  memoizePresetSources,
+} from "./helpers/presetModelSources";
+
+const codebuddyPresetModelSources = memoizePresetSources(() =>
+  codebuddyProviderPresets
+    .filter((preset) => preset.category !== "official")
+    .flatMap((preset) =>
+      buildPresetModelSources(
+        [preset.settingsConfig.url],
+        [[preset.providerKey, preset.settingsConfig] as const],
+        (model) => ({
+          contextWindow: positiveInteger(model.maxInputTokens),
+          maxOutputTokens: positiveInteger(model.maxOutputTokens),
+          reasoning: model.supportsReasoning,
+          inputModalities: model.supportsImages ? ["text", "image"] : undefined,
+        }),
+      ),
+    ),
+);
 import { BasicFormFields, REQUIRED_LABEL } from "./BasicFormFields";
 import { useFormIssues } from "./hooks";
 import {

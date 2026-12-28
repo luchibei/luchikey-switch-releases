@@ -117,4 +117,27 @@ describe("UsageBreakdown", () => {
     );
     expect(screen.queryByText("group-10")).not.toBeInTheDocument();
   });
+
+  it("shows top 8 rows by default in table view without nested max-h-[320px] scrollbar and expands all (A5)", async () => {
+    const user = userEvent.setup();
+    const { container } = render(
+      <UsageBreakdown snapshot={snapshotQuery} stats={statsQuery} />,
+    );
+    await user.click(screen.getByRole("button", { name: "表格" }));
+
+    const tableWrapper = container.querySelector("table")?.parentElement;
+    expect(tableWrapper?.className).toContain("overflow-x-auto");
+    expect(tableWrapper?.className).not.toContain("max-h-[320px]");
+
+    expect(screen.getByText("model-8")).toBeInTheDocument();
+    expect(screen.queryByText("model-9")).toBeNull();
+    expect(screen.queryByText("model-10")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: "展开全部（10 项）" }));
+    expect(screen.getByText("model-9")).toBeInTheDocument();
+    expect(screen.getByText("model-10")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "收起" }));
+    expect(screen.queryByText("model-10")).toBeNull();
+  });
 });

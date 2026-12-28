@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from "@testing-library/react";
+import { render, screen } from "@testing-library/react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import i18n from "i18next";
 import { getI18n, setI18n } from "react-i18next";
@@ -13,19 +13,21 @@ import {
 } from "@/tray-panel/api";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
-const deferredI18n = vi.hoisted(() => ({
-  resolveReady: null as null | (() => void),
+const i18nLoaderSpy = vi.hoisted(() => ({
   syncLanguageFromSettings: vi.fn().mockResolvedValue(undefined),
+  accessed: vi.fn(),
 }));
 
-vi.mock("@/i18n", () => ({
-  get i18nReady() {
-    return new Promise<void>((resolve) => {
-      deferredI18n.resolveReady = resolve;
-    });
-  },
-  syncLanguageFromSettings: deferredI18n.syncLanguageFromSettings,
-}));
+vi.mock("@/i18n", () => {
+  i18nLoaderSpy.accessed();
+  return {
+    get i18nReady() {
+      return Promise.resolve();
+    },
+    syncLanguageFromSettings: i18nLoaderSpy.syncLanguageFromSettings,
+    default: i18n,
+  };
+});
 
 vi.mock("@/tray-panel/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/tray-panel/api")>()),
@@ -141,8 +143,8 @@ describe("TrayPanel cold-start uninitialized i18n regression (P0-1)", () => {
   const originalLang = document.documentElement.lang;
 
   beforeEach(() => {
-    deferredI18n.resolveReady = null;
-    deferredI18n.syncLanguageFromSettings.mockClear();
+    i18nLoaderSpy.accessed.mockClear();
+    i18nLoaderSpy.syncLanguageFromSettings.mockClear();
     vi.mocked(trayPanelApi.placement).mockResolvedValue(placement);
     vi.mocked(trayPanelApi.state).mockResolvedValue(signedInState);
     window.localStorage.setItem("language", "zh");
@@ -160,7 +162,7 @@ describe("TrayPanel cold-start uninitialized i18n regression (P0-1)", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders signed-in LuchikeyTrayCard with getI18n() === undefined and transitions through ensureTrayI18n() with zero Hooks crash", async () => {
+  it("renders signed-in LuchikeyTrayCard with getI18n() === undefined using local fallback dictionary and zero eager @/i18n load", async () => {
     const errorSpy = vi.spyOn(console, "error").mockImplementation(() => {});
     const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
 
@@ -176,7 +178,7 @@ describe("TrayPanel cold-start uninitialized i18n regression (P0-1)", () => {
       </FrontendErrorBoundary>,
     );
 
-    // 第 1 帧：i18n 尚未就绪时已登录卡片正常渲染兜底文案，不崩进错误边界
+    // 配置页使用极简本地字典渲染，不急切加载主窗 i18n 词包，不崩进错误边界
     expect(await screen.findByTestId("tray-luchikey-card")).toBeVisible();
     expect(screen.getByTestId("tray-luchikey-balance")).toHaveTextContent(
       "$42.50",
@@ -188,42 +190,9 @@ describe("TrayPanel cold-start uninitialized i18n regression (P0-1)", () => {
       "Pro 剩 60%",
     );
     expect(screen.queryByRole("alert")).toBeNull();
-
-    // 第 2 帧：ensureTrayI18n() 完成加载，全局 react-i18next 与 i18n 实例就绪，触发重渲染
-    await waitFor(() => expect(deferredI18n.resolveReady).not.toBeNull());
-    await act(async () => {
-      i18n.addResourceBundle(
-        "zh",
-        "translation",
-        {
-          luchikey: {
-            shell: {
-              tray: {
-                todayCost: "今日实付",
-                subscriptionLeft: "{{group}} 剩余 {{percent}}%",
-              },
-            },
-          },
-        },
-        true,
-        true,
-      );
-      i18n.isInitialized = true;
-      setI18n(i18n);
-      deferredI18n.resolveReady?.();
-    });
-
-    await waitFor(() => {
-      expect(screen.getByTestId("tray-luchikey-today-cost")).toHaveTextContent(
-        "今日实付 $1.25",
-      );
-      expect(screen.getByTestId("tray-luchikey-sub-meter")).toHaveTextContent(
-        "Pro 剩余 60%",
-      );
-    });
+    expect(i18nLoaderSpy.accessed).not.toHaveBeenCalled();
 
     // 全程零错误边界崩溃、零 react-i18next NO_I18NEXT_INSTANCE 警告、零 Hooks 错误
-    expect(screen.queryByRole("alert")).toBeNull();
     const errorOutput = errorSpy.mock.calls.flat().map(String).join("\n");
     const warnOutput = warnSpy.mock.calls.flat().map(String).join("\n");
     expect(errorOutput).not.toMatch(
@@ -232,12 +201,12 @@ describe("TrayPanel cold-start uninitialized i18n regression (P0-1)", () => {
     expect(warnOutput).not.toContain("NO_I18NEXT_INSTANCE");
   });
 
-  it("synchronously registers an isolated react-i18next placeholder before mounting tray-panel/main.tsx", async () => {
+  it("mounts tray-panel/main.tsx without eagerly initializing i18next or react-i18next", async () => {
     vi.resetModules();
     setI18n(undefined as unknown as typeof i18n);
     i18n.isInitialized = false;
 
-    let instanceAtRender: unknown = null;
+    let instanceAtRender: unknown = "unset";
     const renderMock = vi.fn(() => {
       instanceAtRender = getI18n();
     });
@@ -253,9 +222,7 @@ describe("TrayPanel cold-start uninitialized i18n regression (P0-1)", () => {
     try {
       await import("@/tray-panel/main");
       expect(renderMock).toHaveBeenCalledTimes(1);
-      expect(instanceAtRender).toBeDefined();
-      // 占位实例是独立的，不会污染默认 i18n 单例（留给 ensureTrayI18n 按需加载完整词包）
-      expect(instanceAtRender).not.toBe(i18n);
+      expect(instanceAtRender).toBeUndefined();
       expect(i18n.isInitialized).toBe(false);
     } finally {
       rootEl.remove();

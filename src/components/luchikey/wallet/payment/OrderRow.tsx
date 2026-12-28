@@ -39,7 +39,10 @@ import {
 import { forgetPayment, recallPayment } from "@/lib/luchikey/paymentStore";
 import { safePaymentUrl } from "@/lib/luchikey/safeUrl";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  useRelayAccount,
+  useRelayErrorReporter,
+} from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -439,7 +442,7 @@ function useCancelOrder(
 ) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const [cancelling, setCancelling] = useState(false);
   const mountedRef = useRef(true);
   const cancellingRef = useRef(false);

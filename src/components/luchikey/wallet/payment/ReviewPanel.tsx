@@ -10,7 +10,7 @@ import {
 import type { CreatedOrder } from "@/lib/api/relayPayment";
 import { formatPayAmount } from "@/lib/luchikey/payment";
 import { forgetPayment } from "@/lib/luchikey/paymentStore";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayAccountActions } from "../../account/RelayAccountProvider";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
 import { couponKeys } from "../coupons/couponQueries";
 
@@ -21,7 +21,7 @@ import { couponKeys } from "../coupons/couponQueries";
  */
 export function useReviewEffects(review: boolean, orderId: number) {
   const queryClient = useQueryClient();
-  const { stopRechargeWatch } = useRelayAccount();
+  const { stopRechargeWatch } = useRelayAccountActions();
   const handled = useRef(false);
   useEffect(() => {
     if (!review || handled.current) return;

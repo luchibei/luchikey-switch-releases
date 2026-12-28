@@ -37,7 +37,10 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import { relayQueryKeys } from "../account/queries";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  useRelayAccount,
+  useRelayAccountActions,
+} from "../account/RelayAccountProvider";
 import { useTicketSummary } from "../account/supportQueries";
 import { initialOf, isInlineImage } from "../accountPage/profile/avatar";
 import { useContactSupport } from "../support/contact/ContactCenter";
@@ -131,7 +134,7 @@ function AccountPill({
   onOpenStatus,
 }: AccountMenuProps & { email: string; userId?: number }) {
   const { t } = useTranslation();
-  const { signOut } = useRelayAccount();
+  const { signOut } = useRelayAccountActions();
   const {
     language,
     changing: changingLanguage,

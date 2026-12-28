@@ -17,7 +17,7 @@ import {
   isSameSessionTarget,
 } from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayAccountActions } from "../../account/RelayAccountProvider";
 import {
   changePasswordProblems,
   type ChangePasswordProblems,
@@ -76,7 +76,7 @@ function problemMessages(
 export function useChangePasswordForm(email: string, control: DialogControl) {
   const { t } = useTranslation();
   const queryClient = useContext(QueryClientContext);
-  const { endSession, reportError } = useRelayAccount();
+  const { endSession, reportError } = useRelayAccountActions();
   const refs: Record<ChangePasswordField, RefObject<HTMLInputElement>> = {
     current: useRef<HTMLInputElement>(null),
     next: useRef<HTMLInputElement>(null),

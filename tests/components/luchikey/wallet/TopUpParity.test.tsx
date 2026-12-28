@@ -60,6 +60,8 @@ vi.mock("@/lib/api/settings", async (importOriginal) => ({
 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => (() => account)().reportError ?? (() => {}),
 }));
 vi.mock("@/components/luchikey/support/SupportCenter", () => ({
   useSupportCenter: () => support,

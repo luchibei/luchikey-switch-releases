@@ -31,6 +31,8 @@ const account = vi.hoisted(() => ({
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
   useOptionalRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => () => {},
 }));
 vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -515,5 +517,137 @@ describe("LuchiKeyShell", () => {
     expect(
       screen.queryByTestId("lk-announcement-ticker"),
     ).not.toBeInTheDocument();
+  });
+
+  it("animates wallet collapse on composite layer (200ms) and page switches (120ms), respecting reduced motion", async () => {
+    const user = userEvent.setup();
+    const animateSpy = vi.fn().mockImplementation(() => {
+      const anim = {
+        cancel: vi.fn(),
+        onfinish: null as (() => void) | null,
+        oncancel: null as (() => void) | null,
+      };
+      return anim as unknown as Animation;
+    });
+    const originalAnimate = HTMLElement.prototype.animate;
+    HTMLElement.prototype.animate = animateSpy;
+
+    const mainRef = createRef<HTMLElement>();
+    const client = createTestQueryClient();
+    client.setQueryDefaults(["settings"], { staleTime: Infinity });
+    client.setQueryData(["settings"], {});
+
+    try {
+      const { rerender, unmount } = render(
+        <QueryClientProvider client={client}>
+          <WindowChromeProvider controls={null} placement="strip">
+            <LuchiKeyShell
+              view="lkHome"
+              activeApp="claude"
+              visibleApps={RELAY_TOOLS}
+              settingsSection="general"
+              mainRef={mainRef}
+              onSelectApp={vi.fn()}
+              onSelectPage={vi.fn()}
+              onSelectSettingsSection={vi.fn()}
+              onExitSettings={vi.fn()}
+            >
+              <p>home-body</p>
+            </LuchiKeyShell>
+          </WindowChromeProvider>
+        </QueryClientProvider>,
+      );
+
+      // 首屏冷启不触发页面淡入
+      expect(animateSpy).not.toHaveBeenCalled();
+
+      // 手动收起钱包栏触发 200ms 合成层盖板动画
+      await user.click(screen.getByRole("button", { name: "收起钱包栏" }));
+      const cover = document.querySelector("[data-lk-wallet-cover]");
+      expect(cover).not.toBeNull();
+      expect(animateSpy).toHaveBeenCalledWith(
+        [
+          { transform: "translate3d(0, 0, 0)" },
+          { transform: "translate3d(-204px, 0, 0)" },
+        ],
+        { duration: 200, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+
+      // 动画结束后清理盖板
+      const coverAnim = animateSpy.mock.results[0].value as {
+        onfinish: (() => void) | null;
+      };
+      act(() => coverAnim.onfinish?.());
+      expect(document.querySelector("[data-lk-wallet-cover]")).toBeNull();
+
+      // 切换页面触发 120ms opacity 淡入
+      animateSpy.mockClear();
+      rerender(
+        <QueryClientProvider client={client}>
+          <WindowChromeProvider controls={null} placement="strip">
+            <LuchiKeyShell
+              view="lkKeys"
+              activeApp="claude"
+              visibleApps={RELAY_TOOLS}
+              settingsSection="general"
+              mainRef={mainRef}
+              onSelectApp={vi.fn()}
+              onSelectPage={vi.fn()}
+              onSelectSettingsSection={vi.fn()}
+              onExitSettings={vi.fn()}
+            >
+              <p>keys-body</p>
+            </LuchiKeyShell>
+          </WindowChromeProvider>
+        </QueryClientProvider>,
+      );
+      expect(animateSpy).toHaveBeenCalledWith(
+        [{ opacity: 0 }, { opacity: 1 }],
+        { duration: 120, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+
+      // prefers-reduced-motion: reduce 时跳过折叠盖板与切页淡入动画
+      const originalMatchMedia = window.matchMedia;
+      window.matchMedia = ((query: string) => ({
+        matches: query === "(prefers-reduced-motion: reduce)",
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      })) as unknown as typeof window.matchMedia;
+      try {
+        animateSpy.mockClear();
+        await user.click(screen.getByRole("button", { name: "展开钱包栏" }));
+        rerender(
+          <QueryClientProvider client={client}>
+            <WindowChromeProvider controls={null} placement="strip">
+              <LuchiKeyShell
+                view="lkWallet"
+                activeApp="claude"
+                visibleApps={RELAY_TOOLS}
+                settingsSection="general"
+                mainRef={mainRef}
+                onSelectApp={vi.fn()}
+                onSelectPage={vi.fn()}
+                onSelectSettingsSection={vi.fn()}
+                onExitSettings={vi.fn()}
+              >
+                <p>wallet-body</p>
+              </LuchiKeyShell>
+            </WindowChromeProvider>
+          </QueryClientProvider>,
+        );
+        expect(animateSpy).not.toHaveBeenCalled();
+        expect(document.querySelector("[data-lk-wallet-cover]")).toBeNull();
+      } finally {
+        window.matchMedia = originalMatchMedia;
+      }
+      unmount();
+    } finally {
+      HTMLElement.prototype.animate = originalAnimate;
+    }
   });
 });

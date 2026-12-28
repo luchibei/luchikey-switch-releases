@@ -81,6 +81,8 @@ vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
 vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => accountState,
+  useRelayAccountActions: () => accountState,
+  useRelayErrorReporter: () => (() => accountState)().reportError ?? (() => {}),
 }));
 
 import { BulkEditKeysDialog } from "@/components/luchikey/keys/BulkEditKeysDialog";

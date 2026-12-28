@@ -263,100 +263,119 @@ export function UsageBreakdown({
       {items ? (
         view === "table" ? (
           sortedItems.length > 0 ? (
-            <div className="max-h-[320px] overflow-auto">
-              <table className="w-full min-w-[420px] border-collapse text-[12.5px]">
-                <thead>
-                  <tr className="border-b border-[var(--lk-chart-grid)]">
-                    {columns.map((col) => {
-                      const active = sort.key === col.key;
-                      const ariaSort = active
-                        ? sort.order === "asc"
-                          ? "ascending"
-                          : "descending"
-                        : "none";
-                      return (
-                        <th
-                          key={col.key}
-                          scope="col"
-                          aria-sort={ariaSort}
-                          className={cn(
-                            "sticky top-0 z-10 bg-[var(--lk-panel)] px-2 py-1.5 text-[12px] font-semibold text-[var(--lk-ink-3)]",
-                            col.align === "end" ? "text-end" : "text-start",
-                          )}
-                        >
-                          <button
-                            type="button"
-                            onClick={() => toggleSort(col.key)}
+            <>
+              <div className="overflow-x-auto">
+                <table className="w-full min-w-[420px] border-collapse text-[12.5px]">
+                  <thead>
+                    <tr className="border-b border-[var(--lk-chart-grid)]">
+                      {columns.map((col) => {
+                        const active = sort.key === col.key;
+                        const ariaSort = active
+                          ? sort.order === "asc"
+                            ? "ascending"
+                            : "descending"
+                          : "none";
+                        return (
+                          <th
+                            key={col.key}
+                            scope="col"
+                            aria-sort={ariaSort}
                             className={cn(
-                              "inline-flex items-center gap-1 font-semibold text-[var(--lk-ink-3)] hover:text-[var(--lk-ink-1)]",
-                              col.align === "end" && "flex-row-reverse",
+                              "bg-[var(--lk-panel)] px-2 py-1.5 text-[12px] font-semibold text-[var(--lk-ink-3)]",
+                              col.align === "end" ? "text-end" : "text-start",
                             )}
                           >
-                            <span>{col.label}</span>
-                            {active &&
-                              (sort.order === "asc" ? (
-                                <ArrowUp
-                                  className="h-3 w-3"
-                                  aria-hidden="true"
-                                />
-                              ) : (
-                                <ArrowDown
-                                  className="h-3 w-3"
-                                  aria-hidden="true"
-                                />
-                              ))}
-                          </button>
-                        </th>
-                      );
-                    })}
-                  </tr>
-                </thead>
-                <tbody>
-                  {sortedItems.map((item, idx) => {
-                    const onDrillDown = drillDownFor(item.name);
-                    return (
-                      <tr
-                        key={`${dimension}:${item.name}:${idx}`}
-                        className="border-b border-[var(--lk-chart-grid)] hover:bg-[var(--lk-fill)]"
-                      >
-                        <td
-                          className="max-w-[180px] truncate px-2 py-1.5 font-semibold text-[var(--lk-ink-1)]"
-                          title={item.name}
-                        >
-                          {onDrillDown ? (
                             <button
                               type="button"
-                              onClick={onDrillDown}
-                              aria-label={t(
-                                "luchikey.usage.breakdown.filterByItem",
-                                { name: item.name },
+                              onClick={() => toggleSort(col.key)}
+                              className={cn(
+                                "inline-flex items-center gap-1 font-semibold text-[var(--lk-ink-3)] hover:text-[var(--lk-ink-1)]",
+                                col.align === "end" && "flex-row-reverse",
                               )}
-                              className="max-w-full cursor-pointer truncate text-start font-semibold text-[var(--lk-ink-1)] hover:text-[var(--lk-link)] hover:underline"
                             >
-                              {item.name}
+                              <span>{col.label}</span>
+                              {active &&
+                                (sort.order === "asc" ? (
+                                  <ArrowUp
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <ArrowDown
+                                    className="h-3 w-3"
+                                    aria-hidden="true"
+                                  />
+                                ))}
                             </button>
-                          ) : (
-                            item.name
-                          )}
-                        </td>
-                        <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-2)]">
-                          {formatCount(item.requests, locale)}
-                        </td>
-                        <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-2)]">
-                          {formatMetric(item.totalTokens, "tokens", locale)}
-                        </td>
-                        <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-1)]">
-                          {formatMetric(item.actualCost, "cost", locale)}
-                        </td>
-                        <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-3)]">
-                          {formatMetric(item.standardCost, "cost", locale)}
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                          </th>
+                        );
+                      })}
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(expanded
+                      ? sortedItems
+                      : sortedItems.slice(0, TOP_ROWS)
+                    ).map((item, idx) => {
+                      const onDrillDown = drillDownFor(item.name);
+                      return (
+                        <tr
+                          key={`${dimension}:${item.name}:${idx}`}
+                          className="border-b border-[var(--lk-chart-grid)] hover:bg-[var(--lk-fill)]"
+                        >
+                          <td
+                            className="max-w-[180px] truncate px-2 py-1.5 font-semibold text-[var(--lk-ink-1)]"
+                            title={item.name}
+                          >
+                            {onDrillDown ? (
+                              <button
+                                type="button"
+                                onClick={onDrillDown}
+                                aria-label={t(
+                                  "luchikey.usage.breakdown.filterByItem",
+                                  { name: item.name },
+                                )}
+                                className="max-w-full cursor-pointer truncate text-start font-semibold text-[var(--lk-ink-1)] hover:text-[var(--lk-link)] hover:underline"
+                              >
+                                {item.name}
+                              </button>
+                            ) : (
+                              item.name
+                            )}
+                          </td>
+                          <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-2)]">
+                            {formatCount(item.requests, locale)}
+                          </td>
+                          <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-2)]">
+                            {formatMetric(item.totalTokens, "tokens", locale)}
+                          </td>
+                          <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-1)]">
+                            {formatMetric(item.actualCost, "cost", locale)}
+                          </td>
+                          <td className="lk-num px-2 py-1.5 text-end text-[var(--lk-ink-3)]">
+                            {formatMetric(item.standardCost, "cost", locale)}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+              {sortedItems.length > TOP_ROWS && (
+                <PillButton
+                  variant="link"
+                  size="sm"
+                  className="self-start px-0"
+                  onClick={() => setExpanded((v) => !v)}
+                >
+                  {expanded
+                    ? t("luchikey.usageCharts.breakdown.collapse")
+                    : t("luchikey.usageCharts.breakdown.showAll", {
+                        count: sortedItems.length,
+                      })}
+                </PillButton>
+              )}
+            </>
           ) : (
             <p className="m-0 py-6 text-center text-[12.5px] text-[var(--lk-ink-3)]">
               {t("luchikey.usage.breakdown.empty")}

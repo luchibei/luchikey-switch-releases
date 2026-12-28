@@ -1,7 +1,7 @@
 import { useTranslation } from "react-i18next";
 import { ArrowRight, ArrowUpRight } from "lucide-react";
 import { PillButton } from "@/components/luchikey/kit";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayAccountActions } from "../account/RelayAccountProvider";
 import { useGatewaySettings } from "../account/queries";
 import { navigateInApp } from "../appNavigation";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
@@ -15,7 +15,7 @@ export function LoginExploreLinks({
   disabled = false,
 }: LoginExploreLinksProps) {
   const { t } = useTranslation();
-  const { closeLogin, skipLogin } = useRelayAccount();
+  const { closeLogin, skipLogin } = useRelayAccountActions();
   const settings = useGatewaySettings(true).data;
   const openConsole = useOpenRelayConsole();
 

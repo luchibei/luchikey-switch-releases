@@ -91,7 +91,7 @@ export function AccountJumpBar() {
   return (
     <nav
       aria-label={t("luchikey.accountPage.jumpLabel")}
-      className="flex flex-wrap items-center gap-1.5"
+      className="sticky top-0 z-10 -mx-2 flex flex-wrap items-center gap-1.5 bg-[color-mix(in_srgb,var(--lk-page)_92%,transparent)] px-2 py-2 backdrop-blur-sm [@media(prefers-reduced-transparency:reduce)]:bg-[var(--lk-page)] [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none"
     >
       {items.map((item) => {
         const active = item.id === effectiveActive;

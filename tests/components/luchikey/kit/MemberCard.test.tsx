@@ -130,10 +130,40 @@ describe("MemberCard", () => {
     expect(chip?.className).toContain("text-badge");
     expect(chip?.className).toContain("dark:ring-1");
     expect(chip?.className).toContain("dark:ring-white/20");
+    expect(chip?.className).toContain("bg-[var(--lk-card-warn-bg)]");
+    expect(chip?.className).toContain("text-[var(--lk-card-warn-fg)]");
 
     const meterRow = screen.getByText("Claude 月度订阅").parentElement;
     expect(meterRow?.className).toContain("text-badge");
     expect(meterRow?.className).toContain("text-white");
     expect(meterRow?.className).not.toContain("text-white/85");
+    expect(screen.getByText("剩 42%").className).toContain("lk-num");
   });
+
+  it.each([
+    [
+      "danger",
+      "bg-[var(--lk-card-danger-bg)]",
+      "text-[var(--lk-card-danger-fg)]",
+    ],
+    [
+      "neutral",
+      "bg-[var(--lk-card-neutral-bg)]",
+      "text-[var(--lk-card-neutral-fg)]",
+    ],
+  ] as const)(
+    "uses non-darkening card-safe alert tokens for %s tone",
+    (tone, bgClass, fgClass) => {
+      const { container } = render(
+        <MemberCard
+          signedIn
+          balance="$0.00"
+          alert={{ label: "状态提示", tone }}
+        />,
+      );
+      const chip = container.querySelector(`[data-lk-card-alert="${tone}"]`);
+      expect(chip?.className).toContain(bgClass);
+      expect(chip?.className).toContain(fgClass);
+    },
+  );
 });

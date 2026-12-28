@@ -1,10 +1,14 @@
-/* 覆盖 index.css 默认的橙色焦点环，与主窗口 LuchiKey 蓝一致 */
+/* 托盘面板独立样式：与 LuchiKey 深浅色（#f3f5fb / #1c2236 / #232a42）与字体栈对齐 */
 :root {
+  --background: 225 50% 96.9%;
+  --popover: 0 0% 100%;
   --ring: 224.2 66.5% 47.1%;
   --tp-chart-accent: #0284c7;
 }
 
 html.dark {
+  --background: 226.2 31.7% 16.1%;
+  --popover: 226.5 30.7% 19.8%;
   --ring: 226.6 100% 78%;
   --tp-chart-accent: #38bdf8;
 }
@@ -30,20 +34,38 @@ body.tray-panel {
   flex-direction: column;
   overflow: hidden;
   color: hsl(var(--foreground));
+  font-family: var(
+    --lk-font-sans,
+    "Plus Jakarta Sans",
+    "PingFang SC",
+    "Hiragino Sans GB",
+    -apple-system,
+    BlinkMacSystemFont,
+    "SF Pro Text",
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "Segoe UI Variable Text",
+    "Segoe UI",
+    Roboto,
+    "Helvetica Neue",
+    Arial,
+    system-ui,
+    sans-serif
+  );
 }
 
 /* macOS：每块卡片下面一块系统玻璃，网页再叠一层主题底色。
-   玻璃会随身后的桌面变深变浅，文字颜色却跟着主题走：底色太淡时，浅色主题放在
-   深色窗口上面会变成深字压深底，所以底色要盖住大半，只透出一点模糊的背景 */
+   玻璃会随身后的桌面变深变浅，文字颜色却跟着主题走：反极性下须保证 muted-foreground >= 4.5:1
+   （浅 #f3f5fb@0.94 on black = 4.79:1；深 #1c2236@0.9 on white = 5.37:1） */
 html[data-glass="native"][data-layout="floating"] .tp-card {
-  background: rgba(243, 245, 251, 0.9);
+  background: rgba(243, 245, 251, 0.94);
   box-shadow:
     inset 0 0 0 0.5px rgba(20, 27, 52, 0.12),
     0 6px 16px rgba(14, 22, 48, 0.14),
     0 1px 3px rgba(14, 22, 48, 0.1);
 }
 html.dark[data-glass="native"][data-layout="floating"] .tp-card {
-  background: rgba(28, 34, 54, 0.86);
+  background: rgba(28, 34, 54, 0.9);
   box-shadow:
     inset 0 0 0 0.5px rgba(233, 237, 250, 0.14),
     0 6px 16px rgba(0, 0, 0, 0.34),
@@ -59,7 +81,7 @@ html[data-glass="frosted"] .tp-card {
       rgba(255, 255, 255, 0.55),
       rgba(255, 255, 255, 0) 120px
     ),
-    rgba(243, 245, 251, 0.92);
+    rgba(243, 245, 251, 0.94);
   -webkit-backdrop-filter: blur(24px) saturate(160%);
   backdrop-filter: blur(24px) saturate(160%);
   box-shadow:
@@ -79,12 +101,12 @@ html.dark[data-glass="frosted"] .tp-card {
     inset 0 1px 0 rgba(233, 237, 250, 0.1);
 }
 
-/* Wayland 由合成器模糊窗口后方的内容，卡片仅画半透明底色。 */
+/* Wayland 由合成器模糊窗口后方的内容，卡片叠高不透明度 LuchiKey 底色以保反极性 muted-foreground >= 4.5:1。 */
 html[data-glass="wayland-blur"] .tp-card {
-  background: rgba(235, 235, 237, 0.76);
+  background: rgba(243, 245, 251, 0.94);
 }
 html.dark[data-glass="wayland-blur"] .tp-card {
-  background: rgba(36, 36, 40, 0.74);
+  background: rgba(28, 34, 54, 0.9);
 }
 
 /* Windows / Linux 回退：卡片自己提供完整底色，避免桌面内容透进菜单。
@@ -172,6 +194,8 @@ html[data-layout="floating"] .tp-sub[data-side="left"] {
 
 @media (prefers-reduced-transparency: reduce) {
   html[data-glass="native"][data-layout="floating"] .tp-card,
+  html[data-glass="native"][data-layout="joined"] .tp-card,
+  html[data-layout="joined"] .tp-card,
   html[data-glass="frosted"] .tp-card,
   html[data-glass="wayland-blur"] .tp-card {
     background: #f3f5fb;
@@ -180,6 +204,8 @@ html[data-layout="floating"] .tp-sub[data-side="left"] {
   }
 
   html.dark[data-glass="native"][data-layout="floating"] .tp-card,
+  html.dark[data-glass="native"][data-layout="joined"] .tp-card,
+  html.dark[data-layout="joined"] .tp-card,
   html.dark[data-glass="frosted"] .tp-card,
   html.dark[data-glass="wayland-blur"] .tp-card {
     background: #1c2236;

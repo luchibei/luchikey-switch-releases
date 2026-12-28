@@ -1,30 +1,33 @@
 import { useState, useEffect } from "react";
 import type { ProviderCategory } from "@/types";
 import type { AppId } from "@/lib/api";
-import { providerPresets } from "@/config/claudeProviderPresets";
-import { codexProviderPresets } from "@/config/codexProviderPresets";
-import { geminiProviderPresets } from "@/config/geminiProviderPresets";
-import { opencodeProviderPresets } from "@/config/opencodeProviderPresets";
-import { openclawProviderPresets } from "@/config/openclawProviderPresets";
-import { hermesProviderPresets } from "@/config/hermesProviderPresets";
-import { zcodeProviderPresets } from "@/config/zcodeProviderPresets";
+
+interface CategoryPresetEntry {
+  id: string;
+  preset: {
+    category?: ProviderCategory;
+    isOfficial?: boolean;
+  };
+}
 
 interface UseProviderCategoryProps {
   appId: AppId;
   selectedPresetId: string | null;
   isEditMode: boolean;
   initialCategory?: ProviderCategory;
+  presetEntries?: readonly CategoryPresetEntry[];
 }
 
 /**
  * 管理供应商类别状态
- * 根据选择的预设自动更新类别
+ * 根据选择的预设自动更新类别（直接读取调用方已加载的 presetEntries，避免静态引入全应用预设）。
  */
 export function useProviderCategory({
   appId,
   selectedPresetId,
   isEditMode,
   initialCategory,
+  presetEntries = [],
 }: UseProviderCategoryProps) {
   const [category, setCategory] = useState<ProviderCategory | undefined>(
     // 编辑模式：使用 initialCategory
@@ -45,56 +48,18 @@ export function useProviderCategory({
 
     if (!selectedPresetId) return;
 
-    // 从预设 ID 提取索引
-    const match = selectedPresetId.match(
-      /^(claude|codex|gemini|opencode|openclaw|hermes|zcode)-(\d+)$/,
-    );
-    if (!match) return;
+    const entry = presetEntries.find((item) => item.id === selectedPresetId);
+    if (!entry) return;
 
-    const [, type, indexStr] = match;
-    const index = parseInt(indexStr, 10);
-
-    if (type === "codex" && appId === "codex") {
-      const preset = codexProviderPresets[index];
-      if (preset) {
-        setCategory(
-          preset.category || (preset.isOfficial ? "official" : undefined),
-        );
-      }
-    } else if (type === "claude" && appId === "claude") {
-      const preset = providerPresets[index];
-      if (preset) {
-        setCategory(
-          preset.category || (preset.isOfficial ? "official" : undefined),
-        );
-      }
-    } else if (type === "gemini" && (appId === "gemini" || appId === "agy")) {
-      const preset = geminiProviderPresets[index];
-      if (preset) {
-        setCategory(preset.category || undefined);
-      }
-    } else if (type === "opencode" && appId === "opencode") {
-      const preset = opencodeProviderPresets[index];
-      if (preset) {
-        setCategory(preset.category || undefined);
-      }
-    } else if (type === "openclaw" && appId === "openclaw") {
-      const preset = openclawProviderPresets[index];
-      if (preset) {
-        setCategory(preset.category || undefined);
-      }
-    } else if (type === "hermes" && appId === "hermes") {
-      const preset = hermesProviderPresets[index];
-      if (preset) {
-        setCategory(preset.category || undefined);
-      }
-    } else if (type === "zcode" && appId === "zcode") {
-      const preset = zcodeProviderPresets[index];
-      if (preset) {
-        setCategory(preset.category || undefined);
-      }
+    if (appId === "codex" || appId === "claude") {
+      setCategory(
+        entry.preset.category ||
+          (entry.preset.isOfficial ? "official" : undefined),
+      );
+    } else {
+      setCategory(entry.preset.category || undefined);
     }
-  }, [appId, selectedPresetId, isEditMode, initialCategory]);
+  }, [appId, selectedPresetId, isEditMode, initialCategory, presetEntries]);
 
   return { category, setCategory };
 }

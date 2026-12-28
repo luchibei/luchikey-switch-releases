@@ -8,7 +8,7 @@ import {
   relayErrorMessage,
 } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../../account/RelayAccountProvider";
 import {
   addPendingProfilePatch,
   captureProfileTarget,
@@ -39,7 +39,7 @@ const LIST_CHANGED_REASONS = new Set([
 export function useNotifyFailure(): (error: unknown) => string | null {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   return (error) => {
     if (isStaleProfileTargetError(error)) return null;
     reportError(error);

@@ -1683,4 +1683,56 @@ describe("ProviderList Component", () => {
     fireEvent.click(screen.getByRole("button", { name: "重试" }));
     expect(onRetry).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps onConfigureUsage and dragHandleProps referentially stable across rerenders for React.memo(ProviderCard)", () => {
+    const providerA = createProvider({ id: "a", name: "Provider A" });
+    const stableAttributes = { "data-dnd-id": "a" };
+    const stableListeners = { onPointerDown: vi.fn() };
+    const stableSetNodeRef = vi.fn();
+    useSortableMock.mockReturnValue({
+      setNodeRef: stableSetNodeRef,
+      attributes: stableAttributes,
+      listeners: stableListeners,
+      transform: null,
+      transition: null,
+      isDragging: false,
+    });
+    const stableSorted = [providerA];
+    const stableSensors: never[] = [];
+    const stableDragEnd = vi.fn();
+    useDragSortMock.mockReturnValue({
+      sortedProviders: stableSorted,
+      sensors: stableSensors,
+      handleDragEnd: stableDragEnd,
+    });
+
+    const onConfigureUsage = vi.fn();
+    const providers = { a: providerA };
+    const { rerender, queryClient } = renderWithQueryClient(
+      <ProviderList
+        {...baseProps}
+        providers={providers}
+        appId="claude"
+        onConfigureUsage={onConfigureUsage}
+      />,
+    );
+
+    const firstProps = lastProps("a");
+    expect(firstProps).toBeDefined();
+
+    rerender(
+      <QueryClientProvider client={queryClient}>
+        <ProviderList
+          {...baseProps}
+          providers={providers}
+          appId="claude"
+          onConfigureUsage={onConfigureUsage}
+        />
+      </QueryClientProvider>,
+    );
+
+    const secondProps = lastProps("a");
+    expect(secondProps?.onConfigureUsage).toBe(firstProps?.onConfigureUsage);
+    expect(secondProps?.dragHandleProps).toBe(firstProps?.dragHandleProps);
+  });
 });

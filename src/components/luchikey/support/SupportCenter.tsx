@@ -12,20 +12,21 @@ import { useQueryClient } from "@tanstack/react-query";
 import { isTauri } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { isRelayError } from "@/lib/api/relayAccount";
-import {
-  isTicketsDisabled,
-  ticketsApi,
-  type Ticket,
-  type TicketSummary,
-} from "@/lib/api/relayTickets";
+import type { Ticket, TicketSummary } from "@/lib/api/relayTickets";
 import { toast } from "@/lib/toast";
-import { relayQueryKeys } from "../account/queries";
+import { lazyModule, relayQueryKeys } from "../account/queries";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import {
   isPermanentRelayError,
   TICKET_THREAD_POLL_MS,
   useTicketsEnabled,
 } from "../account/supportQueries";
+
+const loadTicketsApi = lazyModule(() => import("@/lib/api/relayTickets"));
+
+function isTicketsDisabled(error: unknown): boolean {
+  return isRelayError(error) && error.reason === "SUPPORT_TICKET_DISABLED";
+}
 import { focusReturnTarget } from "./focusReturn";
 import {
   SupportCenterContext,
@@ -288,6 +289,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
       inFlightRef.current = true;
       let summary: TicketSummary;
       try {
+        const { ticketsApi } = await loadTicketsApi();
         summary = await ticketsApi.summary();
       } catch (error) {
         if (!active) return;
@@ -322,6 +324,7 @@ export function SupportCenterProvider({ children }: { children: ReactNode }) {
       if (prev !== null && summary.unreadCount > prev) {
         let target: Ticket | null = null;
         try {
+          const { ticketsApi } = await loadTicketsApi();
           const page = await ticketsApi.list("all", 1, 5);
           if (!active) return;
           target =

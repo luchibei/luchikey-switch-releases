@@ -817,9 +817,10 @@ describe("RequestLogTable optional columns", () => {
       );
       const rows = screen.getAllByRole("row").slice(1);
       const targets = animate.mock.contexts as Element[];
-      // 新行：每格一段渐隐底色 + 整行淡入
+      // 新行：纯合成层行级 opacity 高亮淡出 + 整行淡入，不再逐格做 boxShadow 动画
+      expect(rows[0]).toHaveClass("request-log-row-highlight");
       expect(targets).toContain(rows[0]);
-      expect(targets).toContain(rows[0].querySelector("td"));
+      expect(targets).not.toContain(rows[0].querySelector("td"));
       // 旧行各往下挪一行
       const shiftOf = (row: Element) =>
         animate.mock.calls[targets.indexOf(row)]?.[0]?.[0]?.transform;
@@ -827,6 +828,52 @@ describe("RequestLogTable optional columns", () => {
       expect(shiftOf(rows[2])).toBe("translateY(-100%)");
     } finally {
       Element.prototype.animate = original;
+    }
+  });
+
+  it("skips row shift and highlight animation when prefers-reduced-motion is enabled", () => {
+    const animate = vi.fn();
+    const originalAnimate = Element.prototype.animate;
+    const originalMatchMedia = window.matchMedia;
+    Element.prototype.animate = animate;
+    window.matchMedia = vi.fn().mockReturnValue({
+      matches: true,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    const logsOf = (...ids: string[]) => ({
+      data: {
+        data: ids.map((requestId) => ({
+          ...base,
+          requestId,
+          appType: "claude",
+          inputTokens: 1,
+          cacheReadTokens: 0,
+          cacheCreationTokens: 0,
+          latencyMs: 100,
+          statusCode: 200,
+        })),
+        total: ids.length,
+        page: 0,
+        pageSize: 20,
+      },
+      isLoading: false,
+    });
+    try {
+      useRequestLogsMock.mockReturnValue(logsOf("a", "b"));
+      const { rerender } = render(
+        <RequestLogTable range={{ preset: "today" }} refreshIntervalMs={0} />,
+      );
+      useRequestLogsMock.mockReturnValue(logsOf("c", "a", "b"));
+      rerender(
+        <RequestLogTable range={{ preset: "today" }} refreshIntervalMs={0} />,
+      );
+      const rows = screen.getAllByRole("row").slice(1);
+      expect(rows[0]).not.toHaveClass("request-log-row-highlight");
+      expect(animate).not.toHaveBeenCalled();
+    } finally {
+      Element.prototype.animate = originalAnimate;
+      window.matchMedia = originalMatchMedia;
     }
   });
 

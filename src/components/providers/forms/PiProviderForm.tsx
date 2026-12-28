@@ -114,7 +114,7 @@ import { useDarkMode } from "@/hooks/useDarkMode";
 import { useLatestRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
 import type { KnownModelMetadata } from "@/lib/modelMetadata";
-import { piPresetModelSources } from "@/config/presetModelMetadata";
+import { piPresetModelSources } from "./helpers/piPresetModelSources";
 import {
   metadataFilledAnything,
   type PiProviderProtocol,

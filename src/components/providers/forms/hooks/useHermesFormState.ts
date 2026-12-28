@@ -1,12 +1,13 @@
 import { useState, useCallback, useMemo } from "react";
 import type { AppId } from "@/lib/api";
 import { useProvidersQuery } from "@/lib/query/queries";
-import {
-  HERMES_DEFAULT_API_MODE,
-  type HermesApiMode,
-  type HermesModel,
-  type HermesProviderSettingsConfig,
+import type {
+  HermesApiMode,
+  HermesModel,
+  HermesProviderSettingsConfig,
 } from "@/config/hermesProviderPresets";
+
+const HERMES_DEFAULT_API_MODE: HermesApiMode = "chat_completions";
 
 interface UseHermesFormStateParams {
   initialData?: {

@@ -13,7 +13,7 @@ import {
 import { totpApi, type TotpSetup } from "@/lib/api/relayTotp";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -59,7 +59,7 @@ export function ScanStep({
 }: ScanStepProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const codeId = useId();
   const errorId = useId();
   const [code, setCode] = useState("");

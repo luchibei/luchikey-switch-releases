@@ -25,7 +25,7 @@ import { cn } from "@/lib/utils";
 import { usePaymentCenter } from "./payment/PaymentCenter";
 import { useTopUpState } from "./payment/useTopUpState";
 import { staleText } from "../account/staleText";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayAccountActions } from "../account/RelayAccountProvider";
 import { useRelayDashboard, useRelaySignedIn } from "../account/queries";
 import { useSubscriptions } from "../account/subscriptionQueries";
 import { LotteryRechargeHint } from "../lottery/LotteryRechargeHint";
@@ -246,7 +246,7 @@ function BalanceProblem() {
  */
 export function SignedOutWalletHero() {
   const { t } = useTranslation();
-  const { openLogin } = useRelayAccount();
+  const { openLogin } = useRelayAccountActions();
   return (
     <div className="lk-row flex flex-col items-center gap-3 px-6 py-10 text-center">
       <RoundBadge icon={Wallet} tone="navy" size={44} />

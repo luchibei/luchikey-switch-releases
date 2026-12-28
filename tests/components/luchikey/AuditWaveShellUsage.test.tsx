@@ -127,6 +127,9 @@ vi.mock("@/lib/api/relayTickets", async (importOriginal) => ({
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => mocks.account,
   useOptionalRelayAccount: () => mocks.account,
+  useRelayAccountActions: () => mocks.account,
+  useRelayErrorReporter: () =>
+    (() => mocks.account)().reportError ?? (() => {}),
 }));
 
 vi.mock("@/components/luchikey/account/statusQueries", () => ({

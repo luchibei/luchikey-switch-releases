@@ -25,12 +25,12 @@
 
 /* 换皮用到的尺寸（只在这个文件里用） */
 :root[data-lk-shell="on"] {
-  /* 页头比上游的 52 高一点，标题前的图标放进 44 的圆里 */
-  --lk-reskin-header-height: 64px;
+  /* 与 SheetHeader 对齐：80px 高、30px 左距、44px 圆标、随界面密度响应的标题字号 */
+  --lk-reskin-header-height: 80px;
   --lk-reskin-header-icon: 44px;
-  /* 页头标题：D 的 22 / 28 特粗 */
-  --lk-reskin-title-size: 22px;
-  --lk-reskin-title-line: 28px;
+  /* 页头标题：与 SheetHeader 一致 calc(var(--fs-page) + 4px)（紧凑 22 / 舒适 24） */
+  --lk-reskin-title-size: calc(var(--fs-page) + 4px);
+  --lk-reskin-title-line: calc(var(--lh-page) + 2px);
   /* 模式页签：轨道内衬 4、每格高 36（效果图） */
   --lk-reskin-tabs-pad: 4px;
   --lk-reskin-tab-height: 36px;
@@ -41,10 +41,17 @@
 }
 
 /* ── 页头（所有上游页面的 AppPageHeader，外壳给它的 <header> 加了 data-page-header）──
-   去掉下边线（线宽留着，内容不上下跳 1px）、高一点；标题换成 D 的字 */
+   统一至 80px 高、30px 左右内距与单条 --lk-line 底边线，切页与 SheetHeader 零跳动 */
 :root[data-lk-shell="on"] .lk-sheet [data-page-header] {
-  height: var(--lk-reskin-header-height);
-  border-bottom-color: transparent;
+  min-height: var(--lk-reskin-header-height);
+  height: auto;
+  padding-inline: 30px;
+  padding-block: 16px;
+  border-bottom-color: var(--lk-line);
+}
+
+:root[data-lk-shell="on"] .lk-sheet [data-page-header] > :first-child {
+  gap: 14px;
 }
 
 :root[data-lk-shell="on"] .lk-sheet [data-page-header] h1 {
@@ -189,7 +196,7 @@
     [role="combobox"]
   ).border-border-strong.bg-surface {
   background-color: var(--lk-reskin-field-bg, var(--lk-fill));
-  border-color: var(--lk-reskin-field-line, var(--lk-line));
+  border-color: var(--lk-reskin-field-line, var(--lk-control-border));
 }
 
 :root[data-lk-shell="on"]
@@ -205,7 +212,7 @@
     [data-state="open"],
     [aria-invalid="true"]
   ) {
-  border-color: var(--lk-dash-hover);
+  border-color: var(--lk-ink-3);
 }
 
 :root[data-lk-shell="on"]
@@ -309,7 +316,7 @@
   --bg-card: var(--lk-panel-2);
   --bg-subtle: var(--lk-fill-hover);
   --lk-reskin-field-bg: var(--lk-page);
-  --lk-reskin-field-line: var(--lk-line-strong);
+  --lk-reskin-field-line: var(--lk-control-border);
   background-color: var(--lk-panel-2);
 }
 
@@ -464,11 +471,25 @@
   letter-spacing: -0.01em;
 }
 
-/* ── 经 Portal 挂到 body 的 Radix 菜单 / 下拉选单：与外壳圆角、边框和投影协调 ── */
+/* ── 经 Portal 挂到 body 的 Radix 菜单 / 下拉选单 / HelpTip：与外壳圆角、边框和投影协调 ── */
 :root[data-lk-shell="on"] [data-radix-popper-content-wrapper] > .bg-popover {
   border-radius: var(--lk-ui-radius-panel);
   border-color: var(--lk-line);
   box-shadow: var(--lk-shadow-raised);
+}
+
+:root[data-lk-shell="on"] [data-radix-popper-content-wrapper] > .bg-surface {
+  border-radius: 14px;
+  border-color: var(--lk-line);
+  box-shadow: var(--lk-shadow-raised);
+}
+
+/* ── 内容层玻璃卫生：全屏实底白纸内取消 .glass backdrop-filter（零上游合并税）── */
+:root[data-lk-shell="on"] .lk-sheet .glass {
+  background: var(--lk-panel-2);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border-color: var(--lk-line-soft);
 }
 
 :root[data-lk-shell="on"]

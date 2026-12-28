@@ -6,6 +6,13 @@ import { EDITION_MESSAGES } from "@/i18n/brand";
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+  i18n.addResourceBundle(
+    "zh",
+    "translation",
+    { common: { close: "关闭" } },
+    true,
+    true,
+  );
 });
 
 const { mockInvoke } = vi.hoisted(() => ({ mockInvoke: vi.fn() }));
@@ -212,5 +219,23 @@ describe("V3 incidents dialog", () => {
       </QueryClientProvider>,
     );
     expect(await screen.findByText("1 / 3")).toBeInTheDocument();
+  });
+
+  it("shows a clickable close button in DialogActions that closes the dialog (A1)", async () => {
+    const onOpenChange = vi.fn();
+    mockInvoke.mockImplementation(
+      createV3Gateway({ incidents: () => page([]) }),
+    );
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    render(
+      <QueryClientProvider client={client}>
+        <IncidentsDialog open onOpenChange={onOpenChange} />
+      </QueryClientProvider>,
+    );
+    const closeBtn = await screen.findByRole("button", { name: "关闭" });
+    fireEvent.click(closeBtn);
+    expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 });

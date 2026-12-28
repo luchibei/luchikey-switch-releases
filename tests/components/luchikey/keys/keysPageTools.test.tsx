@@ -175,6 +175,9 @@ async function openMenuItem(
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => {};
+  }
 });
 
 beforeEach(() => {
@@ -241,11 +244,13 @@ describe("KeysPage toolbar", () => {
     await screen.findByTestId("lk-keys-toolbar");
     // 默认最近创建的在前
     expect(rowIds()).toEqual([9, 8, 7, 6, 5, 4, 3, 2, 1]);
-    await user.selectOptions(screen.getByLabelText("排序"), "name");
+    await user.click(screen.getByRole("combobox", { name: "排序" }));
+    await user.click(await screen.findByRole("option", { name: "名称" }));
     // 按拼音：办公室（bàn）、备用（bèi）、电脑 5…8（数字按大小）、额度、过期；中文排在英文前面
     expect(rowIds()).toEqual([1, 2, 5, 6, 7, 8, 3, 4, 9]);
 
-    await user.selectOptions(screen.getByLabelText("排序"), "expiry");
+    await user.click(screen.getByRole("combobox", { name: "排序" }));
+    await user.click(await screen.findByRole("option", { name: "到期时间" }));
     // 已过期的 #4 排最前
     expect(rowIds()[0]).toBe(4);
 

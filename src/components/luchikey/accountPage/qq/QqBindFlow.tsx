@@ -12,7 +12,7 @@ import {
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { relayQueryKeys } from "../../account/queries";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../../account/RelayAccountProvider";
 import { useMountedRef } from "@/hooks/useMountedRef";
 import {
   captureProfileTarget,
@@ -77,7 +77,7 @@ export function QqBindFlow({
 }: QqBindFlowProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const countdown = useCooldown();
   const [code, setCode] = useState<ShownCode | null>(null);
   const [busy, setBusy] = useState<QqAction | null>(null);

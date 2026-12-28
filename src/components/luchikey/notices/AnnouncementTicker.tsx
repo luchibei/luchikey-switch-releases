@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronRight, Megaphone, X } from "lucide-react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
-import { headerAnnouncements, type Announcement } from "@/lib/api/relayNotices";
+import type { Announcement } from "@/lib/api/relayNotices";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useAnnouncements } from "../account/supportQueries";
 import { NoticeDetail } from "./NoticeDetail";
 import { cachedMarkdownPreview } from "./noticeMarkdownPreview";
-import { isUnread } from "./noticeModel";
+import { headerAnnouncements, isUnread } from "./noticeModel";
 import { useNoticeActions } from "./useNoticeActions";
 
 /** 多条顶栏公告的自动轮播间隔（毫秒） */

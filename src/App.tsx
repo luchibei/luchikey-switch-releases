@@ -2541,7 +2541,6 @@ function App() {
             onSubmit={handleEditProvider}
             isProxyTakeover={isCurrentAppTakeoverActive}
             currentProviderId={currentProviderId}
-            shouldPreload={currentView === "providers"}
           />
 
           {effectiveUsageProvider && (

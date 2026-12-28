@@ -14,7 +14,10 @@ import type {
   LotteryPrize,
 } from "@/lib/api/relayLottery";
 import type { GlobalPage } from "@/lib/navigation";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import {
+  useRelayAccount,
+  useRelayAccountActions,
+} from "../account/RelayAccountProvider";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { refreshPaymentSwitches } from "../wallet/payment/paymentSwitches";
 import { useTopUpState } from "../wallet/payment/useTopUpState";
@@ -82,7 +85,7 @@ export function LotteryPage({
         id="main-content"
         className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
-        <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
+        <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
           {!signedIn && !loading && <SignedOutState />}
           {signedIn && !settled && <PoolsSkeleton />}
           {signedIn && settled && !enabled && (
@@ -279,7 +282,7 @@ function EmptyState({
 
 function SignedOutState() {
   const { t } = useTranslation();
-  const { openLogin } = useRelayAccount();
+  const { openLogin } = useRelayAccountActions();
   return (
     <div className="lk-row flex flex-col items-center gap-3 px-6 py-10 text-center">
       <RoundBadge icon={Gift} tone="amber" size={44} />

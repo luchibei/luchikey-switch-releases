@@ -1,4 +1,3 @@
-import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { KeyRound, RefreshCw } from "lucide-react";
 import {
@@ -17,6 +16,7 @@ import {
 } from "@/lib/luchikey/subscription";
 import { navigateInApp } from "../../appNavigation";
 import { requestCreateKey } from "../../keys/createKeyIntent";
+import { useSharedMinuteClock } from "../useSharedMinuteClock";
 import { SubscriptionBars } from "./SubscriptionBars";
 
 const STATUS_TONE: Record<string, StatusTone> = {
@@ -50,32 +50,7 @@ export function SubscriptionItem({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const [nowMs, setNowMs] = useState(() => Date.now());
-  useEffect(() => {
-    let timer: number | null = null;
-    const tick = () => {
-      if (!document.hidden) setNowMs(Date.now());
-    };
-    const start = () => {
-      if (timer !== null) window.clearInterval(timer);
-      timer = window.setInterval(tick, 60_000);
-    };
-    const onVisibility = () => {
-      if (!document.hidden) {
-        setNowMs(Date.now());
-        start();
-      } else if (timer !== null) {
-        window.clearInterval(timer);
-        timer = null;
-      }
-    };
-    if (!document.hidden) start();
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      if (timer !== null) window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, []);
+  const nowMs = useSharedMinuteClock();
   const days = daysUntilExpiry(subscription.expiresAt, nowMs);
   const effStatus = effectiveSubscriptionStatus(subscription, nowMs);
   const canRenew = canRenewSubscription(subscription) && Boolean(onRenew);

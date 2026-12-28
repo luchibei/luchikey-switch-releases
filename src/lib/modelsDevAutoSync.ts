@@ -1,5 +1,8 @@
-import { queryOptions } from "@tanstack/react-query";
 import { usageApi } from "@/lib/api/usage";
+import {
+  MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
+  pricingSyncConfigQueryOptions,
+} from "@/lib/modelsDevSyncConfig";
 import { fetchModelInfoDev } from "@/lib/modelInfoDev";
 import { fetchModelsDev } from "@/lib/modelsDev";
 import {
@@ -25,17 +28,7 @@ export interface ModelsDevSyncResult {
   syncedAt: number | null;
 }
 
-export const MODELS_DEV_SYNC_CONFIG_QUERY_KEY = [
-  "models-dev-sync-config",
-] as const;
-export const pricingSyncConfigQueryOptions = queryOptions({
-  queryKey: MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
-  queryFn: usageApi.getModelsDevSyncConfig,
-  staleTime: Number.POSITIVE_INFINITY,
-  // 供应商表单只读缓存、不订阅。按默认 5 分钟回收的话，下载目录期间配置可能
-  // 正好被清掉，拿到的参数会被当成「已切换数据源」丢弃。
-  gcTime: Number.POSITIVE_INFINITY,
-});
+export { MODELS_DEV_SYNC_CONFIG_QUERY_KEY, pricingSyncConfigQueryOptions };
 export const MODELS_DEV_STARTUP_SYNC_INTERVAL_MS = 6 * 60 * 60 * 1000;
 
 let lastStartupSyncSource: ModelCatalogSource = DEFAULT_MODEL_CATALOG_SOURCE;

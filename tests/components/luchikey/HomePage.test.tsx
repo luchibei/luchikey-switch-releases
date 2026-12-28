@@ -72,6 +72,7 @@ const usageApi = vi.hoisted(() => ({
   list: vi.fn(),
 }));
 const platformQuotasApi = vi.hoisted(() => ({ list: vi.fn() }));
+const subscriptionsApi = vi.hoisted(() => ({ list: vi.fn() }));
 const toast = vi.hoisted(() => ({
   success: vi.fn(),
   error: vi.fn(),
@@ -102,6 +103,9 @@ vi.mock("@/lib/api/relayUsage", async (importOriginal) => ({
 vi.mock("@/lib/api/relayPlatformQuotas", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/relayPlatformQuotas")>()),
   platformQuotasApi,
+}));
+vi.mock("@/lib/api/relaySubscriptions", () => ({
+  subscriptionsApi,
 }));
 vi.mock("@/lib/api/providers", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/api/providers")>()),
@@ -329,6 +333,7 @@ beforeEach(() => {
     .mockReset()
     .mockResolvedValue({ items: [], total: 0, page: 1, pageSize: 5, pages: 0 });
   platformQuotasApi.list.mockReset().mockResolvedValue([]);
+  subscriptionsApi.list.mockReset().mockResolvedValue([]);
   profileApi.get.mockReset().mockResolvedValue({
     id: 1,
     email: "smoke@example.com",
@@ -1343,7 +1348,9 @@ describe("HomePage", () => {
     await waitForTools();
 
     const gemini = tile("gemini");
-    await user.click(within(gemini).getByRole("button", { name: "配置中转站" }));
+    await user.click(
+      within(gemini).getByRole("button", { name: "配置中转站" }),
+    );
     expect(
       await screen.findByTestId("lk-home-quick-setup-dialog"),
     ).toBeInTheDocument();
@@ -1361,5 +1368,122 @@ describe("HomePage", () => {
         screen.queryByTestId("lk-home-quick-setup-dialog"),
       ).not.toBeInTheDocument(),
     );
+  });
+
+  it("raises 4-col tool grid to 1500px, collapses >2 top alerts with expand toggle, and places low-urgency nudges below tools (A4)", async () => {
+    const user = userEvent.setup();
+    const codexCard = buildRelayProvider("codex", "sk-codex-ws");
+    const prevCodex = providersByApp.codex;
+    const prevCurrent = currentByApp.codex;
+    providersByApp.codex = record(codexCard, codexOfficial);
+    currentByApp.codex = codexCard.id;
+    server.use(
+      http.post("http://tauri.local/get_codex_websocket_state", () =>
+        HttpResponse.json("upgradable"),
+      ),
+    );
+    const soonIso = new Date(Date.now() + 2 * 24 * 3_600_000).toISOString();
+    relayAccountApi.dashboard
+      .mockReset()
+      .mockResolvedValue({ ...stats, availableBalance: 0.4, balance: 0.4 });
+    usageApi.publicSettings.mockResolvedValue(
+      gatewaySettings({ subscriptionEnabled: true }),
+    );
+    subscriptionsApi.list.mockResolvedValue([
+      {
+        id: 101,
+        groupId: 11,
+        status: "active",
+        expiresAt: soonIso,
+        dailyUsageUsd: 0,
+        weeklyUsageUsd: 0,
+        monthlyUsageUsd: 10,
+        group: {
+          id: 11,
+          name: "订阅甲",
+          platform: "anthropic",
+          monthlyLimitUsd: 10,
+          dailyLimitUsd: null,
+          weeklyLimitUsd: null,
+          rateMultiplier: 1,
+          peakRateEnabled: false,
+          peakStart: "",
+          peakEnd: "",
+          peakRateMultiplier: 1,
+          description: "",
+        },
+      },
+      {
+        id: 102,
+        groupId: 12,
+        status: "active",
+        expiresAt: soonIso,
+        dailyUsageUsd: 0,
+        weeklyUsageUsd: 0,
+        monthlyUsageUsd: 0,
+        group: {
+          id: 12,
+          name: "订阅乙",
+          platform: "openai",
+          monthlyLimitUsd: 10,
+          dailyLimitUsd: null,
+          weeklyLimitUsd: null,
+          rateMultiplier: 1,
+          peakRateEnabled: false,
+          peakStart: "",
+          peakEnd: "",
+          peakRateMultiplier: 1,
+          description: "",
+        },
+      },
+    ]);
+
+    try {
+      renderHome();
+      const stack = await screen.findByTestId("lk-home-alert-stack");
+      expect(stack.className).toContain("gap-2");
+
+      // Top 2 alerts visible (low balance + exhausted sub 1), 3rd alert (expiring sub 2) collapsed
+      expect(
+        within(stack).getByTestId("lk-low-balance-banner"),
+      ).toBeInTheDocument();
+      expect(within(stack).getByText(/订阅甲/)).toBeInTheDocument();
+      expect(within(stack).queryByText(/订阅乙/)).toBeNull();
+
+      const toggle = within(stack).getByTestId("lk-home-alert-toggle");
+      expect(toggle).toHaveTextContent("还有 1 条提醒");
+      await user.click(toggle);
+      expect(within(stack).getByText(/订阅乙/)).toBeInTheDocument();
+      expect(toggle).toHaveTextContent("收起提醒");
+      await user.click(toggle);
+      expect(within(stack).queryByText(/订阅乙/)).toBeNull();
+
+      // Dismissing low balance immediately promotes the hidden 3rd alert into slot #2
+      await user.click(
+        within(stack).getByRole("button", { name: "关闭余额提醒" }),
+      );
+      expect(within(stack).queryByTestId("lk-low-balance-banner")).toBeNull();
+      expect(within(stack).getByText(/订阅乙/)).toBeInTheDocument();
+      expect(within(stack).queryByTestId("lk-home-alert-toggle")).toBeNull();
+
+      // Tool grid uses 1500px 4-col threshold
+      const toolGrid = tile("claude").parentElement;
+      expect(toolGrid?.className).toContain("min-[1500px]:grid-cols-4");
+      expect(toolGrid?.className).not.toContain("min-[1360px]:grid-cols-4");
+
+      // Low-urgency CodexWsReminder sits below 「我的工具」 heading
+      const toolsHeading = screen.getByRole("heading", {
+        level: 2,
+        name: "我的工具",
+      });
+      const wsReminder = await screen.findByTestId("lk-codex-ws-reminder");
+      expect(
+        toolsHeading.compareDocumentPosition(wsReminder) &
+          Node.DOCUMENT_POSITION_FOLLOWING,
+      ).toBeTruthy();
+    } finally {
+      providersByApp.codex = prevCodex;
+      currentByApp.codex = prevCurrent;
+    }
   });
 });

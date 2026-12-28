@@ -11,7 +11,7 @@ import {
   relayErrorMessage,
 } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../../account/RelayAccountProvider";
 import {
   addPendingProfilePatch,
   captureProfileTarget,
@@ -135,7 +135,7 @@ export function NotifySwitchRow({
 function useNotifyToggle(profile: Profile) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const [busy, setBusy] = useState(false);
   const inFlight = useRef(false);
   const mountedRef = useMountedRef();

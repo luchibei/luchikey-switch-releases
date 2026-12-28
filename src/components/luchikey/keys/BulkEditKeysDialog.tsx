@@ -33,7 +33,7 @@ import type { RelayGroupRates } from "@/lib/api/relayPricing";
 import { relayBaseUrlFor, supportedTools } from "@/lib/luchikey/keyTools";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -131,7 +131,7 @@ function BulkEditBody({
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const multiGroupEnabled =
     usePublicSettings().data?.apiKeyMultiGroupEnabled !== false;
   const [targets, setTargets] = useState<readonly RelayApiKey[]>(initialKeys);

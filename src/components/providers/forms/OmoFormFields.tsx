@@ -89,7 +89,8 @@ interface OmoFormFieldsProps {
   actionsRef?: Ref<OmoFormFieldsActions>;
 }
 
-export const OMO_OTHER_FIELDS_ID = "omo-other-fields";
+import { OMO_OTHER_FIELDS_ID } from "./helpers/formIssues";
+export { OMO_OTHER_FIELDS_ID };
 
 export interface OmoFormFieldsActions {
   /** 展开「其他字段」：里面的 JSON 有错时先让用户看到 */

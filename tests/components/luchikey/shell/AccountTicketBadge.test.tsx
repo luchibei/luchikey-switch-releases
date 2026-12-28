@@ -15,6 +15,8 @@ const badges = vi.hoisted(() => ({ draws: 0, unread: 0 }));
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
   useOptionalRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => () => {},
 }));
 vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   ...(await importOriginal<

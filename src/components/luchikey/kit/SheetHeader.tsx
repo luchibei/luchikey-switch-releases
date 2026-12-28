@@ -76,7 +76,7 @@ export function SheetHeader({
       {...dragAttr}
       style={DRAG_REGION_STYLE as CSSProperties}
       className={cn(
-        "lk-sheet-header flex min-h-12 shrink-0 flex-wrap items-center gap-x-4 gap-y-3 border-b border-[var(--lk-line)] pb-3.5",
+        "lk-sheet-header flex min-h-[80px] shrink-0 flex-wrap items-center gap-x-4 gap-y-3 border-b border-[var(--lk-line)] px-[30px] py-4",
         className,
       )}
     >

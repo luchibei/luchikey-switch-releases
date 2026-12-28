@@ -7,6 +7,7 @@ import {
   TriangleAlert,
 } from "lucide-react";
 import {
+  DialogActions,
   DialogHeading,
   FormErrorAlert,
   NARROW_DIALOG_CLASS,
@@ -86,7 +87,7 @@ export function IncidentsDialog({
             since: data?.since ? formatDateTime(data.since, locale) : "—",
           })}
         />
-        <div className="flex max-h-[min(60vh,460px)] flex-col gap-2.5 overflow-y-auto px-7 pb-5 pt-2">
+        <div className="flex min-h-0 flex-auto max-h-[min(60vh,460px)] flex-col gap-2.5 overflow-y-auto px-7 pb-5 pt-2">
           {query.isLoading && (
             <p role="status" className="text-[13px] text-[var(--lk-ink-3)]">
               {t(`${P}.loading`)}
@@ -145,6 +146,11 @@ export function IncidentsDialog({
             />
           )}
         </div>
+        <DialogActions>
+          <PillButton variant="muted" onClick={() => handleOpenChange(false)}>
+            {t("common.close")}
+          </PillButton>
+        </DialogActions>
       </DialogContent>
     </Dialog>
   );

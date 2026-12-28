@@ -9,6 +9,13 @@ import {
   SegmentedSwitch,
 } from "@/components/luchikey/kit";
 import { Checkbox } from "@/components/ui/checkbox";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type { RelayGroup } from "@/lib/api/relayAccount";
 import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import { cn } from "@/lib/utils";
@@ -187,6 +194,10 @@ function SearchBox({
   );
 }
 
+const ALL_GROUPS = "all";
+const SELECT_CONTENT_CLASS = "rounded-2xl p-1 shadow-v7-lg";
+const SELECT_ITEM_CLASS = "rounded-xl py-2";
+
 function GroupFilterSelect({
   groups,
   groupId,
@@ -206,25 +217,37 @@ function GroupFilterSelect({
       >
         {t("luchikey.keyTools.groupFilter")}
       </label>
-      <select
-        id={id}
-        value={groupId === null ? "" : String(groupId)}
-        onChange={(event) => {
-          const raw = event.target.value;
-          onGroupIdChange(raw ? Number(raw) : null);
-        }}
-        className={cn(
-          FIELD_CLASS,
-          "w-auto max-w-[180px] cursor-pointer border pe-8 outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]",
-        )}
+      <Select
+        value={groupId === null ? ALL_GROUPS : String(groupId)}
+        onValueChange={(raw) =>
+          onGroupIdChange(raw === ALL_GROUPS ? null : Number(raw))
+        }
       >
-        <option value="">{t("luchikey.keyTools.allGroups")}</option>
-        {groups.map((group) => (
-          <option key={group.id} value={String(group.id)}>
-            {formatLocalizedGroupName(group, i18n.language)}
-          </option>
-        ))}
-      </select>
+        <SelectTrigger
+          id={id}
+          aria-label={t("luchikey.keyTools.groupFilter")}
+          className={cn(
+            FIELD_CLASS,
+            "w-auto min-w-[132px] max-w-[180px] gap-2",
+          )}
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent className={SELECT_CONTENT_CLASS}>
+          <SelectItem value={ALL_GROUPS} className={SELECT_ITEM_CLASS}>
+            {t("luchikey.keyTools.allGroups")}
+          </SelectItem>
+          {groups.map((group) => (
+            <SelectItem
+              key={group.id}
+              value={String(group.id)}
+              className={SELECT_ITEM_CLASS}
+            >
+              {formatLocalizedGroupName(group, i18n.language)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
   );
 }
@@ -243,26 +266,28 @@ function SortSelect({
       >
         {t("luchikey.keyTools.sort")}
       </label>
-      <select
-        id={id}
+      <Select
         value={sort}
-        onChange={(event) => {
-          const next = KEY_SORT_ORDERS.find(
-            (order) => order === event.target.value,
-          );
+        onValueChange={(value) => {
+          const next = KEY_SORT_ORDERS.find((order) => order === value);
           if (next) onSortChange(next);
         }}
-        className={cn(
-          FIELD_CLASS,
-          "w-auto cursor-pointer border pe-8 outline-none focus-visible:ring-2 focus-visible:ring-[var(--lk-link)]",
-        )}
       >
-        {KEY_SORT_ORDERS.map((order) => (
-          <option key={order} value={order}>
-            {t(`luchikey.keyTools.sortOrder.${order}`)}
-          </option>
-        ))}
-      </select>
+        <SelectTrigger
+          id={id}
+          aria-label={t("luchikey.keyTools.sort")}
+          className={cn(FIELD_CLASS, "w-auto min-w-[120px] gap-2")}
+        >
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent className={SELECT_CONTENT_CLASS}>
+          {KEY_SORT_ORDERS.map((order) => (
+            <SelectItem key={order} value={order} className={SELECT_ITEM_CLASS}>
+              {t(`luchikey.keyTools.sortOrder.${order}`)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
     </div>
   );
 }

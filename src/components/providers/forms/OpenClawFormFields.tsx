@@ -25,19 +25,70 @@ import {
   fieldErrorProps,
 } from "./shared";
 import { REQUIRED_LABEL } from "./BasicFormFields";
-import { positiveInteger } from "@/lib/modelMetadata";
+import {
+  positiveInteger,
+  stringList,
+  type PresetModelSource,
+} from "@/lib/modelMetadata";
 import {
   fetchModelsForConfig,
   showFetchModelsError,
   type FetchedModel,
 } from "@/lib/api/model-fetch";
-import { openclawApiProtocols } from "@/config/openclawProviderPresets";
+import type { OpenClawProviderPreset } from "@/config/openclawProviderPresets";
 import type { ProviderCategory, OpenClawModel } from "@/types";
 import { useCommittableRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
-import { openclawPresetModelSources } from "@/config/presetModelMetadata";
+import { buildPresetModelSources } from "./helpers/presetModelSources";
+import { openclawModelIdField } from "./helpers/formIssues";
 import { fillOpenClawModel, metadataFilledAnything } from "./modelMetadataFill";
 import { reportFrontendError } from "@/lib/frontendLogger";
+
+const OPENCLAW_API_PROTOCOLS = [
+  { value: "openai-completions", label: "OpenAI Completions" },
+  { value: "openai-responses", label: "OpenAI Responses" },
+  { value: "anthropic-messages", label: "Anthropic Messages" },
+  { value: "google-generative-ai", label: "Google Generative AI" },
+  { value: "bedrock-converse-stream", label: "AWS Bedrock" },
+] as const;
+
+let cachedOpenclawPresetSources: PresetModelSource[] | null = null;
+let openclawPresetSourcesPromise: Promise<PresetModelSource[]> | null = null;
+
+function buildOpenclawSources(
+  presets: readonly OpenClawProviderPreset[],
+): PresetModelSource[] {
+  return presets.flatMap((preset) =>
+    buildPresetModelSources(
+      [preset.settingsConfig.baseUrl],
+      (preset.settingsConfig.models ?? []).map(
+        (model) => [model.id, model] as const,
+      ),
+      (model) => ({
+        contextWindow: positiveInteger(model.contextWindow),
+        maxOutputTokens: positiveInteger(model.maxTokens),
+        reasoning: model.reasoning,
+        inputModalities: stringList(model.input),
+        cost: model.cost,
+      }),
+    ),
+  );
+}
+
+function preloadOpenclawPresetModelSources() {
+  if (cachedOpenclawPresetSources) return;
+  openclawPresetSourcesPromise ??= import(
+    "@/config/openclawProviderPresets"
+  ).then((mod) => {
+    cachedOpenclawPresetSources = buildOpenclawSources(
+      mod.openclawProviderPresets,
+    );
+    return cachedOpenclawPresetSources;
+  });
+}
+
+const getOpenclawPresetModelSources = (): readonly PresetModelSource[] =>
+  cachedOpenclawPresetSources ?? [];
 
 interface OpenClawFormFieldsProps {
   // Base URL
@@ -70,8 +121,7 @@ interface OpenClawFormFieldsProps {
 }
 
 /** 一行模型 ID 输入框的元素 id，表单校验按它定位 */
-export const openclawModelIdField = (index: number) =>
-  `openclaw-model-${index}-id`;
+export { openclawModelIdField };
 
 export function OpenClawFormFields({
   baseUrl,
@@ -150,6 +200,7 @@ export function OpenClawFormFields({
       return;
     }
     setIsFetchingModels(true);
+    preloadOpenclawPresetModelSources();
     fetchModelsForConfig(baseUrl, apiKey)
       .then((models) => {
         setFetchedModels(models);
@@ -200,7 +251,7 @@ export function OpenClawFormFields({
   const [modelsRef, commitModels] = useCommittableRef(models, onModelsChange);
   const fillModelMetadata = useModelMetadataFill({
     baseUrl,
-    presets: openclawPresetModelSources,
+    presets: getOpenclawPresetModelSources,
     prefetch: fetchedModels.length > 0,
   });
   const handleSelectFetchedModel = (index: number, id: string) => {
@@ -261,7 +312,7 @@ export function OpenClawFormFields({
             />
           </SelectTrigger>
           <SelectContent>
-            {openclawApiProtocols.map((protocol) => (
+            {OPENCLAW_API_PROTOCOLS.map((protocol) => (
               <SelectItem key={protocol.value} value={protocol.value}>
                 {protocol.label}
               </SelectItem>

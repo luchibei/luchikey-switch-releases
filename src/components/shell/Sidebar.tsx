@@ -146,7 +146,7 @@ function SidebarTopBar({
         onClick={onToggle}
         aria-label={label}
         style={NO_DRAG}
-        className="flex h-7 w-7 items-center justify-center rounded-control text-fg-2 transition-[background-color,color,scale] hover:bg-subtle hover:text-fg-1 active:scale-[0.96]"
+        className="flex h-7 w-7 items-center justify-center rounded-control text-fg-2 motion-safe:transition-[background-color,color,transform] hover:bg-subtle hover:text-fg-1 motion-safe:active:scale-[0.96]"
       >
         <Icon className="h-4 w-4" strokeWidth={1.5} />
       </button>

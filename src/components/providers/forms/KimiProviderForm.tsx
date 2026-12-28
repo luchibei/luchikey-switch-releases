@@ -39,7 +39,10 @@ import {
   KIMI_CAPABILITIES,
   type KimiProviderConfig,
 } from "@/config/kimiProviderPresets";
-import { kimiPresetModelSources } from "@/config/presetModelMetadata";
+import {
+  buildPresetModelSources,
+  memoizePresetSources,
+} from "./helpers/presetModelSources";
 import {
   findRequestHeaderValue,
   normalizeRequestHeaders,
@@ -85,6 +88,24 @@ import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import type { ProviderFormProps } from "./ProviderForm";
 import { normalizeProviderKey } from "./helpers/providerKey";
 import { reportFrontendError } from "@/lib/frontendLogger";
+
+const kimiPresetModelSources = memoizePresetSources(() =>
+  kimiProviderPresets.flatMap((preset) =>
+    buildPresetModelSources(
+      [preset.settingsConfig.provider.base_url],
+      Object.values(preset.settingsConfig.models).map(
+        (model) => [model.model, model] as const,
+      ),
+      (model) => ({
+        contextWindow: positiveInteger(model.max_context_size),
+        reasoning: model.capabilities?.includes("thinking"),
+        inputModalities: model.capabilities?.includes("image_in")
+          ? ["text", "image"]
+          : undefined,
+      }),
+    ),
+  ),
+);
 
 // 新加的行先用这个窗口占位（max_context_size 必填），选中模型后换成查到的值。
 const PLACEHOLDER_CONTEXT_SIZE = 262144;

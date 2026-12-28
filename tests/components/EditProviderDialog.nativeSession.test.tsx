@@ -40,6 +40,7 @@ describe.each(["dsh", "mcode"] as const)("%s editor sessions", (appId) => {
         <EditProviderDialog open {...props} />,
       );
 
+      await screen.findByDisplayValue("Example provider");
       fireEvent.click(screen.getByRole("button", { name: "common.save" }));
       await waitFor(() => expect(onSubmit).toHaveBeenCalledTimes(1));
       expect(
@@ -97,6 +98,7 @@ describe.each(["dsh", "mcode"] as const)("%s editor sessions", (appId) => {
     const { rerender } = renderWithQueryClient(
       <EditProviderDialog open {...props} />,
     );
+    await screen.findByDisplayValue("Example provider");
     fireEvent.click(screen.getByRole("button", { name: "common.save" }));
     await waitFor(() => expect(props.onSubmit).toHaveBeenCalledTimes(1));
     rerender(

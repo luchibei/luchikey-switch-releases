@@ -1,15 +1,13 @@
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { Loader2, RefreshCw } from "lucide-react";
+import { FileText, Loader2, RefreshCw } from "lucide-react";
 import { Checkbox } from "@/components/ui/checkbox";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import { DialogActions, PillButton } from "@/components/luchikey/kit";
+  DialogActions,
+  DialogHeading,
+  PillButton,
+} from "@/components/luchikey/kit";
 import { cn } from "@/lib/utils";
 import type {
   RelayAgreementDocument,
@@ -147,18 +145,18 @@ export function AgreementField({
         onOpenChange={(open) => !open && setReading(null)}
       >
         <DialogContent className="max-w-2xl">
-          <DialogHeader>
-            <DialogTitle className="text-[18px] font-extrabold leading-6 text-[var(--lk-ink-1)]">
-              {readingTitle}
-            </DialogTitle>
-            {agreement.updatedAt && (
-              <DialogDescription className="text-[12.5px] text-[var(--lk-ink-3)]">
-                {t("luchikey.login.agreementUpdated", {
-                  date: agreement.updatedAt,
-                })}
-              </DialogDescription>
-            )}
-          </DialogHeader>
+          <DialogHeading
+            icon={FileText}
+            tone="blue"
+            title={readingTitle}
+            description={
+              agreement.updatedAt
+                ? t("luchikey.login.agreementUpdated", {
+                    date: agreement.updatedAt,
+                  })
+                : t("luchikey.auth.legal.subtitle")
+            }
+          />
           {reading && (
             <AgreementDocumentBody
               document={reading}

@@ -103,11 +103,25 @@ export function brandResources<T>(value: T, language?: string): T {
   }
   const walk = (node: Json): Json => {
     if (typeof node === "string") return brandText(node, language);
-    if (Array.isArray(node)) return node.map(walk);
+    if (Array.isArray(node)) {
+      let changed = false;
+      const next = node.map((item) => {
+        const mapped = walk(item);
+        if (mapped !== item) changed = true;
+        return mapped;
+      });
+      return changed ? next : node;
+    }
     if (node && typeof node === "object") {
-      return Object.fromEntries(
-        Object.entries(node).map(([key, child]) => [key, walk(child)]),
-      );
+      let changed = false;
+      const entries = Object.entries(node);
+      const next: { [key: string]: Json } = {};
+      for (const [key, child] of entries) {
+        const mapped = walk(child);
+        if (mapped !== child) changed = true;
+        next[key] = mapped;
+      }
+      return changed ? next : node;
     }
     return node;
   };

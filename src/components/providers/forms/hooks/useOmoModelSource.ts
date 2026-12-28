@@ -7,7 +7,7 @@ import { providersApi } from "@/lib/api";
 import { getOpenCodeModels } from "@/lib/api/model-fetch";
 import { useProvidersQuery } from "@/lib/query/queries";
 import type { OpenCodeProviderConfig } from "@/types";
-import { OPENCODE_PRESET_MODEL_VARIANTS } from "@/config/opencodeProviderPresets";
+import type { PresetModelVariant } from "@/config/opencodeProviderPresets";
 import { parseOpencodeConfigStrict } from "../helpers/opencodeFormUtils";
 
 const EMPTY_DISCOVERED_MODELS: Awaited<ReturnType<typeof getOpenCodeModels>> =
@@ -90,6 +90,9 @@ export function useOmoModelSource({
   const [enabledOpencodeProviderIds, setEnabledOpencodeProviderIds] = useState<
     string[] | null
   >(null);
+  const [presetModelVariants, setPresetModelVariants] = useState<
+    Record<string, PresetModelVariant[]>
+  >({});
   const [omoLiveIdsLoadFailed, setOmoLiveIdsLoadFailed] = useState(false);
   const lastOmoModelSourceWarningRef = useRef<string>("");
   const lastRuntimeModelsWarningRef = useRef<string>("");
@@ -108,20 +111,27 @@ export function useOmoModelSource({
     setOmoLiveIdsLoadFailed(false);
 
     (async () => {
-      try {
-        const ids = await providersApi.getOpenCodeLiveProviderIds();
-        if (active) {
-          setEnabledOpencodeProviderIds(ids);
-        }
-      } catch (error) {
+      const [idsResult, presetsResult] = await Promise.allSettled([
+        providersApi.getOpenCodeLiveProviderIds(),
+        import("@/config/opencodeProviderPresets"),
+      ]);
+      if (!active) return;
+
+      if (presetsResult.status === "fulfilled") {
+        setPresetModelVariants(
+          presetsResult.value.OPENCODE_PRESET_MODEL_VARIANTS,
+        );
+      }
+
+      if (idsResult.status === "fulfilled") {
+        setEnabledOpencodeProviderIds(idsResult.value);
+      } else {
         reportFrontendError(
           "[OMO_MODEL_SOURCE_LIVE_IDS_FAILED] failed to load live provider ids",
-          error,
+          idsResult.reason,
         );
-        if (active) {
-          setOmoLiveIdsLoadFailed(true);
-          setEnabledOpencodeProviderIds(null);
-        }
+        setOmoLiveIdsLoadFailed(true);
+        setEnabledOpencodeProviderIds(null);
       }
     })();
 
@@ -219,7 +229,7 @@ export function useOmoModelSource({
         // Preset fallback: for models without config-defined variants,
         // check if the npm package has preset variant definitions.
         // Also collect preset metadata (options, limit) for enrichment.
-        const presetModels = OPENCODE_PRESET_MODEL_VARIANTS[parsedConfig.npm];
+        const presetModels = presetModelVariants[parsedConfig.npm];
         if (presetModels) {
           for (const modelId of Object.keys(parsedConfig.models || {})) {
             const fullKey = `${providerKey}/${modelId}`;
@@ -270,6 +280,7 @@ export function useOmoModelSource({
     isOmoCategory,
     opencodeProvidersData?.providers,
     enabledOpencodeProviderIds,
+    presetModelVariants,
     omoLiveIdsLoadFailed,
     discoveredModels,
   ]);

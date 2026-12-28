@@ -734,7 +734,7 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
         {/* 右边少留 8px：常显的滚动条槽占着（scroll-stable），看起来左右一样宽 */}
         <div
           ref={listRef}
-          className="flex flex-col pb-8 pe-[22px] ps-[30px] pt-[18px]"
+          className="mx-auto flex w-full max-w-[1160px] flex-col pb-8 pe-[22px] ps-[30px] pt-[18px]"
         >
           {groupsProblem}
           {/* 网关那边还在 pending 的风险提醒（包括知晓过的）；没有、或网关没有这项功能时不占位置 */}

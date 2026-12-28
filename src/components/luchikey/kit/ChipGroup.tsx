@@ -94,7 +94,7 @@ export function ChipGroup<T extends string>({
             }}
             className={cn(
               "lk-choice inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap rounded-full",
-              "motion-safe:transition-[background-color,color,box-shadow] motion-safe:duration-150",
+              "motion-safe:transition-[background-color,color,box-shadow,transform] motion-safe:[transition-duration:var(--lk-dur-fast)] motion-safe:[transition-timing-function:var(--lk-ease-out)] motion-safe:enabled:active:scale-[0.97]",
               "disabled:cursor-not-allowed disabled:opacity-45",
               SIZE_CLASS[size],
               selected ? SELECTED_CLASS[tone] : IDLE_CLASS,

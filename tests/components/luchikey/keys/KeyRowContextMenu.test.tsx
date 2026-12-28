@@ -13,6 +13,9 @@ import { beforeAll, describe, expect, it, vi } from "vitest";
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({ reportError: vi.fn() }),
+  useRelayAccountActions: () => ({ reportError: vi.fn() }),
+  useRelayErrorReporter: () =>
+    (() => ({ reportError: vi.fn() }))().reportError ?? (() => {}),
 }));
 
 import { KeyDenseRow } from "@/components/luchikey/keys/KeyDenseRow";

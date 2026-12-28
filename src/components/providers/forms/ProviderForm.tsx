@@ -1,10 +1,13 @@
 import {
+  lazy,
+  Suspense,
   useEffect,
   useMemo,
   useState,
   useCallback,
   useRef,
   type ComponentProps,
+  type ReactNode,
 } from "react";
 import { useForm, useWatch, type Control } from "react-hook-form";
 import { zodResolver } from "@hookform/resolvers/zod";
@@ -67,26 +70,14 @@ import {
   opencodeProviderPresets,
   type OpenCodeProviderPreset,
 } from "@/config/opencodeProviderPresets";
-import {
-  openclawProviderPresets,
-  rebaseOpenClawSuggestedDefaults,
-  savedOpenClawModelIds,
-  type OpenClawProviderPreset,
-  type OpenClawSuggestedDefaults,
+import type {
+  OpenClawProviderPreset,
+  OpenClawSuggestedDefaults,
 } from "@/config/openclawProviderPresets";
-import {
-  hermesProviderPresets,
-  type HermesProviderPreset,
-} from "@/config/hermesProviderPresets";
+import type { HermesProviderPreset } from "@/config/hermesProviderPresets";
 import { isHermesBuiltinProviderId } from "@/config/hermesBuiltinProviderIds";
-import {
-  zcodeProviderPresets,
-  type ZCodeProviderPreset,
-} from "@/config/zcodeProviderPresets";
+import type { ZCodeProviderPreset } from "@/config/zcodeProviderPresets";
 import { OPENCODE_FIELD_IDS, OpenCodeFormFields } from "./OpenCodeFormFields";
-import { OpenClawFormFields, openclawModelIdField } from "./OpenClawFormFields";
-import { HermesFormFields, hermesModelIdField } from "./HermesFormFields";
-import { ZCodeFormFields } from "./ZCodeFormFields";
 import type { UniversalProviderPreset } from "@/config/universalProviderPresets";
 import {
   applyTemplateValues,
@@ -143,16 +134,12 @@ import {
 } from "./ClaudeStackModelsField";
 import { setClaudeOneMMarker } from "./hooks/useModelState";
 import { useAppMode } from "@/lib/query/proxy";
-import { ClaudeDesktopProviderForm } from "./ClaudeDesktopProviderForm";
-import { GrokBuildProviderForm } from "./GrokBuildProviderForm";
+import { usePresetStep } from "./presetStep";
 import {
   CodexFormFields,
   type CodexFormFieldsActions,
 } from "./CodexFormFields";
 import { GeminiFormFields } from "./GeminiFormFields";
-import { KimiProviderForm } from "./KimiProviderForm";
-import { QoderProviderForm } from "./QoderProviderForm";
-import { CopilotProviderForm } from "./CopilotProviderForm";
 import {
   AgyGatewayFields,
   agyContextField,
@@ -162,15 +149,7 @@ import {
   type AgyGatewayDraft,
   type AgyGatewayFieldsActions,
 } from "./AgyGatewayFields";
-import { McodeProviderForm } from "./McodeProviderForm";
-import { WorkBuddyProviderForm } from "./WorkBuddyProviderForm";
-import { CodebuddyProviderForm } from "./CodebuddyProviderForm";
-import { PiProviderForm } from "./PiProviderForm";
-import {
-  OMO_OTHER_FIELDS_ID,
-  OmoFormFields,
-  type OmoFormFieldsActions,
-} from "./OmoFormFields";
+import type { OmoFormFieldsActions } from "./OmoFormFields";
 import { parseOmoOtherFieldsObject } from "@/types/omo";
 import type { AppMode } from "@/types/proxy";
 import {
@@ -202,8 +181,11 @@ import {
 import { codexTomlError } from "./hooks/useCodexTomlValidation";
 import {
   NAME_FIELD,
+  OMO_OTHER_FIELDS_ID,
+  hermesModelIdField,
   modelIssues,
   nameIssues,
+  openclawModelIdField,
   providerKeyIssues,
   routeOptionIssues,
   type FormIssue,
@@ -439,22 +421,106 @@ function CodexConfigEditorWithName({
   return <CodexConfigEditor {...props} providerName={providerName} />;
 }
 
+const KimiProviderForm = lazy(() =>
+  import("./KimiProviderForm").then((m) => ({ default: m.KimiProviderForm })),
+);
+const QoderProviderForm = lazy(() =>
+  import("./QoderProviderForm").then((m) => ({
+    default: m.QoderProviderForm,
+  })),
+);
+const CopilotProviderForm = lazy(() =>
+  import("./CopilotProviderForm").then((m) => ({
+    default: m.CopilotProviderForm,
+  })),
+);
+const McodeProviderForm = lazy(() =>
+  import("./McodeProviderForm").then((m) => ({
+    default: m.McodeProviderForm,
+  })),
+);
+const WorkBuddyProviderForm = lazy(() =>
+  import("./WorkBuddyProviderForm").then((m) => ({
+    default: m.WorkBuddyProviderForm,
+  })),
+);
+const CodebuddyProviderForm = lazy(() =>
+  import("./CodebuddyProviderForm").then((m) => ({
+    default: m.CodebuddyProviderForm,
+  })),
+);
+const PiProviderForm = lazy(() =>
+  import("./PiProviderForm").then((m) => ({ default: m.PiProviderForm })),
+);
+const ClaudeDesktopProviderForm = lazy(() =>
+  import("./ClaudeDesktopProviderForm").then((m) => ({
+    default: m.ClaudeDesktopProviderForm,
+  })),
+);
+const GrokBuildProviderForm = lazy(() =>
+  import("./GrokBuildProviderForm").then((m) => ({
+    default: m.GrokBuildProviderForm,
+  })),
+);
+const OpenClawFormFields = lazy(() =>
+  import("./OpenClawFormFields").then((m) => ({
+    default: m.OpenClawFormFields,
+  })),
+);
+const HermesFormFields = lazy(() =>
+  import("./HermesFormFields").then((m) => ({ default: m.HermesFormFields })),
+);
+const ZCodeFormFields = lazy(() =>
+  import("./ZCodeFormFields").then((m) => ({ default: m.ZCodeFormFields })),
+);
+const OmoFormFields = lazy(() =>
+  import("./OmoFormFields").then((m) => ({ default: m.OmoFormFields })),
+);
+
+let cachedOpenclawPresets: OpenClawProviderPreset[] | null = null;
+let cachedHermesPresets: HermesProviderPreset[] | null = null;
+let cachedZcodePresets: ZCodeProviderPreset[] | null = null;
+
+function MountedSignal({ onMounted }: { onMounted: () => void }) {
+  useEffect(() => {
+    onMounted();
+  }, [onMounted]);
+  return null;
+}
+
+function LazyFormFallback() {
+  const { t } = useTranslation();
+  const presetStep = usePresetStep();
+  useEffect(() => presetStep?.registerPendingLoad?.(), [presetStep]);
+  return (
+    <div className="py-12 text-center text-body text-fg-2">
+      {t("common.loading")}
+    </div>
+  );
+}
+
 export function ProviderForm(props: ProviderFormProps) {
-  if (props.appId === "kimi") return <KimiProviderForm {...props} />;
-  if (props.appId === "qoder") return <QoderProviderForm {...props} />;
-  if (props.appId === "copilot") return <CopilotProviderForm {...props} />;
-  if (props.appId === "mcode" || props.appId === "dsh")
-    return <McodeProviderForm {...props} />;
-  if (props.appId === "workbuddy") return <WorkBuddyProviderForm {...props} />;
-  if (props.appId === "codebuddy") return <CodebuddyProviderForm {...props} />;
-  if (appHas(props.appId, "piFamily")) {
-    return <PiProviderForm {...props} />;
-  }
-  if (props.appId === "claude-desktop") {
-    return <ClaudeDesktopProviderForm {...props} />;
-  }
-  if (props.appId === "grokbuild") {
-    return <GrokBuildProviderForm {...props} />;
+  let standalone: ReactNode = null;
+  if (props.appId === "kimi") standalone = <KimiProviderForm {...props} />;
+  else if (props.appId === "qoder")
+    standalone = <QoderProviderForm {...props} />;
+  else if (props.appId === "copilot")
+    standalone = <CopilotProviderForm {...props} />;
+  else if (props.appId === "mcode" || props.appId === "dsh")
+    standalone = <McodeProviderForm {...props} />;
+  else if (props.appId === "workbuddy")
+    standalone = <WorkBuddyProviderForm {...props} />;
+  else if (props.appId === "codebuddy")
+    standalone = <CodebuddyProviderForm {...props} />;
+  else if (appHas(props.appId, "piFamily"))
+    standalone = <PiProviderForm {...props} />;
+  else if (props.appId === "claude-desktop")
+    standalone = <ClaudeDesktopProviderForm {...props} />;
+  else if (props.appId === "grokbuild")
+    standalone = <GrokBuildProviderForm {...props} />;
+
+  if (standalone) {
+    return <Suspense fallback={<LazyFormFallback />}>{standalone}</Suspense>;
   }
 
   return <ProviderFormFull {...props} />;
@@ -529,6 +595,92 @@ function ProviderFormFull({
     return initialData?.meta?.isFullUrl ?? false;
   });
 
+  const [loadedOpenclawPresets, setLoadedOpenclawPresets] = useState<
+    OpenClawProviderPreset[] | null
+  >(cachedOpenclawPresets);
+  const [loadedHermesPresets, setLoadedHermesPresets] = useState<
+    HermesProviderPreset[] | null
+  >(cachedHermesPresets);
+  const [loadedZcodePresets, setLoadedZcodePresets] = useState<
+    ZCodeProviderPreset[] | null
+  >(cachedZcodePresets);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (appId === "openclaw" && !cachedOpenclawPresets) {
+      void import("@/config/openclawProviderPresets").then((mod) => {
+        cachedOpenclawPresets = mod.openclawProviderPresets;
+        if (!cancelled) setLoadedOpenclawPresets(mod.openclawProviderPresets);
+      });
+    } else if (appId === "hermes" && !cachedHermesPresets) {
+      void import("@/config/hermesProviderPresets").then((mod) => {
+        cachedHermesPresets = mod.hermesProviderPresets;
+        if (!cancelled) setLoadedHermesPresets(mod.hermesProviderPresets);
+      });
+    } else if (appId === "zcode" && !cachedZcodePresets) {
+      void import("@/config/zcodeProviderPresets").then((mod) => {
+        cachedZcodePresets = mod.zcodeProviderPresets;
+        if (!cancelled) setLoadedZcodePresets(mod.zcodeProviderPresets);
+      });
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [appId]);
+
+  const presetEntries = useMemo(() => {
+    // 先编号再过滤 hidden：id 里的序号是原数组下标，AddProviderDialog /
+    // useProviderCategory 按它回查预设，先过滤会让隐藏项之后的预设全部错位
+    if (appId === "codex") {
+      return codexProviderPresets
+        .map<PresetEntry>((preset, index) => ({
+          id: `codex-${index}`,
+          preset,
+        }))
+        .filter((entry) => !(entry.preset as CodexProviderPreset).hidden);
+    } else if (usesGeminiStyleForm(appId)) {
+      return geminiProviderPresets
+        .map<PresetEntry>((preset, index) => ({
+          id: `gemini-${index}`,
+          preset,
+        }))
+        .filter(
+          // Gemini CLI 只会发原生格式，Chat 格式的预设选了也用不了
+          (entry) =>
+            appId === "agy" ||
+            !(entry.preset as GeminiProviderPreset).apiFormat,
+        );
+    } else if (appId === "opencode") {
+      return opencodeProviderPresets.map<PresetEntry>((preset, index) => ({
+        id: `opencode-${index}`,
+        preset,
+      }));
+    } else if (appId === "openclaw") {
+      return (loadedOpenclawPresets ?? []).map<PresetEntry>(
+        (preset, index) => ({
+          id: `openclaw-${index}`,
+          preset,
+        }),
+      );
+    } else if (appId === "hermes") {
+      return (loadedHermesPresets ?? []).map<PresetEntry>((preset, index) => ({
+        id: `hermes-${index}`,
+        preset,
+      }));
+    } else if (appId === "zcode") {
+      return (loadedZcodePresets ?? []).map<PresetEntry>((preset, index) => ({
+        id: `zcode-${index}`,
+        preset,
+      }));
+    }
+    return providerPresets
+      .map<PresetEntry>((preset, index) => ({
+        id: `claude-${index}`,
+        preset,
+      }))
+      .filter((entry) => !(entry.preset as ProviderPreset).hidden);
+  }, [appId, loadedOpenclawPresets, loadedHermesPresets, loadedZcodePresets]);
+
   const { category } = useProviderCategory({
     appId,
     selectedPresetId,
@@ -536,6 +688,7 @@ function ProviderFormFull({
     initialCategory:
       initialData?.category ??
       (hasExistingCodexOfficialIdentity ? "official" : undefined),
+    presetEntries,
   });
   const isOmoCategory = appId === "opencode" && category === "omo";
   const isOmoSlimCategory = appId === "opencode" && category === "omo-slim";
@@ -1073,57 +1226,6 @@ function ProviderFormFull({
     form.reset(defaultValues);
   }, [defaultValues, form]);
 
-  const presetEntries = useMemo(() => {
-    // 先编号再过滤 hidden：id 里的序号是原数组下标，AddProviderDialog /
-    // useProviderCategory 按它回查预设，先过滤会让隐藏项之后的预设全部错位
-    if (appId === "codex") {
-      return codexProviderPresets
-        .map<PresetEntry>((preset, index) => ({
-          id: `codex-${index}`,
-          preset,
-        }))
-        .filter((entry) => !(entry.preset as CodexProviderPreset).hidden);
-    } else if (usesGeminiStyleForm(appId)) {
-      return geminiProviderPresets
-        .map<PresetEntry>((preset, index) => ({
-          id: `gemini-${index}`,
-          preset,
-        }))
-        .filter(
-          // Gemini CLI 只会发原生格式，Chat 格式的预设选了也用不了
-          (entry) =>
-            appId === "agy" ||
-            !(entry.preset as GeminiProviderPreset).apiFormat,
-        );
-    } else if (appId === "opencode") {
-      return opencodeProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `opencode-${index}`,
-        preset,
-      }));
-    } else if (appId === "openclaw") {
-      return openclawProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `openclaw-${index}`,
-        preset,
-      }));
-    } else if (appId === "hermes") {
-      return hermesProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `hermes-${index}`,
-        preset,
-      }));
-    } else if (appId === "zcode") {
-      return zcodeProviderPresets.map<PresetEntry>((preset, index) => ({
-        id: `zcode-${index}`,
-        preset,
-      }));
-    }
-    return providerPresets
-      .map<PresetEntry>((preset, index) => ({
-        id: `claude-${index}`,
-        preset,
-      }))
-      .filter((entry) => !(entry.preset as ProviderPreset).hidden);
-  }, [appId]);
-
   const selectedPresetEntry = useMemo(
     () =>
       selectedPresetId && selectedPresetId !== "custom"
@@ -1495,13 +1597,18 @@ function ProviderFormFull({
     zcodeLiveProviderIds,
   ]);
 
+  const [openclawFieldsMounted, setOpenclawFieldsMounted] = useState(false);
+  const markOpenclawFieldsMounted = useCallback(() => {
+    setOpenclawFieldsMounted(true);
+  }, []);
+
   const isProviderKeyLockStateLoading = useMemo(() => {
     if (!isEditMode) return false;
     if (appId === "opencode" && !isAnyOmoCategory) {
       return isOpencodeLiveProviderIdsLoading;
     }
     if (appId === "openclaw") {
-      return isOpenclawLiveProviderIdsLoading;
+      return isOpenclawLiveProviderIdsLoading || !openclawFieldsMounted;
     }
     if (appId === "hermes") {
       return isHermesLiveProviderIdsLoading;
@@ -1518,6 +1625,7 @@ function ProviderFormFull({
     isOpenclawLiveProviderIdsLoading,
     isOpencodeLiveProviderIdsLoading,
     isZcodeLiveProviderIdsLoading,
+    openclawFieldsMounted,
   ]);
 
   const isProviderKeyLocked = useMemo(() => {
@@ -1526,7 +1634,9 @@ function ProviderFormFull({
       return opencodeLiveProviderIds.includes(providerId);
     }
     if (appId === "openclaw") {
-      return openclawLiveProviderIds.includes(providerId);
+      return (
+        openclawFieldsMounted && openclawLiveProviderIds.includes(providerId)
+      );
     }
     if (appId === "hermes") {
       return hermesLiveProviderIds.includes(providerId);
@@ -1541,6 +1651,7 @@ function ProviderFormFull({
     hermesLiveProviderIds,
     isAnyOmoCategory,
     isEditMode,
+    openclawFieldsMounted,
     openclawLiveProviderIds,
     opencodeLiveProviderIds,
     providerId,
@@ -2188,14 +2299,17 @@ function ProviderFormFull({
       }
       // OpenClaw: align preset model refs with the actual submitted provider key.
       if (activePreset.suggestedDefaults) {
-        payload.suggestedDefaults =
-          appId === "openclaw" && payload.providerKey
-            ? rebaseOpenClawSuggestedDefaults(
-                activePreset.suggestedDefaults,
-                payload.providerKey,
-                savedOpenClawModelIds(payload.settingsConfig),
-              )
-            : activePreset.suggestedDefaults;
+        if (appId === "openclaw" && payload.providerKey) {
+          const { rebaseOpenClawSuggestedDefaults, savedOpenClawModelIds } =
+            await import("@/config/openclawProviderPresets");
+          payload.suggestedDefaults = rebaseOpenClawSuggestedDefaults(
+            activePreset.suggestedDefaults,
+            payload.providerKey,
+            savedOpenClawModelIds(payload.settingsConfig),
+          );
+        } else {
+          payload.suggestedDefaults = activePreset.suggestedDefaults;
+        }
       }
     }
 
@@ -3199,103 +3313,112 @@ function ProviderFormFull({
 
           {appId === "opencode" &&
             (category === "omo" || category === "omo-slim") && (
-              <OmoFormFields
-                modelOptions={omoModelOptions}
-                modelVariantsMap={omoModelVariantsMap}
-                presetMetaMap={omoPresetMetaMap}
-                agents={omoDraft.omoAgents}
-                onAgentsChange={omoDraft.setOmoAgents}
-                categories={
-                  category === "omo" ? omoDraft.omoCategories : undefined
-                }
-                onCategoriesChange={
-                  category === "omo" ? omoDraft.setOmoCategories : undefined
-                }
-                otherFieldsStr={omoDraft.omoOtherFieldsStr}
-                onOtherFieldsStrChange={omoDraft.setOmoOtherFieldsStr}
-                isSlim={category === "omo-slim"}
-                otherFieldsError={errorFor(OMO_OTHER_FIELDS_ID)}
-                actionsRef={omoActions}
-              />
+              <Suspense fallback={null}>
+                <OmoFormFields
+                  modelOptions={omoModelOptions}
+                  modelVariantsMap={omoModelVariantsMap}
+                  presetMetaMap={omoPresetMetaMap}
+                  agents={omoDraft.omoAgents}
+                  onAgentsChange={omoDraft.setOmoAgents}
+                  categories={
+                    category === "omo" ? omoDraft.omoCategories : undefined
+                  }
+                  onCategoriesChange={
+                    category === "omo" ? omoDraft.setOmoCategories : undefined
+                  }
+                  otherFieldsStr={omoDraft.omoOtherFieldsStr}
+                  onOtherFieldsStrChange={omoDraft.setOmoOtherFieldsStr}
+                  isSlim={category === "omo-slim"}
+                  otherFieldsError={errorFor(OMO_OTHER_FIELDS_ID)}
+                  actionsRef={omoActions}
+                />
+              </Suspense>
             )}
 
           {/* OpenClaw 专属字段 */}
           {appId === "openclaw" && (
-            <OpenClawFormFields
-              baseUrl={openclawForm.openclawBaseUrl}
-              onBaseUrlChange={openclawForm.handleOpenclawBaseUrlChange}
-              apiKey={openclawForm.openclawApiKey}
-              onApiKeyChange={openclawForm.handleOpenclawApiKeyChange}
-              category={category}
-              shouldShowApiKeyLink={shouldShowOpenclawApiKeyLink}
-              websiteUrl={openclawWebsiteUrl}
-              isPartner={isOpenclawPartner}
-              partnerPromotionKey={openclawPartnerPromotionKey}
-              api={openclawForm.openclawApi}
-              onApiChange={openclawForm.handleOpenclawApiChange}
-              models={openclawForm.openclawModels}
-              onModelsChange={openclawForm.handleOpenclawModelsChange}
-              userAgent={openclawForm.openclawUserAgent}
-              onUserAgentChange={openclawForm.handleOpenclawUserAgentChange}
-              errorFor={errorFor}
-            />
+            <Suspense fallback={null}>
+              <OpenClawFormFields
+                baseUrl={openclawForm.openclawBaseUrl}
+                onBaseUrlChange={openclawForm.handleOpenclawBaseUrlChange}
+                apiKey={openclawForm.openclawApiKey}
+                onApiKeyChange={openclawForm.handleOpenclawApiKeyChange}
+                category={category}
+                shouldShowApiKeyLink={shouldShowOpenclawApiKeyLink}
+                websiteUrl={openclawWebsiteUrl}
+                isPartner={isOpenclawPartner}
+                partnerPromotionKey={openclawPartnerPromotionKey}
+                api={openclawForm.openclawApi}
+                onApiChange={openclawForm.handleOpenclawApiChange}
+                models={openclawForm.openclawModels}
+                onModelsChange={openclawForm.handleOpenclawModelsChange}
+                userAgent={openclawForm.openclawUserAgent}
+                onUserAgentChange={openclawForm.handleOpenclawUserAgentChange}
+                errorFor={errorFor}
+              />
+              <MountedSignal onMounted={markOpenclawFieldsMounted} />
+            </Suspense>
           )}
 
           {/* Hermes 专属字段 */}
           {appId === "hermes" && (
-            <HermesFormFields
-              baseUrl={hermesForm.hermesBaseUrl}
-              onBaseUrlChange={hermesForm.handleHermesBaseUrlChange}
-              apiKey={hermesForm.hermesApiKey}
-              onApiKeyChange={hermesForm.handleHermesApiKeyChange}
-              category={category}
-              shouldShowApiKeyLink={shouldShowHermesApiKeyLink}
-              websiteUrl={hermesWebsiteUrl}
-              isPartner={isHermesPartner}
-              partnerPromotionKey={hermesPartnerPromotionKey}
-              apiMode={hermesForm.hermesApiMode}
-              onApiModeChange={hermesForm.handleHermesApiModeChange}
-              models={hermesForm.hermesModels}
-              onModelsChange={hermesForm.handleHermesModelsChange}
-              rateLimitDelay={hermesForm.hermesRateLimitDelay}
-              onRateLimitDelayChange={
-                hermesForm.handleHermesRateLimitDelayChange
-              }
-              errorFor={errorFor}
-            />
+            <Suspense fallback={null}>
+              <HermesFormFields
+                baseUrl={hermesForm.hermesBaseUrl}
+                onBaseUrlChange={hermesForm.handleHermesBaseUrlChange}
+                apiKey={hermesForm.hermesApiKey}
+                onApiKeyChange={hermesForm.handleHermesApiKeyChange}
+                category={category}
+                shouldShowApiKeyLink={shouldShowHermesApiKeyLink}
+                websiteUrl={hermesWebsiteUrl}
+                isPartner={isHermesPartner}
+                partnerPromotionKey={hermesPartnerPromotionKey}
+                apiMode={hermesForm.hermesApiMode}
+                onApiModeChange={hermesForm.handleHermesApiModeChange}
+                models={hermesForm.hermesModels}
+                onModelsChange={hermesForm.handleHermesModelsChange}
+                rateLimitDelay={hermesForm.hermesRateLimitDelay}
+                onRateLimitDelayChange={
+                  hermesForm.handleHermesRateLimitDelayChange
+                }
+                errorFor={errorFor}
+              />
+            </Suspense>
           )}
 
           {/* ZCode 专属字段 */}
           {appId === "zcode" && (
-            <ZCodeFormFields
-              kind={zcodeForm.zcodeKind}
-              onKindChange={zcodeForm.handleZcodeKindChange}
-              name={zcodeForm.zcodeName}
-              onNameChange={zcodeForm.handleZcodeNameChange}
-              apiKey={zcodeForm.zcodeApiKey}
-              apiKeyRequired={zcodeForm.zcodeApiKeyRequired}
-              onApiKeyChange={zcodeForm.handleZcodeApiKeyChange}
-              category={category}
-              shouldShowApiKeyLink={shouldShowZcodeApiKeyLink}
-              websiteUrl={zcodeWebsiteUrl}
-              isPartner={isZcodePartner}
-              partnerPromotionKey={zcodePartnerPromotionKey}
-              baseUrl={zcodeForm.zcodeBaseUrl}
-              onBaseUrlChange={zcodeForm.handleZcodeBaseUrlChange}
-              providerId={providerId}
-              speedTestEndpoints={speedTestEndpoints}
-              isEndpointModalOpen={isEndpointModalOpen}
-              onEndpointModalToggle={setIsEndpointModalOpen}
-              onCustomEndpointsChange={
-                isEditMode ? undefined : setDraftCustomEndpoints
-              }
-              autoSelect={endpointAutoSelect}
-              onAutoSelectChange={setEndpointAutoSelect}
-              models={zcodeForm.zcodeModels}
-              onModelsChange={zcodeForm.handleZcodeModelsChange}
-              errorFor={errorFor}
-              onModelIdIssue={onModelIdIssue}
-            />
+            <Suspense fallback={null}>
+              <ZCodeFormFields
+                kind={zcodeForm.zcodeKind}
+                onKindChange={zcodeForm.handleZcodeKindChange}
+                name={zcodeForm.zcodeName}
+                onNameChange={zcodeForm.handleZcodeNameChange}
+                apiKey={zcodeForm.zcodeApiKey}
+                apiKeyRequired={zcodeForm.zcodeApiKeyRequired}
+                onApiKeyChange={zcodeForm.handleZcodeApiKeyChange}
+                category={category}
+                shouldShowApiKeyLink={shouldShowZcodeApiKeyLink}
+                websiteUrl={zcodeWebsiteUrl}
+                isPartner={isZcodePartner}
+                partnerPromotionKey={zcodePartnerPromotionKey}
+                baseUrl={zcodeForm.zcodeBaseUrl}
+                onBaseUrlChange={zcodeForm.handleZcodeBaseUrlChange}
+                providerId={providerId}
+                speedTestEndpoints={speedTestEndpoints}
+                isEndpointModalOpen={isEndpointModalOpen}
+                onEndpointModalToggle={setIsEndpointModalOpen}
+                onCustomEndpointsChange={
+                  isEditMode ? undefined : setDraftCustomEndpoints
+                }
+                autoSelect={endpointAutoSelect}
+                onAutoSelectChange={setEndpointAutoSelect}
+                models={zcodeForm.zcodeModels}
+                onModelsChange={zcodeForm.handleZcodeModelsChange}
+                errorFor={errorFor}
+                onModelIdIssue={onModelIdIssue}
+              />
+            </Suspense>
           )}
 
           {/* 配置编辑器：Codex、Claude、Gemini 分别使用不同的编辑器 */}

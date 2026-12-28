@@ -2,7 +2,7 @@ import { createContext, useContext } from "react";
 import type { UserCoupon } from "@/lib/api/relayCoupons";
 import type { CreatedOrder } from "@/lib/api/relayPayment";
 import { useOpenRelayConsole } from "../../useOpenRelayConsole";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayAccountActions } from "../../account/RelayAccountProvider";
 
 export interface PaymentCenter {
   /** 打开充值对话框（常直接当点击回调用：不要加参数） */
@@ -23,7 +23,7 @@ export const PaymentCenterContext = createContext<PaymentCenter | null>(null);
 export function usePaymentCenter(): PaymentCenter {
   const center = useContext(PaymentCenterContext);
   const openConsole = useOpenRelayConsole();
-  const { watchRecharge } = useRelayAccount();
+  const { watchRecharge } = useRelayAccountActions();
   return (
     center ?? {
       openTopUp: () => {

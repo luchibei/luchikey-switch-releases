@@ -166,7 +166,10 @@
     padding-top: 6px;
     padding-bottom: 6px;
   }
+}
 
+/* 极矮窗口（< 620 高，如 900×600 最小窗）：隐藏会员卡订阅进度条；默认 1000×650 启动窗保留 */
+@media (max-height: 619px) {
   .lk-pane .lk-member [data-lk-card-meter] {
     display: none;
   }
@@ -344,39 +347,50 @@
 }
 
 /*
- * ── 页头下沿：页面滚动后，页头下面出现一道淡阴影（usePageScrollEdge 给滚动区打 data-lk-scrolled）──
- * 阴影从滚动区的上沿往下淡出，不画硬线：页头没有下内边距，硬线会贴着副标题。
- * z-index 1：滚动区也是定位元素了，页头（连同按钮的焦点框、下沿阴影）仍然画在它上面。
+ * ── 页头对齐与单分隔线策略 ─────────────────────────────────────────
+ * 统一采用 SheetHeader / AppPageHeader 的单条 1px --lk-line 底边线，不再叠加 ::after 滚动阴影。
+ * 在外壳内将 .lk-sheet-header 统一收口到 80px 最小高与 16px 上下内距（压过调用方的 pt-6/pt-5），
+ * 与 reskin.css [data-page-header] 切页零跳动；z-index 1 保证焦点框画在滚动区之上。
  */
 .lk-sheet-header {
   position: relative;
   z-index: 1;
-  --lk-scroll-edge: rgba(20, 30, 60, 0.09);
 }
 
-.dark .lk-sheet-header {
-  --lk-scroll-edge: rgba(0, 0, 0, 0.42);
+:root[data-lk-shell="on"] .lk-sheet .lk-sheet-header {
+  min-height: 80px;
+  padding-top: 16px;
+  padding-bottom: 16px;
 }
 
-.lk-sheet-header::after {
-  content: "";
-  position: absolute;
-  inset-inline: 0;
-  top: 100%;
-  z-index: 1;
-  height: 10px;
-  background: linear-gradient(to bottom, var(--lk-scroll-edge), transparent);
-  opacity: 0;
-  pointer-events: none;
+/* ── PageLoading 防闪烁：前 150ms 透明，快加载 chunk 不闪现「加载中」── */
+@keyframes lk-loading-reveal {
+  0%,
+  55% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
 }
 
-/* 页头和滚动区是兄弟（页面是 Fragment）：后面的滚动区滚动了，阴影出来 */
-.lk-sheet-header:has(~ .lk-page-scroll[data-lk-scrolled])::after {
-  opacity: 1;
+@keyframes lk-loading-reveal-instant {
+  0%,
+  99% {
+    opacity: 0;
+  }
+  100% {
+    opacity: 1;
+  }
 }
 
-@media (prefers-reduced-motion: no-preference) {
-  .lk-sheet-header::after {
-    transition: opacity 160ms ease;
+.lk-sheet [data-lk-page-stage] > div > [role="status"]:only-child {
+  animation: lk-loading-reveal 270ms
+    var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1)) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lk-sheet [data-lk-page-stage] > div > [role="status"]:only-child {
+    animation: lk-loading-reveal-instant 150ms linear both;
   }
 }

@@ -92,6 +92,21 @@ describe("PillButton", () => {
       "disabled:text-[var(--lk-navy-disabled-fg)]",
     );
   });
+
+  it("binds sm and md heights to --h-control for comfortable density", () => {
+    render(
+      <>
+        <PillButton size="sm">紧凑小钮</PillButton>
+        <PillButton size="md">标准中钮</PillButton>
+      </>,
+    );
+    expect(
+      screen.getByRole("button", { name: "紧凑小钮" }).className,
+    ).toContain("h-[var(--h-control)]");
+    expect(
+      screen.getByRole("button", { name: "标准中钮" }).className,
+    ).toContain("h-[calc(var(--h-control)_+_4px)]");
+  });
 });
 
 describe("IconCircleButton", () => {
@@ -183,9 +198,11 @@ describe("SheetHeader", () => {
     expect(screen.getByText("未配置")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "刷新" })).toBeInTheDocument();
     const header = container.querySelector("header");
+    expect(header?.className).toContain("min-h-[80px]");
+    expect(header?.className).toContain("px-[30px]");
+    expect(header?.className).toContain("py-4");
     expect(header?.className).toContain("border-b");
     expect(header?.className).toContain("border-[var(--lk-line)]");
-    expect(header?.className).toContain("pb-3.5");
   });
 
   it("accepts a ready-made node as the icon", () => {

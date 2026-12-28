@@ -18,7 +18,7 @@ export interface MemberCardAlert {
   tone: "warn" | "danger" | "neutral";
 }
 
-/** 「可用余额」后面的小胶囊（如「余额不足」）：卡面是深色渐变，用状态色的实底保证对比度 */
+/** 「可用余额」后面的小胶囊（如「余额不足」）：会员卡面恒为深蓝渐变，使用不随 .dark 变暗的卡面安全 token 保证对比度 */
 export function CardAlertChip({ alert }: { alert: MemberCardAlert }) {
   return (
     <span
@@ -26,10 +26,10 @@ export function CardAlertChip({ alert }: { alert: MemberCardAlert }) {
       className={cn(
         "inline-flex shrink-0 items-center rounded-full px-1.5 text-badge font-bold leading-4 tracking-normal dark:ring-1 dark:ring-white/20",
         alert.tone === "danger"
-          ? "bg-[var(--lk-danger-bg)] text-[var(--lk-danger-fg)]"
+          ? "bg-[var(--lk-card-danger-bg)] text-[var(--lk-card-danger-fg)]"
           : alert.tone === "neutral"
-            ? "bg-[var(--lk-fill)] text-[var(--lk-ink-2)]"
-            : "bg-[var(--lk-status-warn-bg)] text-[var(--lk-status-warn-fg)]",
+            ? "bg-[var(--lk-card-neutral-bg)] text-[var(--lk-card-neutral-fg)]"
+            : "bg-[var(--lk-card-warn-bg)] text-[var(--lk-card-warn-fg)]",
       )}
     >
       {alert.label}
@@ -153,7 +153,7 @@ export function MemberCardMeter({
       <div className="flex min-w-0 items-baseline justify-between gap-2 text-badge leading-[14px] text-white">
         <span className="min-w-0 truncate font-medium">{label}</span>
         {hint && (
-          <span className="shrink-0 whitespace-nowrap font-semibold text-white">
+          <span className="lk-num shrink-0 whitespace-nowrap font-semibold text-white">
             {hint}
           </span>
         )}

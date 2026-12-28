@@ -24,7 +24,7 @@ const LOCALE_LOADERS: Record<
   "zh-TW": () => import("./locales/zh-TW.json"),
 };
 
-/** 按语言拆分的品牌词典虚拟模块（由 luchikeyBrandLocalePlugin 动态从 luchikey*.ts 生成）。 */
+/** 完整品牌词典虚拟模块（由 luchikeyBrandLocalePlugin 组合 core + rest，用于切语言与延迟回退）。 */
 const BRAND_LOCALE_LOADERS: Record<
   Language,
   () => Promise<{ default: BrandLocalePayload }>
@@ -39,6 +39,36 @@ const BRAND_LOCALE_LOADERS: Record<
   "zh-TW": () => import("virtual:luchikey-brand-locale/zh-TW"),
 };
 
+/** 首帧必载品牌核心词典（剔除严格非首屏的二级页命名空间，减小 `await i18nReady` 关键路径解析体积）。 */
+const BRAND_CORE_LOADERS: Record<
+  Language,
+  () => Promise<{ default: BrandLocalePayload }>
+> = {
+  de: () => import("virtual:luchikey-brand-core/de"),
+  en: () => import("virtual:luchikey-brand-core/en"),
+  ja: () => import("virtual:luchikey-brand-core/ja"),
+  ko: () => import("virtual:luchikey-brand-core/ko"),
+  ru: () => import("virtual:luchikey-brand-core/ru"),
+  tr: () => import("virtual:luchikey-brand-core/tr"),
+  zh: () => import("virtual:luchikey-brand-core/zh"),
+  "zh-TW": () => import("virtual:luchikey-brand-core/zh-TW"),
+};
+
+/** 二级页品牌扩展词典（首帧渲染完成后立即异步补载并合并进资源包）。 */
+const BRAND_REST_LOADERS: Record<
+  Language,
+  () => Promise<{ default: BrandLocalePayload }>
+> = {
+  de: () => import("virtual:luchikey-brand-rest/de"),
+  en: () => import("virtual:luchikey-brand-rest/en"),
+  ja: () => import("virtual:luchikey-brand-rest/ja"),
+  ko: () => import("virtual:luchikey-brand-rest/ko"),
+  ru: () => import("virtual:luchikey-brand-rest/ru"),
+  tr: () => import("virtual:luchikey-brand-rest/tr"),
+  zh: () => import("virtual:luchikey-brand-rest/zh"),
+  "zh-TW": () => import("virtual:luchikey-brand-rest/zh-TW"),
+};
+
 /** 完整自带品牌词典的语言：首帧无需阻塞等待 `en` 回退包，英文回退延迟到空闲后再补载。 */
 const SELF_CONTAINED_LANGUAGES: ReadonlySet<Language> = new Set([
   "zh",
@@ -47,28 +77,73 @@ const SELF_CONTAINED_LANGUAGES: ReadonlySet<Language> = new Set([
 ]);
 
 const inFlightLoads = new Map<Language, Promise<ResourceKey>>();
+const inFlightRestLoads = new Map<Language, Promise<void>>();
+const loadedRestLanguages = new Set<Language>();
 
-const loadLocaleResource = (language: Language): Promise<ResourceKey> => {
+const loadLocaleResource = (
+  language: Language,
+  options?: { coreOnly?: boolean },
+): Promise<ResourceKey> => {
   const existing = inFlightLoads.get(language);
   if (existing) return existing;
-  const promise = Promise.all([
-    LOCALE_LOADERS[language](),
-    BRAND_LOCALE_LOADERS[language](),
-  ])
-    .then(
-      ([module, brandModule]) =>
-        applyBrandOverlay(
-          language,
-          module.default as Record<string, unknown>,
-          brandModule.default.overlay,
-          brandModule.default.wording,
-        ) as ResourceKey,
-    )
+  const coreOnly = options?.coreOnly === true;
+  const brandLoader = coreOnly
+    ? BRAND_CORE_LOADERS[language]
+    : BRAND_LOCALE_LOADERS[language];
+  const promise = Promise.all([LOCALE_LOADERS[language](), brandLoader()])
+    .then(([module, brandModule]) => {
+      if (!coreOnly) {
+        loadedRestLanguages.add(language);
+      }
+      return applyBrandOverlay(
+        language,
+        module.default as Record<string, unknown>,
+        brandModule.default.overlay,
+        brandModule.default.wording,
+      ) as ResourceKey;
+    })
     .finally(() => {
       inFlightLoads.delete(language);
     });
   inFlightLoads.set(language, promise);
   return promise;
+};
+
+/** 补载并合并指定语言的二级页品牌扩展词典（幂等、并发复用）。 */
+export const ensureBrandRestLoaded = (language: Language): Promise<void> => {
+  if (loadedRestLanguages.has(language)) return Promise.resolve();
+  const existing = inFlightRestLoads.get(language);
+  if (existing) return existing;
+  const promise = BRAND_REST_LOADERS[language]()
+    .then((restModule) => {
+      loadedRestLanguages.add(language);
+      const overlay = restModule.default?.overlay;
+      if (overlay && Object.keys(overlay).length > 0) {
+        i18n.addResourceBundle(language, "translation", overlay, true, true);
+      }
+    })
+    .finally(() => {
+      inFlightRestLoads.delete(language);
+    });
+  inFlightRestLoads.set(language, promise);
+  return promise;
+};
+
+const scheduleDeferredBrandRest = (language: Language) => {
+  if (loadedRestLanguages.has(language)) return;
+  const run = () => {
+    void ensureBrandRestLoaded(language).catch((error) => {
+      reportFrontendError(
+        `[i18n] Failed to load deferred brand locale ${language}`,
+        error,
+      );
+    });
+  };
+  if (typeof window !== "undefined") {
+    window.setTimeout(run, 0);
+    return;
+  }
+  queueMicrotask(run);
 };
 
 const hasPopulatedBundle = (language: Language): boolean => {
@@ -89,6 +164,9 @@ export const ensureLocaleLoaded = async (language: Language): Promise<void> => {
   if (hasPopulatedBundle(language)) {
     if (language === "en") {
       enableEnglishFallback();
+    }
+    if (!loadedRestLanguages.has(language)) {
+      await ensureBrandRestLoaded(language);
     }
     return;
   }
@@ -174,25 +252,6 @@ const scheduleDeferredFallbackPreload = () => {
   window.setTimeout(preload, FALLBACK_EN_PRELOAD_IDLE_TIMEOUT_MS);
 };
 
-const localeBackend: BackendModule = {
-  type: "backend",
-  init() {},
-  read(language, _namespace, callback) {
-    if (!isLanguage(language)) {
-      callback(null, {});
-      return;
-    }
-    loadLocaleResource(language)
-      .then((resource) => {
-        if (language === "en") {
-          enableEnglishFallback();
-        }
-        callback(null, resource);
-      })
-      .catch((error) => callback(error as Error, null));
-  },
-};
-
 const getInitialLanguage = (): Language => {
   if (typeof window !== "undefined") {
     try {
@@ -220,6 +279,27 @@ const getInitialLanguage = (): Language => {
 const initialLanguage = getInitialLanguage();
 const shouldDeferEnglishFallback =
   SELF_CONTAINED_LANGUAGES.has(initialLanguage) && initialLanguage !== "en";
+const useSplitBootBrand = SELF_CONTAINED_LANGUAGES.has(initialLanguage);
+
+const localeBackend: BackendModule = {
+  type: "backend",
+  init() {},
+  read(language, _namespace, callback) {
+    if (!isLanguage(language)) {
+      callback(null, {});
+      return;
+    }
+    const coreOnly = useSplitBootBrand && language === initialLanguage;
+    loadLocaleResource(language, { coreOnly })
+      .then((resource) => {
+        if (language === "en") {
+          enableEnglishFallback();
+        }
+        callback(null, resource);
+      })
+      .catch((error) => callback(error as Error, null));
+  },
+};
 
 // 页面 `<html lang>` 跟随界面语言：启动时的语言校正、设置页切换、托盘用量页
 // 跟随都经 languageChanged，挂在这一处即可（#10097）。
@@ -248,7 +328,22 @@ export const i18nReady: Promise<void> = i18n
   })
   .then(async () => {
     if (SELF_CONTAINED_LANGUAGES.has(initialLanguage)) {
-      await ensureLocaleLoaded(initialLanguage);
+      if (!hasPopulatedBundle(initialLanguage)) {
+        const resource = await loadLocaleResource(initialLanguage, {
+          coreOnly: true,
+        });
+        if (initialLanguage === "en") {
+          enableEnglishFallback();
+        }
+        i18n.addResourceBundle(
+          initialLanguage,
+          "translation",
+          resource,
+          true,
+          true,
+        );
+      }
+      scheduleDeferredBrandRest(initialLanguage);
       if (shouldDeferEnglishFallback) {
         // 简体/繁体自带完整品牌词典；en 回退包延迟到空闲再补载，避免首屏立即解析 ~536 KB JS
         scheduleDeferredFallbackPreload();

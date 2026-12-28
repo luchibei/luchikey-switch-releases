@@ -1,8 +1,16 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { describe, expect, it, vi } from "vitest";
 import { act, renderHook } from "@testing-library/react";
 import i18n from "i18next";
 import { editionTranslation } from "@/i18n/brand";
 import { applyBrandOverlay } from "@/i18n/brandCore";
+import {
+  DEFERRED_LUCHIKEY_KEYS,
+  luchikeyBrandLocalePlugin,
+  // @ts-expect-error -- untyped Vite .mjs plugin module
+} from "../../luchikey/vite/brandLocalePlugin.mjs";
 import {
   getRegisteredLocaleLoader,
   registerLocaleLoader,
@@ -214,5 +222,117 @@ describe("B1 per-locale virtual brand split", () => {
       changeSpy.mockRestore();
       registerLocaleLoader(prevLoader);
     }
+  });
+
+  it("splits brand-core and brand-rest disjointly so boot skips deferred secondary namespaces", async () => {
+    const [coreZh, restZh, fullZh] = await Promise.all([
+      import("virtual:luchikey-brand-core/zh"),
+      import("virtual:luchikey-brand-rest/zh"),
+      import("virtual:luchikey-brand-locale/zh"),
+    ]);
+
+    const coreLk = (coreZh.default.overlay.luchikey ?? {}) as Record<
+      string,
+      unknown
+    >;
+    const restLk = (restZh.default.overlay.luchikey ?? {}) as Record<
+      string,
+      unknown
+    >;
+    const fullLk = (fullZh.default.overlay.luchikey ?? {}) as Record<
+      string,
+      unknown
+    >;
+
+    // core 与 rest 互斥且并集无损还原完整 luchikey 词典
+    for (const key of Object.keys(restLk)) {
+      expect(key in coreLk, `${key} should not duplicate in core`).toBe(false);
+      expect(DEFERRED_LUCHIKEY_KEYS.has(key)).toBe(true);
+    }
+    expect({ ...coreLk, ...restLk }).toEqual(fullLk);
+    // 确有可观的二级页词条移出首屏 core
+    expect(Object.keys(restLk).length).toBeGreaterThanOrEqual(30);
+    expect(Buffer.byteLength(JSON.stringify(restLk))).toBeGreaterThan(80_000);
+  });
+
+  it("injects zh + brand-core-zh modulepreload into index.html only (never tray-panel.html) and preserves inline CSP script hash", () => {
+    const repoRoot = path.resolve(__dirname, "../..");
+    const plugin = luchikeyBrandLocalePlugin(repoRoot);
+    plugin.configResolved?.({ base: "./" });
+
+    const zhPath = path.resolve(repoRoot, "src/i18n/locales/zh.json");
+    const mockBundle = {
+      "assets/zh-TEST1234.js": {
+        type: "chunk",
+        fileName: "assets/zh-TEST1234.js",
+        facadeModuleId: zhPath,
+        moduleIds: [zhPath],
+        imports: [],
+      },
+      "assets/brand-core-zh-TEST5678.js": {
+        type: "chunk",
+        fileName: "assets/brand-core-zh-TEST5678.js",
+        facadeModuleId: "\0virtual:luchikey-brand-locale/brand-core-zh.js",
+        moduleIds: ["\0virtual:luchikey-brand-locale/brand-core-zh.js"],
+        imports: [],
+      },
+      "assets/brand-rest-zh-TEST9999.js": {
+        type: "chunk",
+        fileName: "assets/brand-rest-zh-TEST9999.js",
+        facadeModuleId: "\0virtual:luchikey-brand-locale/brand-rest-zh.js",
+        moduleIds: ["\0virtual:luchikey-brand-locale/brand-rest-zh.js"],
+        imports: [],
+      },
+    };
+
+    const indexHtml = readFileSync(
+      path.resolve(repoRoot, "src/index.html"),
+      "utf8",
+    );
+    const mainTags = plugin.transformIndexHtml.handler(indexHtml, {
+      bundle: mockBundle,
+      chunk: { name: "main" },
+      filename: path.resolve(repoRoot, "src/index.html"),
+    });
+    expect(mainTags).toEqual([
+      {
+        tag: "link",
+        attrs: {
+          rel: "modulepreload",
+          crossorigin: true,
+          href: "./assets/zh-TEST1234.js",
+        },
+        injectTo: "head",
+      },
+      {
+        tag: "link",
+        attrs: {
+          rel: "modulepreload",
+          crossorigin: true,
+          href: "./assets/brand-core-zh-TEST5678.js",
+        },
+        injectTo: "head",
+      },
+    ]);
+
+    // 托盘入口绝不注入主窗语言包 modulepreload
+    const trayTags = plugin.transformIndexHtml.handler(indexHtml, {
+      bundle: mockBundle,
+      chunk: { name: "tray-panel" },
+      filename: path.resolve(repoRoot, "src/tray-panel.html"),
+    });
+    expect(trayTags).toBeUndefined();
+
+    // CSP 铁律：src/index.html 内联脚本 SHA-256 仍与 tauri.conf.json 钉死值一致
+    const inlineMatch = indexHtml.match(/<script>([\s\S]*?)<\/script>/);
+    expect(inlineMatch).not.toBeNull();
+    const sha256 = createHash("sha256")
+      .update(inlineMatch![1], "utf8")
+      .digest("base64");
+    const tauriConf = readFileSync(
+      path.resolve(repoRoot, "src-tauri/tauri.conf.json"),
+      "utf8",
+    );
+    expect(tauriConf).toContain(`'sha256-${sha256}'`);
   });
 });

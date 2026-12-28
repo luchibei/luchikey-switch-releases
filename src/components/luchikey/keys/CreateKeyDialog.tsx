@@ -40,7 +40,7 @@ import { toast } from "@/lib/toast";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { formatLocalizedGroupName } from "@/lib/luchikey/localizedGroupCopy";
 import { cn } from "@/lib/utils";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -190,7 +190,7 @@ function FormStep({
 }) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const publicSettings = usePublicSettings().data;
   const multiGroupEnabled = publicSettings?.apiKeyMultiGroupEnabled !== false;
   const inFlightRef = useRef(false);

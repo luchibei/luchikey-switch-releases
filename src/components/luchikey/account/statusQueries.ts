@@ -1,20 +1,22 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { useEffect } from "react";
 import { isRelayError } from "@/lib/api/relayAccount";
-import {
-  statusApi,
-  type UnifiedChannelHealth,
-  type V1ListData,
-  type V2MatrixData,
-  type V3StatusData,
+import type {
+  UnifiedChannelHealth,
+  V1ListData,
+  V2MatrixData,
+  V3StatusData,
 } from "@/lib/api/relayStatus";
 import {
+  lazyModule,
   relayQueryKeys,
   retryTransient,
   usePublicSettings,
   useRelaySignedIn,
 } from "./queries";
 import { useQueryClient } from "@tanstack/react-query";
+
+const loadStatusApi = lazyModule(() => import("@/lib/api/relayStatus"));
 
 export type ChannelMonitorMode = "v1" | "v2" | "v3";
 
@@ -260,6 +262,7 @@ export function useChannelStatusOverview(
     placeholderData: keepPreviousData,
     retry: shouldRetryStatus,
     queryFn: async () => {
+      const { statusApi } = await loadStatusApi();
       if (mode === "v2") {
         return buildOverviewFromV2(await statusApi.v2Matrix(DEFAULT_V2_QUERY));
       }
@@ -307,7 +310,8 @@ export function useV3StatusWindow(end: number | null) {
   const queryClient = useQueryClient();
   const query = useQuery({
     queryKey: relayQueryKeys.statusV3Window(end ?? 0),
-    queryFn: () => statusApi.v3Status(String(end)),
+    queryFn: async () =>
+      (await loadStatusApi()).statusApi.v3Status(String(end)),
     enabled: signedIn && isValidV3End(end),
     staleTime: 5 * 60_000,
     refetchInterval: false,
@@ -335,7 +339,8 @@ export function useV3Incidents(page: number, enabled: boolean) {
   const signedIn = useRelaySignedIn();
   return useQuery({
     queryKey: relayQueryKeys.statusV3Incidents(page),
-    queryFn: () => statusApi.v3Incidents(page, 20),
+    queryFn: async () =>
+      (await loadStatusApi()).statusApi.v3Incidents(page, 20),
     enabled: signedIn && enabled,
     staleTime: 60_000,
     placeholderData: keepPreviousData,
@@ -347,7 +352,7 @@ export function useV1MonitorDetail(id: number | null) {
   const signedIn = useRelaySignedIn();
   return useQuery({
     queryKey: relayQueryKeys.statusV1Detail(id ?? 0),
-    queryFn: () => statusApi.v1Detail(id!),
+    queryFn: async () => (await loadStatusApi()).statusApi.v1Detail(id!),
     enabled: signedIn && id !== null && id > 0,
     staleTime: 60_000,
     retry: shouldRetryStatus,

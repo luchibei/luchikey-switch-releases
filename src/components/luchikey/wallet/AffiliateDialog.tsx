@@ -28,7 +28,7 @@ import {
   relayErrorMessage,
 } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -323,7 +323,7 @@ function transferGuardKey(target: {
 function useAffiliateTransfer() {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const guardKey = transferGuardKey(captureProfileTarget(queryClient));
   const transferring = useSyncExternalStore(
     subscribeTransferState,

@@ -547,7 +547,7 @@ export function UsageTab({
                 >
                   <span
                     className={cn(
-                      "truncate text-[10.5px]",
+                      "truncate text-[10.5px] tabular-nums",
                       relaySubExhausted
                         ? "font-medium text-red-700 dark:text-red-400"
                         : "text-muted-foreground",

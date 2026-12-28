@@ -21,7 +21,7 @@ import {
 } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -214,7 +214,7 @@ function DeleteForm({
 function useDeletePasskey() {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const [deleting, setDeleting] = useState(false);
   const inFlight = useRef(false);
   const mountedRef = useRef(true);

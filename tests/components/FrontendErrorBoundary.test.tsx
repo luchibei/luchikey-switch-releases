@@ -23,6 +23,14 @@ function ThrowingChild({
 }
 
 describe("FrontendErrorBoundary", () => {
+  beforeEach(() => {
+    localStorage.setItem("language", "zh");
+  });
+
+  afterEach(() => {
+    localStorage.removeItem("language");
+  });
+
   it("reports render failures and replaces the broken tree", () => {
     const consoleError = vi
       .spyOn(console, "error")

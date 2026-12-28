@@ -134,7 +134,7 @@ export function DockButton({
         aria-label={label}
         aria-current={current ? "page" : undefined}
         aria-describedby={hint ? hintId : undefined}
-        className="group flex w-full min-w-0 flex-col items-center gap-1.5 rounded-[14px]"
+        className="group flex w-full min-w-0 flex-col items-center gap-1.5 rounded-[14px] motion-safe:transition-transform motion-safe:[transition-duration:var(--lk-dur-fast)] motion-safe:[transition-timing-function:var(--lk-ease-out)] motion-safe:active:scale-[0.97]"
       >
         <span className="relative flex">
           <span

@@ -8,10 +8,32 @@ import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { useTopUpState } from "../wallet/payment/useTopUpState";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
 import { useOnboardingProgress } from "./onboarding";
-import { useLowBalance, useLowBalanceDismissal } from "./useLowBalance";
+import {
+  useLowBalance,
+  useLowBalanceDismissal,
+  type LowBalanceAlert,
+} from "./useLowBalance";
 
 interface LowBalanceBannerProps {
   onNavigate: (page: GlobalPage) => void;
+}
+
+export interface LowBalanceBannerState {
+  alert: LowBalanceAlert | null;
+  start: boolean;
+  visible: boolean;
+  dismiss: () => void;
+}
+
+export function useLowBalanceBannerState(): LowBalanceBannerState {
+  const alert = useLowBalance();
+  const progress = useOnboardingProgress();
+  const { dismissed, dismiss } = useLowBalanceDismissal(alert);
+  const empty = alert?.level === "empty";
+  const start = Boolean(empty && progress !== null && !progress.hasRequests);
+  // 新手引导卡片正在展示时其 Step 1 已突出「充值或兑换余额」，让位给新手引导避免首屏重复 CTA
+  const visible = Boolean(alert && !dismissed && !(start && progress?.visible));
+  return { alert, start, visible, dismiss };
 }
 
 /** 正文按级别挑；关了充值的不劝「充值」，只说兑换码 */
@@ -31,25 +53,22 @@ function bodyKey(start: boolean, empty: boolean, canTopUp: boolean): string {
     : "luchikey.balanceAlert.lowBodyRedeemOnly";
 }
 
-/**
- * 首页顶上的余额提醒（登录后才挂）：低于提醒金额是琥珀色「余额不足」，0 或欠费是红色「余额已用完」。
- * 给「去充值」「兑换码」两个出口（网关关了充值时只给兑换码）；「×」关掉后同一余额不再提醒，余额一变（充值、花掉）重新出来。
- * 提醒金额来自账号资料（用户自己设的），和钱包栏的会员卡共用同一个查询。
- */
-export function LowBalanceBanner({ onNavigate }: LowBalanceBannerProps) {
+export function LowBalanceBannerView({
+  alert,
+  start,
+  onDismiss,
+  onNavigate,
+}: {
+  alert: LowBalanceAlert;
+  start: boolean;
+  onDismiss: () => void;
+  onNavigate: (page: GlobalPage) => void;
+}) {
   const { t, i18n } = useTranslation();
-  const alert = useLowBalance();
-  const progress = useOnboardingProgress();
-  const { dismissed, dismiss } = useLowBalanceDismissal(alert);
   const payment = usePaymentCenter();
   // 网关关了充值：只给「兑换码」这一个出口
   const canTopUp = useTopUpState() === "available";
-  if (!alert || dismissed) return null;
-
   const empty = alert.level === "empty";
-  const start = empty && progress !== null && !progress.hasRequests;
-  // 新手引导卡片正在展示时其 Step 1 已突出「充值或兑换余额」，让位给新手引导避免首屏重复 CTA
-  if (start && progress?.visible) return null;
   const locale = i18n.language;
   const values = {
     balance: formatUsd(alert.balance, locale),
@@ -123,9 +142,27 @@ export function LowBalanceBanner({ onNavigate }: LowBalanceBannerProps) {
           icon={X}
           variant="ghost"
           size={32}
-          onClick={dismiss}
+          onClick={onDismiss}
         />
       </div>
     </div>
+  );
+}
+
+/**
+ * 首页顶上的余额提醒（登录后才挂）：低于提醒金额是琥珀色「余额不足」，0 或欠费是红色「余额已用完」。
+ * 给「去充值」「兑换码」两个出口（网关关了充值时只给兑换码）；「×」关掉后同一余额不再提醒，余额一变（充值、花掉）重新出来。
+ * 提醒金额来自账号资料（用户自己设的），和钱包栏的会员卡共用同一个查询。
+ */
+export function LowBalanceBanner({ onNavigate }: LowBalanceBannerProps) {
+  const { alert, start, visible, dismiss } = useLowBalanceBannerState();
+  if (!visible || !alert) return null;
+  return (
+    <LowBalanceBannerView
+      alert={alert}
+      start={start}
+      onDismiss={dismiss}
+      onNavigate={onNavigate}
+    />
   );
 }

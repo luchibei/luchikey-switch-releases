@@ -1,7 +1,9 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   ChevronsDownUp,
   ChevronsUpDown,
   Copy,
@@ -109,6 +111,25 @@ export function PriceFilters({
 }: PriceFiltersProps) {
   const { t } = useTranslation();
   const searchId = useId();
+  const morePanelId = useId();
+  const [moreOpen, setMoreOpen] = useState(false);
+
+  const showRateFilter = rateOptions.length >= 2;
+  const showBillingModeFilter = Boolean(
+    onBillingModeChange && availableBillingModes.length >= 2,
+  );
+  const showSortFilter = Boolean(onSortByChange);
+  const showTokenUnitFilter = Boolean(onTokenUnitChange);
+  const hasMoreControls =
+    showRateFilter ||
+    showBillingModeFilter ||
+    showSortFilter ||
+    showTokenUnitFilter;
+  const extraCount =
+    (showRateFilter && rate !== "all" ? 1 : 0) +
+    (showBillingModeFilter && billingMode !== "all" ? 1 : 0) +
+    (showSortFilter && sortBy !== "default" ? 1 : 0) +
+    (showTokenUnitFilter && tokenUnit !== "1M" ? 1 : 0);
 
   return (
     <div className="flex flex-col gap-2">
@@ -182,114 +203,136 @@ export function PriceFilters({
             ))}
           </SelectContent>
         </Select>
-
-        {rateOptions.length >= 2 && (
-          <Select value={rate} onValueChange={onRateChange}>
-            <SelectTrigger
-              aria-label={t("luchikey.pricing.rateFilterLabel")}
-              className={cn(
-                FIELD_CLASS,
-                "h-9 w-[122px] rounded-full text-[12.5px]",
-              )}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent className={SELECT_CONTENT_CLASS}>
-              <SelectItem value="all" className={SELECT_ITEM_CLASS}>
-                {t("luchikey.pricing.allRates")}
-              </SelectItem>
-              {rateOptions.map((opt) => (
-                <SelectItem
-                  key={opt.value}
-                  value={opt.value}
-                  disabled={opt.disabled}
-                  className={SELECT_ITEM_CLASS}
-                >
-                  {opt.label}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-
-        {onBillingModeChange && availableBillingModes.length >= 2 && (
-          <Select
-            value={billingMode}
-            onValueChange={(v) =>
-              onBillingModeChange(v as PriceBillingModeFilter)
-            }
+        {hasMoreControls && (
+          <PillButton
+            variant="muted"
+            size="sm"
+            trailingIcon={moreOpen ? ChevronUp : ChevronDown}
+            aria-expanded={moreOpen}
+            aria-controls={morePanelId}
+            onClick={() => setMoreOpen((open) => !open)}
           >
-            <SelectTrigger
-              aria-label={t("luchikey.pricing.billingModeFilterLabel")}
-              className={cn(
-                FIELD_CLASS,
-                "h-9 w-[136px] rounded-full text-[12.5px]",
-              )}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent className={SELECT_CONTENT_CLASS}>
-              <SelectItem value="all" className={SELECT_ITEM_CLASS}>
-                {t("luchikey.pricing.allBillingModes")}
-              </SelectItem>
-              {availableBillingModes.map((bm) => (
-                <SelectItem key={bm} value={bm} className={SELECT_ITEM_CLASS}>
-                  {bm === "token"
-                    ? t("luchikey.pricing.billingMode.token")
-                    : bm === "per_request"
-                      ? t("luchikey.pricing.billingMode.perRequest")
-                      : bm === "image"
-                        ? t("luchikey.pricing.billingMode.image")
-                        : t("luchikey.pricing.billingMode.video")}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-
-        {onSortByChange && (
-          <Select
-            value={sortBy}
-            onValueChange={(v) => onSortByChange(v as PriceSortOption)}
-          >
-            <SelectTrigger
-              aria-label={t("luchikey.pricing.sortLabel")}
-              className={cn(
-                FIELD_CLASS,
-                "h-9 w-[138px] rounded-full text-[12.5px]",
-              )}
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent className={SELECT_CONTENT_CLASS}>
-              <SelectItem value="default" className={SELECT_ITEM_CLASS}>
-                {t("luchikey.pricing.sortDefault")}
-              </SelectItem>
-              <SelectItem value="priceAsc" className={SELECT_ITEM_CLASS}>
-                {t("luchikey.pricing.sortPriceAsc")}
-              </SelectItem>
-              <SelectItem value="priceDesc" className={SELECT_ITEM_CLASS}>
-                {t("luchikey.pricing.sortPriceDesc")}
-              </SelectItem>
-              <SelectItem value="name" className={SELECT_ITEM_CLASS}>
-                {t("luchikey.pricing.sortName")}
-              </SelectItem>
-            </SelectContent>
-          </Select>
-        )}
-
-        {onTokenUnitChange && (
-          <SegmentedSwitch<PriceTokenUnit>
-            ariaLabel={t("luchikey.pricing.tokenUnitLabel")}
-            value={tokenUnit}
-            onChange={onTokenUnitChange}
-            options={[
-              { value: "1M", label: "/ 1M" },
-              { value: "1K", label: "/ 1K" },
-            ]}
-          />
+            {extraCount > 0
+              ? t("luchikey.usage.filter.moreCount", { count: extraCount })
+              : t("luchikey.usage.filter.more")}
+          </PillButton>
         )}
       </div>
+
+      {hasMoreControls && moreOpen && (
+        <div
+          id={morePanelId}
+          data-testid="lk-price-more-filters"
+          className="lk-panel flex flex-wrap items-center gap-2 px-3.5 py-2.5"
+        >
+          {showRateFilter && (
+            <Select value={rate} onValueChange={onRateChange}>
+              <SelectTrigger
+                aria-label={t("luchikey.pricing.rateFilterLabel")}
+                className={cn(
+                  FIELD_CLASS,
+                  "h-9 w-[122px] rounded-full text-[12.5px]",
+                )}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
+                <SelectItem value="all" className={SELECT_ITEM_CLASS}>
+                  {t("luchikey.pricing.allRates")}
+                </SelectItem>
+                {rateOptions.map((opt) => (
+                  <SelectItem
+                    key={opt.value}
+                    value={opt.value}
+                    disabled={opt.disabled}
+                    className={SELECT_ITEM_CLASS}
+                  >
+                    {opt.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+
+          {showBillingModeFilter && onBillingModeChange && (
+            <Select
+              value={billingMode}
+              onValueChange={(v) =>
+                onBillingModeChange(v as PriceBillingModeFilter)
+              }
+            >
+              <SelectTrigger
+                aria-label={t("luchikey.pricing.billingModeFilterLabel")}
+                className={cn(
+                  FIELD_CLASS,
+                  "h-9 w-[136px] rounded-full text-[12.5px]",
+                )}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
+                <SelectItem value="all" className={SELECT_ITEM_CLASS}>
+                  {t("luchikey.pricing.allBillingModes")}
+                </SelectItem>
+                {availableBillingModes.map((bm) => (
+                  <SelectItem key={bm} value={bm} className={SELECT_ITEM_CLASS}>
+                    {bm === "token"
+                      ? t("luchikey.pricing.billingMode.token")
+                      : bm === "per_request"
+                        ? t("luchikey.pricing.billingMode.perRequest")
+                        : bm === "image"
+                          ? t("luchikey.pricing.billingMode.image")
+                          : t("luchikey.pricing.billingMode.video")}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+          )}
+
+          {showSortFilter && onSortByChange && (
+            <Select
+              value={sortBy}
+              onValueChange={(v) => onSortByChange(v as PriceSortOption)}
+            >
+              <SelectTrigger
+                aria-label={t("luchikey.pricing.sortLabel")}
+                className={cn(
+                  FIELD_CLASS,
+                  "h-9 w-[138px] rounded-full text-[12.5px]",
+                )}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
+                <SelectItem value="default" className={SELECT_ITEM_CLASS}>
+                  {t("luchikey.pricing.sortDefault")}
+                </SelectItem>
+                <SelectItem value="priceAsc" className={SELECT_ITEM_CLASS}>
+                  {t("luchikey.pricing.sortPriceAsc")}
+                </SelectItem>
+                <SelectItem value="priceDesc" className={SELECT_ITEM_CLASS}>
+                  {t("luchikey.pricing.sortPriceDesc")}
+                </SelectItem>
+                <SelectItem value="name" className={SELECT_ITEM_CLASS}>
+                  {t("luchikey.pricing.sortName")}
+                </SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+
+          {showTokenUnitFilter && onTokenUnitChange && (
+            <SegmentedSwitch<PriceTokenUnit>
+              ariaLabel={t("luchikey.pricing.tokenUnitLabel")}
+              value={tokenUnit}
+              onChange={onTokenUnitChange}
+              options={[
+                { value: "1M", label: "/ 1M" },
+                { value: "1K", label: "/ 1K" },
+              ]}
+            />
+          )}
+        </div>
+      )}
 
       <div className="flex flex-wrap items-center gap-1.5">
         <ChipGroup

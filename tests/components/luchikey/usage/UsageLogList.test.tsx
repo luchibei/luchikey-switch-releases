@@ -212,4 +212,66 @@ describe("UsageLogList", () => {
     expect(refetchQuery.refetch).toHaveBeenCalledTimes(1);
     expect(refetchQuery.fetchNextPage).not.toHaveBeenCalled();
   });
+
+  it("B3-3: deduplicates log rows across pages and toggles row details independently", async () => {
+    const user = userEvent.setup();
+    const qc = createTestQueryClient();
+    const query = {
+      data: {
+        pages: [
+          {
+            items: [
+              baseLog({ id: 10, requestId: "req-10", model: "claude-a" }),
+              baseLog({ id: 11, requestId: "req-11", model: "claude-b" }),
+            ],
+            total: 2,
+            page: 1,
+            pageSize: 50,
+            pages: 2,
+          },
+          {
+            items: [
+              baseLog({ id: 11, requestId: "req-11-dup", model: "claude-b" }),
+              baseLog({ id: 12, requestId: "req-12", model: "claude-c" }),
+            ],
+            total: 3,
+            page: 2,
+            pageSize: 50,
+            pages: 2,
+          },
+        ],
+        pageParams: [1, 2],
+      },
+      isError: false,
+      isFetching: false,
+      isFetchingNextPage: false,
+      hasNextPage: false,
+      error: null,
+      refetch: vi.fn(),
+      fetchNextPage: vi.fn(),
+    } as unknown as UsageLogsQuery;
+
+    render(
+      <QueryClientProvider client={qc}>
+        <UsageLogList logs={query} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("claude-a")).toBeInTheDocument();
+    expect(screen.getAllByText("claude-b")).toHaveLength(1);
+    expect(screen.getByText("claude-c")).toBeInTheDocument();
+
+    const rowButtons = screen.getAllByRole("button");
+    expect(rowButtons).toHaveLength(3);
+    await user.click(rowButtons[0]);
+    expect(rowButtons[0]).toHaveAttribute("aria-expanded", "true");
+    expect(rowButtons[1]).toHaveAttribute("aria-expanded", "false");
+
+    await user.click(rowButtons[1]);
+    expect(rowButtons[0]).toHaveAttribute("aria-expanded", "false");
+    expect(rowButtons[1]).toHaveAttribute("aria-expanded", "true");
+
+    await user.click(rowButtons[1]);
+    expect(rowButtons[1]).toHaveAttribute("aria-expanded", "false");
+  });
 });

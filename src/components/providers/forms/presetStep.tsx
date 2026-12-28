@@ -13,6 +13,8 @@ export interface PresetStepState {
   host: HTMLElement | null;
   /** 预设选择器挂上时登记；表单里没有选择器时外壳直接进第 2 步 */
   registerSelector: () => () => void;
+  /** 懒加载表单分块加载中登记，避免加载未完成时误判「无预设选择器」而跳到第 2 步 */
+  registerPendingLoad?: () => () => void;
   /** 点击官方登录预设时直接跳转到授权中心对应分区 */
   openAuthCenter?: (target: AuthCenterTarget) => void;
 }

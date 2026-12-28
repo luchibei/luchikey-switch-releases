@@ -9,14 +9,14 @@ import {
 import { isRelayError } from "@/lib/api/relayAccount";
 import type { GlobalPage } from "@/lib/navigation";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayAccountActions } from "../account/RelayAccountProvider";
 import { ContactSupportLink } from "../support/contact/ContactSupportLink";
 
 /* 作品页的整页状态：没登录、加载中、读取失败、没开放、没有作品（照抽奖页） */
 
 export function PelicanSignedOut() {
   const { t } = useTranslation();
-  const { openLogin } = useRelayAccount();
+  const { openLogin } = useRelayAccountActions();
   return (
     <div className="lk-row flex flex-col items-center gap-3 px-6 py-10 text-center">
       <RoundBadge icon={Bird} tone="purple" size={44} />

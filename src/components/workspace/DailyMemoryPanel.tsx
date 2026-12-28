@@ -9,13 +9,14 @@ import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { reportFrontendError } from "@/lib/frontendLogger";
 import { Calendar, Trash2, Plus, Search, X, FolderOpen } from "lucide-react";
-import { AnimatePresence, m } from "framer-motion";
 import { Button } from "@/components/ui/button";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { Input } from "@/components/ui/input";
 import { FullScreenPanel } from "@/components/common/FullScreenPanel";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import MarkdownEditor from "@/components/MarkdownEditor";
+import { usePrefersReducedMotion } from "@/hooks/usePrefersReducedMotion";
+import { cn } from "@/lib/utils";
 import {
   workspaceApi,
   type DailyMemoryFileInfo,
@@ -64,6 +65,15 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   // Search state
   const [searchTerm, setSearchTerm] = useState("");
   const [isSearchOpen, setIsSearchOpen] = useState(false);
+  const prefersReducedMotion = usePrefersReducedMotion();
+  const [isSearchRendered, setIsSearchRendered] = useState(false);
+  if (isSearchOpen && !isSearchRendered) {
+    setIsSearchRendered(true);
+  } else if (!isSearchOpen && isSearchRendered && prefersReducedMotion) {
+    setIsSearchRendered(false);
+  }
+  const isSearchClosing =
+    !isSearchOpen && isSearchRendered && !prefersReducedMotion;
   const [searchResults, setSearchResults] = useState<DailyMemorySearchResult[]>(
     [],
   );
@@ -71,6 +81,12 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const searchRequestRef = useRef(0);
+
+  useEffect(() => {
+    if (!isSearchClosing) return;
+    const timer = window.setTimeout(() => setIsSearchRendered(false), 180);
+    return () => window.clearTimeout(timer);
+  }, [isSearchClosing]);
 
   // Dark mode
   const [isDarkMode, setIsDarkMode] = useState(false);
@@ -386,84 +402,97 @@ const DailyMemoryPanel: React.FC<DailyMemoryPanelProps> = ({
         onClose={handleClose}
       >
         <div className="space-y-4">
-          {/* Header with path, search, and create button */}
-          <div className="flex items-center justify-between gap-2">
-            <HoverTip content={t("workspace.openDirectory")}>
-              <p
-                className="text-sm text-fg-2 shrink-0 cursor-pointer hover:text-fg-1 transition-colors inline-flex items-center gap-1"
-                onClick={() => workspaceApi.openDirectory("memory")}
-              >
-                ~/.openclaw/workspace/memory/
-                <FolderOpen className="w-3.5 h-3.5" />
-              </p>
-            </HoverTip>
-            <div className="flex items-center gap-1.5">
-              <HoverTip content={t("workspace.dailyMemory.searchScopeHint")}>
-                <Button
-                  variant="ghost"
-                  size="icon"
-                  className="h-8 w-8"
-                  aria-label={t("workspace.dailyMemory.searchScopeHint")}
-                  aria-expanded={isSearchOpen}
-                  onClick={isSearchOpen ? closeSearch : openSearch}
+          <div>
+            {/* Header with path, search, and create button */}
+            <div className="flex items-center justify-between gap-2">
+              <HoverTip content={t("workspace.openDirectory")}>
+                <p
+                  className="text-sm text-fg-2 shrink-0 cursor-pointer hover:text-fg-1 transition-colors inline-flex items-center gap-1"
+                  onClick={() => workspaceApi.openDirectory("memory")}
                 >
-                  <Search className="w-4 h-4" />
-                </Button>
+                  ~/.openclaw/workspace/memory/
+                  <FolderOpen className="w-3.5 h-3.5" />
+                </p>
               </HoverTip>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={handleCreateToday}
-                className="gap-1.5"
-              >
-                <Plus className="w-3.5 h-3.5" />
-                {t("workspace.dailyMemory.createToday")}
-              </Button>
-            </div>
-          </div>
-
-          {/* Search bar */}
-          <AnimatePresence>
-            {isSearchOpen && (
-              <m.div
-                initial={{ height: 0, opacity: 0 }}
-                animate={{ height: "auto", opacity: 1 }}
-                exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.15 }}
-                className="overflow-hidden"
-              >
-                <div className="flex items-center gap-2">
-                  <div className="relative flex-1">
-                    <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-fg-2 pointer-events-none" />
-                    <Input
-                      ref={searchInputRef}
-                      value={searchTerm}
-                      onChange={(e) => handleSearchChange(e.target.value)}
-                      placeholder={t("workspace.dailyMemory.searchPlaceholder")}
-                      className="pl-8 pr-8 h-8 text-sm"
-                    />
-                    {searchTerm && (
-                      <button
-                        type="button"
-                        onClick={() => handleSearchChange("")}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 text-fg-2 hover:text-fg-1 transition-colors"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    )}
-                  </div>
+              <div className="flex items-center gap-1.5">
+                <HoverTip content={t("workspace.dailyMemory.searchScopeHint")}>
                   <Button
                     variant="ghost"
-                    size="sm"
-                    onClick={closeSearch}
-                    className="text-xs text-fg-2 h-8 px-2 shrink-0"
+                    size="icon"
+                    className="h-8 w-8"
+                    aria-label={t("workspace.dailyMemory.searchScopeHint")}
+                    aria-expanded={isSearchOpen}
+                    onClick={isSearchOpen ? closeSearch : openSearch}
                   >
-                    {t("workspace.dailyMemory.searchCloseHint")}
+                    <Search className="w-4 h-4" />
                   </Button>
-                </div>
-              </m.div>
-            )}
-          </AnimatePresence>
+                </HoverTip>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={handleCreateToday}
+                  className="gap-1.5"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  {t("workspace.dailyMemory.createToday")}
+                </Button>
+              </div>
+            </div>
+
+            {/* Search bar */}
+            <div
+              data-state={isSearchOpen ? "open" : "closed"}
+              aria-hidden={!isSearchOpen}
+              className={cn(
+                "grid motion-safe:transition-[grid-template-rows,opacity] motion-safe:duration-150 motion-safe:ease-out",
+                isSearchOpen
+                  ? "grid-rows-[1fr] opacity-100"
+                  : "grid-rows-[0fr] opacity-0 pointer-events-none",
+              )}
+              onTransitionEnd={(event) => {
+                if (event.target === event.currentTarget && !isSearchOpen) {
+                  setIsSearchRendered(false);
+                }
+              }}
+              {...(isSearchOpen ? {} : { inert: "" })}
+            >
+              <div className="min-h-0 overflow-hidden">
+                {isSearchRendered && (
+                  <div className="flex items-center gap-2 pt-4">
+                    <div className="relative flex-1">
+                      <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 w-3.5 h-3.5 text-fg-2 pointer-events-none" />
+                      <Input
+                        ref={searchInputRef}
+                        value={searchTerm}
+                        onChange={(e) => handleSearchChange(e.target.value)}
+                        placeholder={t(
+                          "workspace.dailyMemory.searchPlaceholder",
+                        )}
+                        className="pl-8 pr-8 h-8 text-sm"
+                      />
+                      {searchTerm && (
+                        <button
+                          type="button"
+                          onClick={() => handleSearchChange("")}
+                          className="absolute right-2 top-1/2 -translate-y-1/2 text-fg-2 hover:text-fg-1 transition-colors"
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                    </div>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={closeSearch}
+                      className="text-xs text-fg-2 h-8 px-2 shrink-0"
+                    >
+                      {t("workspace.dailyMemory.searchCloseHint")}
+                    </Button>
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
 
           {/* Content: search results or normal file list */}
           {isActiveSearch ? (

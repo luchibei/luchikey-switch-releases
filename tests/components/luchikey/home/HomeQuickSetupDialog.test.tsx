@@ -66,6 +66,9 @@ vi.mock("@/lib/api/relayAccount", async (importOriginal) => {
 });
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({ reportError: vi.fn() }),
+  useRelayAccountActions: () => ({ reportError: vi.fn() }),
+  useRelayErrorReporter: () =>
+    (() => ({ reportError: vi.fn() }))().reportError ?? (() => {}),
 }));
 
 import { HomeQuickSetupDialog } from "@/components/luchikey/home/HomeQuickSetupDialog";

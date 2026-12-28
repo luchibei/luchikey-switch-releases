@@ -13,6 +13,7 @@ import type { UsageTrendStatLike } from "@/components/usage/UsageTrendChart";
 
 const hoisted = vi.hoisted(() => ({
   firstDate: "2026-09-01",
+  firstDateCalls: [] as Array<{ filters: unknown; options: unknown }>,
   trends: [] as UsageTrendStatLike[],
   lastTrendProps: null as null | {
     range: {
@@ -27,11 +28,14 @@ const hoisted = vi.hoisted(() => ({
 }));
 
 vi.mock("@/lib/query/usage", () => ({
-  useUsageFirstDate: () => ({
-    isSuccess: true,
-    isPending: false,
-    data: hoisted.firstDate,
-  }),
+  useUsageFirstDate: (filters: unknown, options: unknown) => {
+    hoisted.firstDateCalls.push({ filters, options });
+    return {
+      isSuccess: true,
+      isPending: false,
+      data: hoisted.firstDate,
+    };
+  },
   useUsageTrends: () => ({
     isLoading: false,
     data: hoisted.trends,
@@ -277,6 +281,7 @@ describe("UsageHeatmap inline drawer & Shift+click range selection", () => {
 
   beforeEach(() => {
     hoisted.lastTrendProps = null;
+    hoisted.firstDateCalls = [];
     hoisted.firstDate = "2026-01-01";
     hoisted.trends = [
       makeStat(recentA, { requestCount: 12, totalCost: "2.00" }),
@@ -287,10 +292,13 @@ describe("UsageHeatmap inline drawer & Shift+click range selection", () => {
   });
 
   it("renders a Shift+click hint without any range-select switch", () => {
-    render(<UsageHeatmap metric="tokens" refreshIntervalMs={0} />);
+    render(<UsageHeatmap metric="tokens" refreshIntervalMs={5000} />);
 
     expect(screen.queryByRole("switch")).not.toBeInTheDocument();
     expect(screen.getByText("usage.heatmap.rangeHint")).toBeInTheDocument();
+    expect(hoisted.firstDateCalls.at(-1)?.options).toEqual({
+      refetchInterval: false,
+    });
   });
 
   it("expands inline drawer on day click and toggles closed on second click", () => {

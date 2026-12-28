@@ -102,4 +102,95 @@ describe("SegmentedSwitch", () => {
     expect(group).toHaveAttribute("data-tone", "outline");
     expect(button("中转站")).toHaveAttribute("aria-pressed", "true");
   });
+
+  it("renders a GPU translate3d sliding thumb when option geometry is available", () => {
+    const originalRaf = window.requestAnimationFrame;
+    const rafQueue: FrameRequestCallback[] = [];
+    window.requestAnimationFrame = (cb) => {
+      rafQueue.push(cb);
+      return rafQueue.length;
+    };
+
+    const defineBox = (
+      el: HTMLElement,
+      box: { left: number; top: number; width: number; height: number },
+    ) => {
+      Object.defineProperty(el, "offsetLeft", {
+        value: box.left,
+        configurable: true,
+      });
+      Object.defineProperty(el, "offsetTop", {
+        value: box.top,
+        configurable: true,
+      });
+      Object.defineProperty(el, "offsetWidth", {
+        value: box.width,
+        configurable: true,
+      });
+      Object.defineProperty(el, "offsetHeight", {
+        value: box.height,
+        configurable: true,
+      });
+    };
+
+    try {
+      const { rerender } = render(
+        <SegmentedSwitch<Mode>
+          options={OPTIONS}
+          value="relay"
+          onChange={vi.fn()}
+          ariaLabel="滑块测试"
+        />,
+      );
+      const group = screen.getByRole("group", { name: "滑块测试" });
+      const [first, second] = within(group).getAllByRole("button");
+      defineBox(first, { left: 2, top: 2, width: 84, height: 36 });
+      defineBox(second, { left: 88, top: 2, width: 72, height: 36 });
+
+      // 切换选项触发重新测量，生成纯 GPU translate3d 滑块
+      rerender(
+        <SegmentedSwitch<Mode>
+          options={OPTIONS}
+          value="official"
+          onChange={vi.fn()}
+          ariaLabel="滑块测试"
+        />,
+      );
+      const thumb = group.querySelector<HTMLElement>("[data-lk-seg-thumb]");
+      expect(thumb).not.toBeNull();
+      expect(thumb?.tagName).toBe("DIV");
+      expect(thumb?.style.transform).toBe("translate3d(88px, 2px, 0)");
+      expect(thumb?.style.width).toBe("72px");
+      expect(thumb?.style.height).toBe("36px");
+      expect(group).toHaveAttribute("data-lk-seg-thumb", "on");
+
+      // 切回第一项：transform 跟随更新
+      rerender(
+        <SegmentedSwitch<Mode>
+          options={OPTIONS}
+          value="relay"
+          onChange={vi.fn()}
+          ariaLabel="滑块测试"
+        />,
+      );
+      expect(
+        group.querySelector<HTMLElement>("[data-lk-seg-thumb]")?.style
+          .transform,
+      ).toBe("translate3d(2px, 2px, 0)");
+
+      // value=null 时卸载滑块
+      rerender(
+        <SegmentedSwitch<Mode>
+          options={OPTIONS}
+          value={null}
+          onChange={vi.fn()}
+          ariaLabel="滑块测试"
+        />,
+      );
+      expect(group.querySelector("[data-lk-seg-thumb]")).toBeNull();
+      expect(group).not.toHaveAttribute("data-lk-seg-thumb");
+    } finally {
+      window.requestAnimationFrame = originalRaf;
+    }
+  });
 });

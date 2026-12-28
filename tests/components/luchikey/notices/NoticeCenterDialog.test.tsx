@@ -51,6 +51,8 @@ vi.mock("@/lib/api/relayLottery", async (importOriginal) => ({
 vi.mock("@/components/luchikey/lottery/lotteryIntent", () => lotteryIntent);
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => (() => account)().reportError ?? (() => {}),
 }));
 vi.mock("@/lib/toast", () => ({ toast }));
 vi.mock("@/lib/clipboard", () => ({ copyText }));

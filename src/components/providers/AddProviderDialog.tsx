@@ -26,10 +26,6 @@ import {
 import { AuthSettingsPanel } from "@/components/providers/AuthSettingsPanel";
 import { UniversalProviderFormModal } from "@/components/universal/UniversalProviderFormModal";
 import { UniversalProviderPanel } from "@/components/universal";
-import { providerPresets } from "@/config/claudeProviderPresets";
-import { codexProviderPresets } from "@/config/codexProviderPresets";
-import { geminiProviderPresets } from "@/config/geminiProviderPresets";
-import { claudeDesktopProviderPresets } from "@/config/claudeDesktopProviderPresets";
 import { extractCodexBaseUrl } from "@/utils/codexConfigUtils";
 import { extractGrokBuildBaseUrl } from "@/utils/grokBuildConfig";
 import { GROKBUILD_OFFICIAL_PROVIDER_ID } from "@/utils/providerCapabilities";
@@ -82,6 +78,15 @@ export function AddProviderDialog({
     selectorCount.current += 1;
     return () => {
       selectorCount.current -= 1;
+    };
+  }, []);
+  const pendingLoadCount = useRef(0);
+  const [pendingLoadVersion, setPendingLoadVersion] = useState(0);
+  const registerPendingLoad = useCallback(() => {
+    pendingLoadCount.current += 1;
+    return () => {
+      pendingLoadCount.current = Math.max(0, pendingLoadCount.current - 1);
+      setPendingLoadVersion((version) => version + 1);
     };
   }, []);
   const [authSettingsTarget, setAuthSettingsTarget] =
@@ -239,9 +244,17 @@ export function AddProviderDialog({
       setStep,
       host: pickerHost,
       registerSelector,
+      registerPendingLoad,
       openAuthCenter: handleOpenAuthCenter,
     }),
-    [appId, step, pickerHost, registerSelector, handleOpenAuthCenter],
+    [
+      appId,
+      step,
+      pickerHost,
+      registerSelector,
+      registerPendingLoad,
+      handleOpenAuthCenter,
+    ],
   );
   const handlePanelClose = useCallback(() => {
     if (authSettingsTarget) {
@@ -331,6 +344,9 @@ export function AddProviderDialog({
         ...(values.meta ? { meta: values.meta } : {}),
       };
       if (appId === "claude-desktop" && values.presetId) {
+        const { claudeDesktopProviderPresets } = await import(
+          "@/config/claudeDesktopProviderPresets"
+        );
         const presetIndex = parseInt(
           values.presetId.replace("claude-desktop-", ""),
         );
@@ -370,6 +386,9 @@ export function AddProviderDialog({
 
         if (values.presetId) {
           if (appId === "claude") {
+            const { providerPresets } = await import(
+              "@/config/claudeProviderPresets"
+            );
             const presets = providerPresets;
             const presetIndex = parseInt(
               values.presetId.replace("claude-", ""),
@@ -385,6 +404,9 @@ export function AddProviderDialog({
               }
             }
           } else if (appId === "codex") {
+            const { codexProviderPresets } = await import(
+              "@/config/codexProviderPresets"
+            );
             const presets = codexProviderPresets;
             const presetIndex = parseInt(values.presetId.replace("codex-", ""));
             if (
@@ -398,6 +420,9 @@ export function AddProviderDialog({
               }
             }
           } else if (appId === "gemini" || appId === "agy") {
+            const { geminiProviderPresets } = await import(
+              "@/config/geminiProviderPresets"
+            );
             const presets = geminiProviderPresets;
             const presetIndex = parseInt(
               values.presetId.replace("gemini-", ""),
@@ -413,6 +438,9 @@ export function AddProviderDialog({
               }
             }
           } else if (appId === "claude-desktop") {
+            const { claudeDesktopProviderPresets } = await import(
+              "@/config/claudeDesktopProviderPresets"
+            );
             const presets = claudeDesktopProviderPresets;
             const presetIndex = parseInt(
               values.presetId.replace("claude-desktop-", ""),
@@ -533,12 +561,17 @@ export function AddProviderDialog({
   const waitingForClaudeBase = appId === "claude" && !claudeBaseLoaded;
 
   // 表单已经挂上、却没有预设选择器（没有预设可选的表单）：直接进第 2 步。
-  // 子组件的 effect 先于这里执行，选择器在同一次提交里已经登记过了。
+  // 子组件的 effect 先于这里执行，选择器或懒加载占位在同一次提交里已经登记过了。
   useEffect(() => {
-    if (open && !waitingForClaudeBase && selectorCount.current === 0) {
+    if (
+      open &&
+      !waitingForClaudeBase &&
+      pendingLoadCount.current === 0 &&
+      selectorCount.current === 0
+    ) {
       setStep("form");
     }
-  }, [open, waitingForClaudeBase, appId]);
+  }, [open, waitingForClaudeBase, appId, pendingLoadVersion]);
 
   const footer =
     step === "form" && !accountLogin
@@ -662,6 +695,7 @@ export function AddProviderDialog({
 
       <AuthSettingsPanel
         target={authSettingsTarget}
+        preload={open && !onOpenAuthCenter}
         onClose={() => setAuthSettingsTarget(null)}
       />
       {conflictDialog}

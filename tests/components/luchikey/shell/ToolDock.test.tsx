@@ -55,5 +55,7 @@ describe("ToolDock short labels", () => {
     const stepBtn = screen.getByRole("button", { name: "Step Code" });
     expect(stepBtn).toHaveTextContent("Step");
     expect(stepBtn).not.toHaveTextContent("Step Code");
+    expect(stepBtn.className).toContain("motion-safe:active:scale-[0.97]");
+    expect(stepBtn.className).toContain("motion-safe:transition-transform");
   });
 });

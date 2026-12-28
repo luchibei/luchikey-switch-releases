@@ -21,7 +21,7 @@ import {
   isSameSessionTarget,
 } from "../../account/accountQueries";
 import { relayQueryKeys } from "../../account/queries";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayAccountActions } from "../../account/RelayAccountProvider";
 import {
   codeProblem,
   confirmProblem,
@@ -144,7 +144,7 @@ function shownErrors(
 export function useLoginEmailForm(mode: BindMode, control: DialogControl) {
   const { t } = useTranslation();
   const queryClient = useContext(QueryClientContext);
-  const { endSession, reportError } = useRelayAccount();
+  const { endSession, reportError } = useRelayAccountActions();
   const refs: Record<BindField, RefObject<HTMLInputElement>> = {
     email: useRef<HTMLInputElement>(null),
     code: useRef<HTMLInputElement>(null),

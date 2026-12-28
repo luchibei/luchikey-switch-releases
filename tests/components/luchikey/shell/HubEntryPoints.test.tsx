@@ -29,6 +29,8 @@ const toast = vi.hoisted(() => ({
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
   useOptionalRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => () => {},
 }));
 vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   ...(await importOriginal<

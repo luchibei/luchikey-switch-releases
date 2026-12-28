@@ -4,7 +4,7 @@ import { QueryClientContext } from "@tanstack/react-query";
 import { maskEmail } from "@/components/luchikey/kit";
 import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 import { isRelayError } from "@/lib/api/relayAccount";
-import { openRelayStudio, type StudioTarget } from "@/lib/api/relayStudio";
+import type { StudioTarget } from "@/lib/api/relayStudio";
 import { settingsApi } from "@/lib/api/settings";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
@@ -13,6 +13,9 @@ import {
   captureProfileTarget,
   isSameSessionTarget,
 } from "../account/accountQueries";
+import { lazyModule } from "../account/queries";
+
+const loadRelayStudio = lazyModule(() => import("@/lib/api/relayStudio"));
 
 const COOLDOWN_MS = 2000;
 
@@ -140,6 +143,7 @@ export function useOpenStudio() {
       : null;
     setTargetOpening(target, true);
     try {
+      const { openRelayStudio } = await loadRelayStudio();
       const res = await openRelayStudio(target);
       if (
         requestEpoch !== launchEpoch ||

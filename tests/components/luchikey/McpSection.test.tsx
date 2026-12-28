@@ -36,6 +36,17 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
     openLogin: vi.fn(),
     reportError: vi.fn(),
   }),
+  useRelayAccountActions: () => ({
+    signedIn: true,
+    openLogin: vi.fn(),
+    reportError: vi.fn(),
+  }),
+  useRelayErrorReporter: () =>
+    (() => ({
+      signedIn: true,
+      openLogin: vi.fn(),
+      reportError: vi.fn(),
+    }))().reportError ?? (() => {}),
 }));
 
 const VALID_GRANT_ID = "A".repeat(43);

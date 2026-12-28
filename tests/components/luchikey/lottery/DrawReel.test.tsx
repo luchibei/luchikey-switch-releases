@@ -62,6 +62,9 @@ vi.mock("framer-motion", async (importOriginal) => ({
   ...(await importOriginal<typeof import("framer-motion")>()),
   useReducedMotion: () => reduced.value,
 }));
+vi.mock("@/hooks/usePrefersReducedMotion", () => ({
+  usePrefersReducedMotion: () => reduced.value,
+}));
 
 import { DrawReel } from "@/components/luchikey/lottery/DrawReel";
 import { LotteryPage } from "@/components/luchikey/lottery/LotteryPage";

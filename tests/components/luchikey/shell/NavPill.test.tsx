@@ -67,6 +67,34 @@ describe("NavPill new-item dot", () => {
     expect(dot?.className).toContain("ring-2");
   });
 
+  it.each([false, true])(
+    "adds high-contrast ring on ok dot when current is true and press scale rebound (rail=%s)",
+    (rail) => {
+      render(
+        <ShellRailContext.Provider value={rail}>
+          <NavPill
+            label="服务状态"
+            icon={Sparkles}
+            tone="blue"
+            current
+            onClick={vi.fn()}
+            dot
+            dotTone="ok"
+          />
+        </ShellRailContext.Provider>,
+      );
+      const pill = screen.getByRole("button", { name: "服务状态" });
+      expect(pill.className).toContain("motion-safe:active:scale-[0.97]");
+      expect(pill.className).toContain("transform");
+      const dot = Array.from(
+        pill.querySelectorAll("span[aria-hidden='true']"),
+      ).find((el) => el.className.includes("h-2 w-2"));
+      expect(dot?.className).toContain("bg-success");
+      expect(dot?.className).toContain("ring-2");
+      expect(dot?.className).toContain("ring-[color:var(--lk-navy-fg)]");
+    },
+  );
+
   it("positions draws badge away from dot in rail mode", () => {
     render(
       <ShellRailContext.Provider value>

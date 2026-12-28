@@ -25,7 +25,7 @@ import {
 import { cn } from "@/lib/utils";
 import { useProvidersQuery } from "@/lib/query/queries";
 import type { ProviderFormData } from "@/lib/schemas/provider";
-import { piPresetModelSources } from "@/config/presetModelMetadata";
+import { piPresetModelSources } from "./helpers/piPresetModelSources";
 import {
   WORKBUDDY_ACCOUNT_AUTH_PROVIDER,
   WORKBUDDY_DEFAULT_CONFIG,

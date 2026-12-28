@@ -8,6 +8,9 @@ import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({ reportError: vi.fn() }),
+  useRelayAccountActions: () => ({ reportError: vi.fn() }),
+  useRelayErrorReporter: () =>
+    (() => ({ reportError: vi.fn() }))().reportError ?? (() => {}),
 }));
 
 import { KeyRow } from "@/components/luchikey/keys/KeyRow";

@@ -9,10 +9,11 @@ import {
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
-import { mcpGatewayApi } from "@/lib/api/relayMcp";
 import { toast } from "@/lib/toast";
-import { relayQueryKeys } from "../../account/queries";
+import { lazyModule, relayQueryKeys } from "../../account/queries";
 import { useRelayAccount } from "../../account/RelayAccountProvider";
+
+const loadMcpGatewayApi = lazyModule(() => import("@/lib/api/relayMcp"));
 
 const McpConsentDialog = lazy(() =>
   import("./McpConsentDialog").then((m) => ({ default: m.McpConsentDialog })),
@@ -55,6 +56,7 @@ export function McpDeepLinkDialog() {
     try {
       do {
         pendingQueuedRef.current = false;
+        const { mcpGatewayApi } = await loadMcpGatewayApi();
         const pending = await mcpGatewayApi.takePendingAuthLink();
         if (epoch !== ownerEpochRef.current || isOpenRef.current) return;
         const trimmed = pending?.trim();
@@ -101,8 +103,8 @@ export function McpDeepLinkDialog() {
     // 冷启动带着 mcp-authorize 深链接启动且处于「先不登录」/未登录状态时，提示并拉起登录页（不提前消费队列）
     if (!loading && !signedIn && !promptedPendingRef.current) {
       let active = true;
-      void mcpGatewayApi
-        .hasPendingAuthLink()
+      void loadMcpGatewayApi()
+        .then(({ mcpGatewayApi }) => mcpGatewayApi.hasPendingAuthLink())
         .then((hasPending) => {
           if (!active || !hasPending || promptedPendingRef.current) return;
           promptedPendingRef.current = true;

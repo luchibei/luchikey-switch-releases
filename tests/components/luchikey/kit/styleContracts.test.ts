@@ -125,4 +125,84 @@ describe("theme.css contracts", () => {
       darkStart,
     );
   });
+
+  it("defines WCAG control border, card-fixed alert chips, unified control radius, and motion tokens", () => {
+    expect(light).toContain("--lk-control-border: #7e88a3;");
+    expect(dark).toContain("--lk-control-border: #6d789c;");
+    expect(css).toContain("--border-strong: var(--lk-control-border);");
+    expect(light).toContain("--lk-ui-radius-control: 12px;");
+    expect(light).toContain("--lk-ease-out: cubic-bezier(0.2, 0, 0, 1);");
+    expect(light).toContain("--lk-dur-fast: 140ms;");
+    expect(light).toContain("--lk-dur-base: 200ms;");
+
+    // 会员卡提示胶囊使用不随 .dark 变暗的卡面安全 token
+    for (const token of [
+      "--lk-card-warn-bg",
+      "--lk-card-warn-fg",
+      "--lk-card-danger-bg",
+      "--lk-card-danger-fg",
+      "--lk-card-neutral-bg",
+      "--lk-card-neutral-fg",
+    ]) {
+      expect(light).toContain(`${token}:`);
+      expect(dark).not.toContain(`${token}:`);
+    }
+  });
+});
+
+describe("A2/A3/A6/B3 shell, reskin, studio and field contracts", () => {
+  const shellCss = read("shell", "shell.css");
+  const reskinCss = read("reskin.css");
+  const kitCss = read("kit", "kit.css");
+  const fieldStyles = read("kit", "fieldStyles.ts");
+  const studioMenu = read("studio", "StudioMenu.tsx");
+
+  it("A2: keeps MemberCard subscription meter visible at default 650px height and hides only <= 619px", () => {
+    const under659 = mediaBlock(shellCss, "(max-height: 659px)");
+    const under619 = mediaBlock(shellCss, "(max-height: 619px)");
+    expect(under659).not.toContain("[data-lk-card-meter]");
+    expect(under619).toContain("[data-lk-card-meter]");
+    expect(under619).toContain("display: none");
+  });
+
+  it("A3: eliminates content-layer glass blur, low-contrast purple focus ring, and lifts input borders", () => {
+    expect(reskinCss).toMatch(
+      /:root\[data-lk-shell="on"\] \.lk-sheet \.glass \{[\s\S]*?backdrop-filter:\s*none;/,
+    );
+    expect(reskinCss).toContain("--lk-control-border");
+    expect(fieldStyles).toContain("border-[color:var(--lk-control-border)]");
+    expect(fieldStyles).toContain("rounded-[12px]");
+    expect(fieldStyles).toContain("h-[calc(var(--h-control)_+_4px)]");
+    expect(studioMenu).not.toContain("focus-visible:outline-none");
+    expect(studioMenu).not.toContain("focus-visible:ring-[color-mix");
+  });
+
+  it("A6: aligns AppPageHeader and SheetHeader geometry with a single bottom divider and reskins HelpTip", () => {
+    expect(reskinCss).toContain("--lk-reskin-header-height: 80px;");
+    expect(reskinCss).toContain(
+      "--lk-reskin-title-size: calc(var(--fs-page) + 4px);",
+    );
+    expect(reskinCss).toContain("padding-inline: 30px;");
+    expect(reskinCss).toContain("border-bottom-color: var(--lk-line);");
+    expect(reskinCss).toMatch(
+      /\[data-radix-popper-content-wrapper\] > \.bg-surface \{[\s\S]*?border-radius:\s*14px;[\s\S]*?box-shadow:\s*var\(--lk-shadow-raised\);/,
+    );
+    expect(shellCss).toContain("min-height: 80px;");
+    expect(shellCss).not.toContain(".lk-sheet-header::after");
+  });
+
+  it("B3: defines GPU transform SegmentedSwitch thumb and 150ms PageLoading anti-flash delay", () => {
+    expect(kitCss).toContain(".lk-seg-thumb");
+    expect(kitCss).toContain("will-change: transform;");
+    const motionOk = mediaBlock(
+      kitCss,
+      "(prefers-reduced-motion: no-preference)",
+    );
+    expect(motionOk).toContain('.lk-seg-thumb[data-ready="true"]');
+    expect(motionOk).toContain("transition: transform var(--lk-dur-base");
+    expect(shellCss).toContain("@keyframes lk-loading-reveal");
+    expect(shellCss).toContain(
+      '.lk-sheet [data-lk-page-stage] > div > [role="status"]:only-child',
+    );
+  });
 });

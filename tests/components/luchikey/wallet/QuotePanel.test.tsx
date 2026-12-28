@@ -1,5 +1,5 @@
 import { beforeAll, describe, expect, it } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import i18n from "i18next";
 import { EDITION_MESSAGES } from "@/i18n/brand";
 import { BonusNoticeCard } from "@/components/luchikey/wallet/payment/BonusNoticeCard";
@@ -13,10 +13,32 @@ beforeAll(() => {
 });
 
 describe("BonusNoticeCard", () => {
-  it("applies shrink-0 on outer container so flex parents do not clip notice text", () => {
-    render(<BonusNoticeCard notice="本周充值满 100 送 5%" />);
+  it("applies shrink-0 without nested max-h scrollbar and clamps long notice with expand toggle (A5)", () => {
+    const { rerender } = render(
+      <BonusNoticeCard notice="本周充值满 100 送 5%" />,
+    );
     const note = screen.getByRole("note");
     expect(note.className).toContain("shrink-0");
+    expect(note.className).not.toContain("max-h-[160px]");
+    expect(note.className).not.toContain("overflow-y-auto");
+    expect(screen.queryByRole("button", { name: "展开全文" })).toBeNull();
+
+    rerender(
+      <BonusNoticeCard
+        notice={"第一行说明\n第二行说明\n第三行说明\n第四行更多活动规则"}
+      />,
+    );
+    const md = note.querySelector("[data-notice-markdown]");
+    expect(md?.className).toContain("line-clamp-3");
+
+    const toggle = screen.getByRole("button", { name: "展开全文" });
+    expect(toggle).toHaveAttribute("aria-expanded", "false");
+    fireEvent.click(toggle);
+    expect(md?.className).not.toContain("line-clamp-3");
+    const collapse = screen.getByRole("button", { name: "收起" });
+    expect(collapse).toHaveAttribute("aria-expanded", "true");
+    fireEvent.click(collapse);
+    expect(md?.className).toContain("line-clamp-3");
   });
 });
 

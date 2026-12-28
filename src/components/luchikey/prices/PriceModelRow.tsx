@@ -18,9 +18,11 @@ import {
   resolveEffectiveRates,
   resolveOfficialDisplayCurrency,
   resolveOfficialSourceCurrency,
+  resolvePeakMultiplier,
+  resolveTimePricingMultiplier,
   type PriceDisplayCurrency,
 } from "@/lib/luchikey/modelPrice";
-import { isInputOnlyModel } from "@/lib/luchikey/priceTiers";
+import { groupPeakWindow, isInputOnlyModel } from "@/lib/luchikey/priceTiers";
 import { formatPlatformName } from "@/lib/luchikey/relay";
 import { cn } from "@/lib/utils";
 import { CopyModelButton } from "./PriceFilters";
@@ -31,6 +33,7 @@ import {
   tokenScaleForUnit,
   type PriceTokenUnit,
 } from "./priceLines";
+import { usePeakClockSelector } from "./usePeakClock";
 
 interface PriceModelRowProps {
   group: PricingGroup;
@@ -76,6 +79,28 @@ export const PriceModelRow = memo(function PriceModelRow({
     () => setOfficialTiersOpen((v) => !v),
     [],
   );
+
+  const hasTimeRate =
+    groupPeakWindow(group) !== null ||
+    (model.timePricing?.periods.length ?? 0) > 0;
+  // 仅当存在高峰/分时段配置且未显式传 now 时订阅共享分钟时钟；仅在跨峰谷边界时才触发该行重渲染
+  usePeakClockSelector(hasTimeRate && now === undefined, (nowMs) => {
+    if (!hasTimeRate || now !== undefined) return "";
+    const d = new Date(nowMs);
+    const peak = resolvePeakMultiplier(
+      group,
+      serverTimezone,
+      serverUtcOffset,
+      d,
+    );
+    const period = resolveTimePricingMultiplier(
+      model.timePricing,
+      d,
+      serverTimezone,
+      serverUtcOffset,
+    );
+    return `${peak.active ? 1 : 0}:${peak.multiplier}:${period.active ? 1 : 0}:${period.multiplier}`;
+  });
 
   const rates = resolveEffectiveRates(group, model, {
     groupRates,

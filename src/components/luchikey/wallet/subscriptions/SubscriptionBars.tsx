@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { QuotaBar } from "@/components/luchikey/kit";
 import type { RelaySubscription } from "@/lib/api/relaySubscriptions";
@@ -7,6 +7,10 @@ import {
   formatResetCountdown,
   subscriptionWindowProgress,
 } from "@/lib/luchikey/subscription";
+import {
+  bumpSharedMinuteClock,
+  useSharedMinuteClock,
+} from "../useSharedMinuteClock";
 
 export function SubscriptionBars({
   subscription,
@@ -17,34 +21,8 @@ export function SubscriptionBars({
 }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const [fallbackNow, setFallbackNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (nowMs !== undefined) return;
-    let timer: number | null = null;
-    const tick = () => {
-      if (!document.hidden) setFallbackNow(Date.now());
-    };
-    const start = () => {
-      if (timer !== null) window.clearInterval(timer);
-      timer = window.setInterval(tick, 60_000);
-    };
-    const onVisibility = () => {
-      if (!document.hidden) {
-        setFallbackNow(Date.now());
-        start();
-      } else if (timer !== null) {
-        window.clearInterval(timer);
-        timer = null;
-      }
-    };
-    if (!document.hidden) start();
-    document.addEventListener("visibilitychange", onVisibility);
-    return () => {
-      if (timer !== null) window.clearInterval(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
-    };
-  }, [nowMs]);
-  const effectiveNow = nowMs ?? fallbackNow;
+  const sharedNow = useSharedMinuteClock(nowMs === undefined);
+  const effectiveNow = nowMs ?? sharedNow;
   const rows = subscriptionWindowProgress(subscription, effectiveNow);
 
   // 跨午夜/窗口重置边界时立即触发刷新，避免等满 60 秒才清零
@@ -61,7 +39,7 @@ export function SubscriptionBars({
     const delayMs = Math.max(10, nextResetAtMs - Date.now() + 20);
     if (delayMs > 24 * 60 * 60 * 1000) return;
     const timer = window.setTimeout(() => {
-      if (!document.hidden) setFallbackNow(Date.now());
+      bumpSharedMinuteClock();
     }, delayMs);
     return () => window.clearTimeout(timer);
   }, [nowMs, nextResetAtMs]);

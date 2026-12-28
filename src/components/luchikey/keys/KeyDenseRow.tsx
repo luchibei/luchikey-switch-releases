@@ -140,9 +140,13 @@ export const KeyDenseRow = memo(function KeyDenseRow(props: KeyRowProps) {
           {tone === "default" ? (
             <span
               aria-hidden="true"
-              className="h-9 w-1.5 shrink-0 rounded-full"
-              style={{ background: `var(--lk-key-${tone}-from)` }}
-            />
+              className="flex w-4 shrink-0 justify-center"
+            >
+              <span
+                className="h-9 w-1.5 rounded-full"
+                style={{ background: `var(--lk-key-${tone}-from)` }}
+              />
+            </span>
           ) : (
             <ToolGlyph app={tone} size={16} />
           )}

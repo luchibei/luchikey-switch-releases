@@ -1,3 +1,4 @@
+import { memo } from "react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import i18n from "i18next";
@@ -35,7 +36,12 @@ vi.mock("@/lib/toast", () => ({ toast }));
 
 import {
   RelayAccountProvider,
+  useOptionalRelayAccount,
+  useOptionalRelayAccountActions,
   useRelayAccount,
+  useRelayAccountActions,
+  useRelayErrorReporter,
+  type RelayAccountActionsValue,
   type RelayAccountContextValue,
 } from "@/components/luchikey/account/RelayAccountProvider";
 import { relayQueryKeys } from "@/components/luchikey/account/queries";
@@ -426,5 +432,150 @@ describe("RelayAccountProvider and the lucky draw", () => {
     expect(localStorage.getItem("luchikey.keys.listPrefs.v1")).toBeNull();
     expect(localStorage.getItem("luchikey.prices.filters.v1")).toBeNull();
     expect(localStorage.getItem("luchikey.prices.currency.v1")).toBeNull();
+  });
+});
+
+describe("B1 RelayAccountProvider state/actions context split", () => {
+  it("does not re-render pure action/error-reporter consumers when volatile state changes", async () => {
+    let actionsRenders = 0;
+    let optionalActionsRenders = 0;
+    let reporterRenders = 0;
+    let stateRenders = 0;
+    const seenActions: RelayAccountActionsValue[] = [];
+    const seenReporters: Array<(error: unknown) => void> = [];
+
+    const ActionsOnly = memo(function ActionsOnly() {
+      actionsRenders += 1;
+      const actions = useRelayAccountActions();
+      seenActions.push(actions);
+      return <span data-testid="actions-only">ok</span>;
+    });
+
+    const OptionalActionsOnly = memo(function OptionalActionsOnly() {
+      optionalActionsRenders += 1;
+      const actions = useOptionalRelayAccountActions();
+      return (
+        <span data-testid="opt-actions-only">{actions ? "yes" : "no"}</span>
+      );
+    });
+
+    const ReporterOnly = memo(function ReporterOnly() {
+      reporterRenders += 1;
+      const reportError = useRelayErrorReporter();
+      seenReporters.push(reportError);
+      return <span data-testid="reporter-only">ok</span>;
+    });
+
+    function StateProbe() {
+      stateRenders += 1;
+      context = useRelayAccount();
+      return (
+        <div data-testid="split-state">
+          {context.signedIn ? context.status?.user?.email : "signed-out"}|
+          {context.loginOpen ? "open" : "closed"}|
+          {context.gatewayError ?? "no-gw-err"}|
+          {context.loginNotice?.kind ?? "no-notice"}
+        </div>
+      );
+    }
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    relayAccountApi.dashboard.mockRejectedValueOnce({
+      kind: "network",
+      message: "offline",
+    });
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <RelayAccountProvider>
+          <StateProbe />
+          <ActionsOnly />
+          <OptionalActionsOnly />
+          <ReporterOnly />
+        </RelayAccountProvider>
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("split-state")).toHaveTextContent("a@x.io"),
+    );
+
+    const rendersBeforeMutations = stateRenders;
+    expect(actionsRenders).toBe(1);
+    expect(optionalActionsRenders).toBe(1);
+    expect(reporterRenders).toBe(1);
+
+    // 触发网关错误 -> 消除错误 -> 登录提示 -> 开关登录页 -> 会话过期 -> 切账号登录
+    await queryClient
+      .fetchQuery({
+        queryKey: relayQueryKeys.dashboard,
+        queryFn: () => relayAccountApi.dashboard(),
+      })
+      .catch(() => {});
+    await waitFor(() => expect(context.gatewayError).not.toBeNull());
+
+    act(() => context.dismissGatewayError());
+    act(() =>
+      context.showLoginNotice({ kind: "passwordReset", email: "a@x.io" }),
+    );
+    act(() => context.openLogin());
+    act(() => context.closeLogin());
+
+    relayAccountApi.status.mockResolvedValue(signedOut);
+    act(() =>
+      seenReporters[0]({
+        kind: "sessionExpired",
+        reason: "TOKEN_EXPIRED",
+        status: 401,
+        message: "expired",
+      }),
+    );
+    await waitFor(() => expect(context.sessionExpired).toBe(true));
+
+    act(() => context.completeLogin(account(2, "b@x.io")));
+    expect(screen.getByTestId("split-state")).toHaveTextContent("b@x.io");
+
+    // 易变状态消费者发生了多次更新，但纯 action / reportError 消费者 0 次额外重渲染
+    expect(stateRenders).toBeGreaterThan(rendersBeforeMutations);
+    expect(actionsRenders).toBe(1);
+    expect(optionalActionsRenders).toBe(1);
+    expect(reporterRenders).toBe(1);
+    expect(seenActions).toHaveLength(1);
+    expect(seenReporters).toHaveLength(1);
+  });
+
+  it("handles outside-provider calls safely for optional hooks and throws for required hooks", () => {
+    let optionalAccount: RelayAccountContextValue | null | undefined;
+    let optionalActions: RelayAccountActionsValue | null | undefined;
+    let reporter: ((error: unknown) => void) | undefined;
+
+    function OutsideOptional() {
+      optionalAccount = useOptionalRelayAccount();
+      optionalActions = useOptionalRelayAccountActions();
+      reporter = useRelayErrorReporter();
+      return null;
+    }
+
+    render(<OutsideOptional />);
+    expect(optionalAccount).toBeNull();
+    expect(optionalActions).toBeNull();
+    expect(typeof reporter).toBe("function");
+    expect(() => reporter?.(new Error("ignored"))).not.toThrow();
+
+    function OutsideRequired() {
+      useRelayAccountActions();
+      return null;
+    }
+
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      expect(() => render(<OutsideRequired />)).toThrow(
+        "useRelayAccountActions must be used inside RelayAccountProvider",
+      );
+    } finally {
+      errSpy.mockRestore();
+    }
   });
 });

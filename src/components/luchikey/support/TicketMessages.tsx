@@ -10,6 +10,14 @@ import { isSendingMessage } from "./ticketForm";
 
 const NEAR_BOTTOM_PX = 40;
 
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 /** 附件体积展示：整数不带 `.0` */
 function formatAttachmentSize(bytes: number): string {
   if (!Number.isFinite(bytes) || bytes < 0) return "";
@@ -79,7 +87,10 @@ export function TicketMessages({
     const node = scrollRef.current;
     if (!node) return;
     if (typeof node.scrollTo === "function") {
-      node.scrollTo({ top: node.scrollHeight, behavior: "smooth" });
+      node.scrollTo({
+        top: node.scrollHeight,
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
     } else {
       node.scrollTop = node.scrollHeight;
     }

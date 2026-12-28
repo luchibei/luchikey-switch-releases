@@ -75,6 +75,21 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
     openLogin: vi.fn(),
     reportError: vi.fn(),
   }),
+  useRelayAccountActions: () => ({
+    loading: false,
+    signedIn: true,
+    status: { user: { id: 1 } },
+    openLogin: vi.fn(),
+    reportError: vi.fn(),
+  }),
+  useRelayErrorReporter: () =>
+    (() => ({
+      loading: false,
+      signedIn: true,
+      status: { user: { id: 1 } },
+      openLogin: vi.fn(),
+      reportError: vi.fn(),
+    }))().reportError ?? (() => {}),
 }));
 
 import { KeysPage } from "@/components/luchikey/keys/KeysPage";

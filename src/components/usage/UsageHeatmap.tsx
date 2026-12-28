@@ -403,7 +403,7 @@ function useAllSpansDailyTrends(
   refreshIntervalMs: number,
 ) {
   const refetchInterval = refreshIntervalMs > 0 ? refreshIntervalMs : false;
-  const firstDateQuery = useUsageFirstDate(filters, { refetchInterval });
+  const firstDateQuery = useUsageFirstDate(filters, { refetchInterval: false });
   const today = startOfDay(new Date());
   const spanCount = firstDateQuery.isSuccess
     ? spanCountFor(firstDateQuery.data, today)

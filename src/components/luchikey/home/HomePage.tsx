@@ -1,7 +1,14 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { House, RefreshCw } from "lucide-react";
+import { ChevronDown, ChevronUp, House, RefreshCw } from "lucide-react";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { RELAY_APPS, type RelayAppId } from "@/config/edition";
 import { providersApi } from "@/lib/api";
@@ -39,12 +46,16 @@ import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { CodexWsReminder } from "./CodexWsReminder";
 import { useHomeGreeting } from "./greeting";
 import {
+  collectSubscriptionNotices,
   ExpiredNotice,
   SignedOutCard,
-  SubscriptionNotices,
+  SubscriptionNoticeBanner,
 } from "./HomeNotices";
 import { HomeSection } from "./HomeSection";
-import { LowBalanceBanner } from "./LowBalanceBanner";
+import {
+  LowBalanceBannerView,
+  useLowBalanceBannerState,
+} from "./LowBalanceBanner";
 import { NewUserChecklist } from "./NewUserChecklist";
 import { RecentUsage } from "./RecentUsage";
 import { TodayStrip } from "./TodayStrip";
@@ -52,9 +63,12 @@ import { ToolCard } from "./ToolCard";
 import { useSharedProxyRunning } from "./useToolTile";
 import { USAGE_HEADING_ID, UsageOverview } from "./UsageOverview";
 
-/** 4 张工具卡：默认 2×2，宽屏 4×1，避免出现 3+1 孤行。 */
+/** 4 张工具卡：默认 2×2，宽屏 4×1，避免出现 3+1 孤行与 1360px 窄卡片挤压。 */
 const TOOL_GRID_CLASS =
-  "grid grid-cols-1 gap-3.5 sm:grid-cols-2 min-[1360px]:grid-cols-4";
+  "grid grid-cols-1 gap-3.5 sm:grid-cols-2 min-[1500px]:grid-cols-4";
+
+/** 首页顶部状态横幅初始最多展示 2 条高优先级提醒，余项折叠避免把首屏工具挤出视口 */
+const MAX_VISIBLE_TOP_ALERTS = 2;
 
 /** 滚到下面的「用量概览」（减少动态效果时直接跳过去） */
 function scrollToUsageOverview(): void {
@@ -145,7 +159,11 @@ export function HomePage({
   const proxyRunning = useSharedProxyRunning();
   const support = useSupportCenter();
   const payment = usePaymentCenter();
-  const canTopUp = useTopUpState() === "available";
+  const topUpState = useTopUpState();
+  const canTopUp = topUpState === "available";
+  const viaRedeem = topUpState === "paymentOff";
+  const lowBalanceState = useLowBalanceBannerState();
+  const [alertsExpanded, setAlertsExpanded] = useState(false);
   const openConsole = useOpenRelayConsole();
   const greeting = useHomeGreeting(signedIn ? status?.user : null);
   const [setupApp, setSetupApp] = useState<RelayAppId | null>(null);
@@ -162,6 +180,7 @@ export function HomePage({
     prevAccountIdRef.current = accountId;
     if (!signedIn || switched) {
       setQuickSetup(null);
+      setAlertsExpanded(false);
       if (switched) setSetupApp(null);
     }
   }, [signedIn, accountId]);
@@ -238,6 +257,100 @@ export function HomePage({
     [signedIn],
   );
 
+  const openWallet = useCallback(() => onNavigate("lkWallet"), [onNavigate]);
+
+  const topAlertItems = useMemo(() => {
+    const items: Array<{ id: string; node: ReactNode }> = [];
+    if (sessionExpired) {
+      items.push({
+        id: "expired",
+        node: <ExpiredNotice error={sessionError} onSignIn={openLogin} />,
+      });
+    }
+    if (
+      signedIn &&
+      statusQuery.monitorEnabled &&
+      statusQuery.data?.overallHealth === "down"
+    ) {
+      items.push({
+        id: "outage",
+        node: (
+          <HomeDownBanner
+            onOpenStatus={handleOpenStatus}
+            onOpenSupport={
+              support.enabled ? () => support.openTickets() : undefined
+            }
+          />
+        ),
+      });
+    }
+    if (signedIn && lowBalanceState.visible && lowBalanceState.alert) {
+      items.push({
+        id: "low-balance",
+        node: (
+          <LowBalanceBannerView
+            alert={lowBalanceState.alert}
+            start={lowBalanceState.start}
+            onDismiss={lowBalanceState.dismiss}
+            onNavigate={onNavigate}
+          />
+        ),
+      });
+    }
+    if (
+      signedIn &&
+      settings.data?.subscriptionEnabled &&
+      subscriptionsQuery.data
+    ) {
+      const subNotices = collectSubscriptionNotices(
+        t,
+        subscriptionsQuery.data,
+        viaRedeem,
+      );
+      for (const notice of subNotices) {
+        items.push({
+          id: `sub-${notice.id}`,
+          node: (
+            <SubscriptionNoticeBanner
+              notice={notice}
+              viaRedeem={viaRedeem}
+              onOpenWallet={openWallet}
+              onRenewGroup={(groupId) => requestRenewSubscription(groupId)}
+            />
+          ),
+        });
+      }
+    }
+    return items;
+  }, [
+    sessionExpired,
+    sessionError,
+    openLogin,
+    signedIn,
+    statusQuery.monitorEnabled,
+    statusQuery.data?.overallHealth,
+    handleOpenStatus,
+    support,
+    lowBalanceState.visible,
+    lowBalanceState.alert,
+    lowBalanceState.start,
+    lowBalanceState.dismiss,
+    onNavigate,
+    settings.data?.subscriptionEnabled,
+    subscriptionsQuery.data,
+    t,
+    viaRedeem,
+    openWallet,
+  ]);
+
+  const hiddenTopAlertsCount = Math.max(
+    0,
+    topAlertItems.length - MAX_VISIBLE_TOP_ALERTS,
+  );
+  const visibleTopAlerts = alertsExpanded
+    ? topAlertItems
+    : topAlertItems.slice(0, MAX_VISIBLE_TOP_ALERTS);
+
   return (
     <>
       <SheetHeader
@@ -264,34 +377,41 @@ export function HomePage({
       >
         {/* 右边少 8px：常显的滚动条占了这一条，内容左右看起来还是各留 30px */}
         <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
-          {signedIn && (
-            <HomeDownBanner
-              onOpenStatus={() => onNavigate("lkStatus")}
-              onOpenSupport={
-                support.enabled ? () => support.openTickets() : undefined
-              }
-            />
-          )}
-          {signedIn && <LowBalanceBanner onNavigate={onNavigate} />}
-          {signedIn && <SecurityTotpNudgeBanner onNavigate={onNavigate} />}
-          {signedIn &&
-            settings.data?.subscriptionEnabled &&
-            subscriptionsQuery.data && (
-              <SubscriptionNotices
-                subscriptions={subscriptionsQuery.data}
-                onOpenWallet={() => onNavigate("lkWallet")}
-                onRenewGroup={(groupId) => requestRenewSubscription(groupId)}
-              />
-            )}
-          {sessionExpired && (
-            <ExpiredNotice error={sessionError} onSignIn={openLogin} />
+          {topAlertItems.length > 0 && (
+            <div
+              data-testid="lk-home-alert-stack"
+              className="flex flex-col gap-2"
+            >
+              {visibleTopAlerts.map((item) => (
+                <div key={item.id}>{item.node}</div>
+              ))}
+              {hiddenTopAlertsCount > 0 && (
+                <PillButton
+                  variant="link"
+                  size="sm"
+                  data-testid="lk-home-alert-toggle"
+                  aria-expanded={alertsExpanded}
+                  trailingIcon={alertsExpanded ? ChevronUp : ChevronDown}
+                  className="self-start px-1"
+                  onClick={() => setAlertsExpanded((prev) => !prev)}
+                >
+                  {alertsExpanded
+                    ? t("luchikey.home.collapseAlerts", {
+                        defaultValue: "收起提醒",
+                      })
+                    : t("luchikey.home.moreAlerts", {
+                        count: hiddenTopAlertsCount,
+                        defaultValue: "还有 {{count}} 条提醒",
+                      })}
+                </PillButton>
+              )}
+            </div>
           )}
           {/* 还在读本机记住的登录时先不画：已登录的用户启动时不闪一下「登录后查看…」 */}
           {/* 登录过期时上面已经有一条带「重新登录」的提示，不再叠一张「登录」卡 */}
           {!signedIn && !loading && !sessionExpired && (
             <SignedOutCard onSignIn={openLogin} />
           )}
-          <CodexWsReminder />
           {signedIn && <TodayStrip onShowOverview={scrollToUsageOverview} />}
           {signedIn && (
             <NewUserChecklist
@@ -350,6 +470,15 @@ export function HomePage({
               </div>
             )}
           </HomeSection>
+
+          {/* 低紧急度引导放到「我的工具」下方，避免异步返回时把核心工具区推走引发 CLS */}
+          <div
+            data-testid="lk-home-nudges"
+            className="flex flex-col gap-2 empty:hidden"
+          >
+            {signedIn && <SecurityTotpNudgeBanner onNavigate={onNavigate} />}
+            <CodexWsReminder />
+          </div>
 
           <HomeStudioSection />
 

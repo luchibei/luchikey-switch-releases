@@ -6,7 +6,7 @@ import { PillButton } from "@/components/luchikey/kit";
 import { keyRiskApi, type KeyRiskNotice } from "@/lib/api/relayKeyRisk";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -34,7 +34,7 @@ export function KeyRiskAcknowledge({
 }: KeyRiskAcknowledgeProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const hintId = useId();
   const [confirming, setConfirming] = useState(false);
   const [busy, setBusy] = useState(false);

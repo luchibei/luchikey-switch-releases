@@ -26,8 +26,6 @@ interface EditProviderHostProps {
   }) => Promise<void> | void;
   isProxyTakeover: boolean;
   currentProviderId: string;
-  /** 仅在供应商页面时才空闲预取 1.67 MB 编辑表单与 CodeMirror */
-  shouldPreload?: boolean;
 }
 
 /**

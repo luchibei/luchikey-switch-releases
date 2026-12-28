@@ -49,6 +49,8 @@ const publicSettings = vi.hoisted(() => ({
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => () => {},
 }));
 vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -64,9 +66,9 @@ vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   useRelayKeys: () => relay.keys,
   useCheckinStatus: () => relay.checkin,
 }));
-// 会员卡登录后会取账号资料（里面有用户自己设的余额提醒金额）
-vi.mock("@/lib/api/relayProfile", async (importOriginal) => ({
-  ...(await importOriginal<typeof import("@/lib/api/relayProfile")>()),
+// 会员卡登录后会取账号资料（里面有用户自己设的余额提醒金额）；
+// 用同步 mock 工厂，避免 accountQueries 动态 import() 时与 async importOriginal 并发竞态漏发真实请求
+vi.mock("@/lib/api/relayProfile", () => ({
   profileApi: {
     get: vi.fn(async () => ({ id: 1, email: "user@example.com" })),
   },

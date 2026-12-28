@@ -35,7 +35,7 @@ import {
   qoderProviderPresets,
   QODER_ACCOUNT_PRESET_ID,
 } from "@/config/qoderProviderPresets";
-import { piPresetModelSources } from "@/config/presetModelMetadata";
+import { piPresetModelSources } from "./helpers/piPresetModelSources";
 import { positiveInteger } from "@/lib/modelMetadata";
 import { BasicFormFields, REQUIRED_LABEL } from "./BasicFormFields";
 import { useFormIssues } from "./hooks";

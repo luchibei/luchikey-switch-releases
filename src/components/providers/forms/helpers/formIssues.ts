@@ -22,6 +22,10 @@ export interface FormIssue {
 }
 
 export const NAME_FIELD = "name";
+export const OMO_OTHER_FIELDS_ID = "omo-other-fields";
+export const openclawModelIdField = (index: number) =>
+  `openclaw-model-${index}-id`;
+export const hermesModelIdField = (index: number) => `hermes-model-${index}-id`;
 
 export const isHttpUrl = (value: string) => {
   try {

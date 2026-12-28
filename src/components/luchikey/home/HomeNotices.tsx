@@ -80,7 +80,7 @@ export function SignedOutCard({ onSignIn }: { onSignIn: () => void }) {
   );
 }
 
-interface SubscriptionNotice {
+export interface SubscriptionNotice {
   id: number;
   groupId: number;
   kind: "exhausted" | "expiring";
@@ -111,13 +111,13 @@ function expiringText(
   });
 }
 
-/** 有效订阅里要提醒的：当前周期额度用尽，或 7 天内到期 */
-function subscriptionNotices(
+/** 有效订阅里要提醒的：当前周期额度用尽（优先），或 7 天内到期 */
+export function collectSubscriptionNotices(
   t: TFunction,
   subscriptions: readonly RelaySubscription[],
   viaRedeem: boolean,
 ): SubscriptionNotice[] {
-  return subscriptions.flatMap<SubscriptionNotice>((sub) => {
+  const notices = subscriptions.flatMap<SubscriptionNotice>((sub) => {
     if (effectiveSubscriptionStatus(sub) !== "active") return [];
     const group = sub.group?.name ?? `#${sub.groupId}`;
     const windows = subscriptionWindowProgress(sub);
@@ -142,6 +142,65 @@ function subscriptionNotices(
       },
     ];
   });
+  return notices.sort((a, b) =>
+    a.kind === b.kind ? 0 : a.kind === "exhausted" ? -1 : 1,
+  );
+}
+
+export function SubscriptionNoticeBanner({
+  notice,
+  viaRedeem,
+  onOpenWallet,
+  onRenewGroup,
+}: {
+  notice: SubscriptionNotice;
+  viaRedeem: boolean;
+  onOpenWallet: () => void;
+  onRenewGroup?: (groupId: number) => void;
+}) {
+  const { t } = useTranslation();
+  const openRedeem = () => {
+    requestRedeemFocus();
+    onOpenWallet();
+  };
+  return (
+    <div
+      role="status"
+      className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[20px] bg-[var(--lk-status-warn-bg)] py-2.5 pe-2.5 ps-4"
+    >
+      <TriangleAlert
+        aria-hidden="true"
+        className="lk-icon h-[18px] w-[18px] shrink-0 text-[var(--lk-status-warn-fg)]"
+      />
+      <p className="m-0 min-w-0 flex-[1_1_240px] text-[13px] font-semibold leading-5 text-[var(--lk-ink-1)]">
+        {notice.text}
+      </p>
+      {notice.kind === "exhausted" ? (
+        <PillButton size="sm" onClick={onOpenWallet}>
+          {t("luchikey.subscriptions.viewAction", {
+            defaultValue: "查看订阅",
+          })}
+        </PillButton>
+      ) : viaRedeem ? (
+        <PillButton size="sm" icon={Gift} onClick={openRedeem}>
+          {t("luchikey.subscriptions.redeemAction")}
+        </PillButton>
+      ) : (
+        <PillButton
+          size="sm"
+          onClick={() => {
+            if (onRenewGroup) {
+              onRenewGroup(notice.groupId);
+            } else {
+              onOpenWallet();
+            }
+          }}
+        >
+          {t("luchikey.subscriptions.renewAction")}
+        </PillButton>
+      )}
+    </div>
+  );
 }
 
 /**
@@ -160,12 +219,8 @@ export function SubscriptionNotices({
 }) {
   const { t } = useTranslation();
   const viaRedeem = useTopUpState() === "paymentOff";
-  const notices = subscriptionNotices(t, subscriptions, viaRedeem);
+  const notices = collectSubscriptionNotices(t, subscriptions, viaRedeem);
   if (notices.length === 0) return null;
-  const openRedeem = () => {
-    requestRedeemFocus();
-    onOpenWallet();
-  };
 
   return (
     <div
@@ -173,43 +228,13 @@ export function SubscriptionNotices({
       className="flex flex-col gap-2"
     >
       {notices.map((notice) => (
-        <div
+        <SubscriptionNoticeBanner
           key={notice.id}
-          role="status"
-          className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-[20px] bg-[var(--lk-status-warn-bg)] py-2.5 pe-2.5 ps-4"
-        >
-          <TriangleAlert
-            aria-hidden="true"
-            className="lk-icon h-[18px] w-[18px] shrink-0 text-[var(--lk-status-warn-fg)]"
-          />
-          <p className="m-0 min-w-0 flex-[1_1_240px] text-[13px] font-semibold leading-5 text-[var(--lk-ink-1)]">
-            {notice.text}
-          </p>
-          {notice.kind === "exhausted" ? (
-            <PillButton size="sm" onClick={onOpenWallet}>
-              {t("luchikey.subscriptions.viewAction", {
-                defaultValue: "查看订阅",
-              })}
-            </PillButton>
-          ) : viaRedeem ? (
-            <PillButton size="sm" icon={Gift} onClick={openRedeem}>
-              {t("luchikey.subscriptions.redeemAction")}
-            </PillButton>
-          ) : (
-            <PillButton
-              size="sm"
-              onClick={() => {
-                if (onRenewGroup) {
-                  onRenewGroup(notice.groupId);
-                } else {
-                  onOpenWallet();
-                }
-              }}
-            >
-              {t("luchikey.subscriptions.renewAction")}
-            </PillButton>
-          )}
-        </div>
+          notice={notice}
+          viaRedeem={viaRedeem}
+          onOpenWallet={onOpenWallet}
+          onRenewGroup={onRenewGroup}
+        />
       ))}
     </div>
   );

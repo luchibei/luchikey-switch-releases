@@ -12,7 +12,12 @@ import { QueryClientContext } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { Activity, Check, Globe } from "lucide-react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
-import { DialogHeading, NARROW_DIALOG_CLASS } from "@/components/luchikey/kit";
+import {
+  DialogActions,
+  DialogHeading,
+  NARROW_DIALOG_CLASS,
+  PillButton,
+} from "@/components/luchikey/kit";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import { useOptionalTheme } from "@/components/theme-provider";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
@@ -96,6 +101,14 @@ type HubDialog =
   | "signOut"
   | null;
 
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== "undefined" &&
+    typeof window.matchMedia === "function" &&
+    window.matchMedia("(prefers-reduced-motion: reduce)").matches
+  );
+}
+
 function scrollSubscriptionsSectionIntoView() {
   let attempts = 0;
   const tryScroll = () => {
@@ -103,7 +116,10 @@ function scrollSubscriptionsSectionIntoView() {
       '[data-testid="lk-subscriptions-section"]',
     );
     if (target) {
-      target.scrollIntoView?.({ block: "start", behavior: "smooth" });
+      target.scrollIntoView?.({
+        block: "start",
+        behavior: prefersReducedMotion() ? "auto" : "smooth",
+      });
       return;
     }
     attempts += 1;
@@ -472,11 +488,28 @@ export function useHubRunner(
                   "检测 LuchiKey 多域连通性、本地代理端口、系统代理与 WebSocket 状态。",
               })}
             />
-            <div className="max-h-[70vh] overflow-y-auto px-2 pb-4">
-              <Suspense fallback={null}>
+            <div className="min-h-0 flex-auto max-h-[70vh] overflow-y-auto px-2 pb-4">
+              <Suspense
+                fallback={
+                  <div
+                    aria-hidden="true"
+                    data-testid="lk-hub-network-self-check-skeleton"
+                    className="flex flex-col gap-3 px-5 py-3"
+                  >
+                    <div className="h-10 rounded-[14px] bg-[var(--lk-fill)] motion-safe:animate-pulse" />
+                    <div className="h-24 rounded-[16px] bg-[var(--lk-fill)] motion-safe:animate-pulse" />
+                    <div className="h-20 rounded-[16px] bg-[var(--lk-fill)] motion-safe:animate-pulse" />
+                  </div>
+                }
+              >
                 <NetworkSelfCheckPanel variant="inline" hideHeader />
               </Suspense>
             </div>
+            <DialogActions>
+              <PillButton variant="muted" onClick={() => setDialog(null)}>
+                {t("common.close")}
+              </PillButton>
+            </DialogActions>
           </DialogContent>
         </Dialog>
       )}
@@ -497,7 +530,7 @@ export function useHubRunner(
               })}
               description={t("luchikey.hub.f.switchMirror.hint")}
             />
-            <div className="flex flex-col gap-1 px-4 pb-4">
+            <div className="flex min-h-0 flex-auto flex-col gap-1 overflow-y-auto px-4 pb-4">
               <button
                 type="button"
                 disabled={mirror.switching}
@@ -541,6 +574,11 @@ export function useHubRunner(
                 );
               })}
             </div>
+            <DialogActions>
+              <PillButton variant="muted" onClick={() => setDialog(null)}>
+                {t("common.close")}
+              </PillButton>
+            </DialogActions>
           </DialogContent>
         </Dialog>
       )}

@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { ExternalLink, FileText, Info, ListOrdered } from "lucide-react";
+import { ExternalLink, Info, ListOrdered } from "lucide-react";
 import {
   DialogActions,
   FormErrorAlert,
@@ -37,7 +37,7 @@ import {
   type MethodIssue,
 } from "@/lib/luchikey/methodFit";
 import { usePublicSettings } from "../../account/queries";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayAccountActions } from "../../account/RelayAccountProvider";
 import { openInvoicesPage } from "../../invoices/invoiceIntent";
 import { LotteryRechargeHint } from "../../lottery/LotteryRechargeHint";
 import { ContactSupportLink } from "../../support/contact/ContactSupportLink";
@@ -175,7 +175,7 @@ export function AmountForm(props: AmountFormProps) {
   const initialCoupon = props.initialCoupon ?? null;
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const { watchRecharge } = useRelayAccount();
+  const { watchRecharge } = useRelayAccountActions();
   const invoiceEnabled = usePublicSettings().data?.invoiceEnabled === true;
   const openConsole = useOpenRelayConsole();
   const support = useSupportCenter();
@@ -472,35 +472,17 @@ export function AmountForm(props: AmountFormProps) {
             onOpenOrders={onOpenOrders}
           />
         )}
-        {!closed && (info.multiplier > 0 || invoiceEnabled) && (
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            {info.multiplier > 0 ? (
-              <span
-                data-testid="lk-topup-rate-chip"
-                className="lk-num inline-flex items-center rounded-full bg-[var(--lk-fill)] px-2.5 py-1 text-[11.5px] font-semibold leading-4 text-[var(--lk-ink-2)]"
-              >
-                {t("luchikey.walletMoney.payExtra.rateChip", {
-                  unit: formatShortPayAmount(1, currency, locale),
-                  usd: formatUsd(info.multiplier, locale),
-                })}
-              </span>
-            ) : (
-              <span />
-            )}
-            {invoiceEnabled && (
-              <PillButton
-                size="sm"
-                variant="link"
-                icon={FileText}
-                className="h-auto p-0 text-[12px]"
-                onClick={() => {
-                  onClose();
-                  openInvoicesPage({ source: "gateway" });
-                }}
-              >
-                {t("luchikey.walletMoney.payExtra.invoiceShortcut")}
-              </PillButton>
-            )}
+        {!closed && info.multiplier > 0 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span
+              data-testid="lk-topup-rate-chip"
+              className="lk-num inline-flex items-center rounded-full bg-[var(--lk-fill)] px-2.5 py-1 text-[11.5px] font-semibold leading-4 text-[var(--lk-ink-2)]"
+            >
+              {t("luchikey.walletMoney.payExtra.rateChip", {
+                unit: formatShortPayAmount(1, currency, locale),
+                usd: formatUsd(info.multiplier, locale),
+              })}
+            </span>
           </div>
         )}
         {!closed && info.bonusNotice?.trim() && (

@@ -55,12 +55,16 @@ describe("ProviderForm OpenClaw suggested defaults", () => {
       </QueryClientProvider>,
     );
 
-    const row = screen
-      .getAllByRole("button")
-      .find(
-        (button) =>
-          button.querySelector("span.truncate")?.textContent === "OpenRouter",
-      );
+    let row: HTMLElement | undefined;
+    await waitFor(() => {
+      row = screen
+        .getAllByRole("button")
+        .find(
+          (button) =>
+            button.querySelector("span.truncate")?.textContent === "OpenRouter",
+        );
+      expect(row).toBeDefined();
+    });
     fireEvent.click(row!);
     fireEvent.change(container.querySelector("#openclaw-key")!, {
       target: { value: "my-or" },

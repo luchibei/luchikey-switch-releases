@@ -23,6 +23,8 @@ const usageApi = vi.hoisted(() => ({ publicSettings: vi.fn() }));
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => (() => account)().reportError ?? (() => {}),
 }));
 // 订单里的「开工单」按钮要公开设置：这里不测它（OrdersDialog.test.tsx 测）
 vi.mock("@/components/luchikey/support/SupportCenter", () => ({

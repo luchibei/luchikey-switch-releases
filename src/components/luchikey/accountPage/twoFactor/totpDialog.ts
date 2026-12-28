@@ -5,7 +5,7 @@ import { isRelayError } from "@/lib/api/relayAccount";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { relayQueryKeys } from "../../account/queries";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../../account/RelayAccountProvider";
 
 /**
  * 开启、关闭、重新生成恢复码三个对话框共用的部分：参数、认网关原因码、关掉时刷新状态。
@@ -46,7 +46,7 @@ export function isWrongTotpCode(error: unknown): boolean {
 export function useTotpDialogExit(onClose: TotpDialogProps["onClose"]) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
 
   const refresh = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: relayQueryKeys.totpStatus });

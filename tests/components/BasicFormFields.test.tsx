@@ -163,7 +163,9 @@ describe("BasicFormFields", () => {
 
     // Reopen and pick an icon: updates form values and closes the picker panel
     fireEvent.click(screen.getByRole("button", { name: "更换图标" }));
-    fireEvent.click(screen.getByRole("button", { name: "pick-anthropic" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "pick-anthropic" }),
+    );
 
     expect(formApi.getValues("icon")).toBe("anthropic");
     await waitFor(() =>

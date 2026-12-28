@@ -99,7 +99,7 @@ export function KeyCardFace({
         {expiry && (
           <span
             className={cn(
-              "shrink-0 font-semibold",
+              "lk-num shrink-0 font-semibold",
               expiryTone === "danger"
                 ? "rounded-full bg-[var(--lk-card-danger)] px-1.5 py-0.5 text-badge leading-none text-white ring-1 ring-white/20"
                 : "lk-keyface-ink",

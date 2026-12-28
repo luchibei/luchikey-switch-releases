@@ -50,7 +50,7 @@ import {
   type CopilotModel,
   type CopilotProviderNode,
 } from "@/config/copilotProviderPresets";
-import { piPresetModelSources } from "@/config/presetModelMetadata";
+import { piPresetModelSources } from "./helpers/piPresetModelSources";
 import {
   findRequestHeaderValue,
   normalizeRequestHeaders,

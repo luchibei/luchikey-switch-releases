@@ -207,4 +207,20 @@ describe("UsageLogTable", () => {
     );
     expect(screen.getAllByRole("columnheader")).toHaveLength(10);
   });
+
+  it("does not trap vertical scroll with max-h-[70vh] and keeps horizontal overflow-x-auto (A5)", () => {
+    const qc = createTestQueryClient();
+    const { container } = render(
+      <QueryClientProvider client={qc}>
+        <UsageLogTable
+          logs={logsQuery}
+          sort={{ by: "created_at", order: "desc" }}
+          onSortChange={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+    const tableWrapper = container.querySelector("table")?.parentElement;
+    expect(tableWrapper?.className).toContain("overflow-x-auto");
+    expect(tableWrapper?.className).not.toContain("max-h-[70vh]");
+  });
 });

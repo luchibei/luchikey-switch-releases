@@ -9,7 +9,7 @@ import { toast } from "@/lib/toast";
 import { formatAppList } from "@/lib/luchikey/relay";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -37,7 +37,7 @@ export function DeleteKeyDialog({
 }: DeleteKeyDialogProps) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const [pending, setPending] = useState(false);
   const inFlightRef = useRef(false);
   const mountedRef = useRef(true);

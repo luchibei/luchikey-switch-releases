@@ -4,7 +4,6 @@
  * 看 Key 所在分组的平台（规则见 {@link groupTools}）。多分组的 Key 取各分组的并集。
  */
 import type { RelayApiKey, RelayGroup } from "@/lib/api/relayAccount";
-import { keyAllowedModels } from "@/lib/api/relayKeyEdit";
 import {
   EDITION,
   RELAY_APPS,
@@ -12,6 +11,24 @@ import {
   type RelayAppId,
 } from "@/config/edition";
 import { extractCodexExperimentalBearerToken } from "@/utils/codexConfigUtils";
+
+function readKeyAllowedModels(key: unknown): string[] {
+  if (!key || typeof key !== "object") return [];
+  const raw = (key as { allowedModels?: unknown }).allowedModels;
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of raw) {
+    if (typeof item !== "string") continue;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const lower = trimmed.toLowerCase();
+    if (seen.has(lower)) continue;
+    seen.add(lower);
+    out.push(trimmed);
+  }
+  return out;
+}
 
 export type UnsupportedReason =
   | "noGroup"
@@ -365,7 +382,7 @@ export function codexImageGenerationInfo(
   if (resolved.length === 0) {
     return { allowed: undefined, viaFallback: false };
   }
-  const allowedModels = keyAllowedModels(key);
+  const allowedModels = readKeyAllowedModels(key);
   const modelListAllowsImage = allowedModelsPermitCodexImage(allowedModels);
   if (!modelListAllowsImage) {
     return { allowed: false, viaFallback: false };

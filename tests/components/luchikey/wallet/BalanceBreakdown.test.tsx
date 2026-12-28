@@ -236,7 +236,7 @@ describe("BalanceBreakdown", () => {
     expect(checkinApi.status).not.toHaveBeenCalled();
   });
 
-  it("uses 2x2 / 4x1 responsive grid for 4 tiles so narrow 900px viewports avoid clipping and orphans (C3-P2-5)", () => {
+  it("uses container-adaptive auto-fit grid for 4 tiles so desktop sidebar widths avoid squeezing", () => {
     withStats({
       balance: 36.5,
       availableBalance: 40,
@@ -247,7 +247,9 @@ describe("BalanceBreakdown", () => {
     const region = screen.getByRole("region", { name: "余额明细" });
     const list = within(region).getByRole("list");
     expect(within(list).getAllByRole("listitem")).toHaveLength(4);
-    expect(list.className).toContain("sm:grid-cols-2");
-    expect(list.className).toContain("lg:grid-cols-4");
+    expect(list.className).toContain(
+      "grid-cols-[repeat(auto-fit,minmax(min(100%,200px),1fr))]",
+    );
+    expect(list.className).not.toContain("lg:grid-cols-4");
   });
 });

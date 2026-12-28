@@ -275,4 +275,33 @@ describe("ToolCardDetails Wave 2 fixes (UX-03, P1-17, M1-07, UX-08)", () => {
     expect(screen.queryByTestId("lk-tool-mode-hint")).toBeNull();
     expect(screen.getByText("未检测到本机 CLI")).toBeInTheDocument();
   });
+
+  it("keeps inline StatusPill without duplicate success toast on ok connection test (A7)", async () => {
+    const user = userEvent.setup();
+    checkRelayKeyMock.mockResolvedValueOnce({
+      status: "ok",
+      apps: ["codex"],
+      models: { codex: "gpt-6.2-sol" },
+      catalog: { codex: ["gpt-6.2-sol"], gemini: [] },
+      chatModelCount: 4,
+    });
+
+    render(
+      <ToolCardDetails
+        appId="codex"
+        mode="relay"
+        configuredKey="sk-test-key-0123456789"
+        accountKey={makeKey()}
+        keyNotYours={false}
+        model="gpt-6.2-sol"
+        accountBalance={12}
+        onFixKey={vi.fn()}
+      />,
+    );
+
+    await user.click(screen.getByRole("button", { name: "测试连通性" }));
+    const resultPill = await screen.findByTestId("lk-tool-connection-result");
+    expect(resultPill).toHaveTextContent(/连通正常（4 个模型/);
+    expect(toastMock.success).not.toHaveBeenCalled();
+  });
 });

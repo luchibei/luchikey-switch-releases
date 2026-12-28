@@ -8,11 +8,12 @@ import {
   useSyncExternalStore,
 } from "react";
 import { focusManager } from "@tanstack/react-query";
-import { popupQueue, type Announcement } from "@/lib/api/relayNotices";
+import type { Announcement } from "@/lib/api/relayNotices";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useProfile } from "../account/accountQueries";
 import { useAnnouncements } from "../account/supportQueries";
+import { popupQueue } from "./noticeModel";
 import {
   isPopupsDeferredThisSession,
   popupMemory,

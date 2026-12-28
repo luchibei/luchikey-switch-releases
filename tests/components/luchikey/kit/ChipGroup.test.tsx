@@ -96,4 +96,12 @@ describe("ChipGroup", () => {
       expect(chip).toHaveAttribute("aria-pressed", "false"),
     );
   });
+
+  it("adds motion-safe press scale rebound with transform transition", () => {
+    const { chips } = renderChips();
+    expect(chips[0].className).toContain(
+      "motion-safe:enabled:active:scale-[0.97]",
+    );
+    expect(chips[0].className).toContain("transform");
+  });
 });

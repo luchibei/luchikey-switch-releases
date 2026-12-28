@@ -20,7 +20,6 @@ import {
   type RelayDashboardStats,
   type RelayError,
 } from "@/lib/api/relayAccount";
-import * as relayTicketsModule from "@/lib/api/relayTickets";
 import { reportFrontendError } from "@/lib/frontendLogger";
 import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
@@ -54,20 +53,18 @@ import { clearCreateKeyIntent } from "../keys/createKeyIntent";
 import { clearNoticePreviewCache } from "../notices/noticeMarkdownPreview";
 import { clearPriceViewIntent } from "../prices/priceIntent";
 import { clearStatusIntent } from "../status/statusIntent";
-import { resetStudioLaunchState } from "../studio/useOpenStudio";
 import { clearUsageViewIntent } from "../usage/usageViewIntent";
 import { clearRedeemFocusIntent } from "../wallet/redeemIntent";
 import { clearShopVisit } from "../wallet/shopReturn";
 import { clearLotteryIntent } from "../lottery/lotteryIntent";
 import { clearPelicanIntent } from "../pelican/pelicanIntent";
-import { lotteryQueryKeys } from "../lottery/lotteryQueries";
 import {
   isPublicRelayQueryKey,
   recoverQueriesOnMirrorSwitch,
   relayQueryKeys,
   useRelayStatus,
 } from "./queries";
-import { clearPendingProfileWrites } from "./accountQueries";
+import { clearPendingProfileWrites } from "./profileWriteQueue";
 
 /**
  * 换账号、退出时不丢的查询：登录状态，和登录页上不分账号的公开数据（站点设置、登录协议、
@@ -130,7 +127,7 @@ export interface LoginNotice {
   email: string;
 }
 
-export interface RelayAccountContextValue {
+export interface RelayAccountStateValue {
   status: RelayAccountStatus | undefined;
   /** 还在读本机记住的登录（不联网，很快） */
   loading: boolean;
@@ -143,6 +140,13 @@ export interface RelayAccountContextValue {
   loginOpen: boolean;
   /** 用户从登录页临时跳去「检查代理 / 看看价格」（未永久跳过登录，不触发 AfterLogin 弹窗） */
   loginTemporarilyClosed: boolean;
+  /** 登录页上要显示的说明（没有时 null） */
+  loginNotice: LoginNotice | null;
+  /** 网关离线 / 5xx（不阻塞整页操作，用于顶部提示引导重试或检查代理） */
+  gatewayError: string | null;
+}
+
+export interface RelayAccountActionsValue {
   openLogin: () => void;
   /** 临时收起登录页（不写入跳过标记，供「检查代理 / 看看价格」使用） */
   closeLogin: () => void;
@@ -155,8 +159,6 @@ export interface RelayAccountContextValue {
    * 会话）：清掉账号数据，打开登录页并显示 `notice`。
    */
   endSession: (notice: LoginNotice) => Promise<void>;
-  /** 登录页上要显示的说明（没有时 null） */
-  loginNotice: LoginNotice | null;
   /** 登录页上显示说明：重设密码成功后在登录页里用 */
   showLoginNotice: (notice: LoginNotice | null) => void;
   /** 打开了充值页：接下来几分钟盯着余额，到账了提示 */
@@ -168,15 +170,21 @@ export interface RelayAccountContextValue {
    * （查询的错误已经统一处理，不用调）。
    */
   reportError: (error: unknown) => void;
-  /** 网关离线 / 5xx（不阻塞整页操作，用于顶部提示引导重试或检查代理） */
-  gatewayError: string | null;
   retryGateway: () => void;
   dismissGatewayError: () => void;
 }
 
-const RelayAccountContext = createContext<RelayAccountContextValue | null>(
+export interface RelayAccountContextValue
+  extends RelayAccountStateValue,
+    RelayAccountActionsValue {}
+
+const RelayAccountStateContext = createContext<RelayAccountStateValue | null>(
   null,
 );
+const RelayAccountActionsContext =
+  createContext<RelayAccountActionsValue | null>(null);
+
+const NOOP_REPORT_ERROR = (_error: unknown) => {};
 
 export function RelayAccountProvider({ children }: { children: ReactNode }) {
   const { t, i18n } = useTranslation();
@@ -189,6 +197,8 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   const [loginNotice, setLoginNotice] = useState<LoginNotice | null>(null);
   const [gatewayError, setGatewayError] = useState<string | null>(null);
   const [watchUntil, setWatchUntil] = useState(0);
+  const tRef = useRef(t);
+  tRef.current = t;
   const baseline = useRef<number | null>(null);
   const signOutInFlightRef = useRef(false);
   const dropScheduledRef = useRef(false);
@@ -200,9 +210,15 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     clearPendingProfileWrites(queryClient);
     clearStoredPayments();
     clearShopVisit();
-    (
-      relayTicketsModule as { clearTicketIdempotencyState?: () => void }
-    ).clearTicketIdempotencyState?.();
+    void import("@/lib/api/relayTickets")
+      .then((mod) => {
+        (
+          mod as { clearTicketIdempotencyState?: () => void }
+        ).clearTicketIdempotencyState?.();
+      })
+      .catch(() => {
+        // 工单模块按需加载失败时跳过
+      });
     clearAccountSectionIntent();
     clearCreateKeyIntent();
     clearPriceViewIntent();
@@ -212,7 +228,13 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     clearLotteryIntent();
     clearPelicanIntent();
     clearNoticePreviewCache();
-    resetStudioLaunchState();
+    void import("../studio/useOpenStudio")
+      .then((mod) => {
+        mod.resetStudioLaunchState?.();
+      })
+      .catch(() => {
+        // 工作台模块按需加载失败时跳过
+      });
     setGatewayError(null);
     stopSubscriptionWatch();
     for (const key of ACCOUNT_LOCAL_STORAGE_KEYS) {
@@ -239,14 +261,16 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
   /** 控制台窗口里的网页登录是另一份：清掉，免得窗口里留着别的账号（充值会充到那个账号上） */
   const clearConsoleLogin = useCallback(async () => {
     try {
-      await clearRelayConsoleLogin(t("luchikey.account.windowTitle"));
+      await clearRelayConsoleLogin(
+        tRef.current("luchikey.account.windowTitle"),
+      );
     } catch (error) {
       reportFrontendError(
         "[luchikey] Failed to clear the console login",
         error,
       );
     }
-  }, [t]);
+  }, []);
 
   const reportError = useCallback(
     (error: unknown) => {
@@ -573,7 +597,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
             });
             // 充值到账的同一个事务里网关会发抽奖次数：奖池、铃铛上的角标跟着刷新
             void queryClient.invalidateQueries({
-              queryKey: lotteryQueryKeys.all,
+              queryKey: relayQueryKeys.lottery,
             });
             setWatchUntil(0);
           }
@@ -621,7 +645,37 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     };
   }, [signedIn, watchOwnerId, watchUntil, queryClient, t, i18n.language]);
 
-  const value = useMemo<RelayAccountContextValue>(
+  const actionsValue = useMemo<RelayAccountActionsValue>(
+    () => ({
+      openLogin,
+      closeLogin,
+      skipLogin,
+      completeLogin,
+      signOut,
+      endSession,
+      showLoginNotice: setLoginNotice,
+      watchRecharge,
+      stopRechargeWatch,
+      reportError,
+      retryGateway,
+      dismissGatewayError,
+    }),
+    [
+      openLogin,
+      closeLogin,
+      skipLogin,
+      completeLogin,
+      signOut,
+      endSession,
+      watchRecharge,
+      stopRechargeWatch,
+      reportError,
+      retryGateway,
+      dismissGatewayError,
+    ],
+  );
+
+  const stateValue = useMemo<RelayAccountStateValue>(
     () => ({
       status,
       loading: statusQuery.isLoading,
@@ -630,20 +684,8 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       sessionError: signedIn ? null : sessionError,
       loginOpen,
       loginTemporarilyClosed: !signedIn && loginTemporarilyClosed,
-      openLogin,
-      closeLogin,
-      skipLogin,
-      completeLogin,
-      signOut,
-      endSession,
       loginNotice,
-      showLoginNotice: setLoginNotice,
-      watchRecharge,
-      stopRechargeWatch,
-      reportError,
       gatewayError,
-      retryGateway,
-      dismissGatewayError,
     }),
     [
       status,
@@ -652,37 +694,53 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       sessionError,
       loginOpen,
       loginTemporarilyClosed,
-      openLogin,
-      closeLogin,
-      skipLogin,
-      completeLogin,
-      signOut,
-      endSession,
       loginNotice,
-      watchRecharge,
-      stopRechargeWatch,
-      reportError,
       gatewayError,
-      retryGateway,
-      dismissGatewayError,
     ],
   );
 
   return (
-    <RelayAccountContext.Provider value={value}>
-      {children}
-    </RelayAccountContext.Provider>
+    <RelayAccountActionsContext.Provider value={actionsValue}>
+      <RelayAccountStateContext.Provider value={stateValue}>
+        {children}
+      </RelayAccountStateContext.Provider>
+    </RelayAccountActionsContext.Provider>
+  );
+}
+
+export function useRelayAccountActions(): RelayAccountActionsValue {
+  const actions = useContext(RelayAccountActionsContext);
+  if (!actions) {
+    throw new Error(
+      "useRelayAccountActions must be used inside RelayAccountProvider",
+    );
+  }
+  return actions;
+}
+
+export function useOptionalRelayAccountActions(): RelayAccountActionsValue | null {
+  return useContext(RelayAccountActionsContext);
+}
+
+export function useRelayErrorReporter(): (error: unknown) => void {
+  return (
+    useContext(RelayAccountActionsContext)?.reportError ?? NOOP_REPORT_ERROR
+  );
+}
+
+export function useOptionalRelayAccount(): RelayAccountContextValue | null {
+  const state = useContext(RelayAccountStateContext);
+  const actions = useContext(RelayAccountActionsContext);
+  return useMemo(
+    () => (state && actions ? { ...state, ...actions } : null),
+    [state, actions],
   );
 }
 
 export function useRelayAccount(): RelayAccountContextValue {
-  const value = useContext(RelayAccountContext);
+  const value = useOptionalRelayAccount();
   if (!value) {
     throw new Error("useRelayAccount must be used inside RelayAccountProvider");
   }
   return value;
-}
-
-export function useOptionalRelayAccount(): RelayAccountContextValue | null {
-  return useContext(RelayAccountContext);
 }

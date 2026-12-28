@@ -16,7 +16,21 @@ import {
   dshAccountPreset,
   dshProviderPresets,
 } from "@/config/dshProviderPresets";
-import { mcodePresetModelSources } from "@/config/presetModelMetadata";
+import {
+  buildPresetModelSources,
+  memoizePresetSources,
+  openCodeModelMetadata,
+} from "./helpers/presetModelSources";
+
+const mcodePresetModelSources = memoizePresetSources(() =>
+  mcodeProviderPresets.flatMap((preset) =>
+    buildPresetModelSources(
+      [preset.settingsConfig.options.baseURL],
+      Object.entries(preset.settingsConfig.models ?? {}),
+      openCodeModelMetadata,
+    ),
+  ),
+);
 import { BasicFormFields } from "./BasicFormFields";
 import { useFormIssues, useModelIdIssues } from "./hooks";
 import {

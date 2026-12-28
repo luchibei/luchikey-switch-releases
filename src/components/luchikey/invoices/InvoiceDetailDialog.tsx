@@ -27,7 +27,7 @@ import { copyText } from "@/lib/clipboard";
 import { formatDateTime } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../account/RelayAccountProvider";
 import { formatCny, formatFeeRefundNote } from "./invoiceFormat";
 import { useInvoiceDetail } from "./invoiceQueries";
 import {
@@ -127,7 +127,7 @@ export function InvoiceDetailDialog({
 }: InvoiceDetailDialogProps) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const open = invoiceId !== null;
   const detailQuery = useInvoiceDetail(invoiceId, open);
   const invoice = detailQuery.data ?? summaryRow ?? null;

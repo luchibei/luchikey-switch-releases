@@ -11,7 +11,7 @@ import {
 } from "@/components/luchikey/kit";
 import { Input } from "@/components/ui/input";
 import { paymentApi, type CreatedOrder } from "@/lib/api/relayPayment";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import { useRelayErrorReporter } from "../../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -121,7 +121,7 @@ export function CryptoHashForm({
 }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { reportError } = useRelayAccount();
+  const reportError = useRelayErrorReporter();
   const hashId = useId();
   const [hash, setHash] = useState("");
   const [submitting, setSubmitting] = useState(false);

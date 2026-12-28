@@ -13,6 +13,8 @@ const account = vi.hoisted(() => ({
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useRelayAccountActions: () => account,
+  useRelayErrorReporter: () => () => {},
 }));
 vi.mock("@/components/luchikey/useOpenRelayConsole", () => ({
   useOpenRelayConsole: () => vi.fn(),
