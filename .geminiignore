@@ -1,0 +1,18 @@
+# AI indexer ignore rules
+_worktrees/
+_archive/
+_artifacts/
+_ab_probe/
+_release_stage/
+node_modules/
+**/node_modules/
+dist/
+**/dist/
+target/
+**/target/
+.codegraph/
+**/.codegraph/
+.venv/
+**/.venv/
+mutants/
+**/mutants/

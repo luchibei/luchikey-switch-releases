@@ -23,6 +23,10 @@ name: WSL2 Nightly
 on:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   backend-windows-wsl2-full:
     name: Backend Lib Suite (Windows + WSL2 home)
