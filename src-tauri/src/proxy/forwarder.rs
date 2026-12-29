@@ -2754,6 +2754,7 @@ impl RequestForwarder {
             codex_anthropic_one_m,
         );
 
+        let target_host_for_models_gzip = upstream_host.clone();
         let mut ordered_headers = OutboundHeaderPlan {
             upstream_host,
             auth_headers: &auth_headers,
@@ -2824,11 +2825,9 @@ impl RequestForwarder {
 
         // Default to Accept-Encoding: gzip on non-streaming GET .../models requests
         // to LuchiKey gateways when neither the client nor provider overrides specified it.
+        // Uses the target URL's authority rather than `ordered_headers[HOST]` so HTTP/2
+        // inbound requests (`:authority` with no `Host` header) are covered too.
         // `response_processor::read_decoded_body` transparently decompresses the response.
-        let target_host_for_models_gzip = ordered_headers
-            .get(http::header::HOST)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string);
         if should_default_models_gzip(
             method,
             endpoint,

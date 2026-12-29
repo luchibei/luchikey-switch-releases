@@ -1232,5 +1232,34 @@ mod tests {
                 "must preserve explicit Accept-Encoding: {existing}"
             );
         }
+
+        // HTTP/2 inbound requests have no `Host` header in HeaderMap; `upstream_host` still triggers gzip.
+        let plan_no_host = OutboundHeaderPlan {
+            upstream_host: Some("luchikeyai.com".to_string()),
+            auth_headers: &[],
+            codex_official_auth_passthrough: false,
+            codex_impersonate_claude_code: false,
+            codex_responses_to_anthropic: false,
+            codex_responses_to_gemini_native: false,
+            codex_unmanaged_upstream: false,
+            force_identity_encoding: false,
+            request_streaming_gzip: false,
+            is_copilot: false,
+            custom_user_agent: None,
+            opencode_fallback_user_agent: None,
+            anthropic_beta_value: None,
+            should_send_anthropic_headers: false,
+            codex_oauth_session_headers: Vec::new(),
+            copilot_auto_session_token: None,
+        }
+        .build(&empty);
+        assert!(plan_no_host.get(http::header::HOST).is_none());
+        assert!(should_default_models_gzip(
+            &http::Method::GET,
+            "/v1beta/models",
+            Some("luchikeyai.com"),
+            false,
+            &plan_no_host,
+        ));
     }
 }
