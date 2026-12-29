@@ -939,16 +939,8 @@ fn forwarder_no_redirect_for_url_with_connect(
 /// resolves the effective upstream proxy URL and, when `wants_pooled_client` returns `true`,
 /// returns the cached no-redirect `reqwest::Client` in one `PROXY_STATE` read lock without
 /// running OS proxy probes or rustls client construction on Tokio worker threads.
-pub(crate) async fn forwarder_route_for_url_async(
-    url: &str,
-    pool: UploadPool,
-    wants_pooled_client: impl FnOnce(Option<&str>) -> bool + Send + 'static,
-) -> Result<(Option<String>, Option<Client>), String> {
-    forwarder_route_for_url_with_connect_async(url, pool, false, wants_pooled_client).await
-}
-
-/// Same as [`forwarder_route_for_url_async`], optionally capping TCP+TLS connect timeout at
-/// [`NO_REDIRECT_FAST_CONNECT_TIMEOUT`] (4s) for non-final LuchiKey mirror attempts.
+/// Optionally caps TCP+TLS connect timeout at [`NO_REDIRECT_FAST_CONNECT_TIMEOUT`] (4s)
+/// for non-final LuchiKey mirror attempts.
 pub(crate) async fn forwarder_route_for_url_with_connect_async(
     url: &str,
     pool: UploadPool,

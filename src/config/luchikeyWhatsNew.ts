@@ -15,6 +15,50 @@ export interface LuchiKeyWhatsNewEntry {
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.74": {
+    version: "1.0.74",
+    items: [
+      {
+        title: {
+          zh: "5 域健康竞速与 4 秒快速换域",
+          "zh-TW": "5 域健康競速與 4 秒快速換域",
+          en: "5-Domain Health Race & 4s Fast Failover",
+        },
+        detail: {
+          zh: "启动、唤醒与主域建连失败时对 LuchiKey 官方 5 域发起错峰只读 HEAD /health 竞速并直接预热获胜镜像的大小双连接池（zero billing risk）；非末位镜像 TCP+TLS 建连超时收紧至 4 秒（严格保持请求投递后绝不重放 POST）。",
+          "zh-TW":
+            "啟動、喚醒與主域連線失敗時對 LuchiKey 官方 5 域發起錯峰唯讀 HEAD /health 競速並直接預熱勝出鏡像的大小雙連線池；非末位鏡像 TCP+TLS 連線逾時收緊至 4 秒（嚴格保持請求送出後絕不重放 POST）。",
+          en: "Staggered read-only HEAD /health race picks the fastest healthy LuchiKey mirror on startup, wake, and primary connect failure while warming both Regular and Large fast-connect pools; non-final mirror connect timeout drops from 10s to 4s with zero POST replay after delivery.",
+        },
+      },
+      {
+        title: {
+          zh: "共享 TLS 1.3 会话缓存、24 KiB 压缩与非流式响应 gzip",
+          "zh-TW": "共用 TLS 1.3 工作階段快取、24 KiB 壓縮與非串流回應 gzip",
+          en: "Shared TLS 1.3 Resumption, 24 KiB zstd & Non-Stream POST gzip",
+        },
+        detail: {
+          zh: "HTTP/2 与 WebSocket 共享同一份 TLS 1.3 会话票据缓存，冷建 WS 省去 1 个跨洋 RTT；LuchiKey 5 域 zstd 上传压缩阈值下探至 24 KiB（>4 MiB 自动切至 1 级以降低 CPU 尖峰），并为未指定 Accept-Encoding 的非流式 POST 响应默认补齐 gzip。",
+          "zh-TW":
+            "HTTP/2 與 WebSocket 共用同一份 TLS 1.3 工作階段票據快取，冷建 WS 省去 1 個跨洋 RTT；LuchiKey 5 域 zstd 上傳壓縮門檻下探至 24 KiB（>4 MiB 自動切至 1 級以降低 CPU 尖峰），並為未指定 Accept-Encoding 的非串流 POST 回應預設補齊 gzip。",
+          en: "HTTP/2 and WebSocket now share a single TLS 1.3 session-resumption cache to save 1 RTT on cold WS dials; LuchiKey zstd upload compression starts at 24 KiB (switching to level 1 above 4 MiB to curb CPU spikes), and non-streaming LuchiKey POST responses default to gzip when unspecified.",
+        },
+      },
+      {
+        title: {
+          zh: "macOS / Linux 唤醒自动重预热与本地路由引导",
+          "zh-TW": "macOS / Linux 喚醒自動重預熱與本機路由引導",
+          en: "macOS / Linux Wake Refresh & Local Routing Guide",
+        },
+        detail: {
+          zh: "为 macOS 与 Linux 补齐休眠唤醒检测，自动重建过期连接池并重新预热健康域；首页为仍处于直连模式的用户新增轻量化一次性「开启本地路由」提示条。",
+          "zh-TW":
+            "為 macOS 與 Linux 補齊休眠喚醒偵測，自動重建過期連線池並重新預熱健康域；首頁為仍處於直連模式的使用者新增輕量化一次性「開啟本機路由」提示列。",
+          en: "Adds sleep/resume detection on macOS and Linux to rebuild stale proxy pools and re-prewarm healthy origins, plus a subtle dismissible Home tip guiding Direct Mode users to Local Routing.",
+        },
+      },
+    ],
+  },
   "1.0.73": {
     version: "1.0.73",
     items: [
