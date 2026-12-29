@@ -186,6 +186,24 @@ const aiCodingModels = (): HermesModel[] => [
   },
 ];
 
+const laysoModels = (): HermesModel[] => [
+  {
+    id: "gpt-6.2-sol",
+    name: "GPT-6.2 Sol",
+    context_length: 272000,
+  },
+  {
+    id: "gpt-6.3-astra",
+    name: "GPT-6.3 Astra",
+    context_length: 272000,
+  },
+  {
+    id: "deepseek-v4.1-flash",
+    name: "DeepSeek V4.1 Flash",
+    context_length: 1000000,
+  },
+];
+
 const subRouterModels = (): HermesModel[] => [
   { id: "gpt-6.2-sol", name: "GPT-6.2 Sol", context_length: 272000 },
   { id: "gpt-6-astra", name: "GPT-6 Astra", context_length: 272000 },
@@ -525,23 +543,7 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
       base_url: "https://api.layso.ai/v1",
       api_key: "",
       api_mode: "chat_completions",
-      models: [
-        {
-          id: "gpt-6.2-sol",
-          name: "GPT-6.2 Sol",
-          context_length: 272000,
-        },
-        {
-          id: "gpt-6.3-astra",
-          name: "GPT-6.3 Astra",
-          context_length: 272000,
-        },
-        {
-          id: "deepseek-v4.1-flash",
-          name: "DeepSeek V4.1 Flash",
-          context_length: 1000000,
-        },
-      ],
+      models: laysoModels(),
     },
     category: "aggregator",
     isPartner: true,
@@ -578,6 +580,28 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     icon: "modelgo",
     suggestedDefaults: {
       model: { default: "gpt-6.2-sol", provider: "modelgo" },
+    },
+  },
+  {
+    name: "WahoAI",
+    websiteUrl: "https://www.wahoai.com",
+    apiKeyUrl: "https://www.wahoai.com/s/2",
+    // 官网「使用密钥」：OpenAI 兼容入口 /v1。模型市场（wahoai.com/market，2026-12-28）未登录时每个品牌
+    // 只显示 5 条：看得到 gpt-6.2-sol 和 deepseek-v4.1-flash；gpt-6.3-astra 只在市场页的新模型标记里。
+    // 未用真 Key 验证。窗口按中转口径封顶 272K
+    settingsConfig: {
+      name: "wahoai",
+      base_url: "https://www.wahoai.com/v1",
+      api_key: "",
+      api_mode: "chat_completions",
+      models: laysoModels(),
+    },
+    category: "aggregator",
+    isPartner: true,
+    partnerPromotionKey: "wahoai",
+    icon: "wahoai",
+    suggestedDefaults: {
+      model: { default: "gpt-6.2-sol", provider: "wahoai" },
     },
   },
   {
@@ -838,25 +862,6 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     suggestedDefaults: {
       model: { default: "gpt-6.2-sol", provider: "subrouter" },
     },
-  },
-  {
-    name: "OspreyAI",
-    websiteUrl: "https://open.ospreyai.cn",
-    apiKeyUrl: "https://open.ospreyai.cn",
-    settingsConfig: {
-      name: "ospreyai",
-      base_url: "https://open.ospreyai.cn",
-      api_key: "",
-      api_mode: "anthropic_messages",
-      models: claudeDashIdModels(),
-    },
-    category: "aggregator",
-    suggestedDefaults: {
-      model: { default: "claude-opus-5-5", provider: "ospreyai" },
-    },
-    isPartner: true,
-    partnerPromotionKey: "ospreyai",
-    icon: "ospreyai",
   },
   {
     name: "Shengsuanyun",
@@ -2325,7 +2330,6 @@ export const hermesProviderPresets: HermesProviderPreset[] = [
     },
     category: "cn_official",
     icon: "stepfun",
-    iconColor: "#005AFF",
     suggestedDefaults: {
       model: { default: "step-5", provider: "stepfun" },
     },

@@ -49,6 +49,7 @@ use super::{
     },
     server::ProxyState,
     sse::{strip_sse_field, SseBlocks},
+    system_position_error,
     types::*,
     usage::parser::TokenUsage,
     ProxyError,
@@ -457,6 +458,7 @@ async fn handle_messages_for_app(
     } else {
         ClaudeResponseContext::default()
     };
+    let has_system_message = system_position_error::has_system_message(&body);
 
     // 转发请求
     let forwarder = ctx.create_forwarder(&state);
@@ -479,7 +481,10 @@ async fn handle_messages_for_app(
             }
             ctx.outbound_model = err.outbound_model.take();
             log_forward_error(&state, &ctx, is_stream, &err.error).await;
-            return Err(err.error);
+            return Err(system_position_error::mark_system_position_error(
+                err.error,
+                has_system_message,
+            ));
         }
     };
 

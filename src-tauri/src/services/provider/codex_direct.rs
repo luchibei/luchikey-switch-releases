@@ -36,11 +36,10 @@ use crate::live::engine::{digest, read_current, DeviceStore, LiveFile};
 use crate::live::patch::toml::{value_text, TomlDocPatch, TomlSteps};
 use crate::live::patch::{Guarded, LivePatch, WholeFile};
 use crate::live::project::codex::{
-    insert_image_extension_marker, is_cc_switch_route_id, is_effort_field, live_catalog_is_ours,
+    actor_authorization, is_cc_switch_route_id, is_effort_field, live_catalog_is_ours,
     model_field_paths, official_mirror_table, proxy_route_table, requires_openai_auth,
-    row_catalog_pointer, table_has_image_extension_marker, without_row_catalog, CodexConfigPatch,
-    CodexProjection, KnownTable, Route, RouteAuth, RouteWrite, RowInput, ROUTE_ID,
-    WEB_SEARCH_DISABLED,
+    row_catalog_pointer, without_row_catalog, CodexConfigPatch, CodexProjection, KnownTable, Route,
+    RouteAuth, RouteWrite, RowInput, ACTOR_AUTHORIZATION_HEADER, ROUTE_ID, WEB_SEARCH_DISABLED,
 };
 use crate::mode::contract::CONTRACT_VERSION;
 use crate::mode::operation::{AppWrite, FileChange, OperationReport};
@@ -816,7 +815,6 @@ pub(crate) fn plan(
                                 .get("capabilities")
                                 .and_then(|capabilities| capabilities.get("remote_compaction"))
                                 .is_some()
-                            || table_has_image_extension_marker(table)
                             || crate::codex_config::codex_table_has_remote_model_catalog(table)
                     }
                     _ => false,
@@ -828,6 +826,14 @@ pub(crate) fn plan(
                     openai_route = Some(base_url.to_string());
                 }
                 if let Route::Custom { table, .. } = &projection.route {
+                    // Codex 看这个头决定给不给模型生图工具（#8797），其余的头由转发层按实际
+                    // 选中的那家补。不算进 `client_owned`：盘上有登录时它不起作用，照常写成
+                    // 内置 openai，会话才留在 `openai` 组。
+                    if let Some(actor) = actor_authorization(table) {
+                        let mut headers = Table::new();
+                        headers.insert(ACTOR_AUTHORIZATION_HEADER, toml_edit::value(actor));
+                        proxy_table.insert("http_headers", Item::Table(headers));
+                    }
                     if table.get("name").and_then(Item::as_str) == Some("OpenAI") {
                         proxy_table.insert("name", toml_edit::value("OpenAI"));
                     }
@@ -845,10 +851,6 @@ pub(crate) fn plan(
                         if let Some(value) = table.get(key) {
                             proxy_table.insert(key, value.clone());
                         }
-                    }
-                    // 原生生图扩展只复制静态非凭据标记，绝不把第三方请求头/密钥带进代理路由表。
-                    if table_has_image_extension_marker(table) {
-                        insert_image_extension_marker(&mut proxy_table);
                     }
                 }
                 (

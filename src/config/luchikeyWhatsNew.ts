@@ -34,6 +34,50 @@ export function resolveWhatsNewLang(
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.71": {
+    version: "1.0.71",
+    items: [
+      {
+        title: {
+          zh: "支持 Grok Build Desktop 统一管理与用量统计",
+          "zh-TW": "支援 Grok Build Desktop 統一管理與用量統計",
+          en: "Grok Build Desktop Management & Usage Tracking",
+        },
+        detail: {
+          zh: "可与 Grok Build CLI 在同一入口管理：在授权中心收录并切换桌面端账号（官方卡支持联动），支持同步第三方供应商、MCP 与插件，并自动记录桌面端用量（可在用量设置中随时关闭）。",
+          "zh-TW":
+            "可與 Grok Build CLI 於同一入口管理：在授權中心收錄並切換桌面端帳號（官方卡支援連動），支援同步第三方供應商、MCP 與外掛，並自動記錄桌面端用量（可於用量設定中隨時關閉）。",
+          en: "Manage Grok Build Desktop alongside Grok Build CLI: import and switch desktop accounts in the Authorization Center (with optional official-card linking), sync third-party providers, MCP servers, and plugins, and track desktop usage automatically (can be toggled off in Usage settings).",
+        },
+      },
+      {
+        title: {
+          zh: "本地用量支持导出 Excel / CSV 与计费修复",
+          "zh-TW": "本機用量支援匯出 Excel / CSV 與計費修復",
+          en: "Excel / CSV Usage Export & Cost Tracking Fixes",
+        },
+        detail: {
+          zh: "用量统计页新增本地导出 Excel（含总览、请求日志与多维汇总）及 CSV 请求日志（不含密钥与对话内容）；修复火山方舟横杠版本号模型漏计费用、带 Content-Length 失败流记录异常与 ZCode 关闭思考强度显示。",
+          "zh-TW":
+            "用量統計頁新增本機匯出 Excel（含總覽、請求日誌與多維彙整）及 CSV 請求日誌（不含金鑰與對話內容）；修復火山方舟連字號版本號模型漏計費用、帶 Content-Length 失敗串流記錄異常與 ZCode 關閉思考強度顯示。",
+          en: "Export local usage statistics to Excel (summary, request logs, and breakdowns) or CSV request logs without API keys or conversation text; fixes missing pricing for dash-versioned Volcengine Ark models, failed streaming responses with Content-Length, and ZCode disabled-thinking labels.",
+        },
+      },
+      {
+        title: {
+          zh: "代理路由、Antigravity 与托盘体验升级",
+          "zh-TW": "代理路由、Antigravity 與系統匣體驗升級",
+          en: "Proxy Routing, Antigravity & Tray Enhancements",
+        },
+        detail: {
+          zh: "后台登录与额度查询自动跟随系统代理；修复 Codex 路由/聚合下生图工具消失与自定义请求头转发、llama.cpp 上 Qwen 对话中 system 消息报错及 Copilot 思考过程显示；Antigravity 第三方供应商支持关闭上游流式、携带自定义请求头拉取模型及直连思考等级，托盘零/欠费余额统一右侧展示，并更新 StepFun/Step Code 图标与安装来源识别。",
+          "zh-TW":
+            "背景登入與額度查詢自動跟隨系統代理；修復 Codex 路由/聚合下生圖工具消失與自訂請求標頭轉發、llama.cpp 上 Qwen 對話中 system 訊息報錯及 Copilot 思考過程顯示；Antigravity 第三方供應商支援關閉上游串流、攜帶自訂請求標頭拉取模型及直連思考等級，系統匣零/欠費餘額統一右側顯示，並更新 StepFun/Step Code 圖示與安裝來源識別。",
+          en: "Background Claude/agy auth and quota checks now follow the system proxy; fixes Codex image-tool discovery and custom headers under routing/aggregation, mid-conversation system errors for Qwen on llama.cpp, and Copilot reasoning display; third-party Antigravity providers gain upstream streaming overrides, custom-header model fetching, and direct thinking levels; tray zero/negative balances align inline on the right, and StepFun/Step Code logo & install detection are updated.",
+        },
+      },
+    ],
+  },
   "1.0.70": {
     version: "1.0.70",
     items: [
