@@ -15,6 +15,37 @@ export interface LuchiKeyWhatsNewEntry {
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.75": {
+    version: "1.0.75",
+    items: [
+      {
+        title: {
+          zh: "冷建 WebSocket 首域失败立即并发竞速换域",
+          "zh-TW": "冷建 WebSocket 首域失敗立即併發競速換域",
+          en: "Cold WebSocket Health Race on First-Mirror Failure",
+        },
+        detail: {
+          zh: "冷建 WebSocket 握手在首域失败（严格在升级前、零重复会话/计费）时立即对剩余 LuchiKey 官方镜像发起错峰只读 HEAD /health 竞速并直接切换至最快健康域，避免串行 4 秒等待（同时预热大包连接池，非 LuchiKey 域保持不变）。",
+          "zh-TW":
+            "冷建 WebSocket 交握在首域失敗（嚴格在升級前、零重複工作階段/計費）時立即對剩餘 LuchiKey 官方鏡像發起錯峰唯讀 HEAD /health 競速並直接切換至最快健康域，避免串行 4 秒等待（同時預熱大包連線池，非 LuchiKey 域保持不變）。",
+          en: "When a cold WebSocket handshake fails on the first LuchiKey mirror (strictly pre-upgrade with zero duplicate sessions or billing), Switch now runs a staggered read-only HEAD /health race excluding the failed host and jumps directly to the winning healthy mirror instead of stepping serially.",
+        },
+      },
+      {
+        title: {
+          zh: "Codex 模型列表复用已预热快速连接池",
+          "zh-TW": "Codex 模型清單複用已預熱快速連線池",
+          en: "Codex Models Passthrough Reuses Prewarmed Pool",
+        },
+        detail: {
+          zh: "针对 LuchiKey 官方 5 域的 /v1/models 透传请求改用与竞速预热一致的 Regular fast_connect=true（4 秒建连帽）HTTP/2 连接池，减少冷建连接耗时；第三方与本地地址维持原有行为。",
+          "zh-TW":
+            "針對 LuchiKey 官方 5 域的 /v1/models 透傳請求改用與競速預熱一致的 Regular fast_connect=true（4 秒連線逾時）HTTP/2 連線池，減少冷建連線耗時；第三方與本機位址維持原有行為。",
+          en: "Codex /v1/models passthrough requests for LuchiKey's 5 official mirrors now share the prewarmed Regular fast_connect=true (4s connect cap) HTTP/2 pool, cutting cold-dial latency while keeping third-party and loopback targets unchanged.",
+        },
+      },
+    ],
+  },
   "1.0.74": {
     version: "1.0.74",
     items: [
