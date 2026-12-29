@@ -65,6 +65,8 @@ describe("kit.css contracts", () => {
     expect(forced).toContain(':root .lk-choice[aria-checked="true"]');
     expect(forced).toContain(":root .lk-choice[data-checked]");
     expect(forced).toContain(".peer:focus-visible + .lk-choice");
+    expect(forced).toContain(".lk-progressbar");
+    expect(forced).toContain(".lk-progressbar-fill");
   });
 
   it("keeps the status cells' colour and height in Windows contrast themes", () => {
@@ -224,5 +226,56 @@ describe("A2/A3/A6/B3 shell, reskin, studio and field contracts", () => {
     expect(shellCss).toContain(
       '.lk-sheet [data-lk-page-stage] > div > [role="status"]:only-child',
     );
+  });
+
+  it("v1.0.77 (A-7 & forced-colors): reinforces soft pills, avoids surface collapse on 4 surfaces, and marks all custom choices & progressbars", () => {
+    const pillButton = read("kit", "PillButton.tsx");
+    const themeCss = read("theme.css");
+    expect(pillButton).toContain(
+      "shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--lk-soft-fg)_14%,transparent)]",
+    );
+    expect(themeCss).toMatch(
+      /\.dark :is\(\[role="dialog"\], \[role="alertdialog"\]\)\s*\{[^}]*--lk-soft:\s*#2c385f;/,
+    );
+
+    // A-7: 4 处高风险浅/深表面不再使用 soft 导致 1.01-1.15:1 表面塌陷
+    expect(read("home", "LocalRoutingTipBanner.tsx")).not.toContain(
+      'variant="soft"',
+    );
+    expect(read("RelaySetupDialog.tsx")).not.toContain('variant="soft"');
+    expect(read("lottery", "InvitePanel.tsx")).not.toContain('variant="soft"');
+    const shopOrders = read("wallet", "payment", "ShopOrdersTab.tsx");
+    const goToShopIdx = shopOrders.indexOf("luchikey.shopOrders.goToShop");
+    expect(goToShopIdx).toBeGreaterThan(-1);
+    expect(
+      shopOrders.slice(Math.max(0, goToShopIdx - 220), goToShopIdx),
+    ).toContain('variant="white"');
+
+    // Windows forced-colors:active — 4 组自定义单选/切换均带 lk-choice，3 处进度条均带 lk-progressbar + lk-progressbar-fill
+    const checkoutDialog = read(
+      "wallet",
+      "subscriptions",
+      "SubscriptionCheckoutDialog.tsx",
+    );
+    expect(
+      checkoutDialog.match(/\blk-choice\b/g)?.length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(checkoutDialog).toContain("<MethodBadge method={key} size={20} />");
+    expect(
+      read("invoices", "InvoiceApplyDialog.tsx").match(/\blk-choice\b/g)
+        ?.length,
+    ).toBeGreaterThanOrEqual(2);
+    expect(read("keys", "UseElsewhereDialog.tsx")).toContain("lk-choice");
+    expect(read("notices", "NoticeList.tsx")).toContain("lk-choice");
+
+    for (const rel of [
+      ["wallet", "affiliateSections.tsx"],
+      ["status", "V2BootstrapBanner.tsx"],
+      ["kit", "MemberCardParts.tsx"],
+    ] as const) {
+      const src = read(...rel);
+      expect(src, rel.join("/")).toContain("lk-progressbar");
+      expect(src, rel.join("/")).toContain("lk-progressbar-fill");
+    }
   });
 });

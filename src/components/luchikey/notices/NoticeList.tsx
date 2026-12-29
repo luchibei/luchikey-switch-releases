@@ -146,6 +146,7 @@ function ListToolbar({
           aria-pressed={onlyUnread}
           onClick={() => onOnlyUnreadChange(!onlyUnread)}
           className={cn(
+            "lk-choice",
             FILTER_CLASS,
             onlyUnread
               ? "bg-[var(--lk-navy)] text-[var(--lk-navy-fg)] hover:bg-[var(--lk-navy-hover)]"

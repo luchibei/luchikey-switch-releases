@@ -14,7 +14,7 @@ export function MethodBadge({
   size = 32,
 }: {
   method: string;
-  size?: 28 | 32 | 40;
+  size?: 20 | 28 | 32 | 40;
 }) {
   const name = visibleMethod(method);
   const sizeClass =
@@ -22,7 +22,9 @@ export function MethodBadge({
       ? "h-10 w-10 text-[16px]"
       : size === 28
         ? "h-7 w-7 text-[12px]"
-        : "h-8 w-8 text-[13px]";
+        : size === 20
+          ? "h-5 w-5 text-[11px]"
+          : "h-8 w-8 text-[13px]";
   const tone = (() => {
     if (name === "alipay")
       return { glyph: "支", className: "bg-[#1263d6] text-white" };
@@ -61,7 +63,11 @@ export function MethodBadge({
       <CreditCard
         className={cn(
           "lk-icon",
-          isCardMethod(name) ? "h-4 w-4" : "h-3.5 w-3.5",
+          size === 20
+            ? "h-3 w-3"
+            : isCardMethod(name)
+              ? "h-4 w-4"
+              : "h-3.5 w-3.5",
         )}
       />
     </span>

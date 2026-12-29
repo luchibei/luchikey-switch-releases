@@ -305,11 +305,11 @@ export function AffiliateUnlockProgress({
         aria-valuemin={0}
         aria-valuemax={threshold}
         aria-valuenow={Math.min(recharged, threshold)}
-        className="h-2 w-full overflow-hidden rounded-full bg-[var(--lk-fill)]"
+        className="lk-progressbar h-2 w-full overflow-hidden rounded-full bg-[var(--lk-fill)]"
       >
         <div
           className={cn(
-            "h-full w-full origin-left rounded-full motion-safe:transition-transform",
+            "lk-progressbar-fill h-full w-full origin-left rounded-full motion-safe:transition-transform",
             unlocked
               ? "bg-[var(--lk-status-ok-fg)]"
               : "bg-[var(--lk-status-warn-fg)]",

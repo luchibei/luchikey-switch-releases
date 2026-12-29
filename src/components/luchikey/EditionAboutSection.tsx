@@ -4,6 +4,7 @@ import type { TFunction } from "i18next";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
 import {
+  AlertTriangle,
   BookOpen,
   CheckCircle2,
   Compass,
@@ -26,8 +27,10 @@ import { providersApi, settingsApi } from "@/lib/api";
 import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 import {
   useOptionalUpdate,
+  useUpdateActiveConnections,
   useUpdateDownloadProgress,
 } from "@/contexts/UpdateContext";
+import { cn } from "@/lib/utils";
 import {
   formatDownloadProgress,
   isUacCancelledError,
@@ -154,6 +157,7 @@ export function EditionAboutSection({
   const autoUpdateSavingRef = useRef(false);
   const [notesExpanded, setNotesExpanded] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
+  const [installUacCancelled, setInstallUacCancelled] = useState(false);
   const [installNeedsRecovery, setInstallNeedsRecovery] = useState(false);
   const [confirmInstallOpen, setConfirmInstallOpen] = useState(false);
   const [waitingForActive, setWaitingForActive] = useState(false);
@@ -190,7 +194,7 @@ export function EditionAboutSection({
   const autoUpdateSupported = updateCtx?.autoUpdateSupported ?? false;
   const selfInstallBlockReason = updateCtx?.selfInstallBlockReason ?? null;
   const routingInUse = updateCtx?.routingInUse ?? false;
-  const activeConnections = updateCtx?.activeConnections ?? 0;
+  const activeConnections = useUpdateActiveConnections();
   const autoUpdateDownloading = updateCtx?.autoUpdateDownloading ?? false;
   const isInstalling = updateCtx?.isInstalling ?? localDownloading;
   const setIsInstalling = updateCtx?.setIsInstalling ?? setLocalDownloading;
@@ -291,6 +295,7 @@ export function EditionAboutSection({
     async (options?: { waitForActive?: boolean }) => {
       if (!resetDismiss || isInstalling || autoUpdateDownloading) return;
       setInstallError(null);
+      setInstallUacCancelled(false);
       setInstallNeedsRecovery(false);
       setWaitingForActive(Boolean(options?.waitForActive));
       setIsInstalling(true);
@@ -322,6 +327,7 @@ export function EditionAboutSection({
                 })
               : ""),
         );
+        setInstallUacCancelled(uacCancelled);
         setInstallNeedsRecovery(needsRecovery);
         clearDownloadProgress?.();
         void refreshAutoUpdate?.();
@@ -408,6 +414,7 @@ export function EditionAboutSection({
     }
 
     setInstallError(null);
+    setInstallUacCancelled(false);
     setInstallNeedsRecovery(false);
     try {
       const available = await checkUpdate();
@@ -444,6 +451,7 @@ export function EditionAboutSection({
   const handleRecheckUpdate = useCallback(async () => {
     if (!checkUpdate) return;
     setInstallError(null);
+    setInstallUacCancelled(false);
     setInstallNeedsRecovery(false);
     try {
       const available = await checkUpdate();
@@ -505,7 +513,7 @@ export function EditionAboutSection({
           <div className="flex flex-wrap items-center gap-2">
             <Button
               type="button"
-              variant={hasUpdate ? "solid" : "neutral"}
+              variant={hasUpdate && !installNeedsRecovery ? "solid" : "neutral"}
               size="regular"
               onClick={() => void handleCheckUpdate()}
               disabled={isChecking || isDownloading || autoUpdateDownloading}
@@ -679,56 +687,93 @@ export function EditionAboutSection({
         !isChecking &&
         !isDownloading &&
         !autoUpdateDownloading &&
-        (updateError || installError) && (
-          <div className="flex flex-wrap items-center justify-between gap-2 px-5 py-3 text-caption">
-            <span className="min-w-0 flex-1 break-words text-danger-text">
-              {`${
-                installError
-                  ? t("autoUpdate.installFailed")
-                  : t("settings.checkUpdateFailed")
-              }: ${sanitizeDisplayError(installError || updateError)}`}
-            </span>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {installError && installNeedsRecovery && (
-                <Button
-                  type="button"
-                  variant="solid"
-                  size="compact"
-                  data-testid="about-restart-to-recover"
-                  onClick={() =>
-                    void settingsApi.restartAppToRecover().catch(() => {})
-                  }
-                >
-                  {t("luchikey.errors.updateRestartToRecover", {
-                    defaultValue: "重启应用恢复",
-                  })}
-                </Button>
-              )}
-              <Button
-                type="button"
-                variant="quiet"
-                size="compact"
-                onClick={() => open(downloadUrl)}
+        (updateError || installError) &&
+        (() => {
+          const isUacCancelNotice = Boolean(
+            installError &&
+              (installUacCancelled ||
+                isUacCancelledError(installError) ||
+                /已取消管理员授权|用户取消了管理员授权/i.test(installError)),
+          );
+          const headline = isUacCancelNotice
+            ? t("luchikey.errors.updateUacCancelledTitle", {
+                defaultValue: "已取消管理员授权，更新未安装",
+              })
+            : installError
+              ? t("autoUpdate.installFailed")
+              : t("settings.checkUpdateFailed");
+          const detail = sanitizeDisplayError(
+            installError
+              ? isUacCancelNotice
+                ? stripUacCancelledPrefix(installError)
+                : installError
+              : updateError,
+          );
+          const message =
+            detail && detail !== headline ? `${headline}: ${detail}` : headline;
+
+          return (
+            <div className="px-5 py-3">
+              <div
+                role="alert"
+                data-testid="about-update-error"
+                className={cn(
+                  "flex flex-wrap items-center justify-between gap-2 rounded-control border px-3 py-2.5 text-caption forced-colors:border-[CanvasText]",
+                  isUacCancelNotice
+                    ? "border-[color-mix(in_srgb,var(--warning)_35%,transparent)] bg-warning-soft text-warning-text"
+                    : "border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-danger-soft text-danger-text",
+                )}
               >
-                <Download aria-hidden="true" className="h-3 w-3" />
-                {t("settings.openDownloadPage")}
-              </Button>
-              <Button
-                type="button"
-                variant="quiet"
-                size="compact"
-                onClick={() =>
-                  void (!installError && hasUpdate
-                    ? handleRecheckUpdate()
-                    : handleCheckUpdate())
-                }
-              >
-                <RefreshCw aria-hidden="true" className="h-3 w-3" />
-                {t("common.retry")}
-              </Button>
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <AlertTriangle
+                    aria-hidden="true"
+                    className="mt-0.5 h-4 w-4 shrink-0"
+                  />
+                  <span className="min-w-0 break-words">{message}</span>
+                </div>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {installError && installNeedsRecovery && (
+                    <Button
+                      type="button"
+                      variant="solid"
+                      size="compact"
+                      data-testid="about-restart-to-recover"
+                      onClick={() =>
+                        void settingsApi.restartAppToRecover().catch(() => {})
+                      }
+                    >
+                      {t("luchikey.errors.updateRestartToRecover", {
+                        defaultValue: "重启应用恢复",
+                      })}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="quiet"
+                    size="compact"
+                    onClick={() => open(downloadUrl)}
+                  >
+                    <Download aria-hidden="true" className="h-3 w-3" />
+                    {t("settings.openDownloadPage")}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="quiet"
+                    size="compact"
+                    onClick={() =>
+                      void (!installError && hasUpdate
+                        ? handleRecheckUpdate()
+                        : handleCheckUpdate())
+                    }
+                  >
+                    <RefreshCw aria-hidden="true" className="h-3 w-3" />
+                    {t("common.retry")}
+                  </Button>
+                </div>
+              </div>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
       {!EDITION.selfUpdateEnabled && (
         <p className="px-5 py-3 text-caption text-fg-2">

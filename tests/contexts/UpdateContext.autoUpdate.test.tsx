@@ -8,6 +8,7 @@ import {
   RECHECK_TICK_MS,
   UpdateProvider,
   useUpdate,
+  useUpdateActiveConnections,
   useUpdateDownloadProgress,
 } from "@/contexts/UpdateContext";
 
@@ -56,9 +57,11 @@ vi.mock("@/lib/updater", async (importOriginal) => ({
 
 let ctx: ReturnType<typeof useUpdate>;
 let latestProgress: ReturnType<typeof useUpdateDownloadProgress>;
+let latestActiveConnections: ReturnType<typeof useUpdateActiveConnections>;
 function Probe() {
   ctx = useUpdate();
   latestProgress = useUpdateDownloadProgress();
+  latestActiveConnections = useUpdateActiveConnections();
   return (
     <div data-testid="probe">
       {String(ctx.hasUpdate)}:{ctx.updateInfo?.availableVersion ?? "-"}
@@ -492,7 +495,7 @@ describe("UpdateProvider auto update", () => {
       );
 
       await waitFor(() => {
-        expect(ctx.activeConnections).toBe(3);
+        expect(latestActiveConnections).toBe(3);
         expect(handlers.has("app-update-confirm-install")).toBe(true);
       });
 
@@ -515,6 +518,7 @@ describe("UpdateProvider auto update", () => {
           payload: { activeConnections: 2 },
         });
       });
+      expect(latestActiveConnections).toBe(2);
       expect(ctx.pendingConfirmInstall).toEqual({ activeConnections: 2 });
       act(() => {
         ctx.dismissConfirmInstall();

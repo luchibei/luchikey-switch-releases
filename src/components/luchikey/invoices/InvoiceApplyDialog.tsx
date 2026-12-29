@@ -1169,7 +1169,7 @@ export function InvoiceApplyDialog({
                     disabled={submitting}
                     onClick={() => setIncludeFee(false)}
                     className={cn(
-                      "flex flex-col gap-1 rounded-[16px] border p-3 text-start motion-safe:transition-colors",
+                      "lk-choice flex flex-col gap-1 rounded-[16px] border p-3 text-start motion-safe:transition-colors",
                       !includeFee
                         ? "border-[var(--lk-navy)] bg-[var(--lk-page)] ring-1 ring-[var(--lk-navy)]"
                         : "border-[var(--lk-line)] bg-[var(--lk-fill)] hover:bg-[var(--lk-fill-hover)]",
@@ -1197,7 +1197,7 @@ export function InvoiceApplyDialog({
                     disabled={submitting}
                     onClick={() => setIncludeFee(true)}
                     className={cn(
-                      "flex flex-col gap-1 rounded-[16px] border p-3 text-start motion-safe:transition-colors",
+                      "lk-choice flex flex-col gap-1 rounded-[16px] border p-3 text-start motion-safe:transition-colors",
                       includeFee
                         ? "border-[var(--lk-navy)] bg-[var(--lk-page)] ring-1 ring-[var(--lk-navy)]"
                         : "border-[var(--lk-line)] bg-[var(--lk-fill)] hover:bg-[var(--lk-fill-hover)]",

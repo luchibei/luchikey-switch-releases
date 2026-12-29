@@ -60,6 +60,7 @@ vi.mock("@/contexts/UpdateContext", () => {
     useUpdate: () => value,
     useOptionalUpdate: () => value,
     useUpdateDownloadProgress: () => null,
+    useUpdateActiveConnections: () => 0,
   };
 });
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({

@@ -111,3 +111,41 @@ describe("TrayPanel backgrounds stay scoped to each platform", () => {
     );
   });
 });
+
+describe("TrayPanel & UsageTab translucent glass WCAG AA / 1.4.11 contracts (A-8)", () => {
+  const trayPanelTsx = readFileSync(
+    resolve(__dirname, "../../src/tray-panel/TrayPanel.tsx"),
+    "utf8",
+  );
+  const usageTabTsx = readFileSync(
+    resolve(__dirname, "../../src/tray-panel/UsageTab.tsx"),
+    "utf8",
+  );
+
+  it("avoids sub-AA translucent glass foreground/fill classes in TrayPanel and UsageTab", () => {
+    // 1a: UsageTab balance uses emerald-800 (>= 5.66:1 on light glass card), never emerald-700
+    expect(usageTabTsx).not.toContain("text-emerald-700");
+    expect(usageTabTsx).toContain("text-emerald-800");
+
+    // 1b: Dark error & exhausted labels use --danger-text (#fca5a5), never dark:text-red-400
+    expect(trayPanelTsx).not.toContain("dark:text-red-400");
+    expect(usageTabTsx).not.toContain("dark:text-red-400");
+    expect(trayPanelTsx).toContain("dark:text-[var(--danger-text)]");
+    expect(usageTabTsx).toContain("dark:text-[var(--danger-text)]");
+
+    // 1c: Dark active/direct highlights use --direct-text (#9db4ff), never dark:text-blue-400
+    expect(trayPanelTsx).not.toContain("dark:text-blue-400");
+    expect(trayPanelTsx).toContain("dark:text-[var(--direct-text)]");
+
+    // 1d: Unselected Config/Usage tab aligns with UsageTab's text-foreground/75
+    expect(trayPanelTsx).toContain(
+      '"text-foreground/75 hover:text-foreground"',
+    );
+
+    // 1e: QuotaMeter dark fills use red-400/blue-400 (>= 3.0:1 on dark glass track), never opaque red-500/blue-500
+    expect(trayPanelTsx).not.toMatch(/dark:bg-red-500(?![/\w-])/);
+    expect(trayPanelTsx).not.toMatch(/dark:bg-blue-500(?![/\w-])/);
+    expect(trayPanelTsx).toContain("bg-red-600 dark:bg-red-400");
+    expect(trayPanelTsx).toContain("bg-blue-600 dark:bg-blue-400");
+  });
+});

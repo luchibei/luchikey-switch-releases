@@ -89,6 +89,9 @@ vi.mock("@/contexts/UpdateContext", async (importOriginal) => {
         ? downloadProgressOverride.value
         : liveProgress;
     },
+    useUpdateActiveConnections: () =>
+      updateState.value?.activeConnections ??
+      actual.useUpdateActiveConnections(),
   };
 });
 vi.mock("@/lib/toast", () => ({ toast }));
@@ -660,6 +663,10 @@ describe("EditionAboutSection", () => {
       await user.click(
         screen.getByRole("button", { name: "settings.updateTo" }),
       );
+      const alertEl = screen.getByTestId("about-update-error");
+      expect(alertEl).toHaveAttribute("role", "alert");
+      expect(alertEl.className).toContain("bg-danger-soft");
+      expect(alertEl.querySelector("svg")).not.toBeNull();
       expect(
         screen.getByText("autoUpdate.installFailed: install broken"),
       ).toBeInTheDocument();
@@ -725,15 +732,33 @@ describe("EditionAboutSection", () => {
         screen.getByTestId("about-update-routing-hint"),
       ).toBeInTheDocument();
 
-      await user.click(
-        screen.getByRole("button", { name: "settings.updateTo" }),
-      );
-      expect(settingsApi.installUpdateAndRestart).not.toHaveBeenCalled();
-      expect(
-        await screen.findByTestId("update-install-confirm-dialog"),
-      ).toBeInTheDocument();
+      const topUpdateBtn = screen.getByRole("button", {
+        name: "settings.updateTo",
+      });
+      // 正常态顶部更新按钮为实心主 CTA
+      expect(topUpdateBtn.className).toContain("bg-action");
 
-      await user.click(screen.getByTestId("update-confirm-wait-and-restart"));
+      await user.click(topUpdateBtn);
+      expect(settingsApi.installUpdateAndRestart).not.toHaveBeenCalled();
+      const confirmDialog = await screen.findByTestId(
+        "update-install-confirm-dialog",
+      );
+      expect(confirmDialog).toBeInTheDocument();
+      // A-6: 弹窗宽度 max-w-[500px]，v7 按钮层级：取消 quiet / 立即重启 neutral+warning / 等待 solid
+      expect(confirmDialog.className).toContain("max-w-[500px]");
+      const cancelBtn = screen.getByRole("button", {
+        name: /^(?:取消|common\.cancel)$/,
+      });
+      const restartNowBtn = screen.getByTestId("update-confirm-restart-now");
+      const waitAndRestartBtn = screen.getByTestId(
+        "update-confirm-wait-and-restart",
+      );
+      expect(cancelBtn.className).toContain("border-transparent");
+      expect(cancelBtn.className).not.toContain("border-border-strong");
+      expect(restartNowBtn.className).toContain("text-warning-text");
+      expect(waitAndRestartBtn.className).toContain("bg-action");
+
+      await user.click(waitAndRestartBtn);
       await waitFor(() =>
         expect(settingsApi.installUpdateAndRestart).toHaveBeenCalledWith({
           waitForActive: true,
@@ -746,6 +771,20 @@ describe("EditionAboutSection", () => {
         }),
       );
       const recoverBtn = await screen.findByTestId("about-restart-to-recover");
+      // A-6: installNeedsRecovery=true 时顶部更新按钮降级为 neutral，仅保留底部「重启应用恢复」为唯一主 CTA
+      expect(topUpdateBtn.className).toContain("bg-surface");
+      expect(topUpdateBtn.className).not.toContain("bg-action");
+      expect(recoverBtn.className).toContain("bg-action");
+
+      // A-6: 错误条带 role="alert"、AlertTriangle 图标与语义底色，且 UAC 取消不强拼 autoUpdate.installFailed 前缀
+      const alertEl = screen.getByTestId("about-update-error");
+      expect(alertEl).toHaveAttribute("role", "alert");
+      expect(alertEl.className).toContain("bg-warning-soft");
+      expect(alertEl.querySelector("svg")).not.toBeNull();
+      expect(alertEl).toHaveTextContent("已取消管理员授权，更新未安装");
+      expect(alertEl).toHaveTextContent("canceled by user");
+      expect(alertEl).not.toHaveTextContent("autoUpdate.installFailed");
+
       await user.click(recoverBtn);
       expect(settingsApi.restartAppToRecover).toHaveBeenCalledTimes(1);
     } finally {

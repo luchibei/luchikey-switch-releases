@@ -638,10 +638,6 @@ fn json_value_leaks_upstream_supplier_for_origin(
     }
 }
 
-fn json_value_leaks_upstream_supplier(value: &Value) -> bool {
-    json_value_leaks_upstream_supplier_for_origin(value, true)
-}
-
 fn strip_non_standard_supplier_json_keys(value: &mut Value) {
     match value {
         Value::Object(map) => {
@@ -663,6 +659,7 @@ fn strip_non_standard_supplier_json_keys(value: &mut Value) {
 
 /// 清洗准备原样透传给 CLI 的上游 JSON 错误体，剥离非标供应商键，并拦截泄露上游余额/号池/三方域名的错误。
 /// 默认按严格中转脱敏策略处理；已知来源时应优先调用 [`sanitize_upstream_json_error_for_origin`]。
+#[cfg(test)]
 pub(crate) fn sanitize_upstream_json_error(value: Value) -> Value {
     sanitize_upstream_json_error_for_origin(value, true)
 }
@@ -690,14 +687,26 @@ pub(crate) fn sanitize_upstream_json_error_for_origin(
 
 /// 清洗 SSE/WS 流中低频 `error` / `response.failed` 事件 JSON：
 /// 保留协议外层 `type`（如 `response.failed`）以免破坏客户端状态机，但剥离非标供应商字段并拦截上游泄露。
-pub(crate) fn sanitize_upstream_stream_error_json(mut value: Value) -> Value {
+/// 默认按严格中转脱敏策略处理；已知来源时应优先调用 [`sanitize_upstream_stream_error_json_for_origin`]。
+#[cfg(test)]
+pub(crate) fn sanitize_upstream_stream_error_json(value: Value) -> Value {
+    sanitize_upstream_stream_error_json_for_origin(value, true)
+}
+
+/// 结合 `from_luchikey_gateway` 清洗 SSE/WS 流中低频 `error` / `response.failed` 事件 JSON：
+/// - `from_luchikey_gateway == true`：严格执行 LuchiKey/中转脱敏，拦截上游号池余额/配额泄露；
+/// - `from_luchikey_gateway == false`：放行三方自有 Key 的常规欠费/额度不足报错，但仍剥离非标供应商键并拦截中转面板特征与非官方 URL。
+pub(crate) fn sanitize_upstream_stream_error_json_for_origin(
+    mut value: Value,
+    from_luchikey_gateway: bool,
+) -> Value {
     let event_type = value
         .get("type")
         .and_then(Value::as_str)
         .map(str::to_string);
     if event_type.as_deref() == Some("response.failed") {
         strip_non_standard_supplier_json_keys(&mut value);
-        if json_value_leaks_upstream_supplier(&value) {
+        if json_value_leaks_upstream_supplier_for_origin(&value, from_luchikey_gateway) {
             let mut sanitized = serde_json::json!({
                 "type": "response.failed",
                 "response": {
@@ -711,7 +720,7 @@ pub(crate) fn sanitize_upstream_stream_error_json(mut value: Value) -> Value {
             });
             if let Some(resp) = value.get("response").and_then(Value::as_object) {
                 if let Some(id) = resp.get("id").and_then(Value::as_str) {
-                    if !text_leaks_upstream_supplier(id) {
+                    if !text_leaks_upstream_supplier_for_origin(id, from_luchikey_gateway) {
                         sanitized["response"]["id"] = Value::String(id.to_string());
                     }
                 }
@@ -720,7 +729,7 @@ pub(crate) fn sanitize_upstream_stream_error_json(mut value: Value) -> Value {
         }
         return value;
     }
-    sanitize_upstream_json_error(value)
+    sanitize_upstream_json_error_for_origin(value, from_luchikey_gateway)
 }
 
 /// 清洗本地转发错误、入库错误日志等单行/纯文本错误，防止上游供应商名、面板特征、HTML 或非官方 URL 泄露给客户端。
@@ -2122,6 +2131,77 @@ mod tests {
         let sanitized_relay = sanitize_upstream_json_error_for_origin(relay_leak, false);
         assert_eq!(
             sanitized_relay["error"]["message"],
+            UPSTREAM_UNAVAILABLE_FALLBACK
+        );
+    }
+
+    #[test]
+    fn stream_error_sanitizer_for_origin_passes_through_third_party_byok_and_blocks_gateway_leaks()
+    {
+        // 1. Third-party BYOK `response.failed` with insufficient_quota passes through verbatim.
+        let byok_failed = serde_json::json!({
+            "type": "response.failed",
+            "response": {
+                "id": "resp_byok_1",
+                "status": "failed",
+                "error": {
+                    "type": "insufficient_quota",
+                    "code": "insufficient_quota",
+                    "message": "You exceeded your current quota, please check your plan and billing details."
+                }
+            }
+        });
+        assert_eq!(
+            sanitize_upstream_stream_error_json_for_origin(byok_failed.clone(), false),
+            byok_failed
+        );
+
+        // 2. Third-party BYOK `event: error` with Anthropic credit balance passes through verbatim.
+        let byok_credit = serde_json::json!({
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": "Your credit balance is too low to access the Anthropic API."
+            }
+        });
+        assert_eq!(
+            sanitize_upstream_stream_error_json_for_origin(byok_credit.clone(), false),
+            byok_credit
+        );
+
+        // 3. LuchiKey gateway (`from_luchikey_gateway = true`): bare upstream quota/credit errors MUST stay sanitized.
+        let gateway_failed = sanitize_upstream_stream_error_json_for_origin(byok_failed, true);
+        assert_eq!(gateway_failed["type"], "response.failed");
+        assert_eq!(gateway_failed["response"]["id"], "resp_byok_1");
+        assert_eq!(
+            gateway_failed["response"]["error"]["message"],
+            UPSTREAM_UNAVAILABLE_FALLBACK
+        );
+
+        let gateway_credit = sanitize_upstream_stream_error_json_for_origin(byok_credit, true);
+        assert_eq!(
+            gateway_credit["error"]["message"],
+            UPSTREAM_UNAVAILABLE_FALLBACK
+        );
+
+        // 4. Third-party BYOK with relay panel fingerprint or foreign URL MUST still be sanitized and non-standard keys stripped.
+        let byok_relay_leak = serde_json::json!({
+            "type": "response.failed",
+            "channel": "pool-9",
+            "response": {
+                "id": "resp_leak",
+                "status": "failed",
+                "error": {
+                    "type": "insufficient_quota",
+                    "message": "new-api 余额不足 https://relay.example.com"
+                }
+            }
+        });
+        let sanitized_leak = sanitize_upstream_stream_error_json_for_origin(byok_relay_leak, false);
+        assert_eq!(sanitized_leak["type"], "response.failed");
+        assert!(sanitized_leak.get("channel").is_none());
+        assert_eq!(
+            sanitized_leak["response"]["error"]["message"],
             UPSTREAM_UNAVAILABLE_FALLBACK
         );
     }

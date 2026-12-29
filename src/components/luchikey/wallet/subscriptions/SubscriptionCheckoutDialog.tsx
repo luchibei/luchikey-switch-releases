@@ -474,7 +474,7 @@ export function SubscriptionCheckoutDialog({
                         setSelectedPlanId(plan.id);
                         setError(null);
                       }}
-                      className={`rounded-2xl border p-3 text-left motion-safe:transition-colors ${
+                      className={`lk-choice rounded-2xl border p-3 text-left motion-safe:transition-colors ${
                         active
                           ? "border-[var(--lk-link)] bg-[var(--lk-selected)]"
                           : "border-[var(--lk-line)] bg-[var(--lk-page)] hover:border-[var(--lk-line-strong)]"
@@ -617,12 +617,13 @@ export function SubscriptionCheckoutDialog({
                         disabled={submitting}
                         aria-pressed={selected}
                         variant={selected ? "primary" : "outline"}
+                        className="lk-choice"
                         onClick={() => {
                           setSelectedMethod(key);
                           setError(null);
                         }}
                       >
-                        <MethodBadge method={key} size={28} />
+                        <MethodBadge method={key} size={20} />
                         <span>
                           {methodLabel(t, key, info?.displayName)}
                           {feeSuffix}

@@ -342,7 +342,7 @@ export function ShopOrdersTab({ onClose }: { onClose: () => void }) {
               </PillButton>
               <PillButton
                 size="sm"
-                variant="soft"
+                variant="white"
                 icon={ArrowUpRight}
                 onClick={() => openShop(t, locale, relayOrigin)}
               >

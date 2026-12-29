@@ -377,7 +377,7 @@ function ElsewhereBody({
                     title={opt.description || opt.endpoint}
                     onClick={() => setSelectedEndpoint(opt.endpoint)}
                     className={cn(
-                      "inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-semibold motion-safe:transition-colors",
+                      "lk-choice inline-flex h-7 items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] font-semibold motion-safe:transition-colors",
                       selected
                         ? "border-[var(--lk-link)] bg-[var(--lk-selected)] text-[var(--lk-ink-1)]"
                         : "border-[var(--lk-line)] bg-[var(--lk-fill)] text-[var(--lk-ink-2)] hover:text-[var(--lk-ink-1)]",

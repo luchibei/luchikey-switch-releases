@@ -137,6 +137,57 @@ pub(crate) fn active_ws_turns_in_flight() -> u64 {
     ACTIVE_WS_TURNS_IN_FLIGHT.load(Ordering::Acquire)
 }
 
+/// Process-wide count of open Codex WebSocket tunnels holding an `ActiveConnectionGuard`.
+static ACTIVE_WS_TUNNELS: AtomicU64 = AtomicU64::new(0);
+
+/// Returns the number of currently open Codex WebSocket tunnels.
+pub(crate) fn active_ws_tunnels() -> u64 {
+    ACTIVE_WS_TUNNELS.load(Ordering::Acquire)
+}
+
+/// RAII guard mirroring an open WebSocket tunnel alongside `ActiveConnectionGuard`.
+/// Automatically decrements `ACTIVE_WS_TUNNELS` on drop so aborts, panics, failed upgrades,
+/// or sudden socket closes can never leak the counter.
+struct ActiveWsTunnelGuard;
+
+impl ActiveWsTunnelGuard {
+    fn acquire() -> Self {
+        ACTIVE_WS_TUNNELS.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for ActiveWsTunnelGuard {
+    fn drop(&mut self) {
+        let _ = ACTIVE_WS_TUNNELS.fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |current| Some(current.saturating_sub(1)),
+        );
+    }
+}
+
+/// Couples `ActiveConnectionGuard` and `ActiveWsTunnelGuard` with a strict acquire/drop order:
+/// acquires `active_connections` first then `ACTIVE_WS_TUNNELS`, and drops `ACTIVE_WS_TUNNELS`
+/// first then `active_connections` (struct fields drop in declaration order), guaranteeing
+/// `active_connections >= ACTIVE_WS_TUNNELS` at every instant so an idle WS tunnel close can
+/// never transiently under-count a concurrent HTTP request.
+struct WsTunnelConnectionGuard {
+    _tunnel_guard: ActiveWsTunnelGuard,
+    _connection_guard: ActiveConnectionGuard,
+}
+
+impl WsTunnelConnectionGuard {
+    fn acquire(counters: Arc<super::types::ProxyStatusCounters>) -> Self {
+        let _connection_guard = ActiveConnectionGuard::acquire(counters);
+        let _tunnel_guard = ActiveWsTunnelGuard::acquire();
+        Self {
+            _tunnel_guard,
+            _connection_guard,
+        }
+    }
+}
+
 /// RAII guard for a single in-flight WebSocket response turn.
 /// Automatically decrements `ACTIVE_WS_TURNS_IN_FLIGHT` on drop so aborts, panics, or
 /// sudden socket closes can never leak the counter.
@@ -545,7 +596,7 @@ pub async fn handle_responses_websocket(
         &providers[..1]
     };
 
-    let mut chosen: Option<(Provider, DialedUpstreamWs)> = None;
+    let mut chosen: Option<(Provider, DialedUpstreamWs, bool)> = None;
     let mut last_error_response: Option<Response> = None;
     let mut saw_circuit_rejected = false;
 
@@ -690,7 +741,10 @@ pub async fn handle_responses_websocket(
                         });
                     }
                 }
-                chosen = Some((provider.clone(), dialed));
+                let from_gateway =
+                    super::forwarder::is_luchikey_gateway_answer(dialed.response.headers())
+                        || ws_uri.host().is_some_and(is_luchikey_gateway_host);
+                chosen = Some((provider.clone(), dialed, from_gateway));
                 break;
             }
             Err(WsDialError::FallbackToHttp(reason)) => {
@@ -803,7 +857,7 @@ pub async fn handle_responses_websocket(
         }
     }
 
-    let Some((provider, dialed)) = chosen else {
+    let Some((provider, dialed, from_gateway)) = chosen else {
         if let Some(resp) = last_error_response {
             return resp;
         }
@@ -829,7 +883,7 @@ pub async fn handle_responses_websocket(
             );
         }
     }
-    let connection_guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
+    let connection_guard = WsTunnelConnectionGuard::acquire(state.status_counters.clone());
     let session_id = super::extract_session_id(&headers, &Value::Null, "codex").session_id;
     let billing_rates = crate::provider::billing_rates(&provider);
     let default_model = super::providers::codex_provider_upstream_model(&provider)
@@ -872,6 +926,7 @@ pub async fn handle_responses_websocket(
         default_model,
         connection_guard,
         deflate_uploads,
+        from_gateway,
     };
 
     let mut response = ws_upgrade
@@ -2875,9 +2930,12 @@ struct WsRelayContext {
     billing_rates: crate::provider::BillingRates,
     session_id: String,
     default_model: String,
-    connection_guard: ActiveConnectionGuard,
+    connection_guard: WsTunnelConnectionGuard,
     /// The upstream agreed to permessage-deflate.
     deflate_uploads: bool,
+    /// Whether the upstream tunnel terminates at a LuchiKey gateway (strict sanitization)
+    /// vs. a direct third-party BYOK endpoint (preserve customer billing/quota messages).
+    from_gateway: bool,
 }
 
 trait UpstreamIo: AsyncRead + AsyncWrite + Unpin + Send + 'static {}
@@ -4493,7 +4551,7 @@ const WS_NETWORK_CHANGE_PROBE_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// DOM error sanitization invoked ONLY after the streaming visitor confirms
 /// `type` is `"error"` or `"response.failed"`.
-fn sanitize_ws_upstream_error_json(text: String) -> String {
+fn sanitize_ws_upstream_error_json(text: String, from_gateway: bool) -> String {
     let Ok(val @ Value::Object(_)) = serde_json::from_str::<Value>(&text) else {
         return text;
     };
@@ -4501,14 +4559,20 @@ fn sanitize_ws_upstream_error_json(text: String) -> String {
     if !matches!(event_type, Some("error" | "response.failed")) {
         return text;
     }
-    let sanitized = super::error::sanitize_upstream_stream_error_json(val);
+    let sanitized =
+        super::error::sanitize_upstream_stream_error_json_for_origin(val, from_gateway);
     serde_json::to_string(&sanitized).unwrap_or(text)
 }
 
 #[cfg(test)]
 fn sanitize_ws_upstream_text_if_error(text: String) -> String {
+    sanitize_ws_upstream_text_if_error_for_origin(text, true)
+}
+
+#[cfg(test)]
+fn sanitize_ws_upstream_text_if_error_for_origin(text: String, from_gateway: bool) -> String {
     if parse_ws_upstream_frame(&text).is_some_and(|frame| frame.is_error_event()) {
-        sanitize_ws_upstream_error_json(text)
+        sanitize_ws_upstream_error_json(text, from_gateway)
     } else {
         text
     }
@@ -4564,6 +4628,7 @@ async fn relay_websocket_with_keepalive_and_network<S: UpstreamIo>(
     )));
     let _connection_guard = ctx.connection_guard;
     let deflate_uploads = ctx.deflate_uploads;
+    let from_gateway = ctx.from_gateway;
     let router_for_c2u = ctx.state.provider_router.clone();
     let initial_route_revision = router_for_c2u.route_revision(&AppType::Codex);
     let mut shutdown_rx = ctx.state.shutdown_rx.read().await.clone();
@@ -4590,6 +4655,8 @@ async fn relay_websocket_with_keepalive_and_network<S: UpstreamIo>(
         keepalive.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let mut route_changed_at: Option<tokio::time::Instant> = None;
         let mut network_probe_deadline: Option<(tokio::time::Instant, u64)> = None;
+        let mut draining = false;
+        let mut drain_deadline: Option<tokio::time::Instant> = None;
         // A changed route closes the tunnel so Codex reconnects through the new one, but not
         // while an answer is running: Codex would re-send that turn and it would be billed
         // twice. `starts_turn`: the client frame at hand begins a new answer.
@@ -4609,11 +4676,48 @@ async fn relay_websocket_with_keepalive_and_network<S: UpstreamIo>(
             let shutdown_fut = async {
                 match shutdown_rx.as_mut() {
                     Some(rx) => {
-                        if !matches!(*rx.borrow(), super::server::ShutdownMode::Running) {
-                            return;
+                        let current = *rx.borrow_and_update();
+                        if !draining && !matches!(current, super::server::ShutdownMode::Running) {
+                            return current;
                         }
-                        let _ = rx.changed().await;
+                        if draining && matches!(current, super::server::ShutdownMode::Stop) {
+                            return super::server::ShutdownMode::Stop;
+                        }
+                        loop {
+                            match rx.changed().await {
+                                Ok(()) => {
+                                    let mode = *rx.borrow_and_update();
+                                    if !draining {
+                                        if !matches!(mode, super::server::ShutdownMode::Running) {
+                                            return mode;
+                                        }
+                                    } else if matches!(
+                                        mode,
+                                        super::server::ShutdownMode::Stop
+                                            | super::server::ShutdownMode::Drain(_)
+                                    ) {
+                                        return mode;
+                                    }
+                                }
+                                Err(_) => {
+                                    // `begin_graceful_drain` drops `shutdown_tx` immediately after
+                                    // sending `ShutdownMode::Drain`. Once draining is latched, park
+                                    // cleanly instead of spinning or prematurely aborting the turn.
+                                    if draining {
+                                        std::future::pending::<()>().await;
+                                    } else {
+                                        return super::server::ShutdownMode::Stop;
+                                    }
+                                }
+                            }
+                        }
                     }
+                    None => std::future::pending::<super::server::ShutdownMode>().await,
+                }
+            };
+            let drain_deadline_fut = async {
+                match drain_deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
                     None => std::future::pending::<()>().await,
                 }
             };
@@ -4633,16 +4737,44 @@ async fn relay_websocket_with_keepalive_and_network<S: UpstreamIo>(
                 }
             };
             tokio::select! {
-                _ = shutdown_fut => {
-                    log::info!("[Codex WS] Proxy server shutting down; closing active tunnel");
-                    let _ = force_close_tx.send(Some((1001, "proxy shutting down")));
-                    let _ = upstream_tx
-                        .send(TsMessage::Close(Some(TsCloseFrame {
-                            code: TsCloseCode::Away,
-                            reason: Cow::Borrowed("proxy shutting down"),
-                        })))
-                        .await;
-                    let _ = upstream_tx.flush().await;
+                mode = shutdown_fut => {
+                    match mode {
+                        super::server::ShutdownMode::Stop => {
+                            log::info!("[Codex WS] Proxy server shutting down; closing active tunnel");
+                            close_for_shutdown(&force_close_tx, &mut upstream_tx).await;
+                            break;
+                        }
+                        super::server::ShutdownMode::Drain(max_drain) => {
+                            let in_flight = tracker_c2u
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .turn_in_flight;
+                            if !in_flight {
+                                log::info!("[Codex WS] Proxy server draining while tunnel idle; closing with 1001");
+                                close_for_shutdown(&force_close_tx, &mut upstream_tx).await;
+                                break;
+                            }
+                            let next_deadline = tokio::time::Instant::now()
+                                .checked_add(max_drain)
+                                .unwrap_or_else(|| tokio::time::Instant::now() + WS_ROUTE_CHANGE_MAX_DRAIN);
+                            drain_deadline = Some(match drain_deadline {
+                                Some(existing) => existing.min(next_deadline),
+                                None => next_deadline,
+                            });
+                            if !draining {
+                                draining = true;
+                                log::info!(
+                                    "[Codex WS] Proxy server draining; waiting for in-flight turn to complete (max_drain={}ms)",
+                                    max_drain.as_millis()
+                                );
+                            }
+                        }
+                        super::server::ShutdownMode::Running => {}
+                    }
+                }
+                _ = drain_deadline_fut => {
+                    log::info!("[Codex WS] Proxy drain timeout reached; closing active tunnel with 1001");
+                    close_for_shutdown(&force_close_tx, &mut upstream_tx).await;
                     break;
                 }
                 _ = network_changed_fut => {
@@ -4711,6 +4843,11 @@ async fn relay_websocket_with_keepalive_and_network<S: UpstreamIo>(
                     let msg = match item {
                         Ok(msg) => msg,
                         Err(err) => {
+                            if draining {
+                                log::info!("[Codex WS] Client read ended during proxy drain; closing tunnel");
+                                close_for_shutdown(&force_close_tx, &mut upstream_tx).await;
+                                break;
+                            }
                             if must_close_for_route(&|| false) {
                                 log::info!("[Codex WS] Codex route changed; closing tunnel for reconnect");
                                 close_for_route_change(&force_close_tx, &mut upstream_tx).await;
@@ -4748,6 +4885,20 @@ async fn relay_websocket_with_keepalive_and_network<S: UpstreamIo>(
                         other => (other, None),
                     };
                     let starts_turn = || parsed_turn.is_some();
+                    if draining {
+                        let in_flight = tracker_c2u
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .turn_in_flight;
+                        if !in_flight || starts_turn() {
+                            log::info!(
+                                "[Codex WS] Closing draining tunnel before new turn (in_flight={in_flight}, starts_turn={})",
+                                starts_turn()
+                            );
+                            close_for_shutdown(&force_close_tx, &mut upstream_tx).await;
+                            break;
+                        }
+                    }
                     if must_close_for_route(&starts_turn) {
                         log::info!("[Codex WS] Codex route changed; closing tunnel for reconnect");
                         close_for_route_change(&force_close_tx, &mut upstream_tx).await;
@@ -4778,6 +4929,17 @@ async fn relay_websocket_with_keepalive_and_network<S: UpstreamIo>(
                     }
                 }
                 _ = turn_finished_c2u.notified() => {
+                    if draining {
+                        let in_flight = tracker_c2u
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .turn_in_flight;
+                        if !in_flight {
+                            log::info!("[Codex WS] In-flight turn finished during proxy drain; closing tunnel with 1001");
+                            close_for_shutdown(&force_close_tx, &mut upstream_tx).await;
+                            break;
+                        }
+                    }
                     if must_close_for_route(&|| false) {
                         log::info!("[Codex WS] Answer finished after a route change; closing tunnel");
                         close_for_route_change(&force_close_tx, &mut upstream_tx).await;
@@ -4785,6 +4947,17 @@ async fn relay_websocket_with_keepalive_and_network<S: UpstreamIo>(
                     }
                 }
                 _ = keepalive.tick() => {
+                    if draining {
+                        let in_flight = tracker_c2u
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .turn_in_flight;
+                        if !in_flight {
+                            log::info!("[Codex WS] Draining tunnel is idle on keepalive tick; closing with 1001");
+                            close_for_shutdown(&force_close_tx, &mut upstream_tx).await;
+                            break;
+                        }
+                    }
                     if must_close_for_route(&|| false) {
                         log::info!("[Codex WS] Codex route changed during idle; closing tunnel");
                         close_for_route_change(&force_close_tx, &mut upstream_tx).await;
@@ -4890,7 +5063,7 @@ async fn relay_websocket_with_keepalive_and_network<S: UpstreamIo>(
                                     .as_ref()
                                     .is_some_and(WsUpstreamFrame::is_error_event)
                                 {
-                                    text = sanitize_ws_upstream_error_json(text);
+                                    text = sanitize_ws_upstream_error_json(text, from_gateway);
                                 }
                                 (TsMessage::Text(text), parsed, Some(observed_at))
                             }
@@ -4982,6 +5155,21 @@ async fn relay_websocket_with_keepalive_and_network<S: UpstreamIo>(
     }
 
     log::debug!("[Codex WS] Closed WebSocket session for '{provider_name}'");
+}
+
+/// Ask Codex (1001 = going away) to reconnect on proxy stop/drain, and close upstream cleanly.
+async fn close_for_shutdown<S: UpstreamIo>(
+    force_close_tx: &tokio::sync::watch::Sender<Option<(u16, &'static str)>>,
+    upstream_tx: &mut SplitSink<WebSocketStream<S>, TsMessage>,
+) {
+    let _ = force_close_tx.send(Some((1001, "proxy shutting down")));
+    let _ = upstream_tx
+        .send(TsMessage::Close(Some(TsCloseFrame {
+            code: TsCloseCode::Away,
+            reason: Cow::Borrowed("proxy shutting down"),
+        })))
+        .await;
+    let _ = upstream_tx.flush().await;
 }
 
 /// Ask Codex (1012 = service restart) to reconnect, and tell the upstream why.
@@ -6795,7 +6983,7 @@ mod tests {
                         .unwrap();
                         let state = ProxyState::for_test(db);
                         let connection_guard =
-                            ActiveConnectionGuard::acquire(state.status_counters.clone());
+                            WsTunnelConnectionGuard::acquire(state.status_counters.clone());
                         let ctx = WsRelayContext {
                             state,
                             provider_id: "ws-ka".to_string(),
@@ -6805,6 +6993,7 @@ mod tests {
                             default_model: "gpt-6.3-astra".to_string(),
                             connection_guard,
                             deflate_uploads: false,
+                            from_gateway: true,
                         };
                         relay_websocket_with_keepalive(
                             client_ws,
@@ -6971,7 +7160,7 @@ mod tests {
                         .await
                         .unwrap();
                         let conn_guard =
-                            ActiveConnectionGuard::acquire(state.status_counters.clone());
+                            WsTunnelConnectionGuard::acquire(state.status_counters.clone());
                         let ctx = WsRelayContext {
                             state,
                             provider_id: "p1".into(),
@@ -6981,6 +7170,7 @@ mod tests {
                             default_model: "gpt-5.4".into(),
                             deflate_uploads: false,
                             connection_guard: conn_guard,
+                            from_gateway: true,
                         };
                         relay_websocket_with_keepalive(
                             client_ws,
@@ -7097,7 +7287,7 @@ mod tests {
                         .await
                         .unwrap();
                         let connection_guard =
-                            ActiveConnectionGuard::acquire(state.status_counters.clone());
+                            WsTunnelConnectionGuard::acquire(state.status_counters.clone());
                         let ctx = WsRelayContext {
                             state,
                             provider_id: "p1".into(),
@@ -7107,6 +7297,7 @@ mod tests {
                             default_model: "gpt-5.4".into(),
                             deflate_uploads: false,
                             connection_guard,
+                            from_gateway: true,
                         };
                         relay_websocket_with_keepalive(client_ws, upstream_ws, ctx, keepalive)
                             .await;
@@ -7378,7 +7569,7 @@ mod tests {
                             .max_frame_size(WS_MAX_FRAME_BYTES)
                             .on_upgrade(move |client_ws| async move {
                                 let connection_guard =
-                                    ActiveConnectionGuard::acquire(state.status_counters.clone());
+                                    WsTunnelConnectionGuard::acquire(state.status_counters.clone());
                                 let ctx = WsRelayContext {
                                     state,
                                     provider_id: "p1".into(),
@@ -7388,6 +7579,7 @@ mod tests {
                                     default_model: "gpt-5.4".into(),
                                     connection_guard,
                                     deflate_uploads,
+                                    from_gateway: true,
                                 };
                                 relay_websocket(client_ws, upstream, ctx).await;
                             })
@@ -7496,7 +7688,7 @@ mod tests {
         );
 
         let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
-        let connection_guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
+        let connection_guard = WsTunnelConnectionGuard::acquire(state.status_counters.clone());
         let ctx = WsRelayContext {
             state,
             provider_id: "p1".into(),
@@ -7506,6 +7698,7 @@ mod tests {
             default_model: "gpt-default".into(),
             connection_guard,
             deflate_uploads: false,
+            from_gateway: true,
         };
         let mut tracker = WsTurnTracker::new(&ctx);
         assert!(!tracker.turn_in_flight);
@@ -7570,7 +7763,7 @@ mod tests {
         let db = Arc::new(Database::memory().unwrap());
         let state = ProxyState::for_test(db.clone());
         state.config.write().await.enable_logging = true;
-        let connection_guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
+        let connection_guard = WsTunnelConnectionGuard::acquire(state.status_counters.clone());
         let ctx = WsRelayContext {
             state: state.clone(),
             provider_id: "p1".into(),
@@ -7580,6 +7773,7 @@ mod tests {
             default_model: "gpt-default".into(),
             connection_guard,
             deflate_uploads: false,
+            from_gateway: true,
         };
         let mut tracker = WsTurnTracker::new(&ctx);
 
@@ -7801,7 +7995,7 @@ mod tests {
         let state = ProxyState::for_test(Arc::new(crate::database::Database::memory().unwrap()));
         state.config.write().await.enable_logging = true;
         let flag = Arc::new(AtomicBool::new(false));
-        let guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
+        let guard = WsTunnelConnectionGuard::acquire(state.status_counters.clone());
         let ctx = WsRelayContext {
             state,
             provider_id: "p1".into(),
@@ -7811,6 +8005,7 @@ mod tests {
             default_model: "gpt-5.4".into(),
             connection_guard: guard,
             deflate_uploads: false,
+            from_gateway: true,
         };
         let mut tracker = WsTurnTracker::with_fast_delta_flag(&ctx, Arc::clone(&flag));
         assert!(!flag.load(Ordering::Acquire), "idle starts false");
@@ -8418,7 +8613,7 @@ mod tests {
     fn active_ws_turns_in_flight_tracks_raii_lifecycle_including_abrupt_drop() {
         let db = Arc::new(Database::memory().expect("memory db"));
         let state = ProxyState::for_test(db);
-        let conn_guard = ActiveConnectionGuard::acquire(state.status_counters.clone());
+        let conn_guard = WsTunnelConnectionGuard::acquire(state.status_counters.clone());
         let ctx = WsRelayContext {
             state,
             provider_id: "p-raii".into(),
@@ -8428,6 +8623,7 @@ mod tests {
             default_model: "gpt-5.4".into(),
             connection_guard: conn_guard,
             deflate_uploads: false,
+            from_gateway: true,
         };
         let baseline = active_ws_turns_in_flight();
         {
@@ -8535,7 +8731,7 @@ mod tests {
                             .await
                             .unwrap();
                             let connection_guard =
-                                ActiveConnectionGuard::acquire(state.status_counters.clone());
+                                WsTunnelConnectionGuard::acquire(state.status_counters.clone());
                             let ctx = WsRelayContext {
                                 state,
                                 provider_id: "p-epoch".into(),
@@ -8545,6 +8741,7 @@ mod tests {
                                 default_model: "gpt-5.4".into(),
                                 connection_guard,
                                 deflate_uploads: false,
+                                from_gateway: true,
                             };
                             relay_websocket_with_keepalive_and_network(
                                 client_ws,
@@ -8655,5 +8852,373 @@ mod tests {
             "WS TLS handshake failed",
         );
         assert!(tls_msg.contains("TLS 安全握手失败"), "{tls_msg}");
+    }
+
+    #[test]
+    fn active_ws_tunnels_tracks_raii_lifecycle_alongside_active_connections() {
+        let db = Arc::new(Database::memory().expect("memory db"));
+        let state = ProxyState::for_test(db);
+        let baseline_tunnels = active_ws_tunnels();
+        let baseline_conns = state.status_counters.active_connections.load(Ordering::Acquire);
+        {
+            let _g1 = WsTunnelConnectionGuard::acquire(state.status_counters.clone());
+            assert_eq!(active_ws_tunnels(), baseline_tunnels + 1);
+            assert_eq!(
+                state.status_counters.active_connections.load(Ordering::Acquire),
+                baseline_conns + 1
+            );
+            {
+                let _g2 = WsTunnelConnectionGuard::acquire(state.status_counters.clone());
+                assert_eq!(active_ws_tunnels(), baseline_tunnels + 2);
+                assert_eq!(
+                    state.status_counters.active_connections.load(Ordering::Acquire),
+                    baseline_conns + 2
+                );
+            }
+            assert_eq!(active_ws_tunnels(), baseline_tunnels + 1);
+            assert_eq!(
+                state.status_counters.active_connections.load(Ordering::Acquire),
+                baseline_conns + 1
+            );
+        }
+        assert_eq!(active_ws_tunnels(), baseline_tunnels);
+        assert_eq!(
+            state.status_counters.active_connections.load(Ordering::Acquire),
+            baseline_conns
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_shutdown_drain_waits_for_inflight_turn_while_stop_closes_immediately() {
+        use super::super::server::ShutdownMode;
+
+        async fn spawn_shutdown_relay(
+            from_gateway: bool,
+        ) -> (
+            WebSocketStream<tokio_tungstenite::MaybeTlsStream<TcpStream>>,
+            tokio::sync::watch::Sender<ShutdownMode>,
+            tokio::sync::mpsc::UnboundedSender<String>,
+            Arc<Mutex<Vec<String>>>,
+            tokio::task::JoinHandle<()>,
+            tokio::task::JoinHandle<()>,
+        ) {
+            let upstream_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let upstream_addr = upstream_listener.local_addr().unwrap();
+            let (upstream_push_tx, mut upstream_push_rx) =
+                tokio::sync::mpsc::unbounded_channel::<String>();
+            let received = Arc::new(Mutex::new(Vec::new()));
+            let received_srv = Arc::clone(&received);
+            let upstream_task = tokio::spawn(async move {
+                let (stream, _) = upstream_listener.accept().await.unwrap();
+                let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+                loop {
+                    tokio::select! {
+                        frame = ws.next() => match frame {
+                            Some(Ok(TsMessage::Text(text))) => {
+                                let starts = is_ws_turn_start(&text);
+                                received_srv.lock().unwrap().push(text);
+                                if starts {
+                                    let _ = ws
+                                        .send(TsMessage::Text(r#"{"type":"response.created"}"#.into()))
+                                        .await;
+                                }
+                            }
+                            Some(Ok(TsMessage::Close(_))) | None => break,
+                            _ => {}
+                        },
+                        Some(msg) = upstream_push_rx.recv() => {
+                            if ws.send(TsMessage::Text(msg)).await.is_err() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            });
+
+            let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(ShutdownMode::Running);
+            let db = Arc::new(Database::memory().unwrap());
+            let state = ProxyState::for_test(db);
+            *state.shutdown_rx.write().await = Some(shutdown_rx);
+
+            let relay_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let relay_addr = relay_listener.local_addr().unwrap();
+            let app = Router::new().route(
+                "/v1/responses",
+                get(move |ws: WebSocketUpgrade| {
+                    let state = state.clone();
+                    async move {
+                        ws.on_upgrade(move |client_ws| async move {
+                            let tcp = TcpStream::connect(upstream_addr).await.unwrap();
+                            let (upstream_ws, _) = tokio_tungstenite::client_async(
+                                format!("ws://{upstream_addr}/v1/responses"),
+                                WsStream::Plain(WsTransport::Tcp(tcp)),
+                            )
+                            .await
+                            .unwrap();
+                            let connection_guard =
+                                WsTunnelConnectionGuard::acquire(state.status_counters.clone());
+                            let ctx = WsRelayContext {
+                                state,
+                                provider_id: "p-shutdown".into(),
+                                provider_name: "ShutdownTest".into(),
+                                billing_rates: rust_decimal::Decimal::ONE.into(),
+                                session_id: "sess-shutdown".into(),
+                                default_model: "gpt-5.4".into(),
+                                connection_guard,
+                                deflate_uploads: false,
+                                from_gateway,
+                            };
+                            relay_websocket_with_keepalive_and_network(
+                                client_ws,
+                                upstream_ws,
+                                ctx,
+                                Duration::from_secs(60),
+                                None,
+                                WS_NETWORK_CHANGE_PROBE_TIMEOUT,
+                            )
+                            .await;
+                        })
+                    }
+                }),
+            );
+            let relay_task = tokio::spawn(async move {
+                let _ = axum::serve(relay_listener, app).await;
+            });
+            let (client_ws, _) =
+                tokio_tungstenite::connect_async(format!("ws://{relay_addr}/v1/responses"))
+                    .await
+                    .unwrap();
+            (
+                client_ws,
+                shutdown_tx,
+                upstream_push_tx,
+                received,
+                relay_task,
+                upstream_task,
+            )
+        }
+
+        // Case 1: `Drain` while turn is in flight (even after `shutdown_tx` is dropped as in
+        // `ProxyServer::begin_graceful_drain`) waits for `response.completed` before sending Close(1001).
+        {
+            let (mut client, shutdown_tx, push_tx, _, relay_task, upstream_task) =
+                spawn_shutdown_relay(true).await;
+            client
+                .send(TsMessage::Text(r#"{"type":"response.create"}"#.into()))
+                .await
+                .unwrap();
+            assert_eq!(
+                next_data_frame(&mut client).await,
+                TsMessage::Text(r#"{"type":"response.created"}"#.into())
+            );
+
+            shutdown_tx.send(ShutdownMode::Drain(Duration::from_secs(10))).unwrap();
+            // Simulate `begin_graceful_drain` taking & dropping `shutdown_tx`.
+            drop(shutdown_tx);
+
+            // Must NOT close prematurely while the turn is still streaming.
+            assert!(
+                tokio::time::timeout(Duration::from_millis(120), client.next())
+                    .await
+                    .is_err(),
+                "ShutdownMode::Drain must not sever an in-flight turn"
+            );
+
+            // Mid-turn delta still arrives intact.
+            let delta = r#"{"type":"response.output_text.delta","delta":"hello"}"#.to_string();
+            push_tx.send(delta.clone()).unwrap();
+            assert_eq!(next_data_frame(&mut client).await, TsMessage::Text(delta));
+
+            // Completing the turn delivers `response.completed` and THEN closes with Close(1001).
+            let done = r#"{"type":"response.completed","response":{"id":"resp_drain_1"}}"#.to_string();
+            push_tx.send(done.clone()).unwrap();
+            assert_eq!(next_data_frame(&mut client).await, TsMessage::Text(done));
+
+            let close_frame = tokio::time::timeout(Duration::from_secs(1), client.next())
+                .await
+                .expect("tunnel must close after drained turn completes")
+                .expect("frame")
+                .expect("ok");
+            assert!(
+                matches!(close_frame, TsMessage::Close(Some(ref cf)) if u16::from(cf.code) == 1001),
+                "expected Close(1001) after turn finished, got {close_frame:?}"
+            );
+            relay_task.abort();
+            upstream_task.abort();
+        }
+
+        // Case 2: `Drain` while tunnel is idle closes immediately with Close(1001).
+        {
+            let (mut client, shutdown_tx, _, _, relay_task, upstream_task) =
+                spawn_shutdown_relay(true).await;
+            shutdown_tx.send(ShutdownMode::Drain(Duration::from_secs(10))).unwrap();
+            let frame = tokio::time::timeout(Duration::from_secs(1), client.next())
+                .await
+                .expect("idle tunnel must close immediately on Drain")
+                .expect("frame")
+                .expect("ok");
+            assert!(
+                matches!(frame, TsMessage::Close(Some(ref cf)) if u16::from(cf.code) == 1001),
+                "expected Close(1001) for idle Drain, got {frame:?}"
+            );
+            relay_task.abort();
+            upstream_task.abort();
+        }
+
+        // Case 3: `Drain` deadline expires if turn never finishes.
+        {
+            let (mut client, shutdown_tx, _, _, relay_task, upstream_task) =
+                spawn_shutdown_relay(true).await;
+            client
+                .send(TsMessage::Text(r#"{"type":"response.create"}"#.into()))
+                .await
+                .unwrap();
+            let _ = next_data_frame(&mut client).await;
+            let started = Instant::now();
+            shutdown_tx.send(ShutdownMode::Drain(Duration::from_millis(90))).unwrap();
+            let frame = tokio::time::timeout(Duration::from_secs(1), client.next())
+                .await
+                .expect("Drain deadline must close tunnel")
+                .expect("frame")
+                .expect("ok");
+            assert!(
+                matches!(frame, TsMessage::Close(Some(ref cf)) if u16::from(cf.code) == 1001),
+                "expected Close(1001) on Drain deadline, got {frame:?}"
+            );
+            assert!(
+                started.elapsed() >= Duration::from_millis(70),
+                "Drain closed too early before deadline: {:?}",
+                started.elapsed()
+            );
+            relay_task.abort();
+            upstream_task.abort();
+        }
+
+        // Case 4: `Drain` upgraded to `Stop` closes immediately even mid-turn.
+        {
+            let (mut client, shutdown_tx, _, _, relay_task, upstream_task) =
+                spawn_shutdown_relay(true).await;
+            client
+                .send(TsMessage::Text(r#"{"type":"response.create"}"#.into()))
+                .await
+                .unwrap();
+            let _ = next_data_frame(&mut client).await;
+            shutdown_tx.send(ShutdownMode::Drain(Duration::from_secs(10))).unwrap();
+            assert!(
+                tokio::time::timeout(Duration::from_millis(60), client.next())
+                    .await
+                    .is_err()
+            );
+            shutdown_tx.send(ShutdownMode::Stop).unwrap();
+            let frame = tokio::time::timeout(Duration::from_secs(1), client.next())
+                .await
+                .expect("upgrading Drain to Stop must close immediately")
+                .expect("frame")
+                .expect("ok");
+            assert!(
+                matches!(frame, TsMessage::Close(Some(ref cf)) if u16::from(cf.code) == 1001),
+                "expected Close(1001) after Stop upgrade, got {frame:?}"
+            );
+            relay_task.abort();
+            upstream_task.abort();
+        }
+
+        // Case 5: Client attempting a new `response.create` during `Drain` closes without forwarding it.
+        {
+            let (mut client, shutdown_tx, _, received, relay_task, upstream_task) =
+                spawn_shutdown_relay(true).await;
+            client
+                .send(TsMessage::Text(r#"{"type":"response.create","id":"turn1"}"#.into()))
+                .await
+                .unwrap();
+            let _ = next_data_frame(&mut client).await;
+            shutdown_tx.send(ShutdownMode::Drain(Duration::from_secs(10))).unwrap();
+            tokio::time::sleep(Duration::from_millis(30)).await;
+            client
+                .send(TsMessage::Text(r#"{"type":"response.create","id":"turn2"}"#.into()))
+                .await
+                .unwrap();
+            let frame = tokio::time::timeout(Duration::from_secs(1), client.next())
+                .await
+                .expect("new turn attempt during Drain must close tunnel")
+                .expect("frame")
+                .expect("ok");
+            assert!(
+                matches!(frame, TsMessage::Close(Some(ref cf)) if u16::from(cf.code) == 1001),
+                "expected Close(1001) when client starts new turn during Drain, got {frame:?}"
+            );
+            let seen = received.lock().unwrap().clone();
+            assert!(
+                !seen.iter().any(|s| s.contains("turn2")),
+                "second turn must not be forwarded to upstream during Drain: {seen:?}"
+            );
+            relay_task.abort();
+            upstream_task.abort();
+        }
+
+        // Case 6: `Stop` while turn is in flight closes immediately with Close(1001).
+        {
+            let (mut client, shutdown_tx, _, _, relay_task, upstream_task) =
+                spawn_shutdown_relay(true).await;
+            client
+                .send(TsMessage::Text(r#"{"type":"response.create"}"#.into()))
+                .await
+                .unwrap();
+            let _ = next_data_frame(&mut client).await;
+            shutdown_tx.send(ShutdownMode::Stop).unwrap();
+            let frame = tokio::time::timeout(Duration::from_secs(1), client.next())
+                .await
+                .expect("Stop must close in-flight tunnel immediately")
+                .expect("frame")
+                .expect("ok");
+            assert!(
+                matches!(frame, TsMessage::Close(Some(ref cf)) if u16::from(cf.code) == 1001),
+                "expected Close(1001) on immediate Stop, got {frame:?}"
+            );
+            relay_task.abort();
+            upstream_task.abort();
+        }
+    }
+
+    #[test]
+    fn ws_stream_error_sanitization_respects_from_gateway_origin() {
+        let byok_quota_failed = r#"{"type":"response.failed","response":{"id":"resp_q1","status":"failed","error":{"type":"insufficient_quota","code":"insufficient_quota","message":"You exceeded your current quota, please check your plan and billing details."}}}"#.to_string();
+        let byok_credit_error = r#"{"type":"error","error":{"type":"invalid_request_error","message":"Your credit balance is too low to access the Anthropic API."}}"#.to_string();
+
+        // Third-party BYOK (`from_gateway = false`): billing/quota messages pass through verbatim.
+        let passed_failed =
+            sanitize_ws_upstream_text_if_error_for_origin(byok_quota_failed.clone(), false);
+        assert!(
+            passed_failed.contains("You exceeded your current quota"),
+            "{passed_failed}"
+        );
+        let passed_credit =
+            sanitize_ws_upstream_text_if_error_for_origin(byok_credit_error.clone(), false);
+        assert!(
+            passed_credit.contains("Your credit balance is too low"),
+            "{passed_credit}"
+        );
+
+        // LuchiKey gateway (`from_gateway = true`): bare upstream quota/credit errors stay sanitized.
+        let blocked_failed = sanitize_ws_upstream_text_if_error_for_origin(byok_quota_failed, true);
+        assert!(
+            blocked_failed.contains("Upstream service temporarily unavailable"),
+            "{blocked_failed}"
+        );
+        assert!(!blocked_failed.contains("exceeded your current quota"));
+
+        let blocked_credit = sanitize_ws_upstream_text_if_error_for_origin(byok_credit_error, true);
+        assert!(
+            blocked_credit.contains("Upstream service temporarily unavailable"),
+            "{blocked_credit}"
+        );
+        assert!(!blocked_credit.contains("credit balance is too low"));
+
+        // Relay panel fingerprint on third-party BYOK (`from_gateway = false`) is still sanitized.
+        let relay_leak = r#"{"type":"error","channel":"ch-3","error":{"type":"insufficient_quota","message":"one-api 余额不足 https://relay.example.com"}}"#.to_string();
+        let blocked_leak = sanitize_ws_upstream_text_if_error_for_origin(relay_leak, false);
+        assert!(blocked_leak.contains("Upstream service temporarily unavailable"));
+        assert!(!blocked_leak.contains("one-api"));
+        assert!(!blocked_leak.contains("ch-3"));
     }
 }

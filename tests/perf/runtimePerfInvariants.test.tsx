@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   UpdateProvider,
   useUpdate,
+  useUpdateActiveConnections,
   useUpdateDownloadProgress,
 } from "@/contexts/UpdateContext";
 import { RelayAccountProvider } from "@/components/luchikey/account/RelayAccountProvider";
@@ -146,6 +147,71 @@ describe("R3 UpdateContext download progress isolation", () => {
     expect(seenProgress.at(-1)).toEqual({ downloaded: 4096, total: 4096 });
     expect(shellRenders).toBe(rendersBeforeTicks);
     expect(seenInfos.at(-1)).toBe(stableInfoRef);
+  });
+
+  it("does not re-render useUpdate() shell consumers when activeConnections changes across refreshAutoUpdate polls (A-5)", async () => {
+    let shellRenders = 0;
+    let latestIsChecking = false;
+    let refreshFn!: () => Promise<void>;
+    const seenConnections: number[] = [];
+
+    function ShellConsumer() {
+      const update = useUpdate();
+      shellRenders += 1;
+      latestIsChecking = update.isChecking;
+      refreshFn = update.refreshAutoUpdate;
+      return (
+        <span data-testid="ver">
+          {update.updateInfo?.availableVersion ?? ""}
+        </span>
+      );
+    }
+
+    function ConnectionsConsumer() {
+      const count = useUpdateActiveConnections();
+      seenConnections.push(count);
+      return <span data-testid="conn">{count}</span>;
+    }
+
+    autoUpdateStatusMock.mockResolvedValue({
+      supported: true,
+      enabled: true,
+      downloading: false,
+      ready: { version: "1.2.3", notes: "release" },
+      routingInUse: true,
+      activeConnections: 0,
+    });
+
+    render(
+      <UpdateProvider enabled>
+        <ShellConsumer />
+        <ConnectionsConsumer />
+      </UpdateProvider>,
+    );
+
+    await waitFor(() => {
+      expect(checkForUpdateMock).toHaveBeenCalledTimes(1);
+      expect(latestIsChecking).toBe(false);
+    });
+
+    const rendersBeforePolls = shellRenders;
+
+    for (const nextConnections of [2, 1, 0]) {
+      autoUpdateStatusMock.mockResolvedValueOnce({
+        supported: true,
+        enabled: true,
+        downloading: false,
+        ready: { version: "1.2.3", notes: "release" },
+        routingInUse: true,
+        activeConnections: nextConnections,
+      });
+      await act(async () => {
+        await refreshFn();
+      });
+    }
+
+    expect(seenConnections.slice(-3)).toEqual([2, 1, 0]);
+    expect(shellRenders).toBe(rendersBeforePolls);
   });
 });
 

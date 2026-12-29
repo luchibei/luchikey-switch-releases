@@ -54,8 +54,8 @@ interface UpdateContextValue {
   selfInstallBlockReason?: string | null;
   /** 有应用在用路由服务（重启会切断进行中的请求），随 refreshAutoUpdate 更新 */
   routingInUse: boolean;
-  /** 当前本地代理及 WS 活跃连接数（含在途对话），随 refreshAutoUpdate 更新 */
-  activeConnections: number;
+  /** 当前本地代理及 WS 活跃连接数（独立 Context 下发；保留可选字段兼容测试 mock） */
+  activeConnections?: number;
   /** 原生托盘检测到活跃连接时请求主窗二次确认的待处理载荷 */
   pendingConfirmInstall: UpdateConfirmInstallPayload | null;
   /** 关闭由托盘事件触发的二次确认弹窗 */
@@ -144,12 +144,42 @@ function createDownloadProgressStore(): DownloadProgressStore {
   };
 }
 
+interface ActiveConnectionsStore {
+  getSnapshot: () => number;
+  set: (next: number) => void;
+  subscribe: (listener: () => void) => () => void;
+}
+
+function createActiveConnectionsStore(): ActiveConnectionsStore {
+  let current = 0;
+  const listeners = new Set<() => void>();
+  return {
+    getSnapshot: () => current,
+    set: (next) => {
+      const normalized = Number.isFinite(next) ? Math.max(0, next) : 0;
+      if (current === normalized) return;
+      current = normalized;
+      listeners.forEach((listener) => listener());
+    },
+    subscribe: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
 const NOOP_SUBSCRIBE = () => () => {};
 const GET_NULL_PROGRESS = () => null;
+const GET_ZERO_CONNECTIONS = () => 0;
 
 const UpdateContext = createContext<UpdateContextValue | undefined>(undefined);
 const UpdateDownloadProgressStoreContext = createContext<
   DownloadProgressStore | undefined
+>(undefined);
+const UpdateActiveConnectionsStoreContext = createContext<
+  ActiveConnectionsStore | undefined
 >(undefined);
 
 export function UpdateProvider({
@@ -171,7 +201,6 @@ export function UpdateProvider({
     string | null
   >(null);
   const [routingInUse, setRoutingInUse] = useState(false);
-  const [activeConnections, setActiveConnections] = useState(0);
   const [pendingConfirmInstall, setPendingConfirmInstall] =
     useState<UpdateConfirmInstallPayload | null>(null);
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(false);
@@ -183,8 +212,12 @@ export function UpdateProvider({
     isInstallingRef.current = installing;
     setIsInstallingState(installing);
   }, []);
-  // 下载进度放入独立外部 store：字节进度事件不再触发 UpdateProvider 重渲染
+  // 下载进度与活跃连接数放入独立外部 store：高频字节进度与 5s 连接数抖动不再触发 App 根树重渲染
   const progressStore = useMemo(() => createDownloadProgressStore(), []);
+  const activeConnectionsStore = useMemo(
+    () => createActiveConnectionsStore(),
+    [],
+  );
 
   const effectiveVersion =
     updateInfo?.availableVersion ?? readyUpdate?.version ?? null;
@@ -207,9 +240,18 @@ export function UpdateProvider({
       setSelfInstallBlockReason(status.selfInstallBlockReason ?? null);
       setAutoUpdateEnabled(status.enabled);
       setBackendDownloading(status.downloading);
-      setReadyUpdate(status.ready);
+      setReadyUpdate((prev) => {
+        const next = status.ready;
+        if (
+          prev?.version === next?.version &&
+          (prev?.notes ?? null) === (next?.notes ?? null)
+        ) {
+          return prev;
+        }
+        return next;
+      });
       setRoutingInUse(status.routingInUse);
-      setActiveConnections(
+      activeConnectionsStore.set(
         typeof status.activeConnections === "number" &&
           Number.isFinite(status.activeConnections)
           ? Math.max(0, status.activeConnections)
@@ -221,7 +263,7 @@ export function UpdateProvider({
     } catch (err) {
       reportFrontendError("读取自动更新状态失败:", err);
     }
-  }, [enabled, progressStore]);
+  }, [enabled, progressStore, activeConnectionsStore]);
 
   const downloadInFlightRef = useRef(false);
   const startAutoDownload = useCallback(
@@ -266,7 +308,15 @@ export function UpdateProvider({
     // 载荷为 null：下好的版本被撤回，提示收起并同步清掉旧更新状态
     listen<ReadyUpdate | null>(UPDATE_READY_EVENT, (event) => {
       const next = event.payload ?? null;
-      setReadyUpdate(next);
+      setReadyUpdate((prev) => {
+        if (
+          prev?.version === next?.version &&
+          (prev?.notes ?? null) === (next?.notes ?? null)
+        ) {
+          return prev;
+        }
+        return next;
+      });
       setBackendDownloading(false);
       if (!isInstallingRef.current) {
         progressStore.set(null);
@@ -304,7 +354,7 @@ export function UpdateProvider({
           Number.isFinite(event.payload.activeConnections)
             ? Math.max(1, event.payload.activeConnections)
             : 1;
-        setActiveConnections(count);
+        activeConnectionsStore.set(count);
         setPendingConfirmInstall({ activeConnections: count });
         void refreshAutoUpdate();
       },
@@ -321,7 +371,7 @@ export function UpdateProvider({
       unlistenProgress?.();
       unlistenConfirmInstall?.();
     };
-  }, [enabled, refreshAutoUpdate, progressStore]);
+  }, [enabled, refreshAutoUpdate, progressStore, activeConnectionsStore]);
 
   const isCheckingRef = useRef(false);
   const lastCheckOkAtRef = useRef(0);
@@ -539,7 +589,6 @@ export function UpdateProvider({
       autoUpdateSupported,
       selfInstallBlockReason,
       routingInUse,
-      activeConnections,
       pendingConfirmInstall,
       dismissConfirmInstall,
       autoUpdateDownloading,
@@ -564,7 +613,6 @@ export function UpdateProvider({
       autoUpdateSupported,
       selfInstallBlockReason,
       routingInUse,
-      activeConnections,
       pendingConfirmInstall,
       dismissConfirmInstall,
       autoUpdateDownloading,
@@ -579,7 +627,11 @@ export function UpdateProvider({
   return (
     <UpdateContext.Provider value={value}>
       <UpdateDownloadProgressStoreContext.Provider value={progressStore}>
-        {children}
+        <UpdateActiveConnectionsStoreContext.Provider
+          value={activeConnectionsStore}
+        >
+          {children}
+        </UpdateActiveConnectionsStoreContext.Provider>
       </UpdateDownloadProgressStoreContext.Provider>
     </UpdateContext.Provider>
   );
@@ -595,6 +647,22 @@ export function useUpdateDownloadProgress(): DownloadProgress | null {
     store ? store.getSnapshot : GET_NULL_PROGRESS,
   );
   return store ? storeValue : (optionalUpdate?.downloadProgress ?? null);
+}
+
+/** 仅消费本地代理与 WS 活跃连接数，避免 5s 状态轮询扇出重渲染 App 根树。 */
+export function useUpdateActiveConnections(): number {
+  const store = useContext(UpdateActiveConnectionsStoreContext);
+  const optionalUpdate = useContext(UpdateContext);
+  const storeValue = useSyncExternalStore(
+    store ? store.subscribe : NOOP_SUBSCRIBE,
+    store ? store.getSnapshot : GET_ZERO_CONNECTIONS,
+    store ? store.getSnapshot : GET_ZERO_CONNECTIONS,
+  );
+  if (store) return storeValue;
+  const fallback = optionalUpdate?.activeConnections;
+  return typeof fallback === "number" && Number.isFinite(fallback)
+    ? Math.max(0, fallback)
+    : 0;
 }
 
 export function useOptionalUpdate(): UpdateContextValue | undefined {

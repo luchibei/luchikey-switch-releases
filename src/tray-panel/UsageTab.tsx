@@ -497,7 +497,7 @@ export function UsageTab({
             </span>
             <div className="flex shrink-0 items-center gap-1.5">
               {relayDashboard.data && (
-                <span className="text-[11px] font-semibold tabular-nums text-emerald-700 dark:text-emerald-400">
+                <span className="text-[11px] font-semibold tabular-nums text-emerald-800 dark:text-emerald-400">
                   {t("luchikey.shell.tray.relayBalance", {
                     amount: formatUsd(
                       relayDashboard.data.availableBalance,
@@ -549,7 +549,7 @@ export function UsageTab({
                     className={cn(
                       "truncate text-[10.5px] tabular-nums",
                       relaySubExhausted
-                        ? "font-medium text-red-700 dark:text-red-400"
+                        ? "font-medium text-red-700 dark:text-[var(--danger-text)]"
                         : "text-muted-foreground",
                     )}
                   >

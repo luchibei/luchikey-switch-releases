@@ -294,6 +294,7 @@ impl Database {
         if let Err(e) = conn.execute_batch(
             "PRAGMA busy_timeout = 5000;
             PRAGMA query_only = ON;
+            PRAGMA temp_store = MEMORY;
             PRAGMA cache_size = -8000;",
         ) {
             log::warn!("配置 SQLite 只读连接失败，回退主连接: {e}");
@@ -1083,6 +1084,29 @@ mod init_checked_tests {
             .expect("concurrent read via read_conn must not block on held write lock");
         assert_eq!(val, 1);
         reader.join().expect("reader thread join");
+    }
+
+    #[test]
+    #[serial]
+    fn open_read_connection_sets_temp_store_memory() {
+        let _home = TempUserHome::new();
+        let db = match Database::init_checked().expect("file db init") {
+            DatabaseInitOutcome::Ready(db) => db,
+            DatabaseInitOutcome::VersionTooNew { .. } => panic!("unexpected VersionTooNew"),
+        };
+        drop(db);
+
+        let db_path = crate::config::get_app_config_dir().join("cc-switch.db");
+        let read_conn =
+            Database::open_read_connection(&db_path).expect("open_read_connection must succeed");
+        let ro = read_conn.lock().expect("lock read_conn");
+        let temp_store: i64 = ro
+            .query_row("PRAGMA temp_store;", [], |row| row.get(0))
+            .expect("read temp_store");
+        assert_eq!(
+            temp_store, 2,
+            "read_conn must use PRAGMA temp_store = MEMORY (2)"
+        );
     }
 }
 

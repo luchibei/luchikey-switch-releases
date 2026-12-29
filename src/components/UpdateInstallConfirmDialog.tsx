@@ -44,7 +44,7 @@ export function UpdateInstallConfirmDialog({
       }}
     >
       <DialogContent
-        className="max-w-md"
+        className="max-w-[500px]"
         zIndex="top"
         data-testid="update-install-confirm-dialog"
       >
@@ -70,7 +70,7 @@ export function UpdateInstallConfirmDialog({
         <DialogFooter className="flex-wrap gap-2">
           <Button
             type="button"
-            variant="outline"
+            variant="quiet"
             disabled={installing}
             onClick={onCancel}
           >
@@ -81,6 +81,7 @@ export function UpdateInstallConfirmDialog({
             variant="neutral"
             disabled={installing}
             data-testid="update-confirm-restart-now"
+            className="border-[color-mix(in_srgb,var(--warning)_55%,var(--border-strong))] text-warning-text hover:bg-warning-soft hover:text-warning-text disabled:border-border disabled:bg-transparent disabled:text-fg-3"
             onClick={onInstallNow}
           >
             {installing && !waitingForActive && (

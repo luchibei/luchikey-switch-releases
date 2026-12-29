@@ -577,7 +577,7 @@ export function RelaySetupDialog({
                     </span>
                     <PillButton
                       type="button"
-                      variant="soft"
+                      variant="outline"
                       size="sm"
                       icon={Plus}
                       disabled={saving}

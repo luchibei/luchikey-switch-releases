@@ -111,7 +111,7 @@ export function InvitePanel({ pool }: { pool: LotteryPool }) {
             )}
           />
           <PillButton
-            variant="soft"
+            variant="outline"
             icon={copied ? Check : Copy}
             onClick={() =>
               void copy(link, {

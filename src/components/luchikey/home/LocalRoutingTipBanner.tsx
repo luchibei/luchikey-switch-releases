@@ -351,7 +351,7 @@ function LocalRoutingTipBannerInner({
           <div className="flex shrink-0 flex-wrap items-center gap-1.5">
             {enableError && isPortBindError(enableError.raw) ? (
               <PillButton
-                variant="soft"
+                variant="outline"
                 size="sm"
                 loading={enabling}
                 data-testid="lk-local-routing-tip-switch-port"
@@ -363,7 +363,7 @@ function LocalRoutingTipBannerInner({
               </PillButton>
             ) : (
               <PillButton
-                variant="soft"
+                variant="outline"
                 size="sm"
                 loading={enabling}
                 data-testid="lk-local-routing-tip-enable"

@@ -70,6 +70,7 @@ vi.mock("@/contexts/UpdateContext", () => ({
   useUpdate: () => updateMock,
   useOptionalUpdate: () => updateMock,
   useUpdateDownloadProgress: () => null,
+  useUpdateActiveConnections: () => 0,
 }));
 
 vi.mock("@/components/luchikey/account/queries", () => ({

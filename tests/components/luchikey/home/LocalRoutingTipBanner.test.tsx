@@ -250,8 +250,9 @@ describe("LocalRoutingTipBanner", () => {
     // No engineering jargon in Home tip copy
     expect(banner.textContent).not.toMatch(/zstd|deflate|5 域/i);
 
-    // Enable button uses soft variant and does NOT duplicate the Gauge icon
+    // Enable button uses outline variant (avoiding soft collapse on --lk-fill) and does NOT duplicate the Gauge icon
     const enableBtn = screen.getByTestId("lk-local-routing-tip-enable");
+    expect(enableBtn.className).toContain("lk-shadow-outline");
     expect(enableBtn.querySelector("svg")).toBeNull();
 
     // Dismiss button overrides ghost hover to --lk-fill-hover so hover is visible on --lk-fill surface
@@ -319,6 +320,7 @@ describe("LocalRoutingTipBanner", () => {
     const switchPortBtn = screen.getByTestId(
       "lk-local-routing-tip-switch-port",
     );
+    expect(switchPortBtn.className).toContain("lk-shadow-outline");
     await user.click(switchPortBtn);
 
     await waitFor(() =>

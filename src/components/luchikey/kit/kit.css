@@ -619,11 +619,13 @@
     outline-offset: 1px;
   }
 
-  /* 会员卡内嵌订阅进度条：高对比度下保留外框与高亮填充 */
+  /* 独立进度条（邀请解锁、状态回填、会员卡订阅额度条）：高对比度下保留外框与高亮填充 */
+  .lk-progressbar,
   .lk-member [role="progressbar"] {
     border: 1px solid CanvasText;
   }
 
+  .lk-progressbar-fill,
   .lk-member [role="progressbar"] > span {
     forced-color-adjust: none;
     background: Highlight;

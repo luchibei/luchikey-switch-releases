@@ -67,6 +67,7 @@ vi.mock("react-i18next", () => ({
 vi.mock("@/contexts/UpdateContext", () => ({
   useUpdate: () => update,
   useUpdateDownloadProgress: () => update.downloadProgress,
+  useUpdateActiveConnections: () => update.activeConnections,
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -349,6 +350,55 @@ describe("AutoUpdatePrompt", () => {
       });
     } finally {
       modal.remove();
+    }
+  });
+
+  it("gates document.body MutationObserver strictly to wantsPrompt and disconnects when hidden or dismissed (A-4)", async () => {
+    const observeSpy = vi.spyOn(MutationObserver.prototype, "observe");
+    const disconnectSpy = vi.spyOn(MutationObserver.prototype, "disconnect");
+    try {
+      // 无更新时不得注册 MutationObserver
+      const { rerender, unmount } = render(<AutoUpdatePrompt />);
+      expect(observeSpy).not.toHaveBeenCalled();
+
+      // 隐藏态 / 后台下载中 / 已收起时均不得注册
+      update.updateInfo = { availableVersion: "4.1.0" };
+      rerender(<AutoUpdatePrompt hidden />);
+      expect(observeSpy).not.toHaveBeenCalled();
+
+      update.autoUpdateDownloading = true;
+      rerender(<AutoUpdatePrompt />);
+      expect(observeSpy).not.toHaveBeenCalled();
+
+      update.autoUpdateDownloading = false;
+      update.isDismissed = true;
+      rerender(<AutoUpdatePrompt />);
+      expect(observeSpy).not.toHaveBeenCalled();
+
+      // 仅当 wantsPrompt=true 时挂载至 document.body
+      update.isDismissed = false;
+      rerender(<AutoUpdatePrompt />);
+      expect(observeSpy).toHaveBeenCalledTimes(1);
+      expect(observeSpy).toHaveBeenCalledWith(
+        document.body,
+        expect.objectContaining({
+          childList: true,
+          subtree: true,
+          attributes: true,
+          attributeFilter: ["role", "data-state"],
+        }),
+      );
+
+      // 再次隐藏时应立即断开监听并重置 modalOpen 状态
+      const disconnectsBefore = disconnectSpy.mock.calls.length;
+      rerender(<AutoUpdatePrompt hidden />);
+      expect(disconnectSpy.mock.calls.length).toBeGreaterThan(
+        disconnectsBefore,
+      );
+      unmount();
+    } finally {
+      observeSpy.mockRestore();
+      disconnectSpy.mockRestore();
     }
   });
 

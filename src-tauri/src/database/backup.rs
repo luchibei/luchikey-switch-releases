@@ -336,10 +336,15 @@ impl Database {
                 "PRAGMA journal_mode = DELETE; PRAGMA page_size = {page_size}; VACUUM;"
             ))?;
         }
-        // 锁序：BACKUP_FILE_OPERATION_LOCK -> self.conn -> read_cache.failover_reader。
-        // 替换及随后的 WAL 模式恢复期间全程持有只读 failover 连接锁，防止并发只读查询在
+        // 锁序：BACKUP_FILE_OPERATION_LOCK -> self.conn -> self.read_conn -> read_cache.failover_reader。
+        // 替换及随后的 WAL 模式恢复期间全程持有只读连接与 failover 连接锁，防止并发只读查询在
         // DELETE 日志模式窗口持读锁导致 `PRAGMA journal_mode = WAL` 触发 SQLITE_BUSY；
-        // 完成后清空其队列缓存并递增全部 route_revisions。
+        // 完成后清空 failover 队列缓存、递增全部 route_revisions 并推进 usage_revision。
+        let read_conn_guard = self
+            .read_conn
+            .as_deref()
+            .map(super::lock_recovering)
+            .transpose()?;
         let mut failover_reader = self
             .read_cache
             .failover_reader
@@ -361,9 +366,11 @@ impl Database {
                 log::warn!("替换主库后清理 failover 只读连接缓存失败: {err}");
             }
         }
-        drop(failover_reader);
         self.read_cache.invalidate_all();
         self.advance_all_route_revisions();
+        crate::services::usage_stats::bump_usage_revision();
+        drop(failover_reader);
+        drop(read_conn_guard);
         result?;
         config_result
     }
@@ -2016,6 +2023,112 @@ mod reliability_tests {
         let after = db_arc.get_failover_providers(&AppType::Claude)?;
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].id, "p-wal-after");
+        Ok(())
+    }
+
+    #[test]
+    #[serial]
+    fn replace_from_staging_locks_read_conn_keeps_wal_and_bumps_usage_revision(
+    ) -> Result<(), AppError> {
+        let _home = IsolatedHome::new();
+        let db = Database::init()?;
+        assert!(
+            !std::ptr::eq(db.read_conn(), db.conn.as_ref()),
+            "file-backed WAL DB must use dedicated read_conn"
+        );
+
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute("DELETE FROM providers", [])?;
+            conn.execute(
+                "INSERT INTO providers (id, app_type, name, settings_config, meta, in_failover_queue)
+                 VALUES ('p-ro-init', 'claude', 'Initial', '{}', '{}', 1)",
+                [],
+            )?;
+        }
+
+        // Build a staging DB with mismatched page_size (8192 vs default 4096) to exercise
+        // the DELETE -> page_size -> VACUUM -> WAL re-enable path.
+        let staging_dir = tempfile::tempdir().expect("staging tempdir");
+        let staging_path = staging_dir.path().join("staging_ro.db");
+        let staging = Connection::open(&staging_path)?;
+        staging.execute_batch("PRAGMA page_size = 8192;")?;
+        Database::create_tables_on_conn(&staging)?;
+        Database::apply_schema_migrations_on_conn(&staging)?;
+        staging.execute(
+            "INSERT INTO providers (id, app_type, name, settings_config, meta, in_failover_queue)
+             VALUES ('p-ro-after', 'claude', 'After', '{}', '{}', 1)",
+            [],
+        )?;
+
+        let live_page_size: i64 = {
+            let conn = lock_conn!(db.conn);
+            conn.query_row("PRAGMA page_size", [], |row| row.get(0))?
+        };
+        let staging_page_size: i64 = staging.query_row("PRAGMA page_size", [], |row| row.get(0))?;
+        assert_ne!(
+            live_page_size, staging_page_size,
+            "test requires mismatched page sizes to exercise DELETE->WAL re-enable path"
+        );
+
+        let usage_rev_before = crate::services::usage_stats::usage_revision();
+        let db_arc = std::sync::Arc::new(db);
+        let reader_db = std::sync::Arc::clone(&db_arc);
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_reader = std::sync::Arc::clone(&stop);
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let reader_thread = std::thread::spawn(move || -> Result<usize, AppError> {
+            let mut reads = 0usize;
+            while !stop_reader.load(std::sync::atomic::Ordering::Acquire) {
+                let ro = crate::database::lock_recovering(reader_db.read_conn())?;
+                let _count: i64 =
+                    ro.query_row("SELECT COUNT(*) FROM providers", [], |row| row.get(0))?;
+                drop(ro);
+                reads += 1;
+                if reads == 1 {
+                    let _ = ready_tx.send(());
+                }
+            }
+            Ok(reads)
+        });
+
+        ready_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reader thread must complete at least one read_conn query");
+
+        {
+            let mut dest = lock_conn!(db_arc.conn);
+            db_arc.replace_from_staging(
+                &staging,
+                &mut dest,
+                "test read_conn WAL replacement",
+            )?;
+            let journal_mode: String =
+                dest.query_row("PRAGMA journal_mode", [], |row| row.get(0))?;
+            assert_eq!(
+                journal_mode.to_ascii_lowercase(),
+                "wal",
+                "destination must remain in WAL mode after replace_from_staging"
+            );
+        }
+
+        stop.store(true, std::sync::atomic::Ordering::Release);
+        let reads = reader_thread
+            .join()
+            .expect("reader thread must not panic")?;
+        assert!(reads > 0);
+
+        let usage_rev_after = crate::services::usage_stats::usage_revision();
+        assert!(
+            usage_rev_after > usage_rev_before,
+            "usage_revision must advance after replace_from_staging (before={usage_rev_before}, after={usage_rev_after})"
+        );
+
+        let after_id: String = {
+            let ro = crate::database::lock_recovering(db_arc.read_conn())?;
+            ro.query_row("SELECT id FROM providers LIMIT 1", [], |row| row.get(0))?
+        };
+        assert_eq!(after_id, "p-ro-after");
         Ok(())
     }
 }

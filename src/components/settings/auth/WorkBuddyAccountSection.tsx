@@ -24,10 +24,17 @@ import {
   workbuddyDataDirDisplay,
   workbuddyLiveKey,
 } from "@/components/providers/workbuddyOfficial";
-import { useWorkBuddySwitch } from "@/components/providers/useWorkBuddyOfficial";
+import {
+  resolveWorkBuddyPollInterval,
+  useWorkBuddySwitch,
+} from "@/components/providers/useWorkBuddyOfficial";
 import { WORKBUDDY_QUOTA_KEY } from "@/components/providers/workbuddyQuota";
 import { WorkBuddyAccountQuota } from "@/components/settings/auth/AccountQuota";
-import type { WorkBuddyEdition, WorkBuddyQuota } from "@/lib/api/auth";
+import type {
+  WorkBuddyEdition,
+  WorkBuddyLiveState,
+  WorkBuddyQuota,
+} from "@/lib/api/auth";
 import { useQuotaPlansByKey } from "@/lib/query/accountPlans";
 import { useWorkBuddyEdition } from "@/hooks/useWorkBuddyEdition";
 
@@ -78,6 +85,13 @@ function WorkBuddyEditionAccountSection({
   const queryClient = useQueryClient();
   const appName = workbuddyAppName(edition);
   const dataDir = workbuddyDataDirDisplay(edition);
+  const [addHint, setAddHint] = React.useState<AddHint>(null);
+  const [awaitingLogin, setAwaitingLogin] = React.useState(false);
+  const [removeTarget, setRemoveTarget] =
+    React.useState<ManagedAccountRemoveTarget | null>(null);
+  const liveRef = React.useRef<WorkBuddyLiveState | undefined>(undefined);
+  const waitingForLogin = addHint !== null || awaitingLogin;
+
   const {
     accounts,
     defaultAccountId,
@@ -88,17 +102,32 @@ function WorkBuddyEditionAccountSection({
     refetchStatus,
   } = useManagedAuth(PROVIDER, undefined, undefined, {
     queryKeyScope: edition,
+    statusRefetchInterval: (status) =>
+      resolveWorkBuddyPollInterval({
+        live:
+          liveRef.current ??
+          queryClient.getQueryData<WorkBuddyLiveState>(
+            workbuddyLiveKey(edition),
+          ),
+        accountCount: status?.accounts.length ?? 0,
+        waitingForLogin,
+      }),
   });
   const accountUsers = useManagedAccountUsers(PROVIDER, defaultAccountId);
   const { data: live } = useQuery({
     queryKey: workbuddyLiveKey(edition),
     queryFn: authApi.workbuddyAccountLiveState,
-    refetchInterval: 5000,
+    // 未安装且无已收录账号时停掉轮询，避免空转派生 tasklist/lsappinfo/ps；
+    // 已安装空闲按 15s 收敛，仅在客户端运行或等待新登录时保持 5s 实时刷新。
+    refetchInterval: (query) =>
+      resolveWorkBuddyPollInterval({
+        live: query.state.data,
+        accountCount: accounts.length,
+        waitingForLogin,
+      }),
   });
+  liveRef.current = live;
   const { switchToAccount, switching } = useWorkBuddySwitch();
-  const [addHint, setAddHint] = React.useState<AddHint>(null);
-  const [removeTarget, setRemoveTarget] =
-    React.useState<ManagedAccountRemoveTarget | null>(null);
 
   const refresh = async () => {
     await refetchStatus();
@@ -118,6 +147,7 @@ function WorkBuddyEditionAccountSection({
   const importMutation = useMutation({
     mutationFn: () => authApi.workbuddyAccountImportCurrent(edition),
     onSuccess: async (result) => {
+      setAwaitingLogin(false);
       if (result.created) {
         setAddHint(null);
         toast.success(
@@ -150,6 +180,7 @@ function WorkBuddyEditionAccountSection({
       authApi.workbuddyAccountPrepareNewLogin(undefined, edition),
     onSuccess: async () => {
       setAddHint(null);
+      setAwaitingLogin(true);
       toast.success(
         t("authCenter.workbuddy.preparedNewLoginEdition", {
           defaultValue:
@@ -178,6 +209,7 @@ function WorkBuddyEditionAccountSection({
       authApi.workbuddyAccountPrepareNewLogin(accountId),
     onSuccess: async (_captured, accountId) => {
       setAddHint(null);
+      setAwaitingLogin(true);
       toast.success(
         t("authCenter.workbuddy.reauthPreparedEdition", {
           defaultValue:
@@ -222,6 +254,7 @@ function WorkBuddyEditionAccountSection({
   React.useEffect(() => {
     if (!reauthOutcome || notifiedReauth.has(reauthOutcome.id)) return;
     notifiedReauth.add(reauthOutcome.id);
+    setAwaitingLogin(false);
     if (reauthOutcome.sameAccount) {
       toast.success(
         t("authCenter.toast.reauthed", {

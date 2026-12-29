@@ -213,7 +213,10 @@ pub(crate) fn detect_wake_jump(
 /// (Windows uses `WM_POWERBROADCAST` + `NotifyIpInterfaceChange` in `tray_compat.rs`).
 #[cfg(not(windows))]
 pub(crate) fn spawn_wake_refresh_watchdog(app_handle: tauri::AppHandle) {
-    const POLL_INTERVAL: Duration = Duration::from_secs(2);
+    #[cfg(target_os = "macos")]
+    const POLL_INTERVAL: Duration = Duration::from_secs(8);
+    #[cfg(not(target_os = "macos"))]
+    const POLL_INTERVAL: Duration = Duration::from_secs(5);
     const WAKE_JUMP_THRESHOLD: Duration = Duration::from_secs(15);
 
     tauri::async_runtime::spawn(async move {
@@ -227,25 +230,30 @@ pub(crate) fn spawn_wake_refresh_watchdog(app_handle: tauri::AppHandle) {
             let mono_elapsed = now_mono.saturating_duration_since(last_mono);
             last_wall = now_wall;
             last_mono = now_mono;
-            if detect_wake_jump(wall_elapsed, mono_elapsed, WAKE_JUMP_THRESHOLD) {
+            let woke = detect_wake_jump(wall_elapsed, mono_elapsed, WAKE_JUMP_THRESHOLD);
+            if woke {
                 log::info!(
                     "[HttpClient] Detected system resume (wall={}ms mono={}ms); triggering debounced refresh",
                     wall_elapsed.map(|d| d.as_millis()).unwrap_or(0),
                     mono_elapsed.as_millis()
                 );
                 trigger_network_change_refresh(Some(app_handle.clone()));
-            } else {
-                // macOS/Linux fallback: detect system proxy toggle within 2s without
-                // requiring unverified SCDynamicStore callback FFI.
+            }
+
+            // Linux only reads immutable process env vars for system proxy, so skip
+            // periodic `spawn_blocking` proxy polling there. On macOS, `NSWorkspaceDidWakeNotification`
+            // handles instant wake; poll SCDynamicStore every 8s and update `SYSTEM_SNAPSHOT_CACHE`
+            // in-place (never setting it to `None`) so hot requests stay on the warm fast path.
+            #[cfg(target_os = "macos")]
+            if !woke {
                 let following_system_proxy = PROXY_STATE
                     .read()
                     .map(|s| s.proxy_url.is_none() && s.client.is_some())
                     .unwrap_or(false);
                 if following_system_proxy {
-                    let changed = tokio::task::spawn_blocking(|| {
-                        invalidate_system_proxy_cache();
-                        refresh_if_system_proxy_changed()
-                    })
+                    let changed = tokio::task::spawn_blocking(
+                        refresh_if_system_proxy_changed_in_place,
+                    )
                     .await
                     .unwrap_or(false);
                     if changed {
@@ -845,6 +853,18 @@ impl SystemProxySnapshot {
         fresh
     }
 
+    /// Force-captures a fresh system proxy snapshot outside the cache lock and replaces
+    /// `SYSTEM_SNAPSHOT_CACHE` in-place (never clearing it to `None`), so concurrent hot-path
+    /// lookups in [`forwarder_route_for_url_with_connect_async`] remain on the warm fast path.
+    #[cfg(any(target_os = "macos", test))]
+    fn capture_fresh_in_place() -> Self {
+        let fresh = Self::capture();
+        if let Ok(mut cache) = SYSTEM_SNAPSHOT_CACHE.write() {
+            *cache = Some((Instant::now(), fresh.clone()));
+        }
+        fresh
+    }
+
     fn capture() -> Self {
         let env_non_empty = |k: &str| {
             env::var(k)
@@ -1100,6 +1120,17 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
 /// 当未配置显式全局代理（跟随系统代理）时，对比轻量系统代理快照；若有变化则重建全局客户端。
 /// 返回 `true` 表示确实发生了重建。
 pub fn refresh_if_system_proxy_changed() -> bool {
+    refresh_if_system_proxy_changed_with_capture(SystemProxySnapshot::capture_cached)
+}
+
+/// 强制采集最新系统代理快照并原地原子覆盖 `SYSTEM_SNAPSHOT_CACHE`（不先置 `None`），
+/// 再与 `PROXY_STATE` 对比，避免后台轮询把并发热请求踢回冷路径。
+#[cfg(any(target_os = "macos", test))]
+fn refresh_if_system_proxy_changed_in_place() -> bool {
+    refresh_if_system_proxy_changed_with_capture(SystemProxySnapshot::capture_fresh_in_place)
+}
+
+fn refresh_if_system_proxy_changed_with_capture(capture: fn() -> SystemProxySnapshot) -> bool {
     let (cached_snapshot, has_client) = {
         let Ok(state) = PROXY_STATE.read() else {
             return false;
@@ -1109,8 +1140,8 @@ pub fn refresh_if_system_proxy_changed() -> bool {
         }
         (state.system_snapshot.clone(), state.client.is_some())
     };
-    // 锁外读取系统代理快照（带 2s TTL 缓存），避免在 PROXY_STATE 读锁期间打开注册表
-    let current_snapshot = SystemProxySnapshot::capture_cached();
+    // 锁外读取系统代理快照，避免在 PROXY_STATE 读锁期间打开注册表 / SCDynamicStore
+    let current_snapshot = capture();
     if cached_snapshot.as_ref() == Some(&current_snapshot) && has_client {
         return false;
     }
@@ -4544,5 +4575,59 @@ mod tests {
                 "expected regular prewarm for {other}"
             );
         }
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn in_place_system_proxy_refresh_keeps_snapshot_warm_and_detects_changes_within_ttl() {
+        let _env = test_support::SystemProxyEnv::enter();
+        apply_proxy(None).expect("reset to follow system proxy");
+
+        // Cache is populated and within TTL (5s).
+        let before_gen = generation();
+        let before_ts = SYSTEM_SNAPSHOT_CACHE
+            .read()
+            .unwrap()
+            .as_ref()
+            .expect("snapshot cache must be warm after apply_proxy(None)")
+            .0;
+
+        // Unchanged environment: in-place refresh updates timestamp without clearing cache or rebuilding.
+        std::thread::sleep(Duration::from_millis(5));
+        assert!(
+            !refresh_if_system_proxy_changed_in_place(),
+            "unchanged system proxy must not rebuild client"
+        );
+        assert_eq!(generation(), before_gen);
+        {
+            let cache = SYSTEM_SNAPSHOT_CACHE.read().unwrap();
+            let (after_ts, _) = cache
+                .as_ref()
+                .expect("in-place refresh must never clear SYSTEM_SNAPSHOT_CACHE to None");
+            assert!(
+                *after_ts >= before_ts,
+                "in-place refresh must replace cache timestamp atomically"
+            );
+        }
+
+        // Mutate HTTP_PROXY while cache is still fresh (<5s TTL):
+        // regular cached refresh would see stale cache, whereas in-place refresh must detect immediately
+        // without clearing SYSTEM_SNAPSHOT_CACHE to None.
+        std::env::set_var("HTTP_PROXY", "http://127.0.0.1:18999");
+        assert!(
+            refresh_if_system_proxy_changed_in_place(),
+            "in-place refresh must detect proxy change even within 5s TTL"
+        );
+        assert!(generation() > before_gen);
+        {
+            let cache = SYSTEM_SNAPSHOT_CACHE.read().unwrap();
+            let (_, snap) = cache
+                .as_ref()
+                .expect("SYSTEM_SNAPSHOT_CACHE must remain Some after change detection");
+            assert_eq!(snap.env_http.as_deref(), Some("http://127.0.0.1:18999"));
+        }
+
+        std::env::remove_var("HTTP_PROXY");
+        assert!(refresh_if_system_proxy_changed_in_place());
     }
 }

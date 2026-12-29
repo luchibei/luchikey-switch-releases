@@ -359,13 +359,20 @@ fn tail_may_be_incomplete_error_event(tail: &[u8]) -> bool {
 struct SseErrorSanitizer {
     pending: Vec<u8>,
     max_pending_bytes: usize,
+    from_luchikey_gateway: bool,
 }
 
 impl SseErrorSanitizer {
+    #[cfg(test)]
     fn new(max_pending_bytes: usize) -> Self {
+        Self::new_for_origin(max_pending_bytes, true)
+    }
+
+    fn new_for_origin(max_pending_bytes: usize, from_luchikey_gateway: bool) -> Self {
         Self {
             pending: Vec::new(),
             max_pending_bytes: max_pending_bytes.max(1024),
+            from_luchikey_gateway,
         }
     }
 
@@ -378,7 +385,7 @@ impl SseErrorSanitizer {
             let delim_end = last_sse_event_delimiter_end(&bytes);
             if delim_end == Some(bytes.len()) {
                 let out = if may_contain_sse_error_event(&bytes) {
-                    sanitize_sse_error_chunk(bytes)
+                    sanitize_sse_error_chunk(bytes, self.from_luchikey_gateway)
                 } else {
                     bytes
                 };
@@ -389,7 +396,10 @@ impl SseErrorSanitizer {
             let tail = &bytes[split_at..];
             if !tail_may_be_incomplete_error_event(tail) {
                 if split_at > 0 && may_contain_sse_error_event(&bytes[..split_at]) {
-                    let prefix = sanitize_sse_error_chunk(bytes.slice(..split_at));
+                    let prefix = sanitize_sse_error_chunk(
+                        bytes.slice(..split_at),
+                        self.from_luchikey_gateway,
+                    );
                     return [Some(prefix), Some(bytes.slice(split_at..))];
                 }
                 return [Some(bytes), None];
@@ -398,7 +408,7 @@ impl SseErrorSanitizer {
             let prefix_out = if split_at > 0 {
                 let prefix = bytes.slice(..split_at);
                 Some(if may_contain_sse_error_event(&prefix) {
-                    sanitize_sse_error_chunk(prefix)
+                    sanitize_sse_error_chunk(prefix, self.from_luchikey_gateway)
                 } else {
                     prefix
                 })
@@ -420,7 +430,7 @@ impl SseErrorSanitizer {
             };
             let complete_bytes = Bytes::from(complete_vec);
             let first = Some(if may_contain_sse_error_event(&complete_bytes) {
-                sanitize_sse_error_chunk(complete_bytes)
+                sanitize_sse_error_chunk(complete_bytes, self.from_luchikey_gateway)
             } else {
                 complete_bytes
             });
@@ -448,7 +458,7 @@ impl SseErrorSanitizer {
         }
         let buffered = Bytes::from(std::mem::take(&mut self.pending));
         Some(if may_contain_sse_error_event(&buffered) {
-            sanitize_sse_error_chunk(buffered)
+            sanitize_sse_error_chunk(buffered, self.from_luchikey_gateway)
         } else {
             buffered
         })
@@ -457,7 +467,7 @@ impl SseErrorSanitizer {
 
 /// 仅对命中低频错误事件的 SSE chunk 做按需脱敏，支持 WHATWG `\r\n` / `\n` / 裸 `\r`
 /// 行尾、单行/多行 `data:` 负载以及包含非 UTF-8 注释行的事件块，并保留原有换行与事件结构。
-fn sanitize_sse_error_chunk(bytes: Bytes) -> Bytes {
+fn sanitize_sse_error_chunk(bytes: Bytes, from_luchikey_gateway: bool) -> Bytes {
     let mut out = Vec::with_capacity(bytes.len());
     let mut changed = false;
     let mut block_lines: Vec<(&[u8], &[u8])> = Vec::new();
@@ -509,7 +519,10 @@ fn sanitize_sse_error_chunk(bytes: Bytes) -> Bytes {
                         || matches!(event_type, Some("error" | "response.failed"))
                         || (event_type.is_none() && has_error_field);
                     if is_error_object {
-                        let sanitized = super::error::sanitize_upstream_stream_error_json(val);
+                        let sanitized = super::error::sanitize_upstream_stream_error_json_for_origin(
+                            val,
+                            from_luchikey_gateway,
+                        );
                         if let Ok(serialized) = serde_json::to_string(&sanitized) {
                             if serialized != trimmed || data_slices.len() > 1 {
                                 replacement = Some(serialized);
@@ -716,6 +729,7 @@ pub async fn handle_streaming(
         }
     }
 
+    let from_luchikey_gateway = super::forwarder::is_luchikey_gateway_answer(response.headers());
     let preserve_codex_quota = crate::provider_kind::ProviderKind::declared(&ctx.provider)
         == Some(crate::provider_kind::ProviderKind::CodexOAuth);
     let mut response_headers = response.headers().clone();
@@ -760,8 +774,8 @@ pub async fn handle_streaming(
     // 获取流式超时配置
     let timeout_config = ctx.streaming_timeout_config();
 
-    // 创建带日志、超时与可选 model 回写的透传流
-    let logged_stream = create_logged_passthrough_stream_with_model_rewrite(
+    // 创建带日志、超时与可选 model 回写的透传流（透传来源标记以便三方 BYOK 流式欠费原文可读）
+    let logged_stream = create_logged_passthrough_stream_with_max_pending_bytes(
         stream,
         ctx.tag,
         usage_collector,
@@ -769,6 +783,8 @@ pub async fn handle_streaming(
         connection_guard,
         terminal_hook,
         force_response_model,
+        MAX_PENDING_SSE_BYTES,
+        from_luchikey_gateway,
     );
 
     let body = axum::body::Body::from_stream(logged_stream);
@@ -2127,6 +2143,7 @@ pub(crate) fn create_logged_passthrough_stream_with_model_rewrite(
         terminal_hook,
         force_response_model,
         MAX_PENDING_SSE_BYTES,
+        true,
     )
 }
 
@@ -2140,11 +2157,13 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
     terminal_hook: Option<crate::proxy::hyper_client::SuccessTerminalHook>,
     force_response_model: Option<String>,
     max_pending_sse_bytes: usize,
+    from_luchikey_gateway: bool,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
         let _conn_guard = connection_guard;
-        let mut error_sanitizer = SseErrorSanitizer::new(
+        let mut error_sanitizer = SseErrorSanitizer::new_for_origin(
             max_pending_sse_bytes.min(MAX_PENDING_ERROR_SANITIZE_BYTES),
+            from_luchikey_gateway,
         );
         let mut terminal_hook = terminal_hook;
         let mut terminal_tracker = SuccessTerminalTracker::default();
@@ -2247,7 +2266,7 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                                 out.push_str("\n\n");
                                 let out_bytes = Bytes::from(out);
                                 let out_bytes = if may_contain_sse_error_event(&out_bytes) {
-                                    sanitize_sse_error_chunk(out_bytes)
+                                    sanitize_sse_error_chunk(out_bytes, from_luchikey_gateway)
                                 } else {
                                     out_bytes
                                 };
@@ -2513,7 +2532,7 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                                 out.push_str(trailing);
                                 let out_bytes = Bytes::from(out);
                                 let out_bytes = if may_contain_sse_error_event(&out_bytes) {
-                                    sanitize_sse_error_chunk(out_bytes)
+                                    sanitize_sse_error_chunk(out_bytes, from_luchikey_gateway)
                                 } else {
                                     out_bytes
                                 };
@@ -2522,7 +2541,7 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                         } else if rewrite_active && !tail.is_empty() {
                             let tail_bytes = Bytes::from(tail);
                             let tail_bytes = if may_contain_sse_error_event(&tail_bytes) {
-                                sanitize_sse_error_chunk(tail_bytes)
+                                sanitize_sse_error_chunk(tail_bytes, from_luchikey_gateway)
                             } else {
                                 tail_bytes
                             };
@@ -3917,6 +3936,7 @@ mod tests {
             None,
             None,
             1024,
+            true,
         );
         futures::pin_mut!(passthrough);
         let mut client_bytes = 0usize;
@@ -4666,7 +4686,7 @@ mod tests {
             b"event: error\ndata: {\"type\":\"error\",\"channel\":\"ch-9\",\"error\":{\"type\":\"insufficient_quota\",\"message\":\"new-api \xe4\xbd\x99\xe9\xa2\x9d\xe4\xb8\x8d\xe8\xb6\xb3 https://api.thirdparty.test\"}}\n\n",
         );
         assert!(may_contain_sse_error_event(&leaking));
-        let sanitized = sanitize_sse_error_chunk(leaking);
+        let sanitized = sanitize_sse_error_chunk(leaking, true);
         let text = std::str::from_utf8(&sanitized).unwrap();
         assert!(text.contains("event: error\n"));
         assert!(text.contains("Upstream service temporarily unavailable"));
@@ -4823,7 +4843,7 @@ mod tests {
         let bare_cr = Bytes::from_static(
             b"event: error\rdata: {\"error\":{\"message\":\"one-api https://internal.example\"}}\r\r",
         );
-        let sanitized = sanitize_sse_error_chunk(bare_cr);
+        let sanitized = sanitize_sse_error_chunk(bare_cr, true);
         let text = std::str::from_utf8(&sanitized).unwrap();
         assert!(text.starts_with("event: error\rdata: "));
         assert!(text.ends_with("\r\r"));
@@ -5012,7 +5032,7 @@ mod tests {
 
         // Empty string `"error": ""` and `"error": null` must NOT be rewritten as errors.
         let empty_err = Bytes::from_static(b"data: {\"error\":\"\"}\n\n");
-        let sanitized_empty = sanitize_sse_error_chunk(empty_err.clone());
+        let sanitized_empty = sanitize_sse_error_chunk(empty_err.clone(), true);
         assert_eq!(sanitized_empty, empty_err);
 
         let null_err = Bytes::from_static(b"data: {\"error\":null}\n\n");
@@ -5109,5 +5129,95 @@ mod tests {
             collected[0].pointer("/response/usage/output_tokens"),
             Some(&serde_json::json!(45))
         );
+    }
+
+    #[tokio::test]
+    async fn sse_error_sanitizer_respects_from_luchikey_gateway_origin_for_byok_and_gateway() {
+        let byok_quota_sse = Bytes::from_static(
+            b"event: response.failed\ndata: {\"type\":\"response.failed\",\"response\":{\"id\":\"resp_q\",\"status\":\"failed\",\"error\":{\"type\":\"insufficient_quota\",\"code\":\"insufficient_quota\",\"message\":\"You exceeded your current quota, please check your plan and billing details.\"}}}\n\n",
+        );
+        let byok_credit_sse = Bytes::from_static(
+            b"event: error\ndata: {\"type\":\"error\",\"error\":{\"type\":\"invalid_request_error\",\"message\":\"Your credit balance is too low to access the Anthropic API.\"}}\n\n",
+        );
+
+        // 1. Third-party BYOK (`from_luchikey_gateway = false`): billing/quota errors pass through verbatim.
+        for sample in [&byok_quota_sse, &byok_credit_sse] {
+            let stream = create_logged_passthrough_stream_with_max_pending_bytes(
+                futures::stream::iter(vec![Ok::<Bytes, std::io::Error>(sample.clone())]),
+                "BYOK",
+                None,
+                StreamingTimeoutConfig {
+                    first_byte_timeout: 0,
+                    idle_timeout: 0,
+                },
+                None,
+                None,
+                None,
+                MAX_PENDING_SSE_BYTES,
+                false,
+            );
+            let out: Vec<Bytes> = stream.map(|r| r.unwrap()).collect().await;
+            let text = String::from_utf8(out.concat()).unwrap();
+            assert_eq!(text.as_bytes(), sample.as_ref());
+        }
+
+        // 2. Also passes through when `rewrite_active` is enabled for Claude BYOK.
+        let rewrite_stream = create_logged_passthrough_stream_with_max_pending_bytes(
+            futures::stream::iter(vec![Ok::<Bytes, std::io::Error>(byok_credit_sse.clone())]),
+            "ClaudeBYOK",
+            None,
+            StreamingTimeoutConfig {
+                first_byte_timeout: 0,
+                idle_timeout: 0,
+            },
+            None,
+            None,
+            Some("claude-opus-4-6".to_string()),
+            MAX_PENDING_SSE_BYTES,
+            false,
+        );
+        let rewrite_out: Vec<Bytes> = rewrite_stream.map(|r| r.unwrap()).collect().await;
+        let rewrite_text = String::from_utf8(rewrite_out.concat()).unwrap();
+        assert!(
+            rewrite_text.contains("Your credit balance is too low"),
+            "{rewrite_text}"
+        );
+
+        // 3. LuchiKey gateway (`from_luchikey_gateway = true`): bare upstream quota/credit errors stay sanitized.
+        for sample in [&byok_quota_sse, &byok_credit_sse] {
+            let stream = create_logged_passthrough_stream_with_max_pending_bytes(
+                futures::stream::iter(vec![Ok::<Bytes, std::io::Error>(sample.clone())]),
+                "LuchiKey",
+                None,
+                StreamingTimeoutConfig {
+                    first_byte_timeout: 0,
+                    idle_timeout: 0,
+                },
+                None,
+                None,
+                None,
+                MAX_PENDING_SSE_BYTES,
+                true,
+            );
+            let out: Vec<Bytes> = stream.map(|r| r.unwrap()).collect().await;
+            let text = String::from_utf8(out.concat()).unwrap();
+            assert!(
+                text.contains("Upstream service temporarily unavailable"),
+                "{text}"
+            );
+            assert!(!text.contains("exceeded your current quota"), "{text}");
+            assert!(!text.contains("credit balance is too low"), "{text}");
+        }
+
+        // 4. Third-party relay panel leak (`from_luchikey_gateway = false`, contains new-api) still sanitized.
+        let mut byok_sanitizer =
+            SseErrorSanitizer::new_for_origin(MAX_PENDING_ERROR_SANITIZE_BYTES, false);
+        let relay_leak = Bytes::from_static(
+            b"event: error\ndata: {\"type\":\"error\",\"error\":{\"message\":\"new-api \xe4\xbd\x99\xe9\xa2\x9d\xe4\xb8\x8d\xe8\xb6\xb3 https://relay.example.com\"}}\n\n",
+        );
+        let [first, _] = byok_sanitizer.push(relay_leak);
+        let text = String::from_utf8(first.unwrap().to_vec()).unwrap();
+        assert!(text.contains("Upstream service temporarily unavailable"));
+        assert!(!text.contains("new-api"));
     }
 }

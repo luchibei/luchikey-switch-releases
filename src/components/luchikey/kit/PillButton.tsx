@@ -24,7 +24,7 @@ export type PillSize = "sm" | "md" | "lg";
 const VARIANT_CLASS: Record<PillVariant, string> = {
   primary:
     "lk-shadow-navy bg-[var(--lk-navy)] font-bold text-[var(--lk-navy-fg)] hover:bg-[var(--lk-navy-hover)] disabled:opacity-100 disabled:bg-[var(--lk-navy-disabled-bg)] disabled:text-[var(--lk-navy-disabled-fg)] disabled:hover:bg-[var(--lk-navy-disabled-bg)]",
-  soft: "bg-[var(--lk-soft)] font-bold text-[var(--lk-soft-fg)] hover:bg-[var(--lk-soft-hover)]",
+  soft: "bg-[var(--lk-soft)] font-bold text-[var(--lk-soft-fg)] shadow-[inset_0_0_0_1px_color-mix(in_srgb,var(--lk-soft-fg)_14%,transparent)] hover:bg-[var(--lk-soft-hover)]",
   outline:
     "lk-shadow-outline bg-[var(--lk-page)] font-bold text-[var(--lk-ink-1)] hover:bg-[var(--lk-fill)]",
   ghost:

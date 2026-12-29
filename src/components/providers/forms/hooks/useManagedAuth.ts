@@ -93,11 +93,10 @@ export function useManagedAuth(
     authProvider === "codebuddy_oauth" ||
     authProvider === "agy_oauth" ||
     authProvider === "stepcode_oauth" ||
-    authProvider === "grokbuild_desktop_account"
+    authProvider === "grokbuild_desktop_account" ||
+    authProvider === "workbuddy_account"
       ? 15_000
-      : authProvider === "workbuddy_account"
-        ? 5_000
-        : false;
+      : false;
 
   const {
     data: authStatus,

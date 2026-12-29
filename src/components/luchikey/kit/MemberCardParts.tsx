@@ -164,10 +164,10 @@ export function MemberCardMeter({
         aria-valuemax={100}
         aria-valuenow={Math.round(clamped)}
         aria-label={label}
-        className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/20"
+        className="lk-progressbar mt-1 h-1.5 w-full overflow-hidden rounded-full bg-white/20"
       >
         <span
-          className="block h-full w-full origin-left rounded-full bg-white/90 motion-safe:transition-transform motion-safe:duration-200"
+          className="lk-progressbar-fill block h-full w-full origin-left rounded-full bg-white/90 motion-safe:transition-transform motion-safe:duration-200"
           style={{ transform: `scaleX(${clamped / 100})` }}
         />
       </div>

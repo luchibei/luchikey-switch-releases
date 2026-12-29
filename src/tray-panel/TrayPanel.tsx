@@ -460,10 +460,10 @@ function QuotaBlock({
                 percent={barPercent(left, quota.showsUsed)}
                 fillClassName={
                   left <= 0
-                    ? "bg-red-600 dark:bg-red-500"
+                    ? "bg-red-600 dark:bg-red-400"
                     : line.warn
                       ? "bg-amber-700 dark:bg-amber-500"
-                      : "bg-blue-600 dark:bg-blue-500"
+                      : "bg-blue-600 dark:bg-blue-400"
                 }
                 trackClassName="bg-black/10 dark:bg-white/10"
                 pace={line.pace}
@@ -544,10 +544,10 @@ function QuotaBlock({
                 percent={barPercent(line.left, quota.showsUsed)}
                 fillClassName={
                   line.left <= 0
-                    ? "bg-red-600 dark:bg-red-500"
+                    ? "bg-red-600 dark:bg-red-400"
                     : line.warn
                       ? "bg-amber-700 dark:bg-amber-500"
-                      : "bg-blue-600 dark:bg-blue-500"
+                      : "bg-blue-600 dark:bg-blue-400"
                 }
                 trackClassName="bg-black/10 dark:bg-white/10"
                 pace={line.pace}
@@ -669,7 +669,7 @@ function AppRow({
           <span
             className={cn(
               "truncate text-[13.5px] font-semibold",
-              active && "text-blue-700 dark:text-blue-400",
+              active && "text-blue-700 dark:text-[var(--direct-text)]",
             )}
           >
             {app.name}
@@ -852,11 +852,11 @@ function SubRow({
         {isRowPending ? (
           <Loader2
             aria-hidden="true"
-            className="h-4 w-4 text-blue-700 motion-safe:animate-spin dark:text-blue-400"
+            className="h-4 w-4 text-blue-700 motion-safe:animate-spin dark:text-[var(--direct-text)]"
           />
         ) : row.checked ? (
           <Check
-            className="h-4 w-4 text-blue-700 dark:text-blue-400"
+            className="h-4 w-4 text-blue-700 dark:text-[var(--direct-text)]"
             strokeWidth={2.5}
           />
         ) : provider ? (
@@ -897,7 +897,7 @@ function SubRow({
             </span>
           )}
           {inUse && (
-            <span className="text-[11px] font-medium text-blue-700 dark:text-blue-400">
+            <span className="text-[11px] font-medium text-blue-700 dark:text-[var(--direct-text)]">
               {checkedText ?? texts.inUse}
             </span>
           )}
@@ -2065,7 +2065,7 @@ export function TrayPanel() {
                   FOCUS_RING,
                   tab === value
                     ? "bg-white text-foreground shadow-sm ring-1 ring-black/[0.08] dark:bg-white/[0.16] dark:ring-white/[0.14]"
-                    : "text-muted-foreground hover:text-foreground",
+                    : "text-foreground/75 hover:text-foreground",
                 )}
               >
                 {value === "config" ? texts.configTab : texts.usageTab}
@@ -2079,7 +2079,7 @@ export function TrayPanel() {
             <div
               role="alert"
               data-testid="tray-panel-error"
-              className="mx-2.5 mb-1.5 flex items-start justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-red-400"
+              className="mx-2.5 mb-1.5 flex items-start justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-[var(--danger-text)]"
             >
               <span className="min-w-0 flex-1 break-words">
                 {panelError.message}
@@ -2160,7 +2160,7 @@ export function TrayPanel() {
                       }
                     }}
                     className={cn(
-                      "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-blue-700 dark:text-blue-400",
+                      "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-blue-700 dark:text-[var(--direct-text)]",
                       FOCUS_RING,
                       pendingActionId !== null
                         ? "cursor-default opacity-55"
@@ -2735,7 +2735,8 @@ function LuchikeyTrayCard({
               <span
                 className={cn(
                   "truncate tabular-nums",
-                  subExhausted && "font-medium text-red-700 dark:text-red-400",
+                  subExhausted &&
+                    "font-medium text-red-700 dark:text-[var(--danger-text)]",
                 )}
               >
                 {subExhausted

@@ -263,19 +263,21 @@ describe("Cycle 2 frontend live-contract & visual regressions", () => {
     expect(screen.getByText("upstream timeout after 30s")).toBeInTheDocument();
   });
 
-  it("P1-4 (MethodBadge): uses WCAG AA >= 4.5:1 dark fills for alipay, wxpay, and crypto badges", () => {
+  it("P1-4 (MethodBadge): uses WCAG AA >= 4.5:1 dark fills for alipay, wxpay, and crypto badges and supports compact size=20", () => {
     const { container } = render(
       <div>
         <MethodBadge method="alipay" />
         <MethodBadge method="wxpay" />
         <MethodBadge method="usdt_trc20" />
+        <MethodBadge method="alipay" size={20} />
       </div>,
     );
     const badges = container.querySelectorAll(".lk-method-badge");
-    expect(badges).toHaveLength(3);
+    expect(badges).toHaveLength(4);
     expect(badges[0].className).toContain("bg-[#1263d6]");
     expect(badges[1].className).toContain("bg-[#047c3d]");
     expect(badges[2].className).toContain("bg-[#1a7d5e]");
+    expect(badges[3].className).toContain("h-5 w-5");
   });
 
   it("P2-5 (AmountField / AmountPresetButton): suppresses noisy duplicate badges on uniform bonus with notice and keeps badges inside corner on tiered bonuses", () => {

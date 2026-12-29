@@ -737,13 +737,16 @@ impl ProxyService {
         self.server.read().await.is_some()
     }
 
-    /// 返回当前在途的本地代理请求总数（HTTP 活跃连接数 + WebSocket 在途轮次数）。
+    /// 返回当前在途的本地代理请求总数（HTTP 在途请求数 + WebSocket 在途轮次数；
+    /// 空闲 WebSocket 隧道本身不计为在途请求）。
     pub async fn active_request_count(&self) -> u64 {
         let http_active = match self.server.read().await.as_ref() {
             Some(server) => server.get_status().await.active_connections as u64,
             None => 0,
         };
-        http_active.saturating_add(crate::proxy::ws::active_ws_turns_in_flight())
+        http_active
+            .saturating_sub(crate::proxy::ws::active_ws_tunnels())
+            .saturating_add(crate::proxy::ws::active_ws_turns_in_flight())
     }
 
     /// 轮询等待在途代理请求全部排空（每 200ms 检查一次）：
@@ -1299,5 +1302,262 @@ mod tests {
 
         service.stop().await.unwrap();
         upstream_handle.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn active_request_count_excludes_idle_ws_tunnels_and_avoids_double_counting_turns() {
+        use axum::{body::Body, routing::post, Router};
+        use futures::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message as TsMessage;
+
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().unwrap());
+        let service = ProxyService::new(db.clone());
+
+        // 1. Mock upstream HTTP SSE server (controlled release for concurrent HTTP + WS cases).
+        let (http_started_tx, http_started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (http_release_tx, http_release_rx) = tokio::sync::oneshot::channel::<()>();
+        let http_started_tx = Arc::new(tokio::sync::Mutex::new(Some(http_started_tx)));
+        let http_release_rx = Arc::new(tokio::sync::Mutex::new(Some(http_release_rx)));
+        let http_upstream_app = Router::new().route(
+            "/v1/messages",
+            post(move || {
+                let started_tx = Arc::clone(&http_started_tx);
+                let release_rx = Arc::clone(&http_release_rx);
+                async move {
+                    let stream = async_stream::stream! {
+                        yield Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from_static(b"data: {\"type\":\"start\"}\n\n"));
+                        if let Some(tx) = started_tx.lock().await.take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = release_rx.lock().await.take() {
+                            let _ = rx.await;
+                        }
+                        yield Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from_static(b"data: {\"type\":\"done\"}\n\n"));
+                    };
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }
+            }),
+        );
+        let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let http_port = http_listener.local_addr().unwrap().port();
+        let http_upstream_handle = tokio::spawn(async move {
+            let _ = axum::serve(http_listener, http_upstream_app).await;
+        });
+
+        // 2. Mock upstream Codex Responses WS server (holds each turn open until signaled).
+        let (ws_finish_tx, mut ws_finish_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+        let ws_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let ws_port = ws_listener.local_addr().unwrap().port();
+        let ws_upstream_handle = tokio::spawn(async move {
+            let (stream, _) = ws_listener.accept().await.unwrap();
+            let mut ws = tokio_tungstenite::accept_async(stream).await.unwrap();
+            loop {
+                tokio::select! {
+                    frame = ws.next() => match frame {
+                        Some(Ok(TsMessage::Text(text))) if text.contains("\"response.create\"") => {
+                            let _ = ws
+                                .send(TsMessage::Text(r#"{"type":"response.created"}"#.into()))
+                                .await;
+                        }
+                        Some(Ok(TsMessage::Close(_))) | None => break,
+                        _ => {}
+                    },
+                    Some(()) = ws_finish_rx.recv() => {
+                        let _ = ws
+                            .send(TsMessage::Text(
+                                r#"{"type":"response.completed","response":{"id":"resp_ws_1"}}"#.into(),
+                            ))
+                            .await;
+                    }
+                }
+            }
+        });
+
+        let claude_provider = Provider::with_id(
+            "ws-s1-claude".into(),
+            "WS S1 Claude".into(),
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{http_port}"),
+                    "ANTHROPIC_AUTH_TOKEN": "test-key"
+                }
+            }),
+            None,
+        );
+        db.save_provider(&AppType::Claude, &claude_provider).unwrap();
+        db.set_current_provider(&AppType::Claude, "ws-s1-claude")
+            .unwrap();
+
+        let codex_provider = Provider::with_id(
+            "ws-s1-codex".into(),
+            "WS S1 Codex".into(),
+            json!({
+                "auth": { "OPENAI_API_KEY": "sk-test" },
+                "supports_websockets": true,
+                "config": format!(
+                    "model_provider = \"custom\"\n\n[model_providers.custom]\nbase_url = \"http://127.0.0.1:{ws_port}/v1\"\nwire_api = \"responses\"\nsupports_websockets = true\n"
+                )
+            }),
+            None,
+        );
+        db.save_provider(&AppType::Codex, &codex_provider).unwrap();
+        db.set_current_provider(&AppType::Codex, "ws-s1-codex")
+            .unwrap();
+
+        let mut global = db.get_global_proxy_config().await.unwrap();
+        global.listen_address = "127.0.0.1".to_string();
+        global.listen_port = 0;
+        db.update_global_proxy_config(global).await.unwrap();
+
+        let proxy_port = service.start().await.expect("start proxy").port;
+
+        // Open an idle Codex WS tunnel through the local proxy.
+        let (mut ws_client, _) =
+            tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{proxy_port}/v1/responses"))
+                .await
+                .expect("connect WS tunnel through proxy");
+
+        // Wait briefly until proxy has registered the tunnel.
+        for _ in 0..40 {
+            if crate::proxy::ws::active_ws_tunnels() >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            crate::proxy::ws::active_ws_tunnels(),
+            1,
+            "open WS tunnel must be tracked in ACTIVE_WS_TUNNELS"
+        );
+
+        // Case 1: Idle WS tunnel -> active_request_count == 0 and drain returns true immediately.
+        assert_eq!(
+            service.active_request_count().await,
+            0,
+            "idle WS tunnel must not inflate active_request_count"
+        );
+        let drain_start = std::time::Instant::now();
+        assert!(
+            service
+                .wait_for_active_requests_drain(Duration::from_millis(500))
+                .await,
+            "wait_for_active_requests_drain must return true immediately for idle WS tunnel"
+        );
+        assert!(
+            drain_start.elapsed() < Duration::from_millis(150),
+            "idle WS tunnel drain took too long: {:?}",
+            drain_start.elapsed()
+        );
+
+        // Case 2: Active WS turn -> active_request_count == 1 (NOT 2).
+        ws_client
+            .send(TsMessage::Text(
+                r#"{"type":"response.create","model":"gpt-5.4"}"#.into(),
+            ))
+            .await
+            .unwrap();
+        let created = tokio::time::timeout(Duration::from_secs(3), ws_client.next())
+            .await
+            .expect("created frame")
+            .expect("ws open")
+            .expect("ws ok");
+        assert_eq!(created, TsMessage::Text(r#"{"type":"response.created"}"#.into()));
+        assert_eq!(
+            service.active_request_count().await,
+            1,
+            "single in-flight WS turn must count as 1, not 2"
+        );
+
+        // Finish WS turn -> returns to 0 while tunnel remains open & idle.
+        ws_finish_tx.send(()).unwrap();
+        let done = tokio::time::timeout(Duration::from_secs(3), ws_client.next())
+            .await
+            .expect("completed frame")
+            .expect("ws open")
+            .expect("ws ok");
+        assert!(matches!(done, TsMessage::Text(ref t) if t.contains("response.completed")));
+        for _ in 0..40 {
+            if service.active_request_count().await == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(
+            service.active_request_count().await,
+            0,
+            "completed WS turn must drop active_request_count back to 0"
+        );
+
+        // Case 3: 1 in-flight HTTP request + 1 idle WS tunnel -> active_request_count == 1.
+        let http_client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let http_url = format!("http://127.0.0.1:{proxy_port}/v1/messages");
+        let http_inflight = tokio::spawn(async move {
+            let resp = http_client
+                .post(http_url)
+                .header("content-type", "application/json")
+                .body(r#"{"model":"claude-3-7-sonnet","stream":true,"messages":[{"role":"user","content":"hi"}]}"#)
+                .send()
+                .await
+                .expect("send HTTP stream");
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            resp.text().await.expect("read HTTP stream")
+        });
+        tokio::time::timeout(Duration::from_secs(5), http_started_rx)
+            .await
+            .expect("HTTP stream started")
+            .expect("oneshot recv");
+        assert_eq!(
+            service.active_request_count().await,
+            1,
+            "1 HTTP inflight + 1 idle WS tunnel must equal 1"
+        );
+
+        // Case 4: 1 in-flight HTTP request + 1 active WS turn -> active_request_count == 2.
+        ws_client
+            .send(TsMessage::Text(
+                r#"{"type":"response.create","model":"gpt-5.4"}"#.into(),
+            ))
+            .await
+            .unwrap();
+        let created2 = tokio::time::timeout(Duration::from_secs(3), ws_client.next())
+            .await
+            .expect("second created frame")
+            .expect("ws open")
+            .expect("ws ok");
+        assert_eq!(
+            created2,
+            TsMessage::Text(r#"{"type":"response.created"}"#.into())
+        );
+        assert_eq!(
+            service.active_request_count().await,
+            2,
+            "1 HTTP inflight + 1 active WS turn must equal 2"
+        );
+
+        // Release both and verify clean drain back to 0.
+        ws_finish_tx.send(()).unwrap();
+        let _ = tokio::time::timeout(Duration::from_secs(3), ws_client.next()).await;
+        let _ = http_release_tx.send(());
+        assert!(
+            service
+                .wait_for_active_requests_drain(Duration::from_secs(5))
+                .await
+        );
+        let body = http_inflight.await.expect("join HTTP inflight");
+        assert!(body.contains("\"type\":\"done\""));
+        assert_eq!(service.active_request_count().await, 0);
+
+        let _ = ws_client.close(None).await;
+        service.stop().await.unwrap();
+        http_upstream_handle.abort();
+        ws_upstream_handle.abort();
     }
 }

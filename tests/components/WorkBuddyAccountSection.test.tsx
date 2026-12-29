@@ -1,15 +1,29 @@
 import type { ReactElement } from "react";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  act,
+  render,
+  renderHook,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { WorkBuddyAccountSection } from "@/components/settings/auth/WorkBuddyAccountSection";
+import {
+  resolveWorkBuddyPollInterval,
+  useWorkBuddyOfficial,
+  WORKBUDDY_ACTIVE_POLL_MS,
+  WORKBUDDY_IDLE_POLL_MS,
+} from "@/components/providers/useWorkBuddyOfficial";
 
 import type { WorkBuddyEdition } from "@/config/workbuddy";
 
 const mocks = vi.hoisted(() => ({
   edition: "cn" as WorkBuddyEdition,
   useManagedAuth: vi.fn(),
+  authGetStatus: vi.fn(),
   liveState: vi.fn(),
   importCurrent: vi.fn(),
   prepareNewLogin: vi.fn(),
@@ -44,6 +58,7 @@ vi.mock("@/lib/api", async (importOriginal) => {
     ...actual,
     authApi: {
       ...actual.authApi,
+      authGetStatus: mocks.authGetStatus,
       workbuddyAccountLiveState: mocks.liveState,
       workbuddyAccountImportCurrent: mocks.importCurrent,
       workbuddyAccountPrepareNewLogin: mocks.prepareNewLogin,
@@ -109,6 +124,10 @@ describe("WorkBuddyAccountSection", () => {
       if (key !== "edition" && typeof mock === "function") mock.mockReset();
     }
     mocks.edition = "cn";
+    mocks.authGetStatus.mockResolvedValue({
+      accounts: [],
+      default_account_id: null,
+    });
     mocks.liveState.mockImplementation(async () => live());
     mocks.openApp.mockResolvedValue(undefined);
     mocks.quota.mockResolvedValue({
@@ -188,7 +207,10 @@ describe("WorkBuddyAccountSection", () => {
       "workbuddy_account",
       undefined,
       undefined,
-      { queryKeyScope: "cn" },
+      expect.objectContaining({
+        queryKeyScope: "cn",
+        statusRefetchInterval: expect.any(Function),
+      }),
     );
     const current = screen.getByText("u-1").parentElement!;
     expect(within(current).getByText("WorkBuddy 在用")).toBeInTheDocument();
@@ -599,5 +621,108 @@ describe("WorkBuddyAccountSection", () => {
     expect(
       await screen.findByText("未检测到 WorkBuddy AI 客户端"),
     ).toBeInTheDocument();
+  });
+
+  it("converges polling intervals (stop when uninstalled+empty, 15s idle, 5s running/waiting) for both WorkBuddyAccountSection and useWorkBuddyOfficial", async () => {
+    expect(
+      resolveWorkBuddyPollInterval({
+        live: { installed: false, running: false },
+        accountCount: 0,
+      }),
+    ).toBe(false);
+    expect(
+      resolveWorkBuddyPollInterval({
+        live: { installed: false, running: false },
+        accountCount: 1,
+      }),
+    ).toBe(WORKBUDDY_IDLE_POLL_MS);
+    expect(
+      resolveWorkBuddyPollInterval({
+        live: { installed: true, running: false },
+        accountCount: 0,
+      }),
+    ).toBe(WORKBUDDY_IDLE_POLL_MS);
+    expect(
+      resolveWorkBuddyPollInterval({
+        live: { installed: true, running: true },
+        accountCount: 0,
+      }),
+    ).toBe(WORKBUDDY_ACTIVE_POLL_MS);
+    expect(
+      resolveWorkBuddyPollInterval({
+        live: { installed: false, running: false },
+        accountCount: 0,
+        waitingForLogin: true,
+      }),
+    ).toBe(WORKBUDDY_ACTIVE_POLL_MS);
+
+    vi.useFakeTimers();
+    try {
+      mocks.useManagedAuth.mockReturnValue(baseAuth());
+      mocks.liveState.mockResolvedValue(
+        live({
+          installed: false,
+          running: false,
+          signedIn: false,
+          recognized: false,
+          imported: false,
+        }),
+      );
+
+      const view = renderWithClient(<WorkBuddyAccountSection />);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(mocks.liveState).toHaveBeenCalledTimes(1);
+
+      const lastOptions = mocks.useManagedAuth.mock.calls.at(-1)?.[3] as
+        | {
+            statusRefetchInterval?: (
+              status: { accounts: unknown[] } | undefined,
+            ) => number | false;
+          }
+        | undefined;
+      expect(typeof lastOptions?.statusRefetchInterval).toBe("function");
+      expect(lastOptions?.statusRefetchInterval?.({ accounts: [] })).toBe(
+        false,
+      );
+      expect(
+        lastOptions?.statusRefetchInterval?.({ accounts: [{ id: "u-1" }] }),
+      ).toBe(WORKBUDDY_IDLE_POLL_MS);
+
+      // 推进 60s 不再派生新的 liveState 轮询
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(mocks.liveState).toHaveBeenCalledTimes(1);
+      view.unmount();
+
+      // useWorkBuddyOfficial 同样在未安装且无账号时停止双轮询，空闲按 15s、运行中按 5s
+      mocks.liveState.mockClear();
+      mocks.authGetStatus.mockClear();
+      const queryClient = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const wrapper = ({ children }: { children: React.ReactNode }) => (
+        <QueryClientProvider client={queryClient}>
+          {children}
+        </QueryClientProvider>
+      );
+      const hook = renderHook(() => useWorkBuddyOfficial(true), { wrapper });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(mocks.liveState).toHaveBeenCalledTimes(1);
+      expect(mocks.authGetStatus).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(mocks.liveState).toHaveBeenCalledTimes(1);
+      expect(mocks.authGetStatus).toHaveBeenCalledTimes(1);
+      hook.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

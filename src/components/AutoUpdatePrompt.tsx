@@ -5,7 +5,11 @@ import { Download, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { UpdateInstallConfirmDialog } from "@/components/UpdateInstallConfirmDialog";
 import { EDITION } from "@/config/edition";
-import { useUpdate, useUpdateDownloadProgress } from "@/contexts/UpdateContext";
+import {
+  useUpdate,
+  useUpdateActiveConnections,
+  useUpdateDownloadProgress,
+} from "@/contexts/UpdateContext";
 import { settingsApi } from "@/lib/api";
 import {
   formatDownloadProgress,
@@ -44,7 +48,6 @@ export function AutoUpdatePrompt({
     autoUpdateSupported,
     autoUpdateDownloading,
     routingInUse,
-    activeConnections: rawActiveConnections,
     pendingConfirmInstall,
     dismissConfirmInstall,
     downloadProgress: updateProgress,
@@ -57,19 +60,38 @@ export function AutoUpdatePrompt({
     resetDismiss,
     clearUpdate,
   } = useUpdate();
-  const activeConnections = rawActiveConnections ?? 0;
+  const activeConnections = useUpdateActiveConnections();
   const contextProgress = useUpdateDownloadProgress();
   const downloadProgress = contextProgress ?? updateProgress ?? null;
   const [localInstalling, setLocalInstalling] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [waitingForActive, setWaitingForActive] = useState(false);
-  const [modalOpen, setModalOpen] = useState(hasOpenModal);
   const progressLabel = formatDownloadProgress(downloadProgress);
   const installing = isInstalling ?? localInstalling;
   const setInstallingState = setIsInstalling ?? setLocalInstalling;
 
-  // 避让打开态模态框（LocalRoutingNotice / LuchiKeyWhatsNewDialog / NoticePopup 等），避免右下角叠层冲突
+  const ready = !!readyUpdate;
+  // 便携版、deb / rpm 等装不了包：提示照样出，按钮改成去下载页
+  const manual = !ready && !autoUpdateSupported;
+  const version = readyUpdate?.version ?? updateInfo?.availableVersion;
+  // 后台正在下载时先不问，下好了再问；用户自己点的更新也会走下载，这时提示要留着显示进度
+  const wantsPrompt =
+    Boolean(version) &&
+    !isDismissed &&
+    !hidden &&
+    !(autoUpdateDownloading && !ready && !installing);
+
+  const [modalOpen, setModalOpen] = useState(() =>
+    wantsPrompt ? hasOpenModal() : false,
+  );
+
+  // 避让打开态模态框（LocalRoutingNotice / LuchiKeyWhatsNewDialog / NoticePopup 等），避免右下角叠层冲突；
+  // 仅在提示实际准备展示时挂载全局 MutationObserver，空闲期零监听开销。
   useEffect(() => {
+    if (!wantsPrompt) {
+      setModalOpen(false);
+      return;
+    }
     if (typeof document === "undefined") return;
     const sync = () => setModalOpen(hasOpenModal());
     sync();
@@ -82,19 +104,9 @@ export function AutoUpdatePrompt({
       attributeFilter: ["role", "data-state"],
     });
     return () => observer.disconnect();
-  }, []);
+  }, [wantsPrompt]);
 
-  const ready = !!readyUpdate;
-  // 便携版、deb / rpm 等装不了包：提示照样出，按钮改成去下载页
-  const manual = !ready && !autoUpdateSupported;
-  const version = readyUpdate?.version ?? updateInfo?.availableVersion;
-  // 后台正在下载时先不问，下好了再问；用户自己点的更新也会走下载，这时提示要留着显示进度
-  const visible =
-    !hidden &&
-    !modalOpen &&
-    !!version &&
-    !isDismissed &&
-    (ready || installing || !autoUpdateDownloading);
+  const visible = wantsPrompt && !modalOpen;
 
   // 显示期间定时重取状态：用户可能在提示挂着时才开路由，「请求会中断」的警告要跟上；
   // 窗口隐藏时跳过轮询并在回到前台时立即补刷。

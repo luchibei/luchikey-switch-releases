@@ -20,7 +20,8 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{AppHandle, PhysicalPosition, PhysicalSize, Rect, Wry};
 use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, NO_ERROR, POINT, RECT, S_OK, WPARAM};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
-    NotifyIpInterfaceChange, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE,
+    MibAddInstance, MibDeleteInstance, NotifyIpInterfaceChange, IF_TYPE_SOFTWARE_LOOPBACK,
+    MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE,
 };
 use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
 use windows_sys::Win32::UI::Shell::{
@@ -153,12 +154,42 @@ fn schedule_network_change_debounced_with(
     }
 }
 
+/// 从 Windows `NET_LUID_LH.Value` 中提取高 16 位 IANA `IfType`
+/// （见 Windows SDK `ifdef.h`：`Reserved:24 | NetLuidIndex:24 | IfType:16`）。
+fn net_luid_if_type(luid_value: u64) -> u32 {
+    ((luid_value >> 48) & 0xFFFF) as u32
+}
+
+/// 判定 `NotifyIpInterfaceChange` 回调是否属于应触发网络自愈的结构性网卡变更：
+/// - 过滤 `MibInitialNotification` 与高频 `MibParameterNotification`（IPv6 RA / DHCP / 虚网卡参数抖动）；
+/// - 仅在非回环接口（排除 `IF_TYPE_SOFTWARE_LOOPBACK`）发生 `MibAddInstance` / `MibDeleteInstance` 时触发。
+fn should_trigger_network_change_for_ip_interface(
+    notification_type: MIB_NOTIFICATION_TYPE,
+    if_type: Option<u32>,
+) -> bool {
+    if notification_type != MibAddInstance && notification_type != MibDeleteInstance {
+        return false;
+    }
+    if_type != Some(IF_TYPE_SOFTWARE_LOOPBACK)
+}
+
 unsafe extern "system" fn ip_interface_change_callback(
     _caller_context: *const c_void,
-    _row: *const MIB_IPINTERFACE_ROW,
-    _notification_type: MIB_NOTIFICATION_TYPE,
+    row: *const MIB_IPINTERFACE_ROW,
+    notification_type: MIB_NOTIFICATION_TYPE,
 ) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let if_type = if row.is_null() {
+            None
+        } else {
+            // SAFETY: Windows passes a valid `MIB_IPINTERFACE_ROW` pointer for non-null
+            // `NotifyIpInterfaceChange` notifications; `InterfaceLuid.Value` is a plain `u64`.
+            let luid_value = unsafe { (*row).InterfaceLuid.Value };
+            Some(net_luid_if_type(luid_value))
+        };
+        if !should_trigger_network_change_for_ip_interface(notification_type, if_type) {
+            return;
+        }
         schedule_network_change_debounced_with(
             &NETWORK_CHANGE_DEBOUNCE_STATE,
             NETWORK_CHANGE_DEBOUNCE,
@@ -555,5 +586,82 @@ mod tests {
             1,
             "burst of IP interface change callbacks must coalesce into one refresh"
         );
+    }
+
+    #[test]
+    fn ip_interface_change_filter_rejects_noise_and_loopback_while_accepting_real_adapters() {
+        use windows_sys::Win32::NetworkManagement::IpHelper::{
+            MibInitialNotification, MibParameterNotification, IF_TYPE_ETHERNET_CSMACD,
+            IF_TYPE_IEEE80211, IF_TYPE_PROP_VIRTUAL, IF_TYPE_TUNNEL,
+        };
+
+        // 1. Verify NET_LUID_LH.Value high-16-bit IfType extraction.
+        let make_luid = |if_type: u32, idx: u64| ((if_type as u64) << 48) | ((idx & 0xFF_FFFF) << 24);
+        assert_eq!(
+            net_luid_if_type(make_luid(IF_TYPE_SOFTWARE_LOOPBACK, 1)),
+            IF_TYPE_SOFTWARE_LOOPBACK
+        );
+        assert_eq!(
+            net_luid_if_type(make_luid(IF_TYPE_ETHERNET_CSMACD, 7)),
+            IF_TYPE_ETHERNET_CSMACD
+        );
+        assert_eq!(
+            net_luid_if_type(make_luid(IF_TYPE_IEEE80211, 3)),
+            IF_TYPE_IEEE80211
+        );
+        assert_eq!(
+            net_luid_if_type(make_luid(IF_TYPE_PROP_VIRTUAL, 12)),
+            IF_TYPE_PROP_VIRTUAL
+        );
+        assert_eq!(
+            net_luid_if_type(make_luid(IF_TYPE_TUNNEL, 5)),
+            IF_TYPE_TUNNEL
+        );
+        assert_eq!(net_luid_if_type(0), 0);
+
+        // 2. MibInitialNotification and MibParameterNotification (IPv6 RA / DHCP / virtual NIC churn)
+        //    must NEVER trigger a network refresh, regardless of interface type.
+        for noisy_type in [MibInitialNotification, MibParameterNotification, 99] {
+            for if_type in [
+                None,
+                Some(IF_TYPE_SOFTWARE_LOOPBACK),
+                Some(IF_TYPE_ETHERNET_CSMACD),
+                Some(IF_TYPE_IEEE80211),
+                Some(IF_TYPE_PROP_VIRTUAL),
+                Some(IF_TYPE_TUNNEL),
+            ] {
+                assert!(
+                    !should_trigger_network_change_for_ip_interface(noisy_type, if_type),
+                    "noisy notification_type={noisy_type} if_type={if_type:?} must be ignored"
+                );
+            }
+        }
+
+        // 3. Loopback add/delete must be ignored.
+        for structural in [MibAddInstance, MibDeleteInstance] {
+            assert!(
+                !should_trigger_network_change_for_ip_interface(
+                    structural,
+                    Some(IF_TYPE_SOFTWARE_LOOPBACK)
+                ),
+                "loopback interface must be ignored for structural notification {structural}"
+            );
+        }
+
+        // 4. Structural add/delete on non-loopback interfaces (Ethernet, Wi-Fi, VPN TUN / Wintun) must trigger.
+        for structural in [MibAddInstance, MibDeleteInstance] {
+            for if_type in [
+                None,
+                Some(IF_TYPE_ETHERNET_CSMACD),
+                Some(IF_TYPE_IEEE80211),
+                Some(IF_TYPE_PROP_VIRTUAL),
+                Some(IF_TYPE_TUNNEL),
+            ] {
+                assert!(
+                    should_trigger_network_change_for_ip_interface(structural, if_type),
+                    "structural notification {structural} for if_type={if_type:?} must trigger refresh"
+                );
+            }
+        }
     }
 }

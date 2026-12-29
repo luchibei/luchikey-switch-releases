@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { authApi } from "@/lib/api";
-import type { WorkBuddyEdition } from "@/lib/api/auth";
+import type { WorkBuddyEdition, WorkBuddyLiveState } from "@/lib/api/auth";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { WORKBUDDY_ACCOUNT_AUTH_PROVIDER } from "@/config/workbuddyOfficialMeta";
 import type { Provider } from "@/types";
@@ -129,25 +129,76 @@ export function useWorkBuddySwitch() {
   return { switchToAccount, switching: isPending };
 }
 
+export const WORKBUDDY_IDLE_POLL_MS = 15_000;
+export const WORKBUDDY_ACTIVE_POLL_MS = 5_000;
+
+/**
+ * WorkBuddy 本地状态 / 账号轮询节奏收敛（对齐 GrokBuildDesktopAccountSection）：
+ * - 未检测到安装、未在运行、未处于等待登录态且无已收录账号时停询（避免空转派生 tasklist/lsappinfo/ps）；
+ * - 正在运行或等待登录时保持 5s 实时刷新；
+ * - 其余已安装空闲或有已收录账号时收敛至 15s。
+ */
+export function resolveWorkBuddyPollInterval({
+  live,
+  accountCount,
+  waitingForLogin = false,
+}: {
+  live?: Pick<WorkBuddyLiveState, "installed" | "running"> | null;
+  accountCount: number;
+  waitingForLogin?: boolean;
+}): number | false {
+  if (
+    live?.installed === false &&
+    !live.running &&
+    !waitingForLogin &&
+    accountCount === 0
+  ) {
+    return false;
+  }
+  return live?.running || waitingForLogin
+    ? WORKBUDDY_ACTIVE_POLL_MS
+    : WORKBUDDY_IDLE_POLL_MS;
+}
+
 /** 供应商列表上的官方卡：读当前选中版本的账号与运行状态，「添加」= 切到卡上绑定的账号。 */
 export function useWorkBuddyOfficial(enabled: boolean) {
   const queryClient = useQueryClient();
   const edition = useWorkBuddyEdition();
   const ready = enabled && Boolean(edition);
-  // 读状态时后端会顺手刷新对应版本当前登录的号，轮询让「当前在用」跟得上
+  const liveRef = useRef<WorkBuddyLiveState | undefined>(undefined);
+  // 读状态时后端会顺手刷新对应版本当前登录的号，轮询让「当前在用」跟得上；
+  // 未安装且无账号时停询，空闲 15s / 运行中 5s。
   const { data: status } = useQuery({
     queryKey: workbuddyStatusKey(edition),
     queryFn: () => authApi.authGetStatus(WORKBUDDY_ACCOUNT_AUTH_PROVIDER),
     enabled: ready,
     staleTime: 30_000,
-    refetchInterval: ready ? 5_000 : false,
+    refetchInterval: ready
+      ? (query) =>
+          resolveWorkBuddyPollInterval({
+            live:
+              liveRef.current ??
+              queryClient.getQueryData<WorkBuddyLiveState>(
+                workbuddyLiveKey(edition),
+              ),
+            accountCount: query.state.data?.accounts.length ?? 0,
+          })
+      : false,
   });
+  const accountCount = status?.accounts.length ?? 0;
   const { data: live } = useQuery({
     queryKey: workbuddyLiveKey(edition),
     queryFn: authApi.workbuddyAccountLiveState,
     enabled: ready,
-    refetchInterval: ready ? 5_000 : false,
+    refetchInterval: ready
+      ? (query) =>
+          resolveWorkBuddyPollInterval({
+            live: query.state.data,
+            accountCount,
+          })
+      : false,
   });
+  liveRef.current = live;
   const activeStatus = ready ? status : undefined;
   const activeLive = ready ? live : undefined;
   const { switchToAccount, switching } = useWorkBuddySwitch();

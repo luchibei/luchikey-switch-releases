@@ -15,6 +15,50 @@ export interface LuchiKeyWhatsNewEntry {
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.77": {
+    version: "1.0.77",
+    items: [
+      {
+        title: {
+          zh: "自动更新等待与切换端口更稳妥",
+          "zh-TW": "自動更新等待與切換連接埠更穩妥",
+          en: "Safer Update Draining & Port Switching",
+        },
+        detail: {
+          zh: "修复空闲的 Codex WebSocket 连接导致更新等待重启超时的问题，同时避免在切换本地端口时误断正在进行的回答。",
+          "zh-TW":
+            "修復閒置的 Codex WebSocket 連線導致更新等待重啟逾時的問題，同時避免在切換本機連接埠時誤斷正在進行的回答。",
+          en: "Fixes idle Codex WebSocket connections causing update wait-to-restart timeouts and prevents local port changes from interrupting in-flight responses.",
+        },
+      },
+      {
+        title: {
+          zh: "备份恢复、网络切换与报错透传更可靠",
+          "zh-TW": "備份還原、網路切換與錯誤透傳更可靠",
+          en: "More Reliable Backups, Network Recovery & Error Passthrough",
+        },
+        detail: {
+          zh: "补齐只读数据库备份并发保护，过滤 Windows 虚拟网卡与参数噪音造成的误触发，降低 macOS 与 Linux 后台唤醒检测开销；使用第三方自有密钥时，流式报错将原样透传便于排查。",
+          "zh-TW":
+            "補齊唯讀資料庫備份併發保護，過濾 Windows 虛擬網卡與參數雜訊造成的誤觸發，降低 macOS 與 Linux 背景喚醒偵測開銷；使用第三方自有金鑰時，串流錯誤將原樣透傳便於排查。",
+          en: "Adds concurrent-read lock protection for database backups, filters Windows virtual-adapter and parameter noise, reduces macOS/Linux wake-detection overhead, and passes third-party BYOK streaming errors through verbatim.",
+        },
+      },
+      {
+        title: {
+          zh: "更新弹窗与托盘视觉及流畅度打磨",
+          "zh-TW": "更新彈窗與系統匣視覺及流暢度打磨",
+          en: "Polished Update Dialogs, Tray Contrast & Lighter Overhead",
+        },
+        detail: {
+          zh: "统一确认弹窗与授权恢复页的按钮层级，提升半透明玻璃态托盘的文字与进度条对比度，并进一步降低后台轮询与页面监听开销。",
+          "zh-TW":
+            "統一確認彈窗與授權恢復頁的按鈕層級，提升半透明玻璃態系統匣的文字與進度條對比度，並進一步降低背景輪詢與頁面監聽開銷。",
+          en: "Harmonizes button hierarchy across update confirmation and elevation-recovery views, improves text and progress contrast in the translucent tray panel, and trims background polling and DOM observer overhead.",
+        },
+      },
+    ],
+  },
   "1.0.76": {
     version: "1.0.76",
     items: [
