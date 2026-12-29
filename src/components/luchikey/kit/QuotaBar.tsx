@@ -73,13 +73,10 @@ export function QuotaBar({
           hasCaption && "mt-2",
         )}
       >
-        {/* 用了一点点也露出一个圆头，不然像是没用 */}
+        {/* 纯 GPU scaleX 合成层缩放，避免动画 width 触发 Layout 重排 */}
         <span
-          className={cn(
-            "lk-quota-fill block h-full rounded-full",
-            value > 0 && "min-w-3",
-          )}
-          style={{ width: `${value}%` }}
+          className="lk-quota-fill block h-full w-full origin-left rounded-full motion-safe:transition-transform"
+          style={{ transform: `scaleX(${value / 100})` }}
         />
       </div>
     </div>

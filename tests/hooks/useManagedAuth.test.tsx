@@ -1490,4 +1490,37 @@ describe("useManagedAuth", () => {
     expect(result.current.deviceCode?.device_code).toBe("flow-2");
     unmount();
   });
+
+  it("stops grokbuild_desktop_account status polling when statusRefetchInterval returns false", async () => {
+    vi.useFakeTimers();
+    try {
+      apiMocks.authGetStatus.mockResolvedValue({
+        provider: "grokbuild_desktop_account",
+        authenticated: false,
+        default_account_id: null,
+        accounts: [],
+      });
+      const { unmount } = renderHook(
+        () =>
+          useManagedAuth("grokbuild_desktop_account", undefined, undefined, {
+            statusRefetchInterval: (status) =>
+              (status?.accounts.length ?? 0) === 0 ? false : 15_000,
+          }),
+        { wrapper: createWrapper() },
+      );
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(apiMocks.authGetStatus).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(apiMocks.authGetStatus).toHaveBeenCalledTimes(1);
+      unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

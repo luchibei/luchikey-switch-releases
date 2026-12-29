@@ -9,11 +9,13 @@ import { reportFrontendError } from "@/lib/frontendLogger";
 export function useTauriEvent<P>(
   eventName: string,
   handler: (payload: P) => void | Promise<void>,
+  enabled = true,
 ): void {
   const handlerRef = useRef(handler);
   handlerRef.current = handler;
 
   useEffect(() => {
+    if (!enabled) return;
     let disposed = false;
     let unlisten: UnlistenFn | undefined;
 
@@ -36,5 +38,5 @@ export function useTauriEvent<P>(
       disposed = true;
       unlisten?.();
     };
-  }, [eventName]);
+  }, [eventName, enabled]);
 }

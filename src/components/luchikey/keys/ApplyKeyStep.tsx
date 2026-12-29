@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQueryClient } from "@tanstack/react-query";
-import { Activity, Check, Copy, PlugZap, Share2 } from "lucide-react";
+import { Activity, PlugZap, Share2 } from "lucide-react";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
 import {
   DialogActions,
@@ -31,6 +31,7 @@ import {
 } from "@/lib/luchikey/relay";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useApplyRelayKey } from "../useRelayActions";
+import { CopyMorphGlyph } from "./CopyValueButton";
 import { KeyTestResultLine } from "./KeyTestResultLine";
 import { RevealKeyRow } from "./RevealKeyRow";
 import { useKeyTests } from "./useKeyTests";
@@ -286,7 +287,9 @@ function NewKeyQuickActions({
         <PillButton
           variant="outline"
           size="sm"
-          icon={copied ? Check : Copy}
+          icon={CopyMorphGlyph}
+          data-copied={copied ? "true" : "false"}
+          className="lk-copy-btn"
           onClick={() =>
             void copy(apiKey.key, {
               secret: true,

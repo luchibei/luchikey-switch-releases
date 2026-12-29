@@ -68,7 +68,7 @@ export function AllFeaturesPage({
         className="px-[30px] pt-6"
       />
       <div className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable">
-        <div className="flex flex-col gap-[22px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
+        <div className="mx-auto flex w-full max-w-[1160px] flex-col gap-[22px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
           <HubSearchBox value={search} onChange={setSearch} />
           {!signedIn && (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-[16px] bg-[var(--lk-fill)] px-4 py-3">
@@ -166,7 +166,7 @@ function HubSearchBox({
             }
           }}
           placeholder={t("luchikey.hub.searchPlaceholder")}
-          className="h-10 rounded-full border-[var(--lk-line)] bg-[var(--lk-fill)] pe-8 ps-8 text-[13px] text-[var(--lk-ink-1)] focus:bg-[var(--lk-page)] [&::-webkit-search-cancel-button]:hidden"
+          className="h-10 rounded-full border-[color:var(--lk-control-border)] bg-[var(--lk-fill)] pe-8 ps-8 text-[13px] text-[var(--lk-ink-1)] hover:border-[color:var(--lk-ink-3)] focus:bg-[var(--lk-page)] [&::-webkit-search-cancel-button]:hidden"
         />
         {value && (
           <button

@@ -249,10 +249,29 @@ describe("B1 per-locale virtual brand split", () => {
       expect(key in coreLk, `${key} should not duplicate in core`).toBe(false);
       expect(DEFERRED_LUCHIKEY_KEYS.has(key)).toBe(true);
     }
+    // A7 安全下沉 6 键在 rest 中，首屏必填 studio / profile 绝不误下沉
+    for (const key of [
+      "keyTools",
+      "pricing",
+      "twoFactor",
+      "keyEdit",
+      "extraGroups",
+      "deeplinkErrors",
+    ]) {
+      expect(key in restLk, `${key} should be deferred to rest`).toBe(true);
+      expect(key in coreLk, `${key} should not stay in core`).toBe(false);
+    }
+    for (const coreOnlyKey of ["studio", "profile"]) {
+      expect(
+        DEFERRED_LUCHIKEY_KEYS.has(coreOnlyKey),
+        `${coreOnlyKey} must stay in boot-critical core`,
+      ).toBe(false);
+      expect(coreOnlyKey in coreLk).toBe(true);
+    }
     expect({ ...coreLk, ...restLk }).toEqual(fullLk);
     // 确有可观的二级页词条移出首屏 core
-    expect(Object.keys(restLk).length).toBeGreaterThanOrEqual(30);
-    expect(Buffer.byteLength(JSON.stringify(restLk))).toBeGreaterThan(80_000);
+    expect(Object.keys(restLk).length).toBeGreaterThanOrEqual(40);
+    expect(Buffer.byteLength(JSON.stringify(restLk))).toBeGreaterThan(110_000);
   });
 
   it("injects zh + brand-core-zh modulepreload into index.html only (never tray-panel.html) and preserves inline CSP script hash", () => {

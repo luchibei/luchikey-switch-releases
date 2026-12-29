@@ -187,7 +187,7 @@ export function AmountField({
             onChange(next);
           }
         }}
-        className="lk-num h-11 rounded-[14px] border border-[color:var(--lk-line)] bg-[var(--lk-fill)] px-3.5 text-[16px] font-bold text-[var(--lk-ink-1)] placeholder:font-normal placeholder:text-[var(--lk-ink-3)] focus:bg-[var(--lk-page)] disabled:cursor-not-allowed disabled:opacity-55"
+        className="lk-num h-11 rounded-[14px] border border-[color:var(--lk-control-border)] bg-[var(--lk-fill)] px-3.5 text-[16px] font-bold text-[var(--lk-ink-1)] placeholder:font-normal placeholder:text-[var(--lk-ink-3)] hover:border-[color:var(--lk-ink-3)] focus:border-ring focus:bg-[var(--lk-page)] focus:outline-none focus:ring-[3px] focus:ring-ring/20 dark:focus:ring-ring/15 aria-[invalid=true]:border-danger disabled:cursor-not-allowed disabled:opacity-55"
       />
       {hint && (
         <p

@@ -29,6 +29,11 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
     openLogin: vi.fn(),
     reportError: vi.fn(),
   }),
+  useRelayTransientState: () => ({
+    loginOpen: false,
+    loginNotice: null,
+    gatewayError: null,
+  }),
 }));
 
 import { TodayStrip } from "@/components/luchikey/home/TodayStrip";

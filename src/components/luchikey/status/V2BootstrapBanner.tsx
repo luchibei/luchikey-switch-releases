@@ -44,8 +44,8 @@ export function V2BootstrapBanner({
         className="h-1.5 overflow-hidden rounded-full bg-[var(--lk-fill)]"
       >
         <span
-          className="block h-full rounded-full bg-[var(--lk-chart-past)] motion-safe:transition-[width] motion-safe:duration-500"
-          style={{ width: `${percent}%` }}
+          className="block h-full w-full origin-left rounded-full bg-[var(--lk-chart-past)] motion-safe:transition-transform motion-safe:duration-500"
+          style={{ transform: `scaleX(${percent / 100})` }}
         />
       </div>
     </section>

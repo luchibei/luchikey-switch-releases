@@ -64,4 +64,49 @@ describe("UsageSection", () => {
     );
     expect(screen.queryByRole("group", { name: "看哪里的用量" })).toBeNull();
   });
+
+  it("preserves the same SegmentedSwitch instance across account and local tab switches", () => {
+    const onTabChange = vi.fn();
+    const { rerender } = render(
+      <WindowChromeProvider controls={null} placement="strip">
+        <UsageSection
+          tab="account"
+          onTabChange={onTabChange}
+          local={<AppPageHeader title="用量" />}
+        />
+      </WindowChromeProvider>,
+    );
+    const groupBefore = screen.getByRole("group", { name: "看哪里的用量" });
+    expect(
+      within(groupBefore).getByRole("button", { name: "账户用量" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    rerender(
+      <WindowChromeProvider controls={null} placement="strip">
+        <UsageSection
+          tab="local"
+          onTabChange={onTabChange}
+          local={<AppPageHeader title="用量" />}
+        />
+      </WindowChromeProvider>,
+    );
+    const groupAfterLocal = screen.getByRole("group", { name: "看哪里的用量" });
+    expect(groupAfterLocal).toBe(groupBefore);
+    expect(
+      within(groupAfterLocal).getByRole("button", { name: "本机统计" }),
+    ).toHaveAttribute("aria-pressed", "true");
+
+    rerender(
+      <WindowChromeProvider controls={null} placement="strip">
+        <UsageSection
+          tab="account"
+          onTabChange={onTabChange}
+          local={<AppPageHeader title="用量" />}
+        />
+      </WindowChromeProvider>,
+    );
+    expect(screen.getByRole("group", { name: "看哪里的用量" })).toBe(
+      groupBefore,
+    );
+  });
 });

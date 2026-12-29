@@ -33,6 +33,11 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
   useOptionalRelayAccount: () => account,
   useRelayAccountActions: () => account,
+  useRelayTransientState: () => ({
+    loginOpen: false,
+    loginNotice: account.loginNotice,
+    gatewayError: null,
+  }),
   useRelayErrorReporter: () => () => {},
 }));
 

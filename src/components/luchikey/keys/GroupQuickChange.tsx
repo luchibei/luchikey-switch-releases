@@ -195,7 +195,7 @@ export function GroupQuickChange({
       <PopoverContent
         align="start"
         collisionPadding={12}
-        className="max-h-[min(80vh,560px)] w-[360px] overflow-y-auto rounded-2xl border border-[var(--lk-line)] bg-[var(--lk-paper)] p-3 shadow-[var(--lk-shadow-raised)]"
+        className="max-h-[min(80vh,560px)] w-[360px] overflow-y-auto rounded-2xl border border-[var(--lk-line)] bg-[var(--lk-raised)] p-3 shadow-[var(--lk-shadow-raised)]"
       >
         <div className="flex flex-col gap-2.5">
           <p className="m-0 text-[13.5px] font-bold text-[var(--lk-ink-1)]">

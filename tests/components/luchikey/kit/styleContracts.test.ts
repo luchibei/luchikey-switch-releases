@@ -170,7 +170,15 @@ describe("A2/A3/A6/B3 shell, reskin, studio and field contracts", () => {
       /:root\[data-lk-shell="on"\] \.lk-sheet \.glass \{[\s\S]*?backdrop-filter:\s*none;/,
     );
     expect(reskinCss).toContain("--lk-control-border");
-    expect(fieldStyles).toContain("border-[color:var(--lk-control-border)]");
+    expect(reskinCss).toContain(
+      ':root[data-lk-shell="on"] .lk-sheet .rounded-panel.bg-subtle',
+    );
+    expect(reskinCss).toContain("--lk-reskin-field-bg: var(--lk-page);");
+    expect(reskinCss).toContain(':root[data-lk-shell="on"]:not(.dark)');
+    expect(reskinCss).toContain(':root[data-lk-shell="on"].dark');
+    expect(fieldStyles).toContain(
+      "border border-[color:var(--lk-control-border)]",
+    );
     expect(fieldStyles).toContain("rounded-[12px]");
     expect(fieldStyles).toContain("h-[calc(var(--h-control)_+_4px)]");
     expect(studioMenu).not.toContain("focus-visible:outline-none");
@@ -189,17 +197,29 @@ describe("A2/A3/A6/B3 shell, reskin, studio and field contracts", () => {
     );
     expect(shellCss).toContain("min-height: 80px;");
     expect(shellCss).not.toContain(".lk-sheet-header::after");
+    expect(shellCss).toContain(".lk-ticker-slot");
+    expect(shellCss).toContain("grid-template-rows: 0fr;");
+    expect(shellCss).toContain("grid-template-rows: 1fr;");
+    expect(shellCss).toContain("transition: grid-template-rows 160ms");
   });
 
-  it("B3: defines GPU transform SegmentedSwitch thumb and 150ms PageLoading anti-flash delay", () => {
+  it("B3 + v1.0.72: defines GPU transform+width SegmentedSwitch thumb (no static will-change), GPU QuotaBar transform, Copy morph, and 150ms PageLoading anti-flash delay", () => {
     expect(kitCss).toContain(".lk-seg-thumb");
-    expect(kitCss).toContain("will-change: transform;");
+    const thumbRule = kitCss.match(/\.lk-seg-thumb\s*\{[^}]*\}/)?.[0] ?? "";
+    expect(thumbRule).not.toContain("will-change");
     const motionOk = mediaBlock(
       kitCss,
       "(prefers-reduced-motion: no-preference)",
     );
     expect(motionOk).toContain('.lk-seg-thumb[data-ready="true"]');
-    expect(motionOk).toContain("transition: transform var(--lk-dur-base");
+    expect(motionOk).toMatch(
+      /\.lk-seg-thumb\[data-ready="true"\][\s\S]*?transform var\(--lk-dur-base[\s\S]*?width var\(--lk-dur-base/,
+    );
+    expect(motionOk).toContain("transition: transform 300ms var(--lk-ease-out");
+    expect(motionOk).not.toContain("transition: width 300ms");
+    expect(kitCss).toContain('.lk-copy-btn[data-copied="true"]');
+    expect(kitCss).toContain("background-color: var(--lk-status-ok-bg);");
+    expect(motionOk).toContain("160ms cubic-bezier(0.34, 1.56, 0.64, 1)");
     expect(shellCss).toContain("@keyframes lk-loading-reveal");
     expect(shellCss).toContain(
       '.lk-sheet [data-lk-page-stage] > div > [role="status"]:only-child',

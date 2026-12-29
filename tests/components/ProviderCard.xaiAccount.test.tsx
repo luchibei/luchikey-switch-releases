@@ -1,8 +1,12 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { ManagedAuthStatus } from "@/lib/api";
+import {
+  managedAuthStatusQueryKey,
+  xaiAuthStatusQueryOptions,
+} from "@/lib/query/managedAuth";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
@@ -95,7 +99,16 @@ const status = (
   accounts,
 });
 
-function renderCard(provider: Provider, planName?: string) {
+function XaiListPoller() {
+  useQuery(xaiAuthStatusQueryOptions({ poll: true }));
+  return null;
+}
+
+function renderCard(
+  provider: Provider,
+  planName?: string,
+  options: { poll?: boolean } = {},
+) {
   const queryClient = createTestQueryClient();
   if (planName) {
     queryClient.setQueryData(
@@ -107,8 +120,9 @@ function renderCard(provider: Provider, planName?: string) {
       { success: true, tiers: [], planName },
     );
   }
-  return render(
+  const view = render(
     <QueryClientProvider client={queryClient}>
+      {options.poll && <XaiListPoller />}
       <ProviderCard
         provider={provider}
         appId="claude"
@@ -122,6 +136,7 @@ function renderCard(provider: Provider, planName?: string) {
       />
     </QueryClientProvider>,
   );
+  return { ...view, queryClient };
 }
 
 describe("ProviderCard xAI OAuth account subtitle", () => {
@@ -186,11 +201,41 @@ describe("ProviderCard xAI OAuth account subtitle", () => {
     expect(screen.queryByText("grok@x.ai")).not.toBeInTheDocument();
   });
 
+  it("defaults card-level xaiAuthStatusQuery to refetchInterval: false so cards do not spawn per-card timers", async () => {
+    authGetStatus.mockResolvedValue(
+      status([account("xai-1", "grok@x.ai")], "xai-1"),
+    );
+    vi.useFakeTimers();
+    const view = renderCard(xaiProvider("xai-1"));
+    try {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(screen.getByText("grok@x.ai")).toBeInTheDocument();
+      expect(authGetStatus).toHaveBeenCalledTimes(1);
+
+      const query = view.queryClient
+        .getQueryCache()
+        .find({ queryKey: managedAuthStatusQueryKey("xai_oauth") });
+      expect(query?.observers.map((o) => o.options.refetchInterval)).toEqual([
+        false,
+      ]);
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(authGetStatus).toHaveBeenCalledTimes(1);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+
   it.each([
     ["unbound", null],
     ["bound", "xai-1"],
   ] as const)(
-    "refreshes a %s card when the backend expires the default account",
+    "refreshes a %s card via single list-level 15s poller when the backend expires the default account",
     async (_, accountId) => {
       authGetStatus.mockResolvedValue(
         status(
@@ -199,12 +244,20 @@ describe("ProviderCard xAI OAuth account subtitle", () => {
         ),
       );
       vi.useFakeTimers();
-      const view = renderCard(xaiProvider(accountId));
+      const view = renderCard(xaiProvider(accountId), undefined, {
+        poll: true,
+      });
       try {
         await act(async () => {
           await vi.advanceTimersByTimeAsync(1);
         });
         expect(screen.getByText("grok@x.ai")).toBeInTheDocument();
+        const query = view.queryClient
+          .getQueryCache()
+          .find({ queryKey: managedAuthStatusQueryKey("xai_oauth") });
+        expect(
+          query?.observers.filter((o) => o.options.refetchInterval === 15_000),
+        ).toHaveLength(1);
 
         authGetStatus.mockResolvedValue(
           status(

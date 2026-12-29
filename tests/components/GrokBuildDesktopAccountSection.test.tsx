@@ -1,5 +1,5 @@
 import { QueryClientProvider } from "@tanstack/react-query";
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { GrokBuildDesktopAccountSection } from "@/components/settings/auth/GrokBuildDesktopAccountSection";
@@ -200,5 +200,60 @@ describe("GrokBuildDesktopAccountSection", () => {
     await waitFor(() =>
       expect(setDefaultAccount).toHaveBeenCalledWith("grok|user_2"),
     );
+  });
+
+  it("stops live-state and status polling when Desktop is not installed and no accounts exist", async () => {
+    vi.useFakeTimers();
+    try {
+      mocks.liveState.mockResolvedValue({ running: false, signedIn: false });
+      mocks.desktopStatus.mockResolvedValue({
+        supported: true,
+        installed: false,
+      });
+      mocks.useManagedAuth.mockReturnValue({
+        ...mocks.useManagedAuth(),
+        accounts: [],
+        defaultAccountId: null,
+      });
+
+      const view = renderSection();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(
+        screen.getByText("未检测到 Grok Build Desktop"),
+      ).toBeInTheDocument();
+      expect(mocks.liveState).toHaveBeenCalledTimes(1);
+
+      // 传给 useManagedAuth 的 statusRefetchInterval 在无账号时必须返回 false
+      const lastCallOptions = mocks.useManagedAuth.mock.calls.at(-1)?.[3] as
+        | {
+            statusRefetchInterval?:
+              | number
+              | false
+              | ((
+                  status: { accounts: unknown[] } | undefined,
+                ) => number | false);
+          }
+        | undefined;
+      expect(typeof lastCallOptions?.statusRefetchInterval).toBe("function");
+      if (typeof lastCallOptions?.statusRefetchInterval === "function") {
+        expect(lastCallOptions.statusRefetchInterval({ accounts: [] })).toBe(
+          false,
+        );
+        expect(
+          lastCallOptions.statusRefetchInterval({ accounts: [{ id: "a" }] }),
+        ).toBe(15_000);
+      }
+
+      // 推进 60s 不再产生任何 liveState 轮询（避免空转 tasklist / load_store）
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      expect(mocks.liveState).toHaveBeenCalledTimes(1);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

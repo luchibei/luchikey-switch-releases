@@ -3,10 +3,8 @@ import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
 import {
   ChartColumn,
-  Check,
   ChevronDown,
   CircleDollarSign,
-  Copy,
   Ellipsis,
   Pencil,
   Activity,
@@ -37,6 +35,7 @@ import { isInactiveKeyStatus } from "@/lib/luchikey/keyTools";
 import { cn } from "@/lib/utils";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import type { KeyRowProps } from "./KeyRow";
+import { CopyMorphGlyph } from "./CopyValueButton";
 import { effectiveKeyStatus } from "./keyListModel";
 import { canResetQuota, canResetRateUsage } from "./keyRowModel";
 
@@ -263,7 +262,9 @@ function CopyKeyButton({ value }: { value: string }) {
   return (
     <IconCircleButton
       aria-label={t("luchikey.keys.copy")}
-      icon={copied ? Check : Copy}
+      icon={CopyMorphGlyph}
+      data-copied={copied ? "true" : "false"}
+      className="lk-copy-btn"
       onClick={copy}
     />
   );

@@ -146,7 +146,7 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
       name: "查看 2 次重置各自的到期时间",
     });
     expect(openBtn).toHaveTextContent("重置 2 次");
-    expect(screen.getByText("2")).toHaveClass("text-orange-500");
+    expect(screen.getByText("2")).toHaveClass("text-warning-text");
 
     fireEvent.click(openBtn);
     const dialog = screen.getByRole("dialog", { name: "存下的限额重置" });
@@ -168,7 +168,7 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
     expect(
       screen.queryByRole("button", { name: /查看 .* 次重置各自的到期时间/ }),
     ).not.toBeInTheDocument();
-    expect(screen.getByText("1")).toHaveClass("text-green-600");
+    expect(screen.getByText("1")).toHaveClass("text-success-text");
     expect(screen.getByRole("button")).toHaveTextContent(
       "每周 75% · 重置 1 次",
     );
@@ -198,12 +198,12 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
       />,
     );
 
-    expect(screen.getByText("1")).toHaveClass("text-green-600");
+    expect(screen.getByText("1")).toHaveClass("text-success-text");
 
     act(() => {
       vi.advanceTimersByTime(60_000);
     });
-    expect(screen.getByText("1")).toHaveClass("text-orange-500");
+    expect(screen.getByText("1")).toHaveClass("text-warning-text");
   });
 
   it("keeps the card reset breakdown openable for Credits balance when count drops from 2 to 1, then removes it at 0", () => {
@@ -268,13 +268,13 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
       />,
     );
 
-    expect(screen.getByText("2")).toHaveClass("text-orange-500");
+    expect(screen.getByText("2")).toHaveClass("text-warning-text");
     expect(vi.getTimerCount()).toBe(1);
 
     act(() => {
       vi.advanceTimersByTime(60_000);
     });
-    expect(screen.getByText("1")).toHaveClass("text-green-600");
+    expect(screen.getByText("1")).toHaveClass("text-success-text");
     expect(screen.getByRole("button").getAttribute("title")).toContain(
       "不会过期",
     );
@@ -298,7 +298,7 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
     );
 
     expect(screen.getByText("重置")).toBeInTheDocument();
-    expect(screen.getByText("2")).toHaveClass("text-orange-500");
+    expect(screen.getByText("2")).toHaveClass("text-warning-text");
 
     fireEvent.click(
       screen.getByRole("button", { name: "查看 2 次重置各自的到期时间" }),
@@ -891,7 +891,7 @@ describe("Live resetCreditsLine and tierBreakdown updates", () => {
     );
 
     expect(screen.getByText("重置")).toBeInTheDocument();
-    expect(screen.getByText("1")).toHaveClass("text-orange-500");
+    expect(screen.getByText("1")).toHaveClass("text-warning-text");
     expect(setIntervalSpy).toHaveBeenCalledTimes(1);
 
     act(() => {

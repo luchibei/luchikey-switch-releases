@@ -66,8 +66,8 @@ async function focusMainWindow() {
 export function SupportCenterProvider({ children }: { children: ReactNode }) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const { signedIn } = useRelayAccount();
-  const userId = useRelayAccount().status?.user?.id ?? null;
+  const { signedIn, status } = useRelayAccount();
+  const userId = status?.user?.id ?? null;
   const enabled = useTicketsEnabled();
   // 每次打开换一个 session：对话框整个重新挂载，预填的内容不会混进上一次没提交的草稿
   const [state, setState] = useState<{

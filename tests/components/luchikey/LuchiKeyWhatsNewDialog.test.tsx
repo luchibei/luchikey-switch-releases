@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import path from "node:path";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -181,7 +183,9 @@ describe("LuchiKeyWhatsNewDialog", () => {
     }
   });
 
-  it("defines non-empty zh, zh-TW, and en copy for every whats-new entry", () => {
+  it("defines non-empty zh, zh-TW, and en copy for every whats-new entry including 1.0.73 and 1.0.72", () => {
+    expect(LUCHIKEY_WHATS_NEW["1.0.73"]).toBeDefined();
+    expect(LUCHIKEY_WHATS_NEW["1.0.72"]).toBeDefined();
     for (const [version, entry] of Object.entries(LUCHIKEY_WHATS_NEW)) {
       expect(entry.version).toBe(version);
       expect(entry.items.length).toBeGreaterThan(0);
@@ -191,6 +195,36 @@ describe("LuchiKeyWhatsNewDialog", () => {
           expect(item.detail[lang]?.trim().length).toBeGreaterThan(0);
         }
       }
+    }
+  });
+
+  it("lazy-loads luchikeyWhatsNew only on upgrades and renders dark-safe lk-panel cards", async () => {
+    const source = readFileSync(
+      path.resolve(
+        __dirname,
+        "../../../src/components/luchikey/LuchiKeyWhatsNewDialog.tsx",
+      ),
+      "utf8",
+    );
+    // Zero static runtime import of @/config/luchikeyWhatsNew (type-only import allowed)
+    expect(source).not.toMatch(
+      /^import\s+(?!type\b)[^;]*from\s+["']@\/config\/luchikeyWhatsNew["']/m,
+    );
+    expect(source).toMatch(
+      /import\(\s*["']@\/config\/luchikeyWhatsNew["']\s*\)/,
+    );
+
+    window.localStorage.setItem(LUCHIKEY_WHATS_NEW_STORAGE_KEY, "1.0.72");
+    getVersionMock.mockResolvedValue("1.0.73");
+    render(<LuchiKeyWhatsNewDialog />);
+
+    const dialog = await screen.findByRole("dialog");
+    expect(dialog).toHaveTextContent(/1\.0\.73/);
+    const cards = dialog.querySelectorAll("li");
+    expect(cards.length).toBeGreaterThan(0);
+    for (const card of cards) {
+      expect(card.className).toContain("lk-panel");
+      expect(card.className).not.toContain("bg-muted/40");
     }
   });
 });

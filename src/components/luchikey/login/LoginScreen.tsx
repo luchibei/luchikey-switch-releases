@@ -25,6 +25,7 @@ import { useGatewaySettings } from "../account/queries";
 import {
   formatSessionExpiredMessage,
   useRelayAccount,
+  useRelayTransientState,
 } from "../account/RelayAccountProvider";
 import { ForgotPasswordForm } from "./ForgotPasswordForm";
 import { LoginBrandPanel } from "./LoginBrandPanel";
@@ -83,13 +84,9 @@ const HEADERS: Record<
  */
 export function LoginScreen({ onOpenProxy }: { onOpenProxy?: () => void }) {
   const { t } = useTranslation();
-  const {
-    completeLogin,
-    skipLogin,
-    loginNotice,
-    showLoginNotice,
-    sessionError,
-  } = useRelayAccount();
+  const { completeLogin, skipLogin, showLoginNotice, sessionError } =
+    useRelayAccount();
+  const { loginNotice } = useRelayTransientState();
   const openConsole = useOpenRelayConsole();
   const settingsQuery = useGatewaySettings(true);
   const settings = settingsQuery.data;

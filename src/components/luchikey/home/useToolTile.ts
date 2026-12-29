@@ -100,13 +100,15 @@ export function useToolRelayState(
   });
   // 后台核对网络后会自己开关 WebSocket，供应商列表不变
   const queryClient = useQueryClient();
-  useTauriEvent("codex-websocket-changed", () => {
-    if (listenWsChanged && appId === "codex") {
+  useTauriEvent(
+    "codex-websocket-changed",
+    () => {
       void queryClient.invalidateQueries({
         queryKey: proxyKeys.codexWebSocket,
       });
-    }
-  });
+    },
+    listenWsChanged && appId === "codex",
+  );
   const inUse =
     mode === "relay" && data?.currentProviderId
       ? providers[data.currentProviderId]

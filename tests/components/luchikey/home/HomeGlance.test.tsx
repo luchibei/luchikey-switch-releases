@@ -36,6 +36,11 @@ const providersApi = vi.hoisted(() => ({
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => account,
+  useRelayTransientState: () => ({
+    loginOpen: false,
+    loginNotice: null,
+    gatewayError: null,
+  }),
 }));
 vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   ...(await importOriginal<

@@ -136,10 +136,13 @@ export interface RelayAccountStateValue {
   sessionExpired: boolean;
   /** 登录是因为什么失效的（账号被停用时提示不一样） */
   sessionError: RelayError | null;
-  /** 整窗显示登录页 */
-  loginOpen: boolean;
   /** 用户从登录页临时跳去「检查代理 / 看看价格」（未永久跳过登录，不触发 AfterLogin 弹窗） */
   loginTemporarilyClosed: boolean;
+}
+
+export interface RelayAccountTransientValue {
+  /** 整窗显示登录页 */
+  loginOpen: boolean;
   /** 登录页上要显示的说明（没有时 null） */
   loginNotice: LoginNotice | null;
   /** 网关离线 / 5xx（不阻塞整页操作，用于顶部提示引导重试或检查代理） */
@@ -178,8 +181,17 @@ export interface RelayAccountContextValue
   extends RelayAccountStateValue,
     RelayAccountActionsValue {}
 
+const DEFAULT_TRANSIENT_STATE: RelayAccountTransientValue = {
+  loginOpen: false,
+  loginNotice: null,
+  gatewayError: null,
+};
+
 const RelayAccountStateContext = createContext<RelayAccountStateValue | null>(
   null,
+);
+const RelayAccountTransientContext = createContext<RelayAccountTransientValue>(
+  DEFAULT_TRANSIENT_STATE,
 );
 const RelayAccountActionsContext =
   createContext<RelayAccountActionsValue | null>(null);
@@ -682,30 +694,39 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
       signedIn,
       sessionExpired: sessionError !== null && !signedIn,
       sessionError: signedIn ? null : sessionError,
-      loginOpen,
       loginTemporarilyClosed: !signedIn && loginTemporarilyClosed,
-      loginNotice,
-      gatewayError,
     }),
     [
       status,
       statusQuery.isLoading,
       signedIn,
       sessionError,
-      loginOpen,
       loginTemporarilyClosed,
+    ],
+  );
+
+  const transientValue = useMemo<RelayAccountTransientValue>(
+    () => ({
+      loginOpen,
       loginNotice,
       gatewayError,
-    ],
+    }),
+    [loginOpen, loginNotice, gatewayError],
   );
 
   return (
     <RelayAccountActionsContext.Provider value={actionsValue}>
       <RelayAccountStateContext.Provider value={stateValue}>
-        {children}
+        <RelayAccountTransientContext.Provider value={transientValue}>
+          {children}
+        </RelayAccountTransientContext.Provider>
       </RelayAccountStateContext.Provider>
     </RelayAccountActionsContext.Provider>
   );
+}
+
+export function useRelayTransientState(): RelayAccountTransientValue {
+  return useContext(RelayAccountTransientContext);
 }
 
 export function useRelayAccountActions(): RelayAccountActionsValue {

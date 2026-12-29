@@ -6,7 +6,7 @@
  * 圆角 12px（与 --lk-ui-radius-control 一致），高度随界面密度 --h-control 缩放（紧凑 36 / 舒适 40）。
  */
 export const FIELD_CLASS =
-  "h-[calc(var(--h-control)_+_4px)] rounded-[12px] border-[color:var(--lk-control-border)] bg-[var(--lk-fill)] px-3.5 text-strong font-normal text-[var(--lk-ink-1)] placeholder:text-[var(--lk-ink-3)] hover:border-[color:var(--lk-ink-3)] focus:bg-[var(--lk-page)]";
+  "h-[calc(var(--h-control)_+_4px)] rounded-[12px] border border-[color:var(--lk-control-border)] bg-[var(--lk-fill)] px-3.5 text-strong font-normal text-[var(--lk-ink-1)] placeholder:text-[var(--lk-ink-3)] hover:border-[color:var(--lk-ink-3)] focus:bg-[var(--lk-page)]";
 
 /** 输入框上面的标签（只放标签文字：冒烟脚本按标签全文找输入框） */
 export const FIELD_LABEL_CLASS =

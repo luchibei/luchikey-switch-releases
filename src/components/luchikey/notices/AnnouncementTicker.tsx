@@ -3,6 +3,10 @@ import { useTranslation } from "react-i18next";
 import { ChevronRight, Megaphone, X } from "lucide-react";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import type { Announcement } from "@/lib/api/relayNotices";
+import {
+  isWindowVisible,
+  subscribeWindowVisibility,
+} from "@/lib/windowActivity";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useAnnouncements } from "../account/supportQueries";
 import { NoticeDetail } from "./NoticeDetail";
@@ -128,16 +132,37 @@ function SignedInAnnouncementTicker({ userId }: { userId: number }) {
   const safeIndex = items.length > 0 ? index % items.length : 0;
   const current = items[safeIndex] ?? null;
 
-  // 多条公告轮播：窗口隐藏、悬停、聚焦、查看详情或开启减弱动态效果时暂停
+  // 多条公告轮播：窗口隐藏（含原生托盘隐藏）、悬停、聚焦、查看详情或开启减弱动态效果时暂停
   useEffect(() => {
     if (items.length <= 1 || paused || detailId !== null) return;
     if (prefersReducedMotion()) return;
-    const tick = () => {
-      if (typeof document !== "undefined" && document.hidden) return;
-      setIndex((prev) => (prev + 1) % items.length);
+    let timer: number | null = null;
+    const stop = () => {
+      if (timer !== null) {
+        window.clearInterval(timer);
+        timer = null;
+      }
     };
-    const timer = window.setInterval(tick, ROTATE_INTERVAL_MS);
-    return () => window.clearInterval(timer);
+    const start = () => {
+      stop();
+      if (!isWindowVisible()) return;
+      timer = window.setInterval(() => {
+        if (!isWindowVisible()) {
+          stop();
+          return;
+        }
+        setIndex((prev) => (prev + 1) % items.length);
+      }, ROTATE_INTERVAL_MS);
+    };
+    start();
+    const unsubscribe = subscribeWindowVisibility((visible) => {
+      if (visible) start();
+      else stop();
+    });
+    return () => {
+      stop();
+      unsubscribe();
+    };
   }, [items.length, paused, detailId]);
 
   if (!current && detailId === null) return null;

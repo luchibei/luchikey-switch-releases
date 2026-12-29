@@ -6,6 +6,10 @@ import { StatusPill } from "@/components/luchikey/kit";
 import { HelpTip } from "@/components/ui/help-tip";
 import { isRelayError } from "@/lib/api/relayAccount";
 import type { V2SnapshotData } from "@/lib/api/relayStatus";
+import {
+  isWindowVisible,
+  subscribeWindowVisibility,
+} from "@/lib/windowActivity";
 import { relayQueryKeys } from "../account/queries";
 import { formatDayClock } from "./statusFormat";
 import { nextPollMs } from "./statusRangeQueries";
@@ -27,19 +31,19 @@ function useSecondClock(active: boolean): number {
       stop();
       timer = window.setInterval(() => setNow(Date.now()), TICK_MS);
     };
-    const onVisibility = () => {
-      if (document.hidden) {
+    const onVisibility = (visible: boolean) => {
+      if (!visible) {
         stop();
       } else {
         setNow(Date.now());
         start();
       }
     };
-    if (!document.hidden) start();
-    document.addEventListener("visibilitychange", onVisibility);
+    if (isWindowVisible()) start();
+    const unsubscribe = subscribeWindowVisibility(onVisibility);
     return () => {
       stop();
-      document.removeEventListener("visibilitychange", onVisibility);
+      unsubscribe();
     };
   }, [active]);
   return now;

@@ -5,7 +5,11 @@ import {
   useQueryClient,
   type QueryClient,
 } from "@tanstack/react-query";
-import { isRelayError, relayAccountApi } from "@/lib/api/relayAccount";
+import {
+  isRelayError,
+  relayAccountApi,
+  type RelayAccountStatus,
+} from "@/lib/api/relayAccount";
 import { isTransientError } from "@/lib/luchikey/relayErrors";
 
 /** 复用同一个动态模块加载 Promise：避免并发首载重复解析，也避免测试中异步 `vi.mock(importOriginal)` 并发竞态。 */
@@ -325,8 +329,20 @@ export function useRelayStatus(enabled = true) {
   });
 }
 
+const selectRelaySignedIn = (status: RelayAccountStatus): boolean =>
+  status.signedIn === true;
+
 export function useRelaySignedIn(): boolean {
-  return useRelayStatus().data?.signedIn === true;
+  return (
+    useQuery({
+      queryKey: relayQueryKeys.status,
+      queryFn: () => relayAccountApi.status(),
+      staleTime: Infinity,
+      retry: retryRelayStatus,
+      retryDelay: relayStatusRetryDelay,
+      select: selectRelaySignedIn,
+    }).data === true
+  );
 }
 
 export interface PollOptions {

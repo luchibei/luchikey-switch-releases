@@ -129,6 +129,8 @@ export const ensureBrandRestLoaded = (language: Language): Promise<void> => {
   return promise;
 };
 
+const BRAND_REST_IDLE_TIMEOUT_MS = 1500;
+
 const scheduleDeferredBrandRest = (language: Language) => {
   if (loadedRestLanguages.has(language)) return;
   const run = () => {
@@ -140,6 +142,16 @@ const scheduleDeferredBrandRest = (language: Language) => {
     });
   };
   if (typeof window !== "undefined") {
+    const win = window as Window & {
+      requestIdleCallback?: (
+        cb: () => void,
+        options?: { timeout?: number },
+      ) => number;
+    };
+    if (typeof win.requestIdleCallback === "function") {
+      win.requestIdleCallback(run, { timeout: BRAND_REST_IDLE_TIMEOUT_MS });
+      return;
+    }
     window.setTimeout(run, 0);
     return;
   }

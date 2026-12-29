@@ -333,8 +333,29 @@ export function AccountUsagePage({ switcher }: { switcher: ReactNode }) {
         id="main-content"
         className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
-        <div className="flex flex-col gap-5 pb-6 pe-[22px] ps-[30px] pt-[18px]">
-          {!signedIn && !loading ? (
+        <div className="mx-auto flex w-full max-w-[1360px] flex-col gap-5 pb-6 pe-[22px] ps-[30px] pt-[18px]">
+          {!signedIn && loading ? (
+            <div
+              role="status"
+              aria-label={t("common.loading", { defaultValue: "加载中" })}
+              data-testid="lk-usage-auth-loading"
+              className="flex flex-col gap-4"
+            >
+              <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                {[0, 1, 2, 3].map((index) => (
+                  <div
+                    key={index}
+                    aria-hidden="true"
+                    className="h-[92px] rounded-[18px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+                  />
+                ))}
+              </div>
+              <div
+                aria-hidden="true"
+                className="h-[200px] rounded-[20px] bg-[var(--lk-fill)] motion-safe:animate-pulse"
+              />
+            </div>
+          ) : !signedIn ? (
             <div className="lk-panel flex flex-col items-center gap-3 px-6 py-10 text-center">
               <p className="m-0 text-[14px] font-semibold text-[var(--lk-ink-2)]">
                 {t("luchikey.usage.signedOut")}

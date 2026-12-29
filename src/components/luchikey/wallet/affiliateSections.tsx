@@ -309,12 +309,12 @@ export function AffiliateUnlockProgress({
       >
         <div
           className={cn(
-            "h-full rounded-full motion-safe:transition-[width]",
+            "h-full w-full origin-left rounded-full motion-safe:transition-transform",
             unlocked
               ? "bg-[var(--lk-status-ok-fg)]"
               : "bg-[var(--lk-status-warn-fg)]",
           )}
-          style={{ width: `${percent}%` }}
+          style={{ transform: `scaleX(${percent / 100})` }}
         />
       </div>
       <p className="lk-num m-0 text-[12px] leading-4 text-[var(--lk-ink-3)]">

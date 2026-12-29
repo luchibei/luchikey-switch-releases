@@ -609,7 +609,7 @@ export function AgyGatewayFields({
                         size="icon"
                         aria-label={t("provider.form.agy.modelOptions")}
                         aria-expanded={isExpanded}
-                        className={cn(issue && "text-destructive")}
+                        className={cn(issue && "text-danger-text")}
                         onClick={() => toggleExpanded(row.rowId)}
                       >
                         <ChevronRight
@@ -824,7 +824,7 @@ export function AgyGatewayFields({
                         )}
                       </div>
                       {issue && (
-                        <p className="text-caption text-destructive">
+                        <p className="text-caption text-danger-text">
                           {t(AGY_MODEL_ISSUE_KEYS[issue])}
                         </p>
                       )}

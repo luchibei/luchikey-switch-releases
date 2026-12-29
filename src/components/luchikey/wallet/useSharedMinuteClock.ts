@@ -1,9 +1,14 @@
 import { useRef, useSyncExternalStore } from "react";
+import {
+  isWindowVisible,
+  subscribeWindowVisibility,
+} from "@/lib/windowActivity";
 
 const TICK_MS = 60_000;
 
 const listeners = new Set<() => void>();
 let timer: number | null = null;
+let unsubscribeVisibility: (() => void) | null = null;
 let sharedNowMs: number | null = null;
 
 function notify() {
@@ -18,21 +23,23 @@ function stopTimer() {
 }
 
 function tick() {
-  if (typeof document !== "undefined" && document.hidden) return;
+  if (!isWindowVisible()) {
+    stopTimer();
+    return;
+  }
   sharedNowMs = Date.now();
   notify();
 }
 
 function startTimer() {
   if (typeof window === "undefined") return;
-  if (typeof document !== "undefined" && document.hidden) return;
+  if (!isWindowVisible()) return;
   stopTimer();
   timer = window.setInterval(tick, TICK_MS);
 }
 
-function onVisibilityChange() {
-  if (typeof document === "undefined") return;
-  if (!document.hidden) {
+function onVisibilityChange(visible: boolean) {
+  if (visible) {
     sharedNowMs = Date.now();
     notify();
     startTimer();
@@ -44,18 +51,17 @@ function onVisibilityChange() {
 function subscribe(listener: () => void): () => void {
   const first = listeners.size === 0;
   listeners.add(listener);
-  if (first && typeof document !== "undefined") {
+  if (first) {
     startTimer();
-    document.addEventListener("visibilitychange", onVisibilityChange);
+    unsubscribeVisibility = subscribeWindowVisibility(onVisibilityChange);
   }
   return () => {
     listeners.delete(listener);
     if (listeners.size === 0) {
       stopTimer();
       sharedNowMs = null;
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisibilityChange);
-      }
+      unsubscribeVisibility?.();
+      unsubscribeVisibility = null;
     }
   };
 }
@@ -75,7 +81,7 @@ function getNullSnapshot(): null {
 /** 立即推进共享分钟时钟（供跨午夜/窗口重置边界触发，同帧刷新全部订阅者） */
 export function bumpSharedMinuteClock(): void {
   if (listeners.size === 0) return;
-  if (typeof document !== "undefined" && document.hidden) return;
+  if (!isWindowVisible()) return;
   sharedNowMs = Date.now();
   notify();
 }

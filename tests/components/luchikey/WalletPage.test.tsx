@@ -84,7 +84,7 @@ vi.mock("@/lib/toast", () => ({ toast }));
 
 import {
   RelayAccountProvider,
-  useRelayAccount,
+  useRelayTransientState,
 } from "@/components/luchikey/account/RelayAccountProvider";
 import { WalletPage } from "@/components/luchikey/wallet/WalletPage";
 import {
@@ -168,7 +168,7 @@ const TOP_UP_OFF: Array<[string, Partial<GatewaySettings>, string]> = [
 
 /** 测试里没挂登录页：登录页该不该盖上来，用一行字看 */
 function LoginProbe() {
-  const { loginOpen } = useRelayAccount();
+  const { loginOpen } = useRelayTransientState();
   return loginOpen ? <div>login-open</div> : null;
 }
 

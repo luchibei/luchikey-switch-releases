@@ -8,6 +8,13 @@ import {
   PillButton,
   RoundBadge,
 } from "@/components/luchikey/kit";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import type { LotteryDraw, LotteryPool } from "@/lib/api/relayLottery";
 import { formatCount, formatDateTime } from "@/lib/luchikey/format";
 import { cn } from "@/lib/utils";
@@ -16,6 +23,9 @@ import { useLotteryRecords } from "./lotteryQueries";
 import { lotteryErrorMessage, prizeValueText } from "./lotteryText";
 
 const SKELETON_ROWS = [0, 1, 2];
+const ALL_POOLS_VALUE = "0";
+const SELECT_CONTENT_CLASS = "rounded-2xl p-1 shadow-v7-lg";
+const SELECT_ITEM_CLASS = "rounded-xl py-2";
 
 /**
  * 中奖记录：每页 10 条，可按奖池筛选；点一条看详情（文字奖品的内容在那里复制）。
@@ -97,26 +107,45 @@ export function LotteryRecords({
             >
               {t("luchikey.lottery.filterPool")}
             </label>
-            <select
-              id={filterId}
-              value={effectivePoolId ?? 0}
-              onChange={(event) => {
-                const next = Number(event.target.value);
+            <Select
+              value={
+                effectivePoolId !== null
+                  ? String(effectivePoolId)
+                  : ALL_POOLS_VALUE
+              }
+              onValueChange={(raw) => {
+                const next = Number(raw);
                 setPoolId(next > 0 ? next : null);
                 setPage(1);
               }}
-              className={cn(
-                FIELD_CLASS,
-                "h-9 w-auto max-w-[220px] border text-[13px]",
-              )}
             >
-              <option value={0}>{t("luchikey.lottery.allPools")}</option>
-              {pools.map((pool) => (
-                <option key={pool.id} value={pool.id}>
-                  {pool.name}
-                </option>
-              ))}
-            </select>
+              <SelectTrigger
+                id={filterId}
+                className={cn(
+                  FIELD_CLASS,
+                  "h-9 w-auto min-w-[128px] max-w-[220px] gap-2 text-[13px]",
+                )}
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent className={SELECT_CONTENT_CLASS}>
+                <SelectItem
+                  value={ALL_POOLS_VALUE}
+                  className={SELECT_ITEM_CLASS}
+                >
+                  {t("luchikey.lottery.allPools")}
+                </SelectItem>
+                {pools.map((pool) => (
+                  <SelectItem
+                    key={pool.id}
+                    value={String(pool.id)}
+                    className={SELECT_ITEM_CLASS}
+                  >
+                    {pool.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </div>
         )}
       </div>

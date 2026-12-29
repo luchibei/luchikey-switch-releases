@@ -247,12 +247,12 @@ describe("TrayPanel window layout", () => {
     const { container } = renderPanel();
 
     const amount = await screen.findByText("82.10 CNY");
-    expect(amount).toHaveClass("text-green-700");
+    expect(amount).toHaveClass("text-green-800");
     expect(amount.parentElement).toHaveTextContent("Balance 82.10 CNY");
-    expect(amount.parentElement).not.toHaveClass("text-green-700");
+    expect(amount.parentElement).not.toHaveClass("text-green-800");
     const debt = screen.getByText("Balance -24.96 CNY");
-    expect(debt).toHaveClass("text-amber-700", "dark:text-amber-400");
-    expect(debt.querySelector(".text-green-700")).toBeNull();
+    expect(debt).toHaveClass("text-amber-800", "dark:text-amber-400");
+    expect(debt.querySelector(".text-green-800")).toBeNull();
     // 余额没有总额百分比，不画进度条
     expect(container.querySelector("[data-app-row] .rounded-full")).toBeNull();
   });
@@ -1313,11 +1313,11 @@ describe("TrayPanel compact quota presentation", () => {
     fireEvent.click(screen.getByRole("button", { name: /Codex/ }));
     const positive = await screen.findByText("4.16 CNY");
     expect(positive).toHaveAttribute("title", "余额 4.16 CNY");
-    expect(positive).toHaveClass("text-green-700", "dark:text-green-400");
+    expect(positive).toHaveClass("text-green-800", "dark:text-green-400");
 
     const negative = screen.getByText("-24.96 CNY");
     expect(negative).toHaveAttribute("title", "余额 -24.96 CNY");
-    expect(negative).toHaveClass("text-amber-700", "dark:text-amber-400");
+    expect(negative).toHaveClass("text-amber-800", "dark:text-amber-400");
     expect(screen.queryByText("余额 -24.96 CNY")).toBeNull();
     expect(
       container.querySelector(

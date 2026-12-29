@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { UsageDateRangePicker } from "@/components/usage/UsageDateRangePicker";
 
@@ -287,5 +287,48 @@ describe("UsageDateRangePicker full-day selection", () => {
       customEndDate: toTs(new Date(2026, 5, 5, 23, 59, 59)),
       liveEndTime: false,
     });
+  });
+
+  it("pauses live 1s end-time ticks while window is hidden and resyncs on visibility return", () => {
+    const start = toTs(new Date(2026, 5, 22, 10, 0, 0));
+    const end = toTs(new Date(2026, 5, 22, 11, 23, 45));
+    renderOpen({
+      preset: "custom",
+      customStartDate: start,
+      customEndDate: end,
+      liveEndTime: true,
+    });
+
+    const timeInputs =
+      document.querySelectorAll<HTMLInputElement>('input[type="time"]');
+    expect(timeInputs[1].value).toBe("11:23");
+
+    let hidden = true;
+    const hiddenSpy = vi
+      .spyOn(document, "hidden", "get")
+      .mockImplementation(() => hidden);
+    const visSpy = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => (hidden ? "hidden" : "visible"));
+    try {
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      // 隐藏期间 1s 定时器暂停，推进 2 分钟不会更新
+      act(() => {
+        vi.advanceTimersByTime(120_000);
+      });
+      expect(timeInputs[1].value).toBe("11:23");
+
+      // 恢复可见时立即补刷到当前时刻
+      hidden = false;
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(timeInputs[1].value).toBe("11:25");
+    } finally {
+      hiddenSpy.mockRestore();
+      visSpy.mockRestore();
+    }
   });
 });

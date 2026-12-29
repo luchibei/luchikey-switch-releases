@@ -1,6 +1,9 @@
 import { lazy, Suspense, useEffect } from "react";
 import { SHELL_ROOT_SELECTOR } from "../shell/shellRoot";
-import { useRelayAccount } from "./RelayAccountProvider";
+import {
+  useRelayAccount,
+  useRelayTransientState,
+} from "./RelayAccountProvider";
 
 const LoginScreen = lazy(() =>
   import("../login/LoginScreen").then((m) => ({ default: m.LoginScreen })),
@@ -11,7 +14,8 @@ const LoginScreen = lazy(() =>
  * 层级低于弹窗：登录页开着时从浏览器点进来的导入链接，确认框照样显示在最上面。
  */
 export function LoginOverlay({ onOpenProxy }: { onOpenProxy?: () => void }) {
-  const { loginOpen, loading } = useRelayAccount();
+  const { loading } = useRelayAccount();
+  const { loginOpen } = useRelayTransientState();
   const covering = loading || loginOpen;
 
   // 盖住主界面的时候让整个外壳（标题条、钱包栏、白纸）不接收焦点和点击，Tab 不会跑到

@@ -68,7 +68,8 @@ export const WALLET_EXPANDED_WIDTH = 280;
 export const WALLET_RAIL_WIDTH = 76;
 export const WALLET_TOGGLE_DURATION_MS = 200;
 export const WALLET_TOGGLE_EASING = "cubic-bezier(0.2, 0, 0, 1)";
-export const PAGE_FADE_DURATION_MS = 120;
+export const PAGE_FADE_DURATION_MS = 140;
+export const SKELETON_REVEAL_DURATION_MS = 160;
 
 let runningWalletToggle: {
   animation: Animation;
@@ -111,6 +112,7 @@ export function cancelWalletToggle(): void {
   active.cover.remove();
   active.walletEl.style.removeProperty("z-index");
   active.mainEl.style.removeProperty("z-index");
+  active.mainEl.style.removeProperty("box-shadow");
 }
 
 /**
@@ -179,7 +181,13 @@ export function animateWalletToggle(
   });
 
   walletEl.after(cover);
-  (expanding ? mainEl : walletEl).style.zIndex = "2";
+  if (expanding) {
+    // 展开时 mainEl 在盖板上方，暂隐其左缘 --lk-shadow-sheet 消除盖板与白纸之间的竖向阴影缝
+    mainEl.style.zIndex = "2";
+    mainEl.style.boxShadow = "none";
+  } else {
+    walletEl.style.zIndex = "2";
+  }
 
   const dx = (expanding ? travel : -travel) * (rtl ? -1 : 1);
   const animation = cover.animate(
@@ -202,6 +210,7 @@ export function animateWalletToggle(
     cover.remove();
     walletEl.style.removeProperty("z-index");
     mainEl.style.removeProperty("z-index");
+    mainEl.style.removeProperty("box-shadow");
   };
   animation.onfinish = cleanup;
   animation.oncancel = cleanup;

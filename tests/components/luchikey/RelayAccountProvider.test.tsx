@@ -41,8 +41,10 @@ import {
   useRelayAccount,
   useRelayAccountActions,
   useRelayErrorReporter,
+  useRelayTransientState,
   type RelayAccountActionsValue,
   type RelayAccountContextValue,
+  type RelayAccountTransientValue,
 } from "@/components/luchikey/account/RelayAccountProvider";
 import { relayQueryKeys } from "@/components/luchikey/account/queries";
 import {
@@ -66,8 +68,10 @@ const account = (id: number, email: string) => ({
 const signedOut = { ...account(0, ""), signedIn: false, user: null };
 
 let context: RelayAccountContextValue;
+let transient: RelayAccountTransientValue;
 function Probe() {
   context = useRelayAccount();
+  transient = useRelayTransientState();
   return (
     <div data-testid="state">
       {context.signedIn ? context.status?.user?.email : "signed-out"}
@@ -195,15 +199,15 @@ describe("RelayAccountProvider", () => {
     expect(queryClient.getQueryData(relayQueryKeys.profile)).toBeUndefined();
     expect(screen.getByTestId("state")).toHaveTextContent("signed-out");
     expect(context.sessionExpired).toBe(false);
-    expect(context.loginOpen).toBe(true);
-    expect(context.loginNotice).toEqual({
+    expect(transient.loginOpen).toBe(true);
+    expect(transient.loginNotice).toEqual({
       kind: "passwordChanged",
       email: "a@x.io",
     });
 
     // 重新登录后说明就不要了
     act(() => context.completeLogin(account(1, "a@x.io")));
-    expect(context.loginNotice).toBeNull();
+    expect(transient.loginNotice).toBeNull();
   });
 
   it("clears the notice when the user skips signing in", async () => {
@@ -214,9 +218,9 @@ describe("RelayAccountProvider", () => {
     act(() =>
       context.showLoginNotice({ kind: "passwordReset", email: "a@x.io" }),
     );
-    expect(context.loginNotice?.kind).toBe("passwordReset");
+    expect(transient.loginNotice?.kind).toBe("passwordReset");
     act(() => context.skipLogin());
-    expect(context.loginNotice).toBeNull();
+    expect(transient.loginNotice).toBeNull();
   });
 
   it("tracks recoverable gateway network errors and clears them on dismiss or success", async () => {
@@ -236,10 +240,10 @@ describe("RelayAccountProvider", () => {
       })
       .catch(() => {});
 
-    await waitFor(() => expect(context.gatewayError).not.toBeNull());
+    await waitFor(() => expect(transient.gatewayError).not.toBeNull());
 
     act(() => context.dismissGatewayError());
-    expect(context.gatewayError).toBeNull();
+    expect(transient.gatewayError).toBeNull();
 
     await queryClient
       .fetchQuery({
@@ -247,11 +251,11 @@ describe("RelayAccountProvider", () => {
         queryFn: () => relayAccountApi.dashboard(),
       })
       .catch(() => {});
-    await waitFor(() => expect(context.gatewayError).not.toBeNull());
+    await waitFor(() => expect(transient.gatewayError).not.toBeNull());
 
     relayAccountApi.dashboard.mockResolvedValue({ availableBalance: 10 });
     act(() => context.retryGateway());
-    await waitFor(() => expect(context.gatewayError).toBeNull());
+    await waitFor(() => expect(transient.gatewayError).toBeNull());
   });
 
   it("treats timeout errors as gatewayError and ignores local-only query successes", async () => {
@@ -272,13 +276,13 @@ describe("RelayAccountProvider", () => {
       })
       .catch(() => {});
 
-    await waitFor(() => expect(context.gatewayError).not.toBeNull());
+    await waitFor(() => expect(transient.gatewayError).not.toBeNull());
 
     await queryClient.fetchQuery({
       queryKey: ["mcp", "all"],
       queryFn: async () => [],
     });
-    expect(context.gatewayError).not.toBeNull();
+    expect(transient.gatewayError).not.toBeNull();
   });
 
   it("clears account storage and signed-in status synchronously on signOut before status refetch resolves", async () => {
@@ -406,11 +410,11 @@ describe("RelayAccountProvider and the lucky draw", () => {
   it("closes login temporarily via closeLogin without persisting luchikey-login-skipped", async () => {
     relayAccountApi.status.mockResolvedValueOnce(signedOut);
     renderProvider();
-    await waitFor(() => expect(context.loginOpen).toBe(true));
+    await waitFor(() => expect(transient.loginOpen).toBe(true));
 
     act(() => context.closeLogin());
 
-    expect(context.loginOpen).toBe(false);
+    expect(transient.loginOpen).toBe(false);
     expect(context.loginTemporarilyClosed).toBe(true);
     expect(localStorage.getItem("luchikey-login-skipped")).toBeNull();
   });
@@ -441,6 +445,7 @@ describe("B1 RelayAccountProvider state/actions context split", () => {
     let optionalActionsRenders = 0;
     let reporterRenders = 0;
     let stateRenders = 0;
+    let transientRenders = 0;
     const seenActions: RelayAccountActionsValue[] = [];
     const seenReporters: Array<(error: unknown) => void> = [];
 
@@ -466,18 +471,27 @@ describe("B1 RelayAccountProvider state/actions context split", () => {
       return <span data-testid="reporter-only">ok</span>;
     });
 
-    function StateProbe() {
+    const StateOnly = memo(function StateOnly() {
       stateRenders += 1;
       context = useRelayAccount();
       return (
         <div data-testid="split-state">
-          {context.signedIn ? context.status?.user?.email : "signed-out"}|
-          {context.loginOpen ? "open" : "closed"}|
-          {context.gatewayError ?? "no-gw-err"}|
-          {context.loginNotice?.kind ?? "no-notice"}
+          {context.signedIn ? context.status?.user?.email : "signed-out"}
         </div>
       );
-    }
+    });
+
+    const TransientOnly = memo(function TransientOnly() {
+      transientRenders += 1;
+      transient = useRelayTransientState();
+      return (
+        <div data-testid="split-transient">
+          {transient.loginOpen ? "open" : "closed"}|
+          {transient.gatewayError ?? "no-gw-err"}|
+          {transient.loginNotice?.kind ?? "no-notice"}
+        </div>
+      );
+    });
 
     const queryClient = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -490,7 +504,8 @@ describe("B1 RelayAccountProvider state/actions context split", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <RelayAccountProvider>
-          <StateProbe />
+          <StateOnly />
+          <TransientOnly />
           <ActionsOnly />
           <OptionalActionsOnly />
           <ReporterOnly />
@@ -502,24 +517,29 @@ describe("B1 RelayAccountProvider state/actions context split", () => {
       expect(screen.getByTestId("split-state")).toHaveTextContent("a@x.io"),
     );
 
-    const rendersBeforeMutations = stateRenders;
+    const stateRendersBeforeTransient = stateRenders;
+    const transientRendersBeforeMutations = transientRenders;
     expect(actionsRenders).toBe(1);
     expect(optionalActionsRenders).toBe(1);
     expect(reporterRenders).toBe(1);
 
-    // 触发网关错误 -> 消除错误 -> 登录提示 -> 开关登录页 -> 会话过期 -> 切账号登录
+    // 触发瞬态更新（gatewayError / dismissGatewayError / loginNotice）：仅 TransientOnly 重渲染，主 StateOnly 零重渲染
     await queryClient
       .fetchQuery({
         queryKey: relayQueryKeys.dashboard,
         queryFn: () => relayAccountApi.dashboard(),
       })
       .catch(() => {});
-    await waitFor(() => expect(context.gatewayError).not.toBeNull());
+    await waitFor(() => expect(transient.gatewayError).not.toBeNull());
 
     act(() => context.dismissGatewayError());
     act(() =>
       context.showLoginNotice({ kind: "passwordReset", email: "a@x.io" }),
     );
+    expect(transientRenders).toBeGreaterThan(transientRendersBeforeMutations);
+    expect(stateRenders).toBe(stateRendersBeforeTransient);
+
+    // 继续触发 openLogin/closeLogin/sessionExpired/completeLogin
     act(() => context.openLogin());
     act(() => context.closeLogin());
 
@@ -538,7 +558,7 @@ describe("B1 RelayAccountProvider state/actions context split", () => {
     expect(screen.getByTestId("split-state")).toHaveTextContent("b@x.io");
 
     // 易变状态消费者发生了多次更新，但纯 action / reportError 消费者 0 次额外重渲染
-    expect(stateRenders).toBeGreaterThan(rendersBeforeMutations);
+    expect(stateRenders).toBeGreaterThan(stateRendersBeforeTransient);
     expect(actionsRenders).toBe(1);
     expect(optionalActionsRenders).toBe(1);
     expect(reporterRenders).toBe(1);
@@ -546,14 +566,16 @@ describe("B1 RelayAccountProvider state/actions context split", () => {
     expect(seenReporters).toHaveLength(1);
   });
 
-  it("handles outside-provider calls safely for optional hooks and throws for required hooks", () => {
+  it("handles outside-provider calls safely for optional hooks and useRelayTransientState, and throws for required hooks", () => {
     let optionalAccount: RelayAccountContextValue | null | undefined;
     let optionalActions: RelayAccountActionsValue | null | undefined;
+    let outsideTransient: RelayAccountTransientValue | undefined;
     let reporter: ((error: unknown) => void) | undefined;
 
     function OutsideOptional() {
       optionalAccount = useOptionalRelayAccount();
       optionalActions = useOptionalRelayAccountActions();
+      outsideTransient = useRelayTransientState();
       reporter = useRelayErrorReporter();
       return null;
     }
@@ -561,6 +583,11 @@ describe("B1 RelayAccountProvider state/actions context split", () => {
     render(<OutsideOptional />);
     expect(optionalAccount).toBeNull();
     expect(optionalActions).toBeNull();
+    expect(outsideTransient).toEqual({
+      loginOpen: false,
+      loginNotice: null,
+      gatewayError: null,
+    });
     expect(typeof reporter).toBe("function");
     expect(() => reporter?.(new Error("ignored"))).not.toThrow();
 

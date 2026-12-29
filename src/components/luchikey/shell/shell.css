@@ -394,3 +394,24 @@
     animation: lk-loading-reveal-instant 150ms linear both;
   }
 }
+
+/* ── 顶栏广播公告条挂载容器：0fr → 1fr 平滑展开，避免无过渡硬推页头 ── */
+.lk-ticker-slot {
+  display: grid;
+  grid-template-rows: 0fr;
+}
+
+.lk-ticker-slot:has([data-testid="lk-announcement-ticker"]) {
+  grid-template-rows: 1fr;
+}
+
+.lk-ticker-slot > div > [data-testid="lk-announcement-ticker"] {
+  margin-top: 12px;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .lk-ticker-slot {
+    transition: grid-template-rows 160ms
+      var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1));
+  }
+}

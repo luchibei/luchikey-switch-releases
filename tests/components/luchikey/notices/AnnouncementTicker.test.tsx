@@ -7,7 +7,7 @@ import {
   it,
   vi,
 } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import i18n from "i18next";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -191,6 +191,77 @@ describe("AnnouncementTicker (P1-6)", () => {
       });
     } finally {
       nowSpy.mockRestore();
+    }
+  });
+
+  it("stops the 8s rotation interval while hidden and resumes when visible again (A8)", async () => {
+    vi.useFakeTimers();
+    let visState: DocumentVisibilityState = "visible";
+    const visSpy = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => visState);
+    const setIntervalSpy = vi.spyOn(window, "setInterval");
+    const clearIntervalSpy = vi.spyOn(window, "clearInterval");
+    noticesApi.list.mockResolvedValue([
+      notice(10, { title: "旧广播", content: "A", showInHeader: true }),
+      notice(20, { title: "新广播", content: "B", showInHeader: true }),
+    ]);
+
+    try {
+      renderTicker();
+      for (
+        let i = 0;
+        i < 10 && !screen.queryByTestId("lk-announcement-ticker");
+        i += 1
+      ) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(0);
+        });
+      }
+      const ticker = screen.getByTestId("lk-announcement-ticker");
+      expect(ticker).toHaveTextContent("新广播");
+      const rotationCallsBeforeHide = setIntervalSpy.mock.calls.filter(
+        ([, delay]) => delay === 8_000,
+      ).length;
+      expect(rotationCallsBeforeHide).toBe(1);
+
+      // Rotates after 8s while visible
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8_000);
+      });
+      expect(ticker).toHaveTextContent("旧广播");
+
+      // Hiding clears the 8s rotation interval — no rotation even after 24s
+      const clearsBeforeHide = clearIntervalSpy.mock.calls.length;
+      visState = "hidden";
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(clearIntervalSpy.mock.calls.length).toBeGreaterThan(
+        clearsBeforeHide,
+      );
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(24_000);
+      });
+      expect(ticker).toHaveTextContent("旧广播");
+
+      // Restoring visibility restarts the 8s rotation interval
+      visState = "visible";
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      expect(
+        setIntervalSpy.mock.calls.filter(([, delay]) => delay === 8_000).length,
+      ).toBe(rotationCallsBeforeHide + 1);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(8_000);
+      });
+      expect(ticker).toHaveTextContent("新广播");
+    } finally {
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
+      visSpy.mockRestore();
+      vi.useRealTimers();
     }
   });
 });

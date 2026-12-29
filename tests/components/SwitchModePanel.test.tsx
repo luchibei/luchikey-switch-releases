@@ -29,32 +29,37 @@ vi.mock("sonner", () => ({
   },
 }));
 
+const cardRenderSpy = vi.fn();
+
 // 只关心模式层：卡片画成按钮，按 presentation 的 key 找；「更多」菜单里的项加 menu- 前缀
 vi.mock("@/components/providers/ProviderCard", () => ({
-  ProviderCard: ({ provider, presentation }: any) => (
-    <div data-testid={`card-${provider.id}`}>
-      {presentation.buttons.map((button: any) => (
-        <button
-          key={button.key}
-          data-testid={`${button.key}-${provider.id}`}
-          disabled={Boolean(button.disabledReason)}
-          onClick={button.onClick}
-        >
-          {button.label}
-        </button>
-      ))}
-      {(presentation.menuItems ?? []).map((item: any) => (
-        <button
-          key={item.key}
-          data-testid={`menu-${item.key}-${provider.id}`}
-          disabled={Boolean(item.disabledReason)}
-          onClick={item.onSelect}
-        >
-          {item.label}
-        </button>
-      ))}
-    </div>
-  ),
+  ProviderCard: ({ provider, presentation }: any) => {
+    cardRenderSpy(provider.id);
+    return (
+      <div data-testid={`card-${provider.id}`}>
+        {presentation.buttons.map((button: any) => (
+          <button
+            key={button.key}
+            data-testid={`${button.key}-${provider.id}`}
+            disabled={Boolean(button.disabledReason)}
+            onClick={button.onClick}
+          >
+            {button.label}
+          </button>
+        ))}
+        {(presentation.menuItems ?? []).map((item: any) => (
+          <button
+            key={item.key}
+            data-testid={`menu-${item.key}-${provider.id}`}
+            disabled={Boolean(item.disabledReason)}
+            onClick={item.onSelect}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+    );
+  },
 }));
 
 vi.mock("@/hooks/useStreamCheck", () => ({
@@ -124,6 +129,7 @@ function renderPanel(
 }
 
 beforeEach(() => {
+  cardRenderSpy.mockClear();
   resetDismissedCodexStaleRevision();
   vi.mocked(toast.info).mockClear();
   vi.mocked(toast.success).mockClear();
@@ -1684,5 +1690,70 @@ describe("SwitchModePanel — routing and aggregation turned off", () => {
     await waitFor(() => expect(calls).toEqual(["routing:true", "enter"]));
     expect(getSettings().disabledFeatures).toBeUndefined();
     await waitFor(() => expect(tabs()).toBeInTheDocument());
+  });
+
+  it("ignores proxy uptime_seconds ticks without re-rendering ProviderCard and preserves unloaded notice gating", async () => {
+    let resolveStatus!: (value: {
+      running: boolean;
+      uptime_seconds: number;
+    }) => void;
+    server.use(
+      http.post(`${TAURI_ENDPOINT}/get_app_mode`, () =>
+        HttpResponse.json({
+          mode: "route",
+          attached: true,
+          routeProviderId: "a",
+          directProviderId: "a",
+        }),
+      ),
+      http.post(`${TAURI_ENDPOINT}/get_proxy_status`, async () => {
+        const status = await new Promise<{
+          running: boolean;
+          uptime_seconds: number;
+        }>((resolve) => {
+          resolveStatus = resolve;
+        });
+        return HttpResponse.json(status);
+      }),
+    );
+
+    const { queryClient } = renderPanel("claude", {
+      a: provider("a"),
+      b: provider("b"),
+    });
+    await screen.findByTestId("card-a");
+    // 代理状态尚未加载时不得误闪「服务未运行」提示
+    expect(screen.queryByText("mode.notice.serviceDown")).toBeNull();
+
+    resolveStatus({ running: true, uptime_seconds: 10 });
+    await waitFor(() =>
+      expect(queryClient.getQueryData(["proxyStatus"])).toEqual({
+        running: true,
+        uptime_seconds: 10,
+      }),
+    );
+    expect(screen.queryByText("mode.notice.serviceDown")).toBeNull();
+
+    cardRenderSpy.mockClear();
+    // 模拟根组件每 2s 轮询递增 uptime_seconds，running 布尔值未变 -> 零重渲染
+    queryClient.setQueryData(["proxyStatus"], {
+      running: true,
+      uptime_seconds: 12,
+    });
+    queryClient.setQueryData(["proxyStatus"], {
+      running: true,
+      uptime_seconds: 14,
+    });
+    await Promise.resolve();
+    expect(cardRenderSpy).not.toHaveBeenCalled();
+
+    // running 变为 false 时正常弹出服务未运行警告
+    queryClient.setQueryData(["proxyStatus"], {
+      running: false,
+      uptime_seconds: 0,
+    });
+    expect(
+      await screen.findByText("mode.notice.serviceDown"),
+    ).toBeInTheDocument();
   });
 });

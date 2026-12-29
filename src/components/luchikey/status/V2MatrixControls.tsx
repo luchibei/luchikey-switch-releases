@@ -59,7 +59,7 @@ export function V2MatrixControls({
         >
           <SelectTrigger
             aria-labelledby={labelId}
-            className="h-8 w-auto min-w-[140px] rounded-full border border-[color:var(--lk-line)] bg-[var(--lk-page)] text-[12.5px]"
+            className="h-8 w-auto min-w-[140px] rounded-full border border-[color:var(--lk-control-border)] bg-[var(--lk-page)] text-[12.5px]"
           >
             <SelectValue />
           </SelectTrigger>

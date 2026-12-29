@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ComponentProps } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
@@ -73,6 +73,7 @@ import type { UsageDisplaySettings } from "@/types";
 import { UsageDateRangePicker } from "./UsageDateRangePicker";
 import { UsageHeatmap } from "./UsageHeatmap";
 import { UsageExportDialog } from "./UsageExportDialog";
+import { useNow } from "@/components/quota/useNow";
 import {
   LOG_PAGE_SIZES,
   type LogPageSize,
@@ -129,37 +130,82 @@ export function resetUsageSyncClockForTests() {
   lastManualSessionSyncAt = null;
 }
 
-/** 每 30 秒重渲染一次，让「N 分钟前同步」跟着走；窗口隐藏时跳过 tick，回到前台时立即补刷并重启周期 */
-function useMinuteTicker() {
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    let timer: number | null = null;
-    const startTimer = () => {
-      if (timer !== null) window.clearInterval(timer);
-      timer = window.setInterval(() => {
-        if (typeof document === "undefined" || !document.hidden) {
-          setNow(Date.now());
-        }
-      }, 30_000);
-    };
-    const onVisibilityChange = () => {
-      if (!document.hidden) {
-        setNow(Date.now());
-        startTimer();
+/** 所有用量页查询共用的不轮询选项（模块级稳定引用，避免每次渲染分配新对象） */
+const NO_REFETCH_OPTIONS = {
+  refetchInterval: false as const,
+};
+
+/**
+ * 页头「立即同步 / N 分钟前同步」叶子按钮：
+ * 独立订阅全仓共享 30s 时钟，仅在有同步时间时刷新自身标签，避免每 30s 触发整页 9 个子组件重绘。
+ */
+function UsageSyncButton({
+  lastSyncAt,
+  syncingSession,
+  sessionAutoSyncEnabled,
+  onSyncNow,
+}: {
+  lastSyncAt: number | null;
+  syncingSession: boolean;
+  sessionAutoSyncEnabled: boolean;
+  onSyncNow: () => void;
+}) {
+  const { t } = useTranslation();
+  const now = useNow(lastSyncAt != null);
+  const syncedLabel = useMemo(() => {
+    if (lastSyncAt == null) return undefined;
+    const minutes = Math.max(0, Math.floor((now - lastSyncAt) / 60_000));
+    return minutes < 1
+      ? t("usage.syncStatus.justNow")
+      : t("usage.syncStatus.minutesAgo", { count: minutes });
+  }, [lastSyncAt, now, t]);
+  const syncButtonLabel = syncingSession
+    ? t("usage.syncStatus.syncing")
+    : (syncedLabel ?? t("usage.sessionSync.syncNow"));
+
+  return (
+    <HoverTip
+      content={
+        sessionAutoSyncEnabled
+          ? t("usage.syncStatus.tip")
+          : t("usage.syncStatus.tipOff")
       }
-    };
-    if (typeof document !== "undefined") {
-      document.addEventListener("visibilitychange", onVisibilityChange);
-    }
-    startTimer();
-    return () => {
-      if (timer !== null) window.clearInterval(timer);
-      if (typeof document !== "undefined") {
-        document.removeEventListener("visibilitychange", onVisibilityChange);
-      }
-    };
-  }, []);
-  return now;
+    >
+      <button
+        type="button"
+        className="inline-flex items-center gap-1.5 whitespace-nowrap pe-3 ps-2.5 text-body font-medium tabular-nums text-fg-1 transition-colors hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:text-fg-2"
+        disabled={syncingSession}
+        onClick={onSyncNow}
+      >
+        <RefreshCw
+          aria-hidden="true"
+          className={cn(
+            "h-3.5 w-3.5 text-fg-2",
+            syncingSession && "motion-safe:animate-spin",
+          )}
+        />
+        {syncButtonLabel}
+      </button>
+    </HoverTip>
+  );
+}
+
+/** 仅在用量设置抽屉打开且有同步时间时订阅 30s 时钟计算「上次同步」，隔离整页重绘。 */
+function UsageSettingsSheetHost({
+  lastSyncAt,
+  ...props
+}: Omit<ComponentProps<typeof UsageSettingsSheet>, "syncedLabel"> & {
+  lastSyncAt: number | null;
+}) {
+  const { t } = useTranslation();
+  const now = useNow(props.open && lastSyncAt != null);
+  const syncedLabel =
+    lastSyncAt == null
+      ? undefined
+      : t("usage.sources.lastSynced", {
+          time: formatRelativeTime(lastSyncAt, t, now),
+        });
+  return <UsageSettingsSheet {...props} syncedLabel={syncedLabel} />;
 }
 
 const LOG_PAGE_SIZE_OPTIONS = LOG_PAGE_SIZES.map(Number);
@@ -211,7 +257,7 @@ function ScopeModelItems({
   const { data } = useModelStats(
     range,
     { appType, providerName },
-    { refetchInterval: false },
+    NO_REFETCH_OPTIONS,
   );
   const options = useMemo(() => {
     const counts = new Map<string, number>();
@@ -346,9 +392,7 @@ export function UsageDashboard({
   const [lastManualSyncAt, setLastManualSyncAt] = useState(
     lastManualSessionSyncAt,
   );
-  const { data: lastScanAt } = useSessionUsageLastSync({
-    refetchInterval: false,
-  });
+  const { data: lastScanAt } = useSessionUsageLastSync(NO_REFETCH_OPTIONS);
   const { syncSessionUsage } = useUsageAutoRefresh({
     refreshIntervalMs,
     sessionAutoSyncEnabled,
@@ -358,7 +402,6 @@ export function UsageDashboard({
   });
   const lastSyncAt = Math.max(lastManualSyncAt ?? 0, lastScanAt ?? 0) || null;
   const [containerRef, measuredWidth] = useElementWidth<HTMLDivElement>();
-  const now = useMinuteTicker();
 
   // 测量不到（测试环境）按宽窗口排
   const width = measuredWidth || 1000;
@@ -495,19 +538,16 @@ export function UsageDashboard({
   // 筛选下拉的选项池：供应商列表只跟应用/时间范围走（不受自身选中值影响），
   // 模型列表随所选供应商级联。所有查询（含子组件）都不轮询：会话用量由
   // useUsageAutoRefresh 按间隔导入，导入或路由写入后由 useUsageEventBridge 刷新。
-  const refetch = {
-    refetchInterval: false as const,
-  };
   const { data: providerOptionsData } = useProviderStats(
     range,
     { appType },
-    refetch,
+    NO_REFETCH_OPTIONS,
   );
   // 有没有任何用量（不分时间范围）：一条都没有时显示空状态
   const { data: allTimeSummary } = useQuery({
     queryKey: [...usageKeys.all, "all-time-summary"],
     queryFn: () => usageApi.getUsageSummary(),
-    refetchInterval: refetch.refetchInterval,
+    refetchInterval: NO_REFETCH_OPTIONS.refetchInterval,
   });
   const isEmpty = allTimeSummary != null && allTimeSummary.totalRequests === 0;
 
@@ -556,51 +596,17 @@ export function UsageDashboard({
 
   // ── 页头 ─────────────────────────────────────────────────────────────
   // 同步按钮只说一件事：最近一次同步是什么时候；自动扫描关着时悬停提示里说明
-  const syncedLabel = useMemo(() => {
-    if (lastSyncAt == null) return undefined;
-    const minutes = Math.max(0, Math.floor((now - lastSyncAt) / 60_000));
-    return minutes < 1
-      ? t("usage.syncStatus.justNow")
-      : t("usage.syncStatus.minutesAgo", { count: minutes });
-  }, [lastSyncAt, now, t]);
-  const syncButtonLabel = syncingSession
-    ? t("usage.syncStatus.syncing")
-    : (syncedLabel ?? t("usage.sessionSync.syncNow"));
-  const drawerSyncedLabel =
-    lastSyncAt == null
-      ? undefined
-      : t("usage.sources.lastSynced", {
-          time: formatRelativeTime(lastSyncAt, t, now),
-        });
-
   const headerActions = (
     <div
       data-tour="usage-actions"
       className="flex h-8 shrink-0 items-stretch overflow-hidden rounded-control border border-border-strong bg-surface"
     >
-      <HoverTip
-        content={
-          sessionAutoSyncEnabled
-            ? t("usage.syncStatus.tip")
-            : t("usage.syncStatus.tipOff")
-        }
-      >
-        <button
-          type="button"
-          className="inline-flex items-center gap-1.5 whitespace-nowrap pe-3 ps-2.5 text-body font-medium tabular-nums text-fg-1 transition-colors hover:bg-subtle focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring disabled:text-fg-2"
-          disabled={syncingSession}
-          onClick={() => void runManualSessionSync()}
-        >
-          <RefreshCw
-            aria-hidden="true"
-            className={cn(
-              "h-3.5 w-3.5 text-fg-2",
-              syncingSession && "motion-safe:animate-spin",
-            )}
-          />
-          {syncButtonLabel}
-        </button>
-      </HoverTip>
+      <UsageSyncButton
+        lastSyncAt={lastSyncAt}
+        syncingSession={syncingSession}
+        sessionAutoSyncEnabled={sessionAutoSyncEnabled}
+        onSyncNow={() => void runManualSessionSync()}
+      />
       <HoverTip content={t("usage.settings.title")}>
         <button
           type="button"
@@ -800,17 +806,17 @@ export function UsageDashboard({
     range,
     page: 0,
     pageSize: logPageSize,
-    options: refetch,
+    options: NO_REFETCH_OPTIONS,
   });
   const providerCount = useProviderStats(
     range,
     { appType, providerName, model },
-    refetch,
+    NO_REFETCH_OPTIONS,
   );
   const modelCount = useModelStats(
     range,
     { appType, providerName, model },
-    refetch,
+    NO_REFETCH_OPTIONS,
   );
   const tabCount: Record<UsageTab, number | undefined> = {
     logs: logCount.data?.total,
@@ -1055,14 +1061,14 @@ export function UsageDashboard({
         requestId={detailRequestId}
         onClose={() => setDetailRequestId(null)}
       />
-      <UsageSettingsSheet
+      <UsageSettingsSheetHost
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
         sessionAutoSyncEnabled={sessionAutoSyncEnabled}
         onSessionAutoSyncEnabledChange={(value) =>
           void onSessionAutoSyncEnabledChange?.(value)
         }
-        syncedLabel={drawerSyncedLabel}
+        lastSyncAt={lastSyncAt}
         syncing={syncingSession}
         onSyncNow={() => void runManualSessionSync()}
         onOpenRoutingSettings={onOpenRoutingSettings}

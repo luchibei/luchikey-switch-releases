@@ -1244,4 +1244,35 @@ describe("UsageDashboard", () => {
     // 空库里没有可看的概览，不画全是 0 的卡
     expect(screen.queryByTestId("usage-hero")).not.toBeInTheDocument();
   });
+
+  it("isolates 30s sync-label ticks to the header leaf without re-rendering UsageHero", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-10-04T10:00:00Z"));
+      usageApiMock.getSessionUsageLastSync.mockResolvedValue(
+        Date.now() - 45_000,
+      );
+      const view = renderDashboard({
+        sessionAutoSyncEnabled: false,
+        settingsReady: false,
+      });
+
+      // 等待首次查询与首帧 rAF 落定，避免初始化渲染混入时钟 tick 统计
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+      expect(syncButton()).toHaveTextContent("usage.syncStatus.justNow");
+      const heroRendersBeforeTick = usageHeroMock.mock.calls.length;
+
+      // 30s 后仅同步按钮叶子更新为 1 分钟前，UsageHero 0 次重绘
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(30_000);
+      });
+      expect(syncButton()).toHaveTextContent("usage.syncStatus.minutesAgo:1");
+      expect(usageHeroMock.mock.calls.length).toBe(heroRendersBeforeTick);
+      view.unmount();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

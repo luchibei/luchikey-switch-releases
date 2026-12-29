@@ -64,11 +64,12 @@ export function useProxyStatusQuery({
 }
 
 /**
- * 仅订阅代理是否在运行（避免 uptime_seconds 每 2s 递增触发顶层组件整树重渲染）
+ * 仅订阅代理是否在运行与是否已加载（`running` / `isLoaded` 两布尔值），
+ * 避免 `uptime_seconds` 每 2s 递增触发模式面板与整组 ProviderCard 重渲染。
  */
-export function useProxyRunning({
+export function useProxyRunningState({
   poll = false,
-}: ProxyStatusPollOptions = {}): boolean {
+}: ProxyStatusPollOptions = {}): { running: boolean; isLoaded: boolean } {
   const { data } = useQuery({
     queryKey: proxyKeys.status,
     queryFn: () => proxyApi.getProxyStatus(),
@@ -78,7 +79,19 @@ export function useProxyRunning({
     placeholderData: (previousData) => previousData,
     select: (status) => status.running,
   });
-  return data ?? false;
+  return {
+    running: data ?? false,
+    isLoaded: data !== undefined,
+  };
+}
+
+/**
+ * 仅订阅代理是否在运行（避免 uptime_seconds 每 2s 递增触发顶层组件整树重渲染）
+ */
+export function useProxyRunning({
+  poll = false,
+}: ProxyStatusPollOptions = {}): boolean {
+  return useProxyRunningState({ poll }).running;
 }
 
 /**

@@ -143,7 +143,7 @@ function PelicanPageView({ onNavigate }: { onNavigate: Navigate }) {
         ref={scrollRef}
         className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
-        <div className="flex flex-col gap-[22px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
+        <div className="mx-auto flex w-full max-w-[1360px] flex-col gap-[22px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
           {!signedIn && !loading && <PelicanSignedOut />}
           {signedIn && (
             <PelicanBody

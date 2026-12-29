@@ -12,28 +12,53 @@ export interface LuchiKeyWhatsNewEntry {
   items: readonly LuchiKeyWhatsNewItem[];
 }
 
-export function resolveWhatsNewLang(
-  language: string | undefined | null,
-): LuchiKeyWhatsNewLang {
-  const normalized = (language ?? "").trim().toLowerCase();
-  if (
-    normalized === "zh-tw" ||
-    normalized.startsWith("zh-tw-") ||
-    normalized.startsWith("zh-hk") ||
-    normalized.startsWith("zh-mo") ||
-    normalized.startsWith("zh-hant")
-  ) {
-    return "zh-TW";
-  }
-  if (normalized.startsWith("zh")) {
-    return "zh";
-  }
-  return "en";
-}
-
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.73": {
+    version: "1.0.73",
+    items: [
+      {
+        title: {
+          zh: "界面视觉对比度与控件细节全面修复",
+          "zh-TW": "介面視覺對比度與控制項細節全面修復",
+          en: "Visual Contrast & Control Polish",
+        },
+        detail: {
+          zh: "修复暗色模式下 API Key 快速换分组白底白字与更新亮点卡片融底问题；补齐表单控件边框并统一单选/复选与下拉样式，提升浅/深色状态文案、用量额度与系统托盘对比度，并优化宽屏居中与品牌图标浅色徽章展示。",
+          "zh-TW":
+            "修復深色模式下 API Key 快速換分組白底白字與更新亮點卡片融底問題；補齊表單控制項邊框並統一單選/核取與下拉樣式，提升淺/深色狀態文案、用量額度與系統匣對比度，並最佳化寬螢幕置中與品牌圖示淺色徽章顯示。",
+          en: "Fixes unreadable dark-mode text in the API Key quick group switcher and low-contrast What's New cards; restores form field borders, unifies native radio/checkbox/select controls, improves light/dark contrast across status labels, quota lines, and tray rows, and refines wide-screen framing and light icon badges.",
+        },
+      },
+      {
+        title: {
+          zh: "恢复全仓浮层苹果减速动效与交互细节",
+          "zh-TW": "恢復全倉浮層蘋果減速動效與互動細節",
+          en: "Apple-Style Overlay Motion & Micro-Interactions",
+        },
+        detail: {
+          zh: "修复全仓弹窗、抽屉与下拉菜单 180ms/120ms 非对称减速曲线被编译忽略的问题；优化复制成功双图标形变反馈、切页内容轻柔入场与分段滑块过渡，进度条统一改用 GPU 缩放动画，并完整遵循减弱动态效果偏好。",
+          "zh-TW":
+            "修復全倉彈窗、抽屜與下拉選單 180ms/120ms 非對稱減速曲線被編譯忽略的問題；最佳化複製成功雙圖示形變回饋、切頁內容輕柔入場與分段滑塊過渡，進度條統一改用 GPU 縮放動畫，並完整遵循減少動態效果偏好。",
+          en: "Restores the 180ms/120ms asymmetric deceleration easing across dialogs, sheets, and menus; adds smooth Copy-to-Check morph feedback, gentle page-content transitions, fluid segmented-pill resizing, and GPU-composited progress bars with full reduced-motion support.",
+        },
+      },
+      {
+        title: {
+          zh: "运行流畅度、后台省电与冷启动再瘦身",
+          "zh-TW": "執行流暢度、背景省電與冷啟動再瘦身",
+          en: "Smoother Runtime, Idle Power Savings & Lighter Startup",
+        },
+        detail: {
+          zh: "消除供应商模式面板与 Grok Build 桌面端无效高频轮询，收敛账号上下文扇出与列表重算，窗口隐藏到托盘后自动暂停后台定时器；更新亮点改为升级时按需加载，非首屏词条进一步延迟补载，降低冷启动解析开销。",
+          "zh-TW":
+            "消除供應商模式面板與 Grok Build 桌面端無效高頻輪詢，收斂帳號上下文扇出與列表重算，視窗隱藏到系統匣後自動暫停背景計時器；更新亮點改為升級時按需載入，非首屏詞條進一步延遲補載，降低冷啟動解析開銷。",
+          en: "Eliminates redundant polling in the switch-mode panel and Grok Build Desktop section, narrows account-context re-renders and key-list recomputation, and pauses background timers when hidden to the tray; lazy-loads release highlights only on upgrades and defers additional secondary locale namespaces for faster cold starts.",
+        },
+      },
+    ],
+  },
   "1.0.72": {
     version: "1.0.72",
     items: [

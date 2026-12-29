@@ -2,7 +2,13 @@ import { createPortal } from "react-dom";
 import { badgeVariants } from "@/components/ui/badge";
 import { HoverTip } from "@/components/ui/hover-tip";
 import { cn } from "@/lib/utils";
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useState,
+  type RefObject,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "@/lib/toast";
@@ -16,8 +22,8 @@ import {
   proxyKeys,
   useAdoptCodexStackCatalog,
   useAppMode,
+  useProxyRunningState,
   useProxyStack,
-  useProxyStatusQuery,
   useSetProxyStackMember,
 } from "@/lib/query/proxy";
 import {
@@ -160,8 +166,8 @@ export function SwitchModePanel({
     onViewChange?.(app, view);
   }, [app, view, onViewChange]);
 
-  const { data: proxyStatus } = useProxyStatusQuery();
-  const serviceRunning = proxyStatus?.running ?? false;
+  const { running: serviceRunning, isLoaded: proxyStatusLoaded } =
+    useProxyRunningState();
   const pauseOfficialLogin = useCodexPauseOfficialLogin();
   // Claude Desktop 没有故障转移和路由设置（没有 proxy_config 行）
   const hasFailover = appHas(app, "localProxy");
@@ -225,109 +231,152 @@ export function SwitchModePanel({
     [queue],
   );
 
-  const exitAndUse = (provider: Provider) =>
-    setDialog({ kind: "exit", useProviderId: provider.id });
+  const exitAndUse = useCallback(
+    (provider: Provider) =>
+      setDialog({ kind: "exit", useProviderId: provider.id }),
+    [],
+  );
 
-  const queueMove = async (provider: Provider, delta: -1 | 1) => {
-    const updates = queueMoveSortUpdates(
-      queue ?? [],
-      providers,
-      provider.id,
-      delta,
-    );
-    if (!updates) return;
-    const target = updates.findIndex((update) => update.id === provider.id);
-    try {
-      await providersApi.updateSortOrder(updates, app);
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: ["failoverQueue", app] }),
-        queryClient.invalidateQueries({ queryKey: ["providers", app] }),
-      ]);
-      toast.success(
-        t("mode.queueMoved", { name: provider.name, position: target + 1 }),
+  const queueMove = useCallback(
+    async (provider: Provider, delta: -1 | 1) => {
+      const updates = queueMoveSortUpdates(
+        queue ?? [],
+        providers,
+        provider.id,
+        delta,
       );
-    } catch (error) {
-      toast.error(extractErrorMessage(error) || t("provider.sortUpdateFailed"));
-    }
-  };
-
-  const rememberDefault = async (provider: Provider) => {
-    try {
-      const result = await proxyApi.setProxyRoute(app, provider.id);
-      await queryClient.invalidateQueries({ queryKey: ["providers", app] });
-      const message = routeSwitchNotification(result, app, provider.name, t);
-      if (
-        DESKTOP_CAPABLE_APPS.has(app) &&
-        routeSwitchNeedsRestart(result, app)
-      ) {
-        showDesktopRestartableToast({
-          app,
-          message,
-          t,
-          options: { closeButton: true },
-          queryClient,
-          requireRunning: false,
-        });
-      } else {
-        showSuccessWithDesktopRestart(app, message, t, { closeButton: true });
+      if (!updates) return;
+      const target = updates.findIndex((update) => update.id === provider.id);
+      try {
+        await providersApi.updateSortOrder(updates, app);
+        await Promise.all([
+          queryClient.invalidateQueries({ queryKey: ["failoverQueue", app] }),
+          queryClient.invalidateQueries({ queryKey: ["providers", app] }),
+        ]);
+        toast.success(
+          t("mode.queueMoved", { name: provider.name, position: target + 1 }),
+        );
+      } catch (error) {
+        toast.error(
+          extractErrorMessage(error) || t("provider.sortUpdateFailed"),
+        );
       }
-    } catch (error) {
-      toast.error(
-        t("mode.toast.failed", {
-          detail: extractErrorMessage(error) || t("common.unknown"),
-        }),
-      );
-    }
-  };
-
-  const switchMode = {
-    active,
-    view,
-    directId,
-    routeId,
-    failoverOn,
-    queue: queueIds,
-    stackMembers,
-    serviceRunning,
-    routingReason: (provider: Provider) =>
-      getRoutingReason(app, provider, t) ?? "",
-    actions: {
-      switchDirect: (provider: Provider) => void onSwitch(provider),
-      needsRouteDialog: (provider: Provider) =>
-        setDialog({
-          kind: "needsRoute",
-          providerId: provider.id,
-          reason: getRoutingReason(app, provider, t) ?? "",
-        }),
-      exitAndUse,
-      routeTo: (provider: Provider) => void onSwitch(provider),
-      queueAdd: (provider: Provider) =>
-        addToQueue.mutate({ appType: app, providerId: provider.id }),
-      queueRemove: (provider: Provider) =>
-        removeFromQueue.mutate({ appType: app, providerId: provider.id }),
-      queueMove: (provider: Provider, delta: -1 | 1) =>
-        void queueMove(provider, delta),
-      stackAdd: (provider: Provider) => {
-        setStackMember.mutate({
-          appType: app,
-          providerId: provider.id,
-          enabled: true,
-        });
-      },
-      stackRemove: (provider: Provider) => {
-        setStackMember.mutate({
-          appType: app,
-          providerId: provider.id,
-          enabled: false,
-        });
-      },
-      // 聚合生效时换默认当场生效（同切换供应商）；没生效时只记下选择，切换时的确认框预选它
-      stackSetDefault: (provider: Provider) =>
-        active === "stack"
-          ? void onSwitch(provider)
-          : void rememberDefault(provider),
     },
-  };
+    [app, providers, queryClient, queue, t],
+  );
+
+  const rememberDefault = useCallback(
+    async (provider: Provider) => {
+      try {
+        const result = await proxyApi.setProxyRoute(app, provider.id);
+        await queryClient.invalidateQueries({ queryKey: ["providers", app] });
+        const message = routeSwitchNotification(result, app, provider.name, t);
+        if (
+          DESKTOP_CAPABLE_APPS.has(app) &&
+          routeSwitchNeedsRestart(result, app)
+        ) {
+          showDesktopRestartableToast({
+            app,
+            message,
+            t,
+            options: { closeButton: true },
+            queryClient,
+            requireRunning: false,
+          });
+        } else {
+          showSuccessWithDesktopRestart(app, message, t, { closeButton: true });
+        }
+      } catch (error) {
+        toast.error(
+          t("mode.toast.failed", {
+            detail: extractErrorMessage(error) || t("common.unknown"),
+          }),
+        );
+      }
+    },
+    [app, queryClient, t],
+  );
+
+  const { mutate: addToQueueMutate } = addToQueue;
+  const { mutate: removeFromQueueMutate } = removeFromQueue;
+  const { mutate: setStackMemberMutate } = setStackMember;
+  const handleProviderSwitch = useCallback(
+    (provider: Provider) => {
+      void onSwitch(provider);
+    },
+    [onSwitch],
+  );
+
+  const switchMode = useMemo(
+    () => ({
+      active,
+      view,
+      directId,
+      routeId,
+      failoverOn,
+      queue: queueIds,
+      stackMembers,
+      serviceRunning,
+      routingReason: (provider: Provider) =>
+        getRoutingReason(app, provider, t) ?? "",
+      actions: {
+        switchDirect: handleProviderSwitch,
+        needsRouteDialog: (provider: Provider) =>
+          setDialog({
+            kind: "needsRoute",
+            providerId: provider.id,
+            reason: getRoutingReason(app, provider, t) ?? "",
+          }),
+        exitAndUse,
+        routeTo: handleProviderSwitch,
+        queueAdd: (provider: Provider) =>
+          addToQueueMutate({ appType: app, providerId: provider.id }),
+        queueRemove: (provider: Provider) =>
+          removeFromQueueMutate({ appType: app, providerId: provider.id }),
+        queueMove: (provider: Provider, delta: -1 | 1) =>
+          void queueMove(provider, delta),
+        stackAdd: (provider: Provider) => {
+          setStackMemberMutate({
+            appType: app,
+            providerId: provider.id,
+            enabled: true,
+          });
+        },
+        stackRemove: (provider: Provider) => {
+          setStackMemberMutate({
+            appType: app,
+            providerId: provider.id,
+            enabled: false,
+          });
+        },
+        // 聚合生效时换默认当场生效（同切换供应商）；没生效时只记下选择，切换时的确认框预选它
+        stackSetDefault: (provider: Provider) =>
+          active === "stack"
+            ? void onSwitch(provider)
+            : void rememberDefault(provider),
+      },
+    }),
+    [
+      active,
+      addToQueueMutate,
+      app,
+      directId,
+      exitAndUse,
+      failoverOn,
+      handleProviderSwitch,
+      onSwitch,
+      queueIds,
+      queueMove,
+      rememberDefault,
+      removeFromQueueMutate,
+      routeId,
+      serviceRunning,
+      setStackMemberMutate,
+      stackMembers,
+      t,
+      view,
+    ],
+  );
 
   // 页头始终显示实际生效的连接，不跟随正在浏览的模式页签。
   const routeTarget = failoverOn ? t("mode.status.byQueue") : nameOf(routeId);
@@ -426,7 +475,7 @@ export function SwitchModePanel({
   };
 
   const notices: React.ReactNode[] = [];
-  if (active !== "direct" && proxyStatus !== undefined && !serviceRunning) {
+  if (active !== "direct" && proxyStatusLoaded && !serviceRunning) {
     notices.push(
       <Notice
         key="broken"
@@ -721,7 +770,7 @@ export function SwitchModePanel({
           currentProviderId={currentProviderId}
           appId={app}
           isLoading={isLoading}
-          onSwitch={(provider) => void onSwitch(provider)}
+          onSwitch={handleProviderSwitch}
           switchMode={switchMode}
           // 没有模式行时，搜索框由列表自己放在第一个分组标题那一行
           searchSlot={hasTabs ? searchSlot : undefined}

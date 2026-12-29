@@ -121,9 +121,9 @@ describe("Claude Fable subscription quota", () => {
       "grid-cols-[minmax(0,max-content)_auto_auto_1fr_auto]",
     );
     // 只有数值上色，档名跟着外层灰字
-    expect(screen.getByText("75%")).toHaveClass("text-green-600");
-    expect(screen.getByText("5%")).toHaveClass("text-orange-500");
-    expect(screen.getByText("88%")).toHaveClass("text-green-600");
+    expect(screen.getByText("75%")).toHaveClass("text-success-text");
+    expect(screen.getByText("5%")).toHaveClass("text-warning-text");
+    expect(screen.getByText("88%")).toHaveClass("text-success-text");
     expect(screen.getByText("88%").parentElement).toHaveClass("text-fg-2");
     // 重置倒计时直接写在每行后面：5 小时那行没有重置时间，留空占位；合并行写最近的那次
     expect(screen.getByText("2d12h")).toBeInTheDocument();
@@ -170,7 +170,7 @@ describe("Claude Fable subscription quota", () => {
     expect(
       screen.getByRole("meter", { name: "5 小时: 剩余 88%" }),
     ).toHaveAttribute("aria-valuenow", "88");
-    expect(screen.getByText("已用完")).toHaveClass("text-red-500");
+    expect(screen.getByText("已用完")).toHaveClass("text-danger-text");
     // 展开时重置时间直接写在数值后面
     expect(screen.getByText("2d12h后重置")).toBeInTheDocument();
   });
@@ -187,8 +187,8 @@ describe("Claude Fable subscription quota", () => {
     expect(lines[0]).toHaveTextContent("5 小时已用 12%");
     expect(lines[1]).toHaveTextContent("每周 25% · Fable 95%");
     // 颜色仍按剩余：Fable 已用 95% = 剩余 5%
-    expect(screen.getByText("95%")).toHaveClass("text-orange-500");
-    expect(screen.getByText("12%")).toHaveClass("text-green-600");
+    expect(screen.getByText("95%")).toHaveClass("text-warning-text");
+    expect(screen.getByText("12%")).toHaveClass("text-success-text");
   });
 
   it("draws the expanded bar as used when chosen", () => {
@@ -200,7 +200,7 @@ describe("Claude Fable subscription quota", () => {
 
   it("shows an unused Fable limit in the normal color", () => {
     renderQuota([{ name: "seven_day_fable", utilization: 0, resetsAt: null }]);
-    expect(screen.getByText("100%")).toHaveClass("text-green-600");
+    expect(screen.getByText("100%")).toHaveClass("text-success-text");
   });
 
   it("keeps legacy quotas visible without inventing a Fable limit", () => {

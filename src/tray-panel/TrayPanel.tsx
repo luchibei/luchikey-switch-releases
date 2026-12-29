@@ -341,7 +341,7 @@ function EmphasizedText({
   return (
     <>
       {text.slice(0, at)}
-      <span className="text-green-700 dark:text-green-400">{emphasis}</span>
+      <span className="text-green-800 dark:text-green-400">{emphasis}</span>
       {text.slice(at + emphasis.length)}
     </>
   );
@@ -446,7 +446,7 @@ function QuotaBlock({
                 className={cn(
                   "truncate text-[11.5px] font-medium",
                   line.warn
-                    ? "text-amber-700 dark:text-amber-400"
+                    ? "text-amber-800 dark:text-amber-400"
                     : "text-muted-foreground",
                 )}
               >
@@ -473,7 +473,7 @@ function QuotaBlock({
                 className={cn(
                   "text-right text-[11.5px] font-medium tabular-nums",
                   line.warn
-                    ? "text-amber-700 dark:text-amber-400"
+                    ? "text-amber-800 dark:text-amber-400"
                     : "text-foreground/80",
                 )}
               >
@@ -496,7 +496,7 @@ function QuotaBlock({
           </span>
         )}
         {quota.note && (
-          <span className="col-span-full text-[11px] text-amber-700 dark:text-amber-400">
+          <span className="col-span-full text-[11px] text-amber-800 dark:text-amber-400">
             {quota.note}
           </span>
         )}
@@ -523,7 +523,7 @@ function QuotaBlock({
               className={cn(
                 "min-w-0 truncate whitespace-nowrap text-[11.5px] tabular-nums",
                 line.warn
-                  ? "text-amber-700 dark:text-amber-400"
+                  ? "text-amber-800 dark:text-amber-400"
                   : "text-muted-foreground",
               )}
             >
@@ -573,7 +573,7 @@ function QuotaBlock({
         </span>
       )}
       {quota.note && (
-        <span className="col-span-full text-[11px] text-amber-700 dark:text-amber-400">
+        <span className="col-span-full text-[11px] text-amber-800 dark:text-amber-400">
           {quota.note}
         </span>
       )}
@@ -743,7 +743,7 @@ function AppRow({
           disabled={retryingQuota}
           onClick={() => onRetryQuota?.(app.app)}
           className={cn(
-            "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-400",
+            "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-400",
             FOCUS_RING,
           )}
         >
@@ -875,8 +875,8 @@ function SubRow({
               className={cn(
                 "whitespace-nowrap text-[11.5px] font-medium tabular-nums",
                 balanceLine.warn
-                  ? "text-amber-700 dark:text-amber-400"
-                  : "text-green-700 dark:text-green-400",
+                  ? "text-amber-800 dark:text-amber-400"
+                  : "text-green-800 dark:text-green-400",
               )}
             >
               {balanceLine.emphasis}
@@ -919,7 +919,7 @@ function SubRow({
             onRetryQuota?.(appId, extractRowProviderId(row.id, appId))
           }
           className={cn(
-            "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-400",
+            "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-500/15 disabled:opacity-50 dark:text-amber-400",
             FOCUS_RING,
           )}
         >
@@ -2099,7 +2099,7 @@ export function TrayPanel() {
                   data-other-item
                   onClick={() => action(problem.id)}
                   className={cn(
-                    "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-amber-700 dark:text-amber-400",
+                    "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-amber-800 dark:text-amber-400",
                     FOCUS_RING,
                     ROW_HOVER,
                   )}

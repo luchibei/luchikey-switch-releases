@@ -16,6 +16,10 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import {
+  isWindowVisible,
+  subscribeWindowVisibility,
+} from "@/lib/windowActivity";
 import { useUsageFirstDate } from "@/lib/query/usage";
 import { getUsageRangePresetLabel, resolveUsageRange } from "@/lib/usageRange";
 import { getLocaleFromLanguage } from "./format";
@@ -227,13 +231,41 @@ export function UsageDateRangePicker({
     setDateText({ start: null, end: null });
   }, [open, selection]);
 
-  // Keep draftEnd ticking when live mode is active and popover is open
+  // Keep draftEnd ticking when live mode is active and popover is open;
+  // pause while hidden/minimized to the tray and resync immediately when visible again.
   useEffect(() => {
     if (!open || !draftLiveEnd) return;
+    let id: ReturnType<typeof setInterval> | null = null;
     const tick = () => setDraftEnd(Math.floor(Date.now() / 1000));
-    tick();
-    const id = setInterval(tick, 1000);
-    return () => clearInterval(id);
+    const stop = () => {
+      if (id !== null) {
+        clearInterval(id);
+        id = null;
+      }
+    };
+    const start = () => {
+      stop();
+      tick();
+      id = setInterval(() => {
+        if (isWindowVisible()) tick();
+      }, 1000);
+    };
+    if (isWindowVisible()) {
+      start();
+    } else {
+      tick();
+    }
+    const unsubscribe = subscribeWindowVisibility((visible) => {
+      if (visible) {
+        start();
+      } else {
+        stop();
+      }
+    });
+    return () => {
+      stop();
+      unsubscribe();
+    };
   }, [open, draftLiveEnd]);
 
   const calendarDays = useMemo(

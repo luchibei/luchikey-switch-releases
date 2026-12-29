@@ -1,4 +1,11 @@
-import { useContext, useEffect, useMemo, useRef, useState } from "react";
+import {
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { RotateCw, WifiOff } from "lucide-react";
@@ -235,12 +242,11 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
     () => new Map((usageQuery.data ?? []).map((item) => [item.apiKeyId, item])),
     [usageQuery.data],
   );
-  const listView = useKeyListView(
-    keys,
-    groups,
-    usageById,
-    (key) => toolsUsingKey(toolKeys, key.key).length > 0,
+  const isKeyInUse = useCallback(
+    (key: RelayApiKey) => toolsUsingKey(toolKeys, key.key).length > 0,
+    [toolKeys],
   );
+  const listView = useKeyListView(keys, groups, usageById, isKeyInUse);
   const regularVisibleIds = useMemo(
     () =>
       listView.visible

@@ -15,6 +15,7 @@ const appModeState = vi.hoisted(() => ({
 }));
 const getCodexWebSocketState = vi.hoisted(() => vi.fn());
 const getProxyStatus = vi.hoisted(() => vi.fn());
+const useTauriEventMock = vi.hoisted(() => vi.fn());
 
 vi.mock("@/lib/query", () => ({
   useProvidersQuery: () => providersState,
@@ -30,7 +31,7 @@ vi.mock("@/lib/api/proxy", () => ({
   },
 }));
 vi.mock("@/hooks/useTauriEvent", () => ({
-  useTauriEvent: () => undefined,
+  useTauriEvent: (...args: unknown[]) => useTauriEventMock(...args),
 }));
 vi.mock("@/lib/luchikey/relay", () => ({
   relayModeOf: () => "relay",
@@ -53,6 +54,7 @@ describe("useToolRelayState codexWebSocket queryKey stability", () => {
     appModeState.data = { mode: "direct" };
     getCodexWebSocketState.mockReset().mockResolvedValue("on");
     getProxyStatus.mockReset().mockResolvedValue({ running: false });
+    useTauriEventMock.mockReset();
   });
 
   it("keeps a single cache entry and skips IPC refetch when providers dataUpdatedAt changes", async () => {
@@ -86,5 +88,39 @@ describe("useToolRelayState codexWebSocket queryKey stability", () => {
       ...proxyKeys.codexWebSocket,
       "direct",
     ]);
+  });
+
+  it("enables codex-websocket-changed Tauri listener only for codex with listenWsChanged=true", () => {
+    const queryClient = createTestQueryClient();
+    const wrapper = ({ children }: { children: ReactNode }) => (
+      <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>
+    );
+
+    renderHook(() => useToolRelayState("claude", undefined, false, true), {
+      wrapper,
+    });
+    expect(useTauriEventMock).toHaveBeenLastCalledWith(
+      "codex-websocket-changed",
+      expect.any(Function),
+      false,
+    );
+
+    renderHook(() => useToolRelayState("codex", undefined, false, false), {
+      wrapper,
+    });
+    expect(useTauriEventMock).toHaveBeenLastCalledWith(
+      "codex-websocket-changed",
+      expect.any(Function),
+      false,
+    );
+
+    renderHook(() => useToolRelayState("codex", undefined, false, true), {
+      wrapper,
+    });
+    expect(useTauriEventMock).toHaveBeenLastCalledWith(
+      "codex-websocket-changed",
+      expect.any(Function),
+      true,
+    );
   });
 });

@@ -25,7 +25,7 @@ import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
 import type { UnifiedChannelHealth } from "@/lib/api/relayStatus";
-import { useOptionalRelayAccount } from "../account/RelayAccountProvider";
+import { useOptionalRelayAccountActions } from "../account/RelayAccountProvider";
 import {
   captureProfileTarget,
   isSameSessionTarget,
@@ -102,7 +102,7 @@ export const ToolCard = memo(function ToolCard({
 }: ToolCardProps) {
   const { t } = useTranslation();
   const queryClient = useQueryClient();
-  const relayAccount = useOptionalRelayAccount();
+  const relayAccount = useOptionalRelayAccountActions();
   const mountedRef = useMountedRef();
   const headingId = useId();
   const state = useToolRelayState(appId, accountKeys, proxyRunning);

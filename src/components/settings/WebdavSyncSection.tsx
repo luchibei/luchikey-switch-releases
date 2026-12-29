@@ -2351,7 +2351,7 @@ export function WebdavSyncSection({
                         onChange={(e) =>
                           setConfirmPlaintextOverwrite(e.target.checked)
                         }
-                        className="mt-0.5 shrink-0"
+                        className="ui-checkbox mt-0.5 shrink-0"
                       />
                       <span>
                         {t(
@@ -2523,7 +2523,7 @@ export function WebdavSyncSection({
                         onChange={(e) =>
                           setS3ConfirmPlaintextOverwrite(e.target.checked)
                         }
-                        className="mt-0.5 shrink-0"
+                        className="ui-checkbox mt-0.5 shrink-0"
                       />
                       <span>
                         {t(

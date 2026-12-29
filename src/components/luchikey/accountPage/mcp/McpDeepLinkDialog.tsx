@@ -11,7 +11,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { toast } from "@/lib/toast";
 import { lazyModule, relayQueryKeys } from "../../account/queries";
-import { useRelayAccount } from "../../account/RelayAccountProvider";
+import {
+  useRelayAccount,
+  useRelayTransientState,
+} from "../../account/RelayAccountProvider";
 
 const loadMcpGatewayApi = lazyModule(() => import("@/lib/api/relayMcp"));
 
@@ -25,7 +28,8 @@ const McpConsentDialog = lazy(() =>
  */
 export function McpDeepLinkDialog() {
   const { t } = useTranslation();
-  const { signedIn, loginOpen, loading, status, openLogin } = useRelayAccount();
+  const { signedIn, loading, status, openLogin } = useRelayAccount();
+  const { loginOpen } = useRelayTransientState();
   const userId = status?.user?.id ?? null;
   const queryClient = useQueryClient();
   const lastOwnerRef = useRef<number | null>(null);

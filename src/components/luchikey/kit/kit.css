@@ -148,7 +148,6 @@
   background: var(--lk-raised);
   box-shadow: var(--lk-shadow-chip);
   pointer-events: none;
-  will-change: transform;
 }
 
 .lk-seg[data-tone="outline"] > .lk-seg-thumb {
@@ -467,6 +466,33 @@
     var(--lk-shadow-navy);
 }
 
+/* ── 复制成功双图标合成层形变（Copy ↔ Check）：仅 transform + opacity + 底色轻闪 ── */
+.lk-copy-morph-copy {
+  opacity: 1;
+  transform: scale(1);
+}
+
+.lk-copy-morph-check {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.lk-copy-btn[data-copied="true"],
+.lk-copy-btn[data-copied="true"]:hover:not(:disabled) {
+  background-color: var(--lk-status-ok-bg);
+  color: var(--lk-status-ok-fg);
+}
+
+.lk-copy-btn[data-copied="true"] .lk-copy-morph-copy {
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.lk-copy-btn[data-copied="true"] .lk-copy-morph-check {
+  opacity: 1;
+  transform: scale(1);
+}
+
 /* ── 动效：只在用户没有要求减少动态效果时加 ──────────────────────── */
 @media (prefers-reduced-motion: no-preference) {
   /* 签到轮盘转 2.2 秒（和 CheckinDialog 的 SPIN_MS 一样），先快后慢。写在这里而不是
@@ -477,8 +503,18 @@
   }
 
   .lk-seg-thumb[data-ready="true"] {
-    transition: transform var(--lk-dur-base, 200ms)
-      var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1));
+    transition:
+      transform var(--lk-dur-base, 200ms)
+        var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1)),
+      width var(--lk-dur-base, 200ms)
+        var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1));
+  }
+
+  .lk-copy-morph-copy,
+  .lk-copy-morph-check {
+    transition:
+      transform 160ms cubic-bezier(0.34, 1.56, 0.64, 1),
+      opacity 160ms cubic-bezier(0.34, 1.56, 0.64, 1);
   }
 
   .lk-seg > button {
@@ -492,7 +528,7 @@
   }
 
   .lk-quota-fill {
-    transition: width 300ms var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1));
+    transition: transform 300ms var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1));
   }
 
   .lk-add-row {

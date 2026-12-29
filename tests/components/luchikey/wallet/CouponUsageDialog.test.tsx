@@ -133,6 +133,9 @@ function renderDialog() {
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => {};
+  }
 });
 
 beforeEach(() => {
@@ -206,10 +209,8 @@ describe("CouponUsageDialog", () => {
     const user = userEvent.setup();
     const dialog = await renderDialog();
     await within(dialog).findByText("共 2 条");
-    await user.selectOptions(
-      within(dialog).getByLabelText("状态"),
-      "待人工核对",
-    );
+    await user.click(within(dialog).getByRole("combobox", { name: "状态" }));
+    await user.click(await screen.findByRole("option", { name: "待人工核对" }));
     await waitFor(() =>
       expect(couponsApi.usage).toHaveBeenLastCalledWith(
         expect.objectContaining({ status: "conflict", search: "" }),
@@ -250,7 +251,8 @@ describe("CouponUsageDialog", () => {
       within(dialog).getByText("用券充值后，占用、退回和核销都会记在这里"),
     ).toBeInTheDocument();
 
-    await user.selectOptions(within(dialog).getByLabelText("状态"), "已释放");
+    await user.click(within(dialog).getByRole("combobox", { name: "状态" }));
+    await user.click(await screen.findByRole("option", { name: "已释放" }));
     expect(
       await within(dialog).findByText("没有符合条件的记录"),
     ).toBeInTheDocument();
@@ -258,7 +260,9 @@ describe("CouponUsageDialog", () => {
     expect(
       await within(dialog).findByText("还没有使用记录"),
     ).toBeInTheDocument();
-    expect(within(dialog).getByLabelText("状态")).toHaveValue("");
+    expect(
+      within(dialog).getByRole("combobox", { name: "状态" }),
+    ).toHaveTextContent("全部状态");
   });
 
   it("retries after a failed load", async () => {

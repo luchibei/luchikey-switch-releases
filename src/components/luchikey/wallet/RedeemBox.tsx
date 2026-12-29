@@ -63,7 +63,7 @@ const REDEEM_REFRESH_WAIT_MS = 2_500;
  * 按钮换到下一行。
  */
 const REDEEM_FIELD_CLASS =
-  "h-11 min-w-0 flex-[1_1_120px] rounded-full border-[var(--lk-line)] bg-[var(--lk-page)] px-4 text-[14px] text-[var(--lk-ink-1)] placeholder:text-[var(--lk-ink-3)] hover:border-[var(--lk-line-strong)]";
+  "h-11 min-w-0 flex-[1_1_120px] rounded-full border-[color:var(--lk-control-border)] bg-[var(--lk-page)] px-4 text-[14px] text-[var(--lk-ink-1)] placeholder:text-[var(--lk-ink-3)] hover:border-[color:var(--lk-ink-3)]";
 
 /** 兑换成功后的提示：按兑换到的东西（余额、并发、订阅）说清楚到账了什么 */
 function redeemedMessage(

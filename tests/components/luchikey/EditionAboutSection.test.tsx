@@ -72,6 +72,9 @@ vi.mock("@/lib/api", async (importOriginal) => ({
   providersApi,
   relayConsoleApi,
 }));
+vi.mock("@/lib/backgroundTaskNotice", () => ({
+  notifyBackgroundTaskFailed: vi.fn(),
+}));
 vi.mock("@/contexts/UpdateContext", async (importOriginal) => {
   const actual =
     await importOriginal<typeof import("@/contexts/UpdateContext")>();

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { Code2, Eye, History, RotateCw } from "lucide-react";
@@ -9,6 +9,13 @@ import {
   StatusPill,
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { isRelayError } from "@/lib/api/relayAccount";
 import { statusApi, type V1ListData } from "@/lib/api/relayStatus";
 import { formatDateTime } from "@/lib/luchikey/format";
@@ -19,6 +26,11 @@ import { TONE_FOR_HEALTH, formatLatency } from "./statusFormat";
 import { v1HealthReasonText } from "./v1Format";
 
 type V1Item = V1ListData["items"][number];
+
+const ALL_MODELS_VALUE = "__all__";
+const MODEL_OPTION_PREFIX = "model:";
+const SELECT_CONTENT_CLASS = "rounded-2xl p-1 shadow-v7-lg";
+const SELECT_ITEM_CLASS = "rounded-xl py-2";
 
 function isUnsupportedError(error: unknown): boolean {
   return (
@@ -40,6 +52,7 @@ export function V1DegradationDialog({
   onOpenChange: (open: boolean) => void;
 }) {
   const { t } = useTranslation();
+  const modelFilterId = useId();
   const signedIn = useRelaySignedIn();
   const [fullMode, setFullMode] = useState(false);
   const [selectedModel, setSelectedModel] = useState("all");
@@ -104,23 +117,49 @@ export function V1DegradationDialog({
         <div className="flex flex-wrap items-center justify-between gap-2 px-7 pb-1">
           <div className="flex flex-wrap items-center gap-2">
             {modelOptions.length > 1 && (
-              <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--lk-ink-3)]">
-                <span>{t("luchikey.status.degradation.modelFilter")}</span>
-                <select
-                  value={selectedModel}
-                  onChange={(e) => setSelectedModel(e.target.value)}
-                  className="h-7 rounded-full border border-[var(--lk-line)] bg-[var(--lk-page)] px-2.5 text-[12px] text-[var(--lk-ink-1)]"
+              <div className="inline-flex items-center gap-1.5 text-[12px] text-[var(--lk-ink-3)]">
+                <label htmlFor={modelFilterId}>
+                  {t("luchikey.status.degradation.modelFilter")}
+                </label>
+                <Select
+                  value={
+                    selectedModel === "all"
+                      ? ALL_MODELS_VALUE
+                      : `${MODEL_OPTION_PREFIX}${selectedModel}`
+                  }
+                  onValueChange={(next) =>
+                    setSelectedModel(
+                      next === ALL_MODELS_VALUE
+                        ? "all"
+                        : next.slice(MODEL_OPTION_PREFIX.length),
+                    )
+                  }
                 >
-                  <option value="all">
-                    {t("luchikey.status.degradation.allModels")}
-                  </option>
-                  {modelOptions.map((model) => (
-                    <option key={model} value={model}>
-                      {model}
-                    </option>
-                  ))}
-                </select>
-              </label>
+                  <SelectTrigger
+                    id={modelFilterId}
+                    className="h-7 w-auto min-w-[116px] gap-1.5 rounded-full border border-[color:var(--lk-control-border)] bg-[var(--lk-page)] px-2.5 text-[12px] text-[var(--lk-ink-1)] hover:border-[color:var(--lk-ink-3)]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent className={SELECT_CONTENT_CLASS}>
+                    <SelectItem
+                      value={ALL_MODELS_VALUE}
+                      className={SELECT_ITEM_CLASS}
+                    >
+                      {t("luchikey.status.degradation.allModels")}
+                    </SelectItem>
+                    {modelOptions.map((model) => (
+                      <SelectItem
+                        key={model}
+                        value={`${MODEL_OPTION_PREFIX}${model}`}
+                        className={SELECT_ITEM_CLASS}
+                      >
+                        {model}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
             )}
           </div>
           <PillButton

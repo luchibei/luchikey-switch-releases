@@ -11,6 +11,13 @@ import {
 } from "@/components/luchikey/kit";
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   COUPON_USAGE_STATUSES,
   type CouponUsage,
   type CouponUsageStatus,
@@ -27,6 +34,9 @@ import { useReturnFocusToOpener } from "./useReturnFocus";
 
 /** 停下来多久再搜（毫秒） */
 const SEARCH_DEBOUNCE_MS = 300;
+const ALL_STATUS_VALUE = "__all__";
+const SELECT_CONTENT_CLASS = "rounded-2xl p-1 shadow-v7-lg";
+const SELECT_ITEM_CLASS = "rounded-xl py-2";
 
 /**
  * 优惠券使用记录（核销流水）：每次用券下单记一笔——占用、取消退回、付款核销；按状态筛选、
@@ -170,23 +180,35 @@ function UsageToolbar(props: ToolbarProps) {
         <label htmlFor={statusId} className="sr-only">
           {t("luchikey.coupons.usage.statusLabel")}
         </label>
-        <select
-          id={statusId}
-          value={props.status ?? ""}
-          onChange={(event) =>
+        <Select
+          value={props.status ?? ALL_STATUS_VALUE}
+          onValueChange={(next) =>
             props.onStatusChange(
-              (event.target.value || null) as CouponUsageStatus | null,
+              next === ALL_STATUS_VALUE ? null : (next as CouponUsageStatus),
             )
           }
-          className={cn(FIELD_CLASS, "h-9 border pe-8")}
         >
-          <option value="">{t("luchikey.coupons.usage.status.all")}</option>
-          {COUPON_USAGE_STATUSES.map((value) => (
-            <option key={value} value={value}>
-              {t(`luchikey.coupons.usage.status.${value}`)}
-            </option>
-          ))}
-        </select>
+          <SelectTrigger
+            id={statusId}
+            className={cn(FIELD_CLASS, "h-9 w-auto min-w-[116px] gap-2")}
+          >
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent className={SELECT_CONTENT_CLASS}>
+            <SelectItem value={ALL_STATUS_VALUE} className={SELECT_ITEM_CLASS}>
+              {t("luchikey.coupons.usage.status.all")}
+            </SelectItem>
+            {COUPON_USAGE_STATUSES.map((value) => (
+              <SelectItem
+                key={value}
+                value={value}
+                className={SELECT_ITEM_CLASS}
+              >
+                {t(`luchikey.coupons.usage.status.${value}`)}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
         <p
           aria-live="polite"
           className="lk-num m-0 ms-auto text-[12px] leading-4 text-[var(--lk-ink-3)]"

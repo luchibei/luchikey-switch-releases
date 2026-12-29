@@ -2,22 +2,40 @@ import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
-import { Button } from "@/components/ui/button";
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog";
-import {
-  LUCHIKEY_WHATS_NEW_STORAGE_KEY,
-  resolveUpgradeWhatsNew,
-  resolveWhatsNewLang,
-  type LuchiKeyWhatsNewEntry,
+  DialogActions,
+  DialogHeading,
+  NARROW_DIALOG_CLASS,
+  PillButton,
+} from "@/components/luchikey/kit";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
+import type {
+  LuchiKeyWhatsNewEntry,
+  LuchiKeyWhatsNewLang,
 } from "@/config/luchikeyWhatsNew";
 import { deferPopupsThisSession } from "./notices/noticeSession";
+
+/** 与 `src/config/luchikeyWhatsNew.ts` 保持一致，避免首屏静态引入全量历史更新说明 */
+const LUCHIKEY_WHATS_NEW_STORAGE_KEY = "luchikey:last-seen-version";
+
+function resolveWhatsNewLang(
+  language: string | undefined | null,
+): LuchiKeyWhatsNewLang {
+  const normalized = (language ?? "").trim().toLowerCase();
+  if (
+    normalized === "zh-tw" ||
+    normalized.startsWith("zh-tw-") ||
+    normalized.startsWith("zh-hk") ||
+    normalized.startsWith("zh-mo") ||
+    normalized.startsWith("zh-hant")
+  ) {
+    return "zh-TW";
+  }
+  if (normalized.startsWith("zh")) {
+    return "zh";
+  }
+  return "en";
+}
 
 function safeReadLastSeenVersion(): string | null {
   try {
@@ -102,12 +120,32 @@ export function LuchiKeyWhatsNewDialog({
         return;
       }
       if (!active) return;
-      const decision = resolveUpgradeWhatsNew(
-        currentVersion,
-        safeReadLastSeenVersion(),
-      );
+      const normalized = currentVersion.trim();
+      if (!normalized) return;
+
+      const lastSeen = safeReadLastSeenVersion();
+      // 首次安装静默记录；同版本日常启动零动态加载
+      if (lastSeen === null) {
+        safeWriteLastSeenVersion(normalized);
+        return;
+      }
+      if (lastSeen.trim() === normalized) {
+        return;
+      }
+
+      let decision;
+      try {
+        const { resolveUpgradeWhatsNew } = await import(
+          "@/config/luchikeyWhatsNew"
+        );
+        if (!active) return;
+        decision = resolveUpgradeWhatsNew(normalized, lastSeen);
+      } catch {
+        return;
+      }
+
       if (decision.shouldRecordSilently) {
-        safeWriteLastSeenVersion(currentVersion.trim());
+        safeWriteLastSeenVersion(normalized);
         return;
       }
       if (decision.shouldShow && decision.entry) {
@@ -137,45 +175,40 @@ export function LuchiKeyWhatsNewDialog({
         if (!nextOpen) handleClose();
       }}
     >
-      <DialogContent className="max-w-md gap-4">
-        <DialogHeader className="gap-1.5 text-left">
-          <DialogTitle className="flex items-center gap-2 text-base font-semibold text-foreground">
-            <Sparkles className="h-4 w-4 shrink-0 text-primary" />
-            <span>
-              {t("luchikey.whatsNew.title", {
-                version: entry.version,
-                defaultValue: `LuchiKey v${entry.version} 更新亮点`,
-              })}
-            </span>
-          </DialogTitle>
-          <DialogDescription className="text-sm text-muted-foreground">
-            {t("luchikey.whatsNew.subtitle", {
-              defaultValue: "已为你完成升级，以下是本次主要改进：",
-            })}
-          </DialogDescription>
-        </DialogHeader>
+      <DialogContent className={NARROW_DIALOG_CLASS}>
+        <DialogHeading
+          icon={Sparkles}
+          tone="blue"
+          title={t("luchikey.whatsNew.title", {
+            version: entry.version,
+            defaultValue: `LuchiKey v${entry.version} 更新亮点`,
+          })}
+          description={t("luchikey.whatsNew.subtitle", {
+            defaultValue: "已为你完成升级，以下是本次主要改进：",
+          })}
+        />
 
-        <ul className="min-h-0 flex-auto space-y-3 overflow-y-auto px-6 py-1">
+        <ul className="m-0 min-h-0 flex-auto list-none space-y-2.5 overflow-y-auto px-7 py-4">
           {entry.items.map((item) => (
             <li
               key={item.title.en}
-              className="rounded-lg border border-border/70 bg-muted/40 px-3.5 py-2.5"
+              className="lk-panel border border-[color:var(--lk-line-soft)] px-4 py-3"
             >
-              <div className="text-sm font-medium text-foreground">
+              <div className="text-[14px] font-bold leading-5 text-[var(--lk-ink-1)]">
                 {item.title[lang]}
               </div>
-              <div className="mt-1 text-xs leading-relaxed text-muted-foreground">
+              <div className="mt-1 text-[12.5px] leading-relaxed text-[var(--lk-ink-2)]">
                 {item.detail[lang]}
               </div>
             </li>
           ))}
         </ul>
 
-        <DialogFooter>
-          <Button type="button" onClick={handleClose}>
+        <DialogActions>
+          <PillButton type="button" variant="primary" onClick={handleClose}>
             {t("luchikey.whatsNew.confirm", { defaultValue: "知道了" })}
-          </Button>
-        </DialogFooter>
+          </PillButton>
+        </DialogActions>
       </DialogContent>
     </Dialog>
   );

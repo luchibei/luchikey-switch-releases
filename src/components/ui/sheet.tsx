@@ -105,14 +105,14 @@ const SheetContent = React.forwardRef<
   ) => {
     return (
       <DialogPrimitive.Portal>
-        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-overlay ease-[cubic-bezier(0.2,0,0,1)] data-[state=open]:animate-in data-[state=open]:duration-[180ms] data-[state=closed]:animate-out data-[state=closed]:duration-[120ms] data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0">
+        <DialogPrimitive.Overlay className="fixed inset-0 z-50 bg-overlay [animation-timing-function:cubic-bezier(0.2,0,0,1)] data-[state=open]:animate-in data-[state=open]:[animation-duration:180ms] data-[state=closed]:animate-out data-[state=closed]:[animation-duration:120ms] data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0">
           <ModalDragStrip />
         </DialogPrimitive.Overlay>
         <SheetPanel
           ref={ref}
           style={{ width, ...style }}
           className={cn(
-            "fixed inset-y-0 end-0 z-50 flex max-w-[100vw] flex-col overflow-hidden rounded-s-dialog border-s border-border bg-surface text-fg-1 shadow-v7-lg outline-none ease-[cubic-bezier(0.2,0,0,1)] data-[state=open]:animate-in data-[state=open]:duration-[180ms] data-[state=closed]:animate-out data-[state=closed]:duration-[120ms] data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:slide-out-to-right-4 data-[state=open]:slide-in-from-right-4",
+            "fixed inset-y-0 end-0 z-50 flex max-w-[100vw] flex-col overflow-hidden rounded-s-dialog border-s border-border bg-surface text-fg-1 shadow-v7-lg outline-none [animation-timing-function:cubic-bezier(0.2,0,0,1)] data-[state=open]:animate-in data-[state=open]:[animation-duration:180ms] data-[state=closed]:animate-out data-[state=closed]:[animation-duration:120ms] data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:slide-out-to-right-4 data-[state=open]:slide-in-from-right-4",
             className,
           )}
           onInteractOutside={(event) => {

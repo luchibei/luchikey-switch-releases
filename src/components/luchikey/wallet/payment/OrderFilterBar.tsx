@@ -133,7 +133,7 @@ export function OrderFilterBar({
               "h-8 w-auto min-w-[104px] rounded-full px-3.5 text-[12.5px] font-bold",
               moreActive
                 ? "border-transparent bg-[var(--lk-navy)] text-[var(--lk-navy-fg)] hover:bg-[var(--lk-navy)]"
-                : "border-[color:var(--lk-line)] bg-[var(--lk-page)] text-[var(--lk-ink-2)]",
+                : "border-[color:var(--lk-control-border)] bg-[var(--lk-page)] text-[var(--lk-ink-2)]",
             )}
           >
             <SelectValue placeholder={t("luchikey.orders.moreFilters")} />

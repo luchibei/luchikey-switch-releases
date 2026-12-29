@@ -41,6 +41,18 @@ describe("ProviderIconBox", () => {
     );
   });
 
+  it("renders wahoai as an inline SVG without forcing dark:bg-white light backing", () => {
+    const { container } = render(
+      <ProviderIconBox icon="wahoai" name="WahoAI" />,
+    );
+    const box = container.firstElementChild as HTMLElement;
+
+    expect(box.className).toContain("border-border");
+    expect(box.className).not.toContain("dark:bg-white");
+    expect(box.querySelector("img")).toBeNull();
+    expect(box.querySelector("svg title")?.textContent).toBe("WahoAI");
+  });
+
   it("only marks icons that exist in the icon index", () => {
     const tiles = Object.keys(iconMetadata).filter(isTileIcon);
 

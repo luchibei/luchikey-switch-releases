@@ -46,6 +46,14 @@ export interface ManagedAuthOptions {
   onLoginComplete?: (account: ManagedAuthAccount) => void;
   /** 按版本隔离查询缓存时传入（前缀 `["managed-auth-status", authProvider]` 仍可整体失效） */
   queryKeyScope?: string;
+  /**
+   * 覆盖默认的本地状态轮询间隔；传 `false` 或返回 `false` 的函数可按条件停掉轮询
+   * （如未安装桌面端且无已收录账号时停止后台读盘与进程探测）。
+   */
+  statusRefetchInterval?:
+    | number
+    | false
+    | ((status: ManagedAuthStatus | undefined) => number | false);
 }
 
 export function useManagedAuth(
@@ -79,6 +87,18 @@ export function useManagedAuth(
   const onLoginCompleteRef = useRef(options?.onLoginComplete);
   onLoginCompleteRef.current = options?.onLoginComplete;
 
+  const statusRefetchInterval = options?.statusRefetchInterval;
+  const defaultStatusRefetchInterval =
+    authProvider === "xai_oauth" ||
+    authProvider === "codebuddy_oauth" ||
+    authProvider === "agy_oauth" ||
+    authProvider === "stepcode_oauth" ||
+    authProvider === "grokbuild_desktop_account"
+      ? 15_000
+      : authProvider === "workbuddy_account"
+        ? 5_000
+        : false;
+
   const {
     data: authStatus,
     isLoading: isLoadingStatus,
@@ -99,19 +119,16 @@ export function useManagedAuth(
     // WorkBuddy auto-absorbs the desktop app's current sign-in on every status
     // read, so poll while the Auth Center is open to surface a freshly logged-in
     // account (and refresh its snapshot) without a manual "import" click.
-    // CodeBuddy 与 Antigravity 的当前账号可能在终端/外部被换掉，定期本地刷新状态（不发网络请求）。
+    // CodeBuddy / Antigravity / StepCode / GrokBuild Desktop 默认按 15s 本地刷新，
+    // GrokBuild Desktop 在未安装且无账号时由调用方通过 statusRefetchInterval 停掉轮询。
     refetchInterval:
       pollingState === "polling"
         ? false
-        : authProvider === "xai_oauth" ||
-            authProvider === "codebuddy_oauth" ||
-            authProvider === "agy_oauth" ||
-            authProvider === "stepcode_oauth"
-          ? 15_000
-          : authProvider === "workbuddy_account" ||
-              authProvider === "grokbuild_desktop_account"
-            ? 5_000
-            : false,
+        : typeof statusRefetchInterval === "function"
+          ? (query) => statusRefetchInterval(query.state.data)
+          : statusRefetchInterval !== undefined
+            ? statusRefetchInterval
+            : defaultStatusRefetchInterval,
   });
 
   const invalidateAppProviders = useCallback(

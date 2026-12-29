@@ -47,6 +47,10 @@ describe("P1-1 deferred en fallback boot & P1-3 sequenced language switches", ()
     window.localStorage.setItem("language", "zh");
 
     let idleCallback: IdleCb | null = null;
+    const idleMock = vi.fn((cb: IdleCb) => {
+      idleCallback = cb;
+      return 1;
+    });
     (
       window as Window & {
         requestIdleCallback?: (
@@ -54,10 +58,7 @@ describe("P1-1 deferred en fallback boot & P1-3 sequenced language switches", ()
           options?: { timeout?: number },
         ) => number;
       }
-    ).requestIdleCallback = vi.fn((cb: IdleCb) => {
-      idleCallback = cb;
-      return 1;
-    });
+    ).requestIdleCallback = idleMock;
 
     const i18nextActual =
       await vi.importActual<typeof import("i18next")>("i18next");
@@ -87,6 +88,13 @@ describe("P1-1 deferred en fallback boot & P1-3 sequenced language switches", ()
     expect(enBrandLoad).toHaveBeenCalledTimes(0);
     expect(mod.default.options.fallbackLng).toBe(false);
     expect(mod.default.t("common.save")).not.toBe("common.save");
+    // A7: brand-rest scheduled via requestIdleCallback({ timeout: 1500 }), en fallback via { timeout: 8000 }
+    expect(idleMock).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 1500,
+    });
+    expect(idleMock).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: 8000,
+    });
     expect(idleCallback).not.toBeNull();
 
     // 空闲回调触发后才补载 en，并恢复 fallbackLng: "en"

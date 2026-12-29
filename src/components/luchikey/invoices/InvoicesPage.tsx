@@ -24,6 +24,13 @@ import {
   StatusPill,
 } from "@/components/luchikey/kit";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   INVOICE_STATUSES,
   invoicesApi,
   type Invoice,
@@ -933,7 +940,7 @@ function InvoiceListCard({
               })}
               value={invoiceNoQuery}
               onChange={(e) => onInvoiceNoQueryChange(e.target.value)}
-              className="lk-num h-8 w-[220px] rounded-full border border-[var(--lk-line)] bg-[var(--lk-page)] pe-7 ps-8 text-[12.5px] text-[var(--lk-ink-1)] placeholder:text-[var(--lk-ink-3)] focus:border-[var(--lk-link)] focus:outline-none"
+              className="lk-num h-8 w-[220px] rounded-full border border-[color:var(--lk-control-border)] bg-[var(--lk-page)] pe-7 ps-8 text-[12.5px] text-[var(--lk-ink-1)] placeholder:text-[var(--lk-ink-3)] hover:border-[color:var(--lk-ink-3)] focus:border-[var(--lk-link)] focus:outline-none"
             />
             {invoiceNoQuery && (
               <button
@@ -948,25 +955,35 @@ function InvoiceListCard({
               </button>
             )}
           </div>
-          <select
-            aria-label={t("luchikey.invoices.list.filterLabel", {
-              defaultValue: "按状态筛选",
-            })}
-            value={statusFilter}
-            onChange={(e) =>
-              onStatusFilterChange(e.target.value as InvoiceStatus | "")
+          <Select
+            value={statusFilter === "" ? "__all__" : statusFilter}
+            onValueChange={(next) =>
+              onStatusFilterChange(
+                next === "__all__" ? "" : (next as InvoiceStatus),
+              )
             }
-            className="h-8 rounded-full border border-[var(--lk-line)] bg-[var(--lk-page)] px-3 text-[12.5px] font-medium text-[var(--lk-ink-1)]"
           >
-            <option value="">
-              {t("luchikey.invoices.status.all", { defaultValue: "全部状态" })}
-            </option>
-            {INVOICE_STATUSES.map((st) => (
-              <option key={st} value={st}>
-                {invoiceStatusLabel(t, st)}
-              </option>
-            ))}
-          </select>
+            <SelectTrigger
+              aria-label={t("luchikey.invoices.list.filterLabel", {
+                defaultValue: "按状态筛选",
+              })}
+              className="h-8 w-auto min-w-[116px] gap-1.5 rounded-full border border-[color:var(--lk-control-border)] bg-[var(--lk-page)] px-3 text-[12.5px] font-medium text-[var(--lk-ink-1)] hover:border-[color:var(--lk-ink-3)]"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent className="rounded-2xl p-1 shadow-v7-lg">
+              <SelectItem value="__all__" className="rounded-xl py-2">
+                {t("luchikey.invoices.status.all", {
+                  defaultValue: "全部状态",
+                })}
+              </SelectItem>
+              {INVOICE_STATUSES.map((st) => (
+                <SelectItem key={st} value={st} className="rounded-xl py-2">
+                  {invoiceStatusLabel(t, st)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
         </div>
       </div>
 

@@ -160,8 +160,8 @@ export function CheckinMilestones({
         className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-[var(--lk-fill)]"
       >
         <div
-          className="h-full rounded-full bg-[var(--lk-badge-purple-fg)] motion-safe:transition-[width] motion-safe:duration-300"
-          style={{ width: `${meterPercent}%` }}
+          className="h-full w-full origin-left rounded-full bg-[var(--lk-badge-purple-fg)] motion-safe:transition-transform motion-safe:duration-300"
+          style={{ transform: `scaleX(${meterPercent / 100})` }}
         />
       </div>
 

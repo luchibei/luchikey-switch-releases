@@ -1482,6 +1482,11 @@ describe("App integration with MSW", () => {
         dismissGatewayError: vi.fn(),
       }),
       useOptionalRelayAccount: () => null,
+      useRelayTransientState: () => ({
+        loginOpen: false,
+        loginNotice: null,
+        gatewayError: null,
+      }),
     }));
     vi.doMock("@/components/luchikey/account/LoginOverlay", () => ({
       LoginOverlay: () => null,

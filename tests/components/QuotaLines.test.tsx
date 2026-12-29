@@ -321,6 +321,50 @@ describe("reset countdown on the card", () => {
     }
   });
 
+  it("shares a single 30s interval across multiple useNow(true) consumers and cleans up after unmount", () => {
+    vi.setSystemTime(new Date("2026-10-04T10:00:00Z"));
+    const setIntervalSpy = vi.spyOn(globalThis, "setInterval");
+    const clearIntervalSpy = vi.spyOn(globalThis, "clearInterval");
+
+    function Probe({ id }: { id: string }) {
+      const now = useNow(true);
+      return <span data-testid={`now-${id}`}>{now}</span>;
+    }
+
+    try {
+      const { rerender, unmount } = render(
+        <>
+          <Probe id="1" />
+          <Probe id="2" />
+          <Probe id="3" />
+        </>,
+      );
+      expect(setIntervalSpy).toHaveBeenCalledTimes(1);
+      const initial = Number(screen.getByTestId("now-1").textContent);
+
+      act(() => vi.advanceTimersByTime(30_000));
+      expect(Number(screen.getByTestId("now-1").textContent)).toBe(
+        initial + 30_000,
+      );
+      expect(Number(screen.getByTestId("now-2").textContent)).toBe(
+        initial + 30_000,
+      );
+      expect(Number(screen.getByTestId("now-3").textContent)).toBe(
+        initial + 30_000,
+      );
+
+      // 卸载部分消费者仍保持共享单时钟，全部卸载后释放
+      rerender(<Probe id="1" />);
+      expect(clearIntervalSpy).not.toHaveBeenCalled();
+      unmount();
+      expect(clearIntervalSpy).toHaveBeenCalledTimes(1);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      setIntervalSpy.mockRestore();
+      clearIntervalSpy.mockRestore();
+    }
+  });
+
   it("omits pace badge and reserved pace width for exhausted tiers", () => {
     vi.setSystemTime(new Date("2026-10-04T10:00:00Z"));
     const { container } = render(

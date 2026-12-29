@@ -400,7 +400,7 @@ export function AvailableChannelsView({
           value={search}
           onChange={(event) => setSearch(event.target.value)}
           placeholder={t("luchikey.pricing.channels.searchPlaceholder")}
-          className="h-9 rounded-full border-[var(--lk-line)] bg-[var(--lk-fill)] pl-8 pr-9 text-[13px] text-[var(--lk-ink-1)] focus:bg-[var(--lk-page)]"
+          className="h-9 rounded-full border-[color:var(--lk-control-border)] bg-[var(--lk-fill)] pl-8 pr-9 text-[13px] text-[var(--lk-ink-1)] hover:border-[color:var(--lk-ink-3)] focus:bg-[var(--lk-page)]"
         />
         {search && (
           <button

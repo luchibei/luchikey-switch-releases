@@ -103,10 +103,44 @@ describe("useBonusClock", () => {
       wrapper: createWrapper(client),
     });
 
-    vi.setSystemTime(base + 120_000);
-    await act(async () => {
+    const prevVisibilityState = Object.getOwnPropertyDescriptor(
+      document,
+      "visibilityState",
+    );
+    const prevHidden = Object.getOwnPropertyDescriptor(document, "hidden");
+    const setVisibility = (hidden: boolean) => {
+      Object.defineProperty(document, "visibilityState", {
+        configurable: true,
+        value: hidden ? "hidden" : "visible",
+      });
+      Object.defineProperty(document, "hidden", {
+        configurable: true,
+        value: hidden,
+      });
       document.dispatchEvent(new Event("visibilitychange"));
-    });
-    expect(result.current).toBeGreaterThanOrEqual(base + 120_000);
+    };
+
+    try {
+      await act(async () => {
+        setVisibility(true);
+      });
+      vi.setSystemTime(base + 120_000);
+      await act(async () => {
+        setVisibility(false);
+      });
+      expect(result.current).toBeGreaterThanOrEqual(base + 120_000);
+    } finally {
+      if (prevVisibilityState) {
+        Object.defineProperty(document, "visibilityState", prevVisibilityState);
+      } else {
+        delete (document as { visibilityState?: DocumentVisibilityState })
+          .visibilityState;
+      }
+      if (prevHidden) {
+        Object.defineProperty(document, "hidden", prevHidden);
+      } else {
+        delete (document as { hidden?: boolean }).hidden;
+      }
+    }
   });
 });

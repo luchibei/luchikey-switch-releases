@@ -21,7 +21,9 @@ vi.mock("@tauri-apps/api/window", () => ({ getCurrentWindow: () => native }));
 describe("window activity", () => {
   let focusManager: (typeof import("@tanstack/react-query"))["focusManager"];
   let initialize: (typeof import("@/lib/windowActivity"))["initializeWindowActivity"];
+  let isVisible: (typeof import("@/lib/windowActivity"))["isWindowVisible"];
   let subscribeFocus: (typeof import("@/lib/windowActivity"))["subscribeWindowFocus"];
+  let subscribeVisibility: (typeof import("@/lib/windowActivity"))["subscribeWindowVisibility"];
 
   beforeEach(async () => {
     vi.resetModules();
@@ -54,7 +56,9 @@ describe("window activity", () => {
     ({ focusManager } = await import("@tanstack/react-query"));
     ({
       initializeWindowActivity: initialize,
+      isWindowVisible: isVisible,
       subscribeWindowFocus: subscribeFocus,
+      subscribeWindowVisibility: subscribeVisibility,
     } = await import("@/lib/windowActivity"));
   });
 
@@ -297,5 +301,74 @@ describe("window activity", () => {
     native.listener?.({ payload: true });
     await vi.advanceTimersByTimeAsync(0);
     expect(onFocus).toHaveBeenCalledTimes(1);
+  });
+
+  it("falls back to document visibilityState before initialization and deduplicates visibilitychange events", () => {
+    expect(isVisible()).toBe(true);
+    const seen: boolean[] = [];
+    const off = subscribeVisibility((visible) => seen.push(visible));
+    try {
+      const visSpy = vi.spyOn(document, "visibilityState", "get");
+      visSpy.mockReturnValue("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(isVisible()).toBe(false);
+      expect(seen).toEqual([false]);
+
+      visSpy.mockReturnValue("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(isVisible()).toBe(true);
+      expect(seen).toEqual([false, true]);
+    } finally {
+      off();
+    }
+
+    vi.spyOn(document, "visibilityState", "get").mockReturnValue("hidden");
+    document.dispatchEvent(new Event("visibilitychange"));
+    expect(seen).toEqual([false, true]);
+  });
+
+  it("publishes native hide/minimize visibility flips via isWindowVisible and subscribeWindowVisibility even while document stays visible", async () => {
+    initialize();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isVisible()).toBe(true);
+
+    const seen: boolean[] = [];
+    const off = subscribeVisibility((visible) => seen.push(visible));
+    try {
+      // Hidden to tray while document.visibilityState remains "visible"
+      native.isVisible.mockResolvedValue(false);
+      native.visibilityListener?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(isVisible()).toBe(false);
+      expect(seen).toEqual([false]);
+
+      // Repeated hidden refresh does not duplicate notification
+      native.visibilityListener?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(seen).toEqual([false]);
+
+      // Restored from tray
+      native.isVisible.mockResolvedValue(true);
+      native.visibilityListener?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(isVisible()).toBe(true);
+      expect(seen).toEqual([false, true]);
+
+      // Minimized also flips visibility to false
+      native.isMinimized.mockResolvedValue(true);
+      native.resizeListener?.();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(isVisible()).toBe(false);
+      expect(seen).toEqual([false, true, false]);
+    } finally {
+      off();
+    }
+
+    native.isMinimized.mockResolvedValue(false);
+    native.resizeListener?.();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isVisible()).toBe(true);
+    expect(seen).toEqual([false, true, false]);
   });
 });

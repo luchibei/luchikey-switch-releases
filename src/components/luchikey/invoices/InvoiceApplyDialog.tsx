@@ -29,6 +29,13 @@ import {
 import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
 import { isRelayError } from "@/lib/api/relayAccount";
 import {
   INVOICE_PROFILES_MAX,
@@ -1071,28 +1078,41 @@ export function InvoiceApplyDialog({
                     <span className="truncate">{entity || "—"}</span>
                   </div>
                 ) : (
-                  <select
-                    aria-label={t("luchikey.invoices.apply.entity", {
-                      defaultValue: "开票主体",
-                    })}
-                    aria-invalid={fieldErrors.entity ? true : undefined}
-                    aria-describedby={
-                      fieldErrors.entity ? ids.entityErr : undefined
-                    }
-                    value={entity}
+                  <Select
+                    value={entity || undefined}
                     disabled={submitting}
-                    onChange={(e) => {
-                      setEntity(e.target.value);
+                    onValueChange={(next) => {
+                      if (!next) return;
+                      setEntity(next);
                       setFieldErrors((p) => ({ ...p, entity: undefined }));
                     }}
-                    className={FIELD_CLASS}
                   >
-                    {config.entities.map((ent) => (
-                      <option key={ent} value={ent}>
-                        {ent}
-                      </option>
-                    ))}
-                  </select>
+                    <SelectTrigger
+                      aria-label={t("luchikey.invoices.apply.entity", {
+                        defaultValue: "开票主体",
+                      })}
+                      aria-invalid={fieldErrors.entity ? true : undefined}
+                      aria-describedby={
+                        fieldErrors.entity ? ids.entityErr : undefined
+                      }
+                      className={cn(FIELD_CLASS, "w-full")}
+                    >
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent className="rounded-2xl p-1 shadow-v7-lg">
+                      {config.entities
+                        .filter((ent) => ent.trim().length > 0)
+                        .map((ent) => (
+                          <SelectItem
+                            key={ent}
+                            value={ent}
+                            className="rounded-xl py-2"
+                          >
+                            {ent}
+                          </SelectItem>
+                        ))}
+                    </SelectContent>
+                  </Select>
                 )}
                 {fieldErrors.entity && (
                   <FieldError id={ids.entityErr}>

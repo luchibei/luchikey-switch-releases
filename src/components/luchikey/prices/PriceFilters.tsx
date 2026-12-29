@@ -157,7 +157,7 @@ export function PriceFilters({
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={t("luchikey.pricing.searchPlaceholder")}
             className={cn(
-              "h-9 rounded-full border-[var(--lk-line)] bg-[var(--lk-fill)] pl-8 text-[13px] text-[var(--lk-ink-1)] focus:bg-[var(--lk-page)]",
+              "h-9 rounded-full border-[color:var(--lk-control-border)] bg-[var(--lk-fill)] pl-8 text-[13px] text-[var(--lk-ink-1)] hover:border-[color:var(--lk-ink-3)] focus:bg-[var(--lk-page)]",
               search ? "pr-9" : "pr-3",
             )}
           />

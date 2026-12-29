@@ -18,7 +18,7 @@ import type { RelayApiKey, RelayDashboardStats } from "@/lib/api/relayAccount";
 import { formatCount } from "@/lib/luchikey/format";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { cn } from "@/lib/utils";
-import { useRelayAccount } from "../account/RelayAccountProvider";
+import { useRelayTransientState } from "../account/RelayAccountProvider";
 import { useRelayDashboard, useRelayKeys } from "../account/queries";
 import { formatSpend, standardDiffers } from "./homeFormat";
 
@@ -121,7 +121,7 @@ function offlineGlanceItems(t: TFunction): GlanceItem[] {
 
 export function TodayStrip({ onShowOverview }: TodayStripProps) {
   const { t, i18n } = useTranslation();
-  const { gatewayError } = useRelayAccount();
+  const { gatewayError } = useRelayTransientState();
   const dashboard = useRelayDashboard();
   const keys = useRelayKeys();
   const { data, isError } = dashboard;

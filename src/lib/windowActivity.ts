@@ -3,7 +3,16 @@ import { getCurrentWindow } from "@tauri-apps/api/window";
 import { focusManager } from "@tanstack/react-query";
 
 let initialized = false;
+let currentNativeVisible = true;
+let lastPublishedVisible: boolean | null = null;
 const windowFocusListeners = new Set<() => void>();
+const windowVisibilityListeners = new Set<(visible: boolean) => void>();
+
+function isDocumentVisible(): boolean {
+  return typeof document === "undefined"
+    ? true
+    : document.visibilityState !== "hidden" && !document.hidden;
+}
 
 function setWindowActive(active: boolean) {
   const previous = document.documentElement.dataset.windowActive;
@@ -13,6 +22,56 @@ function setWindowActive(active: boolean) {
   if (active && previous === "false") {
     windowFocusListeners.forEach((listener) => listener());
   }
+}
+
+function setWindowVisible(visible: boolean) {
+  if (lastPublishedVisible === visible) return;
+  const hadPrevious = lastPublishedVisible !== null;
+  lastPublishedVisible = visible;
+  if (hadPrevious) {
+    windowVisibilityListeners.forEach((listener) => listener(visible));
+  }
+}
+
+/**
+ * 返回主窗口当前是否真正可见（含原生托盘隐藏 / 最小化态）；
+ * 未初始化时（如单元测试）回退到 `document.visibilityState !== "hidden"`。
+ */
+export function isWindowVisible(): boolean {
+  if (!initialized) {
+    return isDocumentVisible();
+  }
+  return currentNativeVisible && isDocumentVisible();
+}
+
+/**
+ * 窗口可见性（含原生隐藏到托盘 / 最小化与恢复）翻转时通知调用方；
+ * 未初始化时（如单元测试）回退到 `document` 的 `visibilitychange` 事件。
+ */
+export function subscribeWindowVisibility(
+  listener: (visible: boolean) => void,
+): () => void {
+  windowVisibilityListeners.add(listener);
+  let lastFallbackVisible = isDocumentVisible();
+  const onFallbackVisibilityChange = () => {
+    if (initialized) return;
+    const nextVisible = isDocumentVisible();
+    if (nextVisible === lastFallbackVisible) return;
+    lastFallbackVisible = nextVisible;
+    listener(nextVisible);
+  };
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", onFallbackVisibilityChange);
+  }
+  return () => {
+    windowVisibilityListeners.delete(listener);
+    if (typeof document !== "undefined") {
+      document.removeEventListener(
+        "visibilitychange",
+        onFallbackVisibilityChange,
+      );
+    }
+  };
 }
 
 /**
@@ -43,14 +102,16 @@ export function initializeWindowActivity() {
   focusManager.setEventListener((handleFocus) => {
     const currentWindow = isTauri() ? getCurrentWindow() : undefined;
     let focused = document.hasFocus();
-    let nativeVisible = true;
+    currentNativeVisible = true;
+    lastPublishedVisible = null;
     let focusRevision = 0;
     let visibilityRevision = 0;
     let disposed = false;
     const unlisteners: (() => void)[] = [];
     const update = () => {
-      const visible = nativeVisible && document.visibilityState !== "hidden";
+      const visible = currentNativeVisible && isDocumentVisible();
       setWindowActive(focused && visible);
+      setWindowVisible(visible);
       handleFocus(visible);
     };
     const refreshVisibility = async () => {
@@ -62,7 +123,7 @@ export function initializeWindowActivity() {
           currentWindow.isMinimized(),
         ]);
         if (disposed || visibilityRevision !== revision) return;
-        nativeVisible = visible && !minimized;
+        currentNativeVisible = visible && !minimized;
         update();
       } catch (error) {
         console.error("Failed to read window visibility", error);
@@ -136,6 +197,9 @@ export function initializeWindowActivity() {
 
     return () => {
       disposed = true;
+      initialized = false;
+      currentNativeVisible = true;
+      lastPublishedVisible = null;
       window.removeEventListener("focus", onFocus);
       window.removeEventListener("blur", onBlur);
       document.removeEventListener("visibilitychange", onVisibilityChange);

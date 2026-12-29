@@ -48,6 +48,7 @@ import {
 } from "./MirrorOriginMenu";
 import {
   PAGE_FADE_DURATION_MS,
+  SKELETON_REVEAL_DURATION_MS,
   ShellRailContext,
   WALLET_EXPANDED_WIDTH,
   WALLET_RAIL_WIDTH,
@@ -84,6 +85,50 @@ export interface LuchiKeyShellProps extends WalletPaneProps {
   };
   /** 白纸里的内容（环境变量警告条、当前页、更新提示） */
   children: ReactNode;
+}
+
+const SKELETON_CANDIDATE_SELECTOR =
+  "[data-lk-skeleton], .motion-safe\\:animate-pulse, .animate-pulse";
+
+function isReducedMotion(): boolean {
+  return Boolean(
+    typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches,
+  );
+}
+
+function isSkeletonElement(el: Element): boolean {
+  if (el.hasAttribute("data-lk-skeleton")) return true;
+  const cls = el.classList;
+  if (
+    !cls.contains("motion-safe:animate-pulse") &&
+    !cls.contains("animate-pulse")
+  ) {
+    return false;
+  }
+  if (cls.contains("lk-status-shape")) return false;
+  if (cls.contains("h-2") && cls.contains("w-2")) return false;
+  return true;
+}
+
+function containsSkeletonNode(node: Node): boolean {
+  if (!(node instanceof HTMLElement)) return false;
+  if (isSkeletonElement(node)) return true;
+  const candidates = node.querySelectorAll(SKELETON_CANDIDATE_SELECTOR);
+  for (const candidate of Array.from(candidates)) {
+    if (isSkeletonElement(candidate)) return true;
+  }
+  return false;
+}
+
+function findPageFadeTarget(stage: HTMLElement): HTMLElement {
+  return (
+    stage.querySelector<HTMLElement>(".lk-page-scroll") ??
+    stage.querySelector<HTMLElement>(
+      "[data-page-header] ~ #main-content, [data-page-header] ~ .scroll-stable",
+    ) ??
+    stage
+  );
 }
 
 /** 挂着时给 <html> 加 data-lk-shell="on"（theme.css 的外壳规则看它），卸载时拿掉 */
@@ -127,6 +172,7 @@ export function LuchiKeyShell({
   const pageKey = `${pane.view}:${pane.view === "settings" ? settingsSection : pane.activeApp}`;
   const prevPageKeyRef = useRef(pageKey);
   const pageFadeRef = useRef<Animation | null>(null);
+  const skipSkeletonBatchRef = useRef(false);
   const inSettings = pane.view === "settings";
   const relayAccount = useOptionalRelayAccount();
   const signedIn = Boolean(relayAccount?.signedIn);
@@ -156,24 +202,35 @@ export function LuchiKeyShell({
     }
   }, [mainRef, walletWidth]);
 
-  // 白纸主区切页加 120ms motion-safe GPU opacity 淡入（不重建子树，不影响冷启首帧）
+  // 白纸主区切页：淡入下沉至 .lk-page-scroll（opacity 0→1 + translate3d(0,4px,0)→0、140ms），
+  // 保持 80px SheetHeader 稳态零闪烁，不影响冷启首帧并自动遵循 prefers-reduced-motion
   useLayoutEffect(() => {
     if (prevPageKeyRef.current === pageKey) return;
     prevPageKeyRef.current = pageKey;
+    skipSkeletonBatchRef.current = true;
+    queueMicrotask(() => {
+      skipSkeletonBatchRef.current = false;
+    });
     const stage = pageStageRef.current;
     pageFadeRef.current?.cancel();
     pageFadeRef.current = null;
-    if (
-      !stage ||
-      typeof stage.animate !== "function" ||
-      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
-    ) {
+    if (!stage || isReducedMotion()) {
       return;
     }
-    const animation = stage.animate([{ opacity: 0 }, { opacity: 1 }], {
-      duration: PAGE_FADE_DURATION_MS,
-      easing: WALLET_TOGGLE_EASING,
-    });
+    const target = findPageFadeTarget(stage);
+    if (typeof target.animate !== "function") {
+      return;
+    }
+    const animation = target.animate(
+      [
+        { opacity: 0, transform: "translate3d(0, 4px, 0)" },
+        { opacity: 1, transform: "translate3d(0, 0, 0)" },
+      ],
+      {
+        duration: PAGE_FADE_DURATION_MS,
+        easing: WALLET_TOGGLE_EASING,
+      },
+    );
     pageFadeRef.current = animation;
     const clear = () => {
       if (pageFadeRef.current === animation) pageFadeRef.current = null;
@@ -181,6 +238,61 @@ export function LuchiKeyShell({
     animation.onfinish = clear;
     animation.oncancel = clear;
   }, [pageKey]);
+
+  // 骨架切真实数据：同容器内骨架节点卸载并换入真实内容时补 160ms opacity: 0.65→1 轻量交融
+  useEffect(() => {
+    const stage = pageStageRef.current;
+    if (!stage || typeof MutationObserver === "undefined") return;
+    const running = new Set<Animation>();
+    const observer = new MutationObserver((records) => {
+      if (skipSkeletonBatchRef.current) {
+        skipSkeletonBatchRef.current = false;
+        return;
+      }
+      if (isReducedMotion()) return;
+      const skeletonTargets = new Set<Node>();
+      for (const record of records) {
+        if (record.removedNodes.length === 0) continue;
+        for (const removed of Array.from(record.removedNodes)) {
+          if (containsSkeletonNode(removed)) {
+            skeletonTargets.add(record.target);
+            break;
+          }
+        }
+      }
+      if (skeletonTargets.size === 0) return;
+      const toReveal = new Set<HTMLElement>();
+      for (const record of records) {
+        if (record.addedNodes.length === 0) continue;
+        if (!skeletonTargets.has(record.target)) continue;
+        for (const added of Array.from(record.addedNodes)) {
+          if (!(added instanceof HTMLElement)) continue;
+          if (added.getAttribute("aria-hidden") === "true") continue;
+          if (containsSkeletonNode(added)) continue;
+          toReveal.add(added);
+        }
+      }
+      for (const el of toReveal) {
+        if (typeof el.animate !== "function") continue;
+        const anim = el.animate([{ opacity: 0.65 }, { opacity: 1 }], {
+          duration: SKELETON_REVEAL_DURATION_MS,
+          easing: WALLET_TOGGLE_EASING,
+        });
+        running.add(anim);
+        const done = () => running.delete(anim);
+        anim.onfinish = done;
+        anim.oncancel = done;
+      }
+    });
+    observer.observe(stage, { childList: true, subtree: true });
+    return () => {
+      observer.disconnect();
+      for (const anim of running) {
+        anim.cancel();
+      }
+      running.clear();
+    };
+  }, []);
 
   useEffect(
     () => () => {
@@ -252,13 +364,18 @@ export function LuchiKeyShell({
               tabIndex={-1}
               className="lk-sheet relative isolate flex min-w-0 flex-1 flex-col overflow-hidden focus:outline-none"
             >
-              {!inSettings && signedIn && (
-                <div className="mx-5 mt-3 shrink-0 empty:hidden">
-                  <Suspense fallback={null}>
-                    <AnnouncementTicker />
-                  </Suspense>
+              <div
+                data-lk-ticker-slot=""
+                className="lk-ticker-slot mx-5 shrink-0"
+              >
+                <div className="min-h-0 overflow-hidden">
+                  {!inSettings && signedIn && (
+                    <Suspense fallback={null}>
+                      <AnnouncementTicker />
+                    </Suspense>
+                  )}
                 </div>
-              )}
+              </div>
               {!inSettings && gatewayBanner && (
                 <div
                   role="status"

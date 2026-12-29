@@ -60,6 +60,8 @@ import { usePiCurrentState } from "@/lib/query/pi";
 import { useQoderOfficialCards } from "@/lib/query/qoder";
 import { useCodebuddyOfficialCards } from "@/lib/query/codebuddy";
 import { useStepcodeOfficialCards } from "@/lib/query/stepcode";
+import { xaiAuthStatusQueryOptions } from "@/lib/query/managedAuth";
+import { PROVIDER_TYPES } from "@/config/constants";
 import { resolveManagedAccountId } from "@/lib/authBinding";
 import { isOfficialAccount } from "@/utils/providerCapabilities";
 import { isHermesReadOnlyProvider } from "@/config/hermesProviderMeta";
@@ -234,6 +236,28 @@ export function ProviderList({
     );
   const { state: stepcodeAccounts, switchAccount: switchStepcodeAccount } =
     useStepcodeOfficialCards(hasStepcodeOfficial);
+  // xAI OAuth 反代卡与绑了 xAI 账号的 Grok 官方卡收敛为列表级单点 15s 轮询，
+  // 避免 K 张卡片并发挂 K 个错峰定时器。
+  const hasXaiAuthCards = useMemo(
+    () =>
+      Object.values(providers).some(
+        (provider) =>
+          provider.meta?.providerType === PROVIDER_TYPES.XAI_OAUTH ||
+          (appId === "grokbuild" &&
+            isOfficialAccount(appId, provider) &&
+            Boolean(
+              resolveManagedAccountId(
+                provider.meta,
+                PROVIDER_TYPES.XAI_OAUTH,
+              )?.trim(),
+            )),
+      ),
+    [appId, providers],
+  );
+  useQuery({
+    ...xaiAuthStatusQueryOptions({ poll: true }),
+    enabled: hasXaiAuthCards,
+  });
   // 累加式应用要等 live 里有哪些供应商读回来（成功或失败）才知道卡片该进哪个分区；
   // 在那之前按加载中画骨架，不然卡片先全落进「可添加」，读回来再整体搬到「已添加」。
   // 一张卡都没有时不用等，直接出空状态

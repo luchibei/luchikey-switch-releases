@@ -1,9 +1,10 @@
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { act, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderCard } from "@/components/providers/ProviderCard";
 import type { ManagedAuthStatus } from "@/lib/api";
+import { xaiAuthStatusQueryOptions } from "@/lib/query/managedAuth";
 import type { Provider } from "@/types";
 import { createTestQueryClient } from "../utils/testQueryClient";
 
@@ -123,12 +124,18 @@ const xaiAccount = (
   requires_reauth: false,
 });
 
+function XaiListPoller() {
+  useQuery(xaiAuthStatusQueryOptions({ poll: true }));
+  return null;
+}
+
 function renderGrokCard(
   provider: Provider,
   options: {
     isCurrent?: boolean;
     planName?: string;
     onConfigureUsage?: (provider: Provider) => void;
+    pollXai?: boolean;
   } = {},
 ) {
   const queryClient = createTestQueryClient();
@@ -143,6 +150,7 @@ function renderGrokCard(
   }
   return render(
     <QueryClientProvider client={queryClient}>
+      {options.pollXai && <XaiListPoller />}
       <ProviderCard
         provider={provider}
         appId="grokbuild"
@@ -229,7 +237,7 @@ describe("ProviderCard Grok Build quota and subscription tier", () => {
     expect(xaiQuotaFooterProps).not.toHaveBeenCalled();
   });
 
-  it("refreshes bound Grok login status while quota is disabled", async () => {
+  it("refreshes bound Grok login status via list-level poller while quota is disabled", async () => {
     const account = xaiAccount("xai-1", "grok@x.ai");
     authGetStatus.mockResolvedValue(xaiStatus([account]));
     const provider = boundGrokOfficial();
@@ -239,7 +247,7 @@ describe("ProviderCard Grok Build quota and subscription tier", () => {
       code: "",
     };
     vi.useFakeTimers();
-    const view = renderGrokCard(provider);
+    const view = renderGrokCard(provider, { pollXai: true });
     try {
       await act(() => vi.advanceTimersByTimeAsync(1));
       expect(screen.getByText("grok@x.ai")).toBeInTheDocument();

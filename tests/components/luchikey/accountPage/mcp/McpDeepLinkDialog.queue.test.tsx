@@ -43,13 +43,17 @@ vi.mock("@/hooks/useTauriEvent", () => ({
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useRelayAccount: () => ({
     signedIn: accountState.signedIn,
-    loginOpen: accountState.loginOpen,
     loading: accountState.loading,
     status: accountState.signedIn
       ? { user: { id: accountState.userId } }
       : null,
     openLogin: openLoginMock,
     reportError: vi.fn(),
+  }),
+  useRelayTransientState: () => ({
+    loginOpen: accountState.loginOpen,
+    loginNotice: null,
+    gatewayError: null,
   }),
 }));
 

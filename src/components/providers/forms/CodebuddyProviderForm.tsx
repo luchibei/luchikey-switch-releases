@@ -405,7 +405,7 @@ export function CodebuddyProviderForm({
       >
         {presetSelector}
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-sm text-danger-text">
             {error}
           </p>
         )}

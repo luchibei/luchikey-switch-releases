@@ -164,7 +164,10 @@ import { NoticePopup } from "@/components/luchikey/notices/NoticePopup";
 import { LocalRoutingNotice } from "@/components/luchikey/LocalRoutingNotice";
 import { LuchiKeyWhatsNewDialog } from "@/components/luchikey/LuchiKeyWhatsNewDialog";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
-import { useOptionalRelayAccount } from "@/components/luchikey/account/RelayAccountProvider";
+import {
+  useOptionalRelayAccount,
+  useRelayTransientState,
+} from "@/components/luchikey/account/RelayAccountProvider";
 import { LuchiKeyShell } from "@/components/luchikey/shell/LuchiKeyShell";
 import { provideAppNavigation } from "@/components/luchikey/appNavigation";
 import { qoderEdition, qoderToolId } from "@/config/qoder";
@@ -380,9 +383,10 @@ function App() {
   const queryClient = useQueryClient();
   const { hasUpdate, isDismissed = false } = useUpdate();
   const relayAccount = useOptionalRelayAccount();
+  const relayTransient = useRelayTransientState();
   const authCovering =
     LUCHIKEY_SHELL_ENABLED &&
-    Boolean(relayAccount && (relayAccount.loading || relayAccount.loginOpen));
+    Boolean(relayAccount?.loading || relayTransient.loginOpen);
   const authCoveringRef = useRef(authCovering);
   authCoveringRef.current = authCovering;
 
@@ -628,10 +632,10 @@ function App() {
   // 换了应用、新面板还没报上来时为 undefined：表单按应用实际生效的模式
   const currentModeView =
     providerModeView?.app === activeApp ? providerModeView.view : undefined;
-  const openAddProvider = (modeView: AppMode | undefined) => {
+  const openAddProvider = useCallback((modeView: AppMode | undefined) => {
     setFormModeView(modeView);
     setIsAddOpen(true);
-  };
+  }, []);
   const currentAppUsesProxy = modeAppId !== null;
   const isCurrentAppTakeoverActive = modeAppId
     ? takeoverStatus?.[modeAppId] || false
@@ -1498,18 +1502,18 @@ function App() {
     setLaunchDashboardOpen(true),
   );
 
-  const handleOpenWebsite = async (url: string) => {
+  const handleOpenWebsite = useCallback(async (url: string) => {
     try {
       await settingsApi.openExternal(url);
     } catch (error) {
       const detail =
         extractErrorMessage(error) ||
-        t("notifications.openLinkFailed", {
+        tRef.current("notifications.openLinkFailed", {
           defaultValue: "链接打开失败",
         });
       toast.error(detail);
     }
-  };
+  }, []);
 
   const handleEditProvider = async ({
     provider,
@@ -2047,26 +2051,45 @@ function App() {
     return null;
   };
 
-  const listCallbacks = {
-    onEdit: (provider: Provider) =>
-      editProviderStore.open(provider, currentModeView),
-    onDelete: (provider: Provider) =>
-      setConfirmAction({ provider, action: "delete" }),
-    onDuplicate: handleDuplicateProvider,
-    onConfigureUsage: openUsageScriptModal,
-    onOpenWebsite: handleOpenWebsite,
-    onOpenTerminal:
-      activeApp === "claude" ||
-      activeApp === "codex" ||
-      activeApp === "agy" ||
-      activeApp === "grokbuild" ||
-      activeApp === "copilot"
-        ? setTerminalProvider
-        : undefined,
-    onCreate: () => openAddProvider(currentModeView),
-    searchOpen: providerSearchOpen,
-    onSearchOpenChange: setProviderSearchOpen,
-  };
+  const handleDuplicateProviderRef = useRef(handleDuplicateProvider);
+  handleDuplicateProviderRef.current = handleDuplicateProvider;
+  const handleDuplicateProviderStable = useCallback(
+    (provider: Provider) => handleDuplicateProviderRef.current(provider),
+    [],
+  );
+
+  const supportsTerminal =
+    activeApp === "claude" ||
+    activeApp === "codex" ||
+    activeApp === "agy" ||
+    activeApp === "grokbuild" ||
+    activeApp === "copilot";
+
+  const listCallbacks = useMemo(
+    () => ({
+      onEdit: (provider: Provider) =>
+        editProviderStore.open(provider, currentModeView),
+      onDelete: (provider: Provider) =>
+        setConfirmAction({ provider, action: "delete" }),
+      onDuplicate: handleDuplicateProviderStable,
+      onConfigureUsage: openUsageScriptModal,
+      onOpenWebsite: handleOpenWebsite,
+      onOpenTerminal: supportsTerminal ? setTerminalProvider : undefined,
+      onCreate: () => openAddProvider(currentModeView),
+      searchOpen: providerSearchOpen,
+      onSearchOpenChange: setProviderSearchOpen,
+    }),
+    [
+      currentModeView,
+      editProviderStore,
+      handleDuplicateProviderStable,
+      handleOpenWebsite,
+      openAddProvider,
+      openUsageScriptModal,
+      providerSearchOpen,
+      supportsTerminal,
+    ],
+  );
 
   const renderProviderList = () => {
     const startupFailure = modeAppId
@@ -2450,7 +2473,7 @@ function App() {
     () => (useAppWindowControls ? <WindowControls /> : null),
     [useAppWindowControls],
   );
-  const gatewayError = relayAccount?.gatewayError ?? null;
+  const gatewayError = relayTransient.gatewayError;
   const retryGateway = relayAccount?.retryGateway;
   const dismissGatewayError = relayAccount?.dismissGatewayError;
   const gatewayBanner = useMemo(

@@ -38,6 +38,9 @@ function formatPlanLabel(plan?: string | null): string | null {
   return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
+const GROKBUILD_DESKTOP_IDLE_POLL_MS = 15_000;
+const GROKBUILD_DESKTOP_ACTIVE_POLL_MS = 5_000;
+
 /**
  * 授权中心的 Grok Build Desktop 账号组：
  * 收录并切换 `%APPDATA%\Cursor\User\globalStorage\state.vscdb` 中的桌面端登录快照。
@@ -48,6 +51,16 @@ export function GrokBuildDesktopAccountSection({
 }: GrokBuildDesktopAccountSectionProps) {
   const { t, i18n } = useTranslation();
   const queryClient = useQueryClient();
+  const [addHint, setAddHint] = React.useState<AddHint>(null);
+  const [removeTarget, setRemoveTarget] =
+    React.useState<ManagedAccountRemoveTarget | null>(null);
+
+  const { data: desktopStatus } = useQuery({
+    queryKey: ["grokbuild-desktop-status"],
+    queryFn: () => settingsApi.getGrokBuildDesktopStatus(),
+    staleTime: 30_000,
+  });
+  const desktopUninstalled = desktopStatus?.installed === false;
   const {
     accounts,
     defaultAccountId,
@@ -58,27 +71,30 @@ export function GrokBuildDesktopAccountSection({
     setDefaultAccount,
     removeAccount,
     refetchStatus,
-  } = useManagedAuth(PROVIDER);
+  } = useManagedAuth(PROVIDER, undefined, undefined, {
+    statusRefetchInterval: desktopUninstalled
+      ? (status) =>
+          (status?.accounts.length ?? 0) === 0
+            ? false
+            : GROKBUILD_DESKTOP_IDLE_POLL_MS
+      : GROKBUILD_DESKTOP_IDLE_POLL_MS,
+  });
   const accountUsers = useManagedAccountUsers(PROVIDER, defaultAccountId);
+  const stopPolling = desktopUninstalled && accounts.length === 0;
   const { data: live } = useQuery({
     queryKey: GROKBUILD_DESKTOP_LIVE_KEY,
     queryFn: authApi.grokbuildDesktopAccountLiveState,
-    refetchInterval: 5_000,
-  });
-
-  const { data: desktopStatus } = useQuery({
-    queryKey: ["grokbuild-desktop-status"],
-    queryFn: () => settingsApi.getGrokBuildDesktopStatus(),
-    staleTime: 30_000,
+    // 未安装且无已收录账号时停掉轮询，避免空转读盘和 tasklist 子进程；
+    // 已安装态空闲按 15s 收敛，仅在桌面端运行或等待新登录时保持 5s 实时刷新。
+    refetchInterval: stopPolling
+      ? false
+      : (query) =>
+          query.state.data?.running || addHint !== null
+            ? GROKBUILD_DESKTOP_ACTIVE_POLL_MS
+            : GROKBUILD_DESKTOP_IDLE_POLL_MS,
   });
   const notInstalled =
-    desktopStatus?.installed === false &&
-    live?.signedIn === false &&
-    accounts.length === 0;
-
-  const [addHint, setAddHint] = React.useState<AddHint>(null);
-  const [removeTarget, setRemoveTarget] =
-    React.useState<ManagedAccountRemoveTarget | null>(null);
+    desktopUninstalled && live?.signedIn === false && accounts.length === 0;
 
   const refresh = async () => {
     await refetchStatus();

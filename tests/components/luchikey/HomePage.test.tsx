@@ -124,7 +124,7 @@ vi.mock("@/lib/toast", () => ({ toast }));
 
 import {
   RelayAccountProvider,
-  useRelayAccount,
+  useRelayTransientState,
 } from "@/components/luchikey/account/RelayAccountProvider";
 import { HomePage } from "@/components/luchikey/home/HomePage";
 import { takeCreateKeyRequest } from "@/components/luchikey/keys/createKeyIntent";
@@ -253,7 +253,7 @@ const currentByApp: Record<string, string> = {
 };
 
 function LoginProbe() {
-  const { loginOpen } = useRelayAccount();
+  const { loginOpen } = useRelayTransientState();
   return <output data-testid="login-open">{String(loginOpen)}</output>;
 }
 

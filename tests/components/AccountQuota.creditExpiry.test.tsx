@@ -311,13 +311,13 @@ describe("WorkBuddy and CodeBuddy live credit expiry updates", () => {
       <CodebuddyAccountQuotaFooter accountId="cb-1" />,
     );
     expect(screen.getByText(/300 credits expire Nov 15/i)).toBeInTheDocument();
-    expect(container.querySelector(".text-orange-500")).toBeNull();
+    expect(container.querySelector(".text-warning-text")).toBeNull();
 
     act(() => {
       vi.advanceTimersByTime(60_000);
     });
 
-    expect(screen.getByText("Nov 15")).toHaveClass("text-orange-500");
+    expect(screen.getByText("Nov 15")).toHaveClass("text-warning-text");
   });
 
   it("updates breakdown popover countdowns live and transitions cleanly when the first pack expires", () => {
@@ -443,7 +443,7 @@ describe("WorkBuddy and CodeBuddy live credit expiry updates", () => {
       vi.advanceTimersByTime(60_000);
     });
     expect(screen.getByText(/300 credits expire/i)).toBeInTheDocument();
-    expect(screen.getByText("Nov 15")).toHaveClass("text-orange-500");
+    expect(screen.getByText("Nov 15")).toHaveClass("text-warning-text");
 
     // Once the pack expires, the stale timestamp resumes.
     act(() => {

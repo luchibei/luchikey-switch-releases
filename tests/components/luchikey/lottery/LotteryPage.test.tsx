@@ -77,6 +77,9 @@ function renderPage() {
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", EDITION_MESSAGES.zh, true, true);
+  if (!Element.prototype.scrollIntoView) {
+    Element.prototype.scrollIntoView = () => {};
+  }
 });
 
 beforeEach(() => {
@@ -417,7 +420,10 @@ describe("LotteryPage records", () => {
     await waitFor(() =>
       expect(lotteryApi.records).toHaveBeenCalledWith(2, null),
     );
-    await userEvent.selectOptions(screen.getByLabelText("奖池"), "2");
+    await userEvent.click(screen.getByRole("combobox", { name: "奖池" }));
+    await userEvent.click(
+      await screen.findByRole("option", { name: "累计池" }),
+    );
     await waitFor(() => expect(lotteryApi.records).toHaveBeenCalledWith(1, 2));
 
     await userEvent.click(
@@ -455,7 +461,10 @@ describe("LotteryPage records", () => {
     expect(screen.getByText("全池奖品")).toBeInTheDocument();
 
     // 切到奖池 2 后，管理员下线了奖池 2（只剩 1 个奖池）：筛选下拉框卸载的同时，列表切回全部奖池
-    await userEvent.selectOptions(screen.getByLabelText("奖池"), "2");
+    await userEvent.click(screen.getByRole("combobox", { name: "奖池" }));
+    await userEvent.click(
+      await screen.findByRole("option", { name: "累计池" }),
+    );
     expect(await screen.findByText("二号池奖品")).toBeInTheDocument();
     lotteryApi.pools.mockResolvedValue([pool({ id: 1, name: "单笔池" })]);
     await act(async () => {

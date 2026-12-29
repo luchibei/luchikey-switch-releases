@@ -33,6 +33,11 @@ vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
   useOptionalRelayAccount: () => account,
   useRelayAccountActions: () => account,
   useRelayErrorReporter: () => () => {},
+  useRelayTransientState: () => ({
+    loginOpen: account.loginOpen,
+    loginNotice: null,
+    gatewayError: null,
+  }),
 }));
 vi.mock("@/components/luchikey/account/queries", async (importOriginal) => ({
   ...(await importOriginal<
@@ -493,6 +498,9 @@ describe("LuchiKeyShell", () => {
 
     const ticker = await screen.findByTestId("lk-announcement-ticker");
     expect(document.getElementById("content-area")).toContainElement(ticker);
+    expect(document.querySelector("[data-lk-ticker-slot]")).toContainElement(
+      ticker,
+    );
     expect(ticker).toHaveTextContent("全站线路升级");
 
     rerender(
@@ -519,9 +527,11 @@ describe("LuchiKeyShell", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("animates wallet collapse on composite layer (200ms) and page switches (120ms), respecting reduced motion", async () => {
+  it("animates wallet collapse/expand (hiding mainEl shadow on expand), page scroll reveal (140ms), and skeleton-to-data crossfade (160ms), respecting reduced motion", async () => {
     const user = userEvent.setup();
-    const animateSpy = vi.fn().mockImplementation(() => {
+    const animatedTargets: HTMLElement[] = [];
+    const animateSpy = vi.fn().mockImplementation(function (this: HTMLElement) {
+      animatedTargets.push(this);
       const anim = {
         cancel: vi.fn(),
         onfinish: null as (() => void) | null,
@@ -552,7 +562,10 @@ describe("LuchiKeyShell", () => {
               onSelectSettingsSection={vi.fn()}
               onExitSettings={vi.fn()}
             >
-              <p>home-body</p>
+              <header className="lk-sheet-header">home-header</header>
+              <div className="lk-page-scroll">
+                <p>home-body</p>
+              </div>
             </LuchiKeyShell>
           </WindowChromeProvider>
         </QueryClientProvider>,
@@ -565,6 +578,7 @@ describe("LuchiKeyShell", () => {
       await user.click(screen.getByRole("button", { name: "收起钱包栏" }));
       const cover = document.querySelector("[data-lk-wallet-cover]");
       expect(cover).not.toBeNull();
+      expect(mainRef.current?.style.boxShadow).toBe("");
       expect(animateSpy).toHaveBeenCalledWith(
         [
           { transform: "translate3d(0, 0, 0)" },
@@ -580,8 +594,20 @@ describe("LuchiKeyShell", () => {
       act(() => coverAnim.onfinish?.());
       expect(document.querySelector("[data-lk-wallet-cover]")).toBeNull();
 
-      // 切换页面触发 120ms opacity 淡入
+      // 展开钱包栏期间临时隐藏 mainEl box-shadow 消除左缘阴影缝，结束后恢复
       animateSpy.mockClear();
+      animatedTargets.length = 0;
+      await user.click(screen.getByRole("button", { name: "展开钱包栏" }));
+      expect(mainRef.current?.style.boxShadow).toBe("none");
+      const expandAnim = animateSpy.mock.results[0].value as {
+        onfinish: (() => void) | null;
+      };
+      act(() => expandAnim.onfinish?.());
+      expect(mainRef.current?.style.boxShadow).toBe("");
+
+      // 切换页面：淡入下沉至 .lk-page-scroll（140ms + translate3d(0,4px,0)→0），页头不参与动画
+      animateSpy.mockClear();
+      animatedTargets.length = 0;
       rerender(
         <QueryClientProvider client={client}>
           <WindowChromeProvider controls={null} placement="strip">
@@ -596,17 +622,65 @@ describe("LuchiKeyShell", () => {
               onSelectSettingsSection={vi.fn()}
               onExitSettings={vi.fn()}
             >
-              <p>keys-body</p>
+              <header className="lk-sheet-header">keys-header</header>
+              <div className="lk-page-scroll">
+                <div aria-hidden="true">
+                  <div className="h-12 motion-safe:animate-pulse" />
+                </div>
+              </div>
             </LuchiKeyShell>
           </WindowChromeProvider>
         </QueryClientProvider>,
       );
+      expect(animatedTargets).toHaveLength(1);
+      expect(animatedTargets[0]).toHaveClass("lk-page-scroll");
+      expect(animatedTargets[0]).not.toHaveAttribute("data-lk-page-stage");
       expect(animateSpy).toHaveBeenCalledWith(
-        [{ opacity: 0 }, { opacity: 1 }],
-        { duration: 120, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+        [
+          { opacity: 0, transform: "translate3d(0, 4px, 0)" },
+          { opacity: 1, transform: "translate3d(0, 0, 0)" },
+        ],
+        { duration: 140, easing: "cubic-bezier(0.2, 0, 0, 1)" },
       );
 
-      // prefers-reduced-motion: reduce 时跳过折叠盖板与切页淡入动画
+      // 骨架切真实数据：同页内骨架卸载并换入真实内容，补 160ms opacity: 0.65→1 交融
+      await act(async () => {
+        await Promise.resolve();
+      });
+      animateSpy.mockClear();
+      animatedTargets.length = 0;
+      rerender(
+        <QueryClientProvider client={client}>
+          <WindowChromeProvider controls={null} placement="strip">
+            <LuchiKeyShell
+              view="lkKeys"
+              activeApp="claude"
+              visibleApps={RELAY_TOOLS}
+              settingsSection="general"
+              mainRef={mainRef}
+              onSelectApp={vi.fn()}
+              onSelectPage={vi.fn()}
+              onSelectSettingsSection={vi.fn()}
+              onExitSettings={vi.fn()}
+            >
+              <header className="lk-sheet-header">keys-header</header>
+              <div className="lk-page-scroll">
+                <section data-testid="real-keys-list">real-keys</section>
+              </div>
+            </LuchiKeyShell>
+          </WindowChromeProvider>
+        </QueryClientProvider>,
+      );
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(animateSpy).toHaveBeenCalledWith(
+        [{ opacity: 0.65 }, { opacity: 1 }],
+        { duration: 160, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+      expect(animatedTargets[0]).toBe(screen.getByTestId("real-keys-list"));
+
+      // prefers-reduced-motion: reduce 时跳过折叠盖板、切页淡入与骨架交融动画
       const originalMatchMedia = window.matchMedia;
       window.matchMedia = ((query: string) => ({
         matches: query === "(prefers-reduced-motion: reduce)",
@@ -620,7 +694,7 @@ describe("LuchiKeyShell", () => {
       })) as unknown as typeof window.matchMedia;
       try {
         animateSpy.mockClear();
-        await user.click(screen.getByRole("button", { name: "展开钱包栏" }));
+        await user.click(screen.getByRole("button", { name: "收起钱包栏" }));
         rerender(
           <QueryClientProvider client={client}>
             <WindowChromeProvider controls={null} placement="strip">
@@ -635,11 +709,42 @@ describe("LuchiKeyShell", () => {
                 onSelectSettingsSection={vi.fn()}
                 onExitSettings={vi.fn()}
               >
-                <p>wallet-body</p>
+                <header className="lk-sheet-header">wallet-header</header>
+                <div className="lk-page-scroll">
+                  <div className="motion-safe:animate-pulse" />
+                </div>
               </LuchiKeyShell>
             </WindowChromeProvider>
           </QueryClientProvider>,
         );
+        await act(async () => {
+          await Promise.resolve();
+        });
+        rerender(
+          <QueryClientProvider client={client}>
+            <WindowChromeProvider controls={null} placement="strip">
+              <LuchiKeyShell
+                view="lkWallet"
+                activeApp="claude"
+                visibleApps={RELAY_TOOLS}
+                settingsSection="general"
+                mainRef={mainRef}
+                onSelectApp={vi.fn()}
+                onSelectPage={vi.fn()}
+                onSelectSettingsSection={vi.fn()}
+                onExitSettings={vi.fn()}
+              >
+                <header className="lk-sheet-header">wallet-header</header>
+                <div className="lk-page-scroll">
+                  <p>wallet-body</p>
+                </div>
+              </LuchiKeyShell>
+            </WindowChromeProvider>
+          </QueryClientProvider>,
+        );
+        await act(async () => {
+          await Promise.resolve();
+        });
         expect(animateSpy).not.toHaveBeenCalled();
         expect(document.querySelector("[data-lk-wallet-cover]")).toBeNull();
       } finally {

@@ -11,13 +11,16 @@ beforeAll(() => {
 const fillOf = (bar: HTMLElement) => bar.firstElementChild as HTMLElement;
 
 describe("QuotaBar", () => {
-  it("exposes the used percentage as a progressbar", () => {
+  it("exposes the used percentage as a progressbar with GPU scaleX fill", () => {
     render(<QuotaBar percent={64} ariaLabel="5 小时额度已用 64%" />);
     const bar = screen.getByRole("progressbar", { name: "5 小时额度已用 64%" });
     expect(bar).toHaveAttribute("aria-valuemin", "0");
     expect(bar).toHaveAttribute("aria-valuemax", "100");
     expect(bar).toHaveAttribute("aria-valuenow", "64");
-    expect(fillOf(bar).style.width).toBe("64%");
+    const fill = fillOf(bar);
+    expect(fill.style.transform).toBe("scaleX(0.64)");
+    expect(fill.className).toContain("origin-left");
+    expect(fill.className).toContain("motion-safe:transition-transform");
   });
 
   it("clamps values outside 0–100", () => {
@@ -30,21 +33,22 @@ describe("QuotaBar", () => {
     );
     const over = screen.getByRole("progressbar", { name: "over" });
     expect(over).toHaveAttribute("aria-valuenow", "100");
-    expect(fillOf(over).style.width).toBe("100%");
+    expect(fillOf(over).style.transform).toBe("scaleX(1)");
 
     const under = screen.getByRole("progressbar", { name: "under" });
     expect(under).toHaveAttribute("aria-valuenow", "0");
-    expect(fillOf(under).style.width).toBe("0%");
+    expect(fillOf(under).style.transform).toBe("scaleX(0)");
 
     const broken = screen.getByRole("progressbar", { name: "broken" });
     expect(broken).toHaveAttribute("aria-valuenow", "0");
+    expect(fillOf(broken).style.transform).toBe("scaleX(0)");
   });
 
-  it("rounds the announced value but keeps the exact width", () => {
+  it("rounds the announced value but keeps the exact scaleX", () => {
     render(<QuotaBar percent={63.6} ariaLabel="partial" />);
     const bar = screen.getByRole("progressbar", { name: "partial" });
     expect(bar).toHaveAttribute("aria-valuenow", "64");
-    expect(fillOf(bar).style.width).toBe("63.6%");
+    expect(fillOf(bar).style.transform).toBe("scaleX(0.636)");
   });
 
   it("falls back to a generic name with the rounded percentage", () => {

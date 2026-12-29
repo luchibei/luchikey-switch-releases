@@ -37,7 +37,7 @@ interface UsageExportDialogProps {
 
 const optionCardClass = (selected: boolean) =>
   cn(
-    "flex cursor-pointer items-start gap-2.5 rounded-control border p-2.5 transition-colors",
+    "flex cursor-pointer items-start gap-2.5 rounded-control border p-2.5 motion-safe:transition-colors",
     selected
       ? "border-border-strong bg-subtle"
       : "border-border hover:bg-[color-mix(in_srgb,var(--bg-subtle)_60%,transparent)]",
@@ -121,7 +121,7 @@ export function UsageExportDialog({
                 checked={format === "xlsx"}
                 disabled={exporting}
                 onChange={() => setFormat("xlsx")}
-                className="mt-0.5"
+                className="ui-radio mt-0.5"
               />
               <span className="flex min-w-0 flex-col gap-0.5">
                 <span className="text-body font-medium text-fg-1">
@@ -141,7 +141,7 @@ export function UsageExportDialog({
                 checked={format === "csv"}
                 disabled={exporting}
                 onChange={() => setFormat("csv")}
-                className="mt-0.5"
+                className="ui-radio mt-0.5"
               />
               <span className="flex min-w-0 flex-col gap-0.5">
                 <span className="text-body font-medium text-fg-1">
@@ -167,7 +167,7 @@ export function UsageExportDialog({
                 checked={scope === "filtered"}
                 disabled={exporting}
                 onChange={() => setScope("filtered")}
-                className="mt-0.5"
+                className="ui-radio mt-0.5"
               />
               <span className="flex min-w-0 flex-col gap-0.5">
                 <span className="text-body font-medium text-fg-1">
@@ -187,7 +187,7 @@ export function UsageExportDialog({
                 checked={scope === "all"}
                 disabled={exporting}
                 onChange={() => setScope("all")}
-                className="mt-0.5"
+                className="ui-radio mt-0.5"
               />
               <span className="flex min-w-0 flex-col gap-0.5">
                 <span className="text-body font-medium text-fg-1">

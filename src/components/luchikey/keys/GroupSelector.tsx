@@ -328,7 +328,7 @@ export function GroupSelector({
                     "mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border motion-safe:transition-colors",
                     isSelected
                       ? "border-[var(--lk-navy)] bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
-                      : "border-[var(--lk-line-strong)] bg-[var(--lk-page)]",
+                      : "border-[color:var(--lk-control-border)] bg-[var(--lk-page)]",
                   )}
                 >
                   {isSelected && <Check className="h-2.5 w-2.5 stroke-[3]" />}

@@ -1,4 +1,11 @@
-import { useState, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { createPortal } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { SegmentedSwitch } from "@/components/luchikey/kit";
 import { ShellHeaderAddonContext } from "@/components/shell/AppPageHeader";
@@ -16,12 +23,46 @@ interface UsageSectionProps {
 }
 
 /**
+ * 承载常驻 Portal 宿主节点：在账户用量 / 本机统计两条分支的页头之间搬运同一个
+ * SegmentedSwitch DOM 容器，避免切 Tab 时卸载重建导致滑块瞬跳。
+ */
+function SwitcherSlot({
+  host,
+  onAttachedChange,
+}: {
+  host: HTMLSpanElement | null;
+  onAttachedChange: (attached: boolean) => void;
+}) {
+  const slotRef = useRef<HTMLSpanElement>(null);
+  useLayoutEffect(() => {
+    const slot = slotRef.current;
+    if (!slot || !host) return;
+    slot.appendChild(host);
+    onAttachedChange(true);
+    return () => {
+      if (host.parentNode === slot) {
+        slot.removeChild(host);
+        onAttachedChange(false);
+      }
+    };
+  }, [host, onAttachedChange]);
+  return <span ref={slotRef} className="inline-flex shrink-0" />;
+}
+
+/**
  * 外壳里的「用量」：默认是账户用量（网关的记录，原生页面），第二个页签是本机统计
  * （上游的用量页，读本机日志）。切换放在两边页头标题的后面，位置一样。
  */
 export function UsageSection({ tab, onTabChange, local }: UsageSectionProps) {
   const { t } = useTranslation();
   const [exportBusy, setExportBusy] = useState(false);
+  const [portalHost] = useState<HTMLSpanElement | null>(() => {
+    if (typeof document === "undefined") return null;
+    const node = document.createElement("span");
+    node.className = "inline-flex shrink-0";
+    return node;
+  });
+  const [mountedInSlot, setMountedInSlot] = useState(false);
 
   const handleTabChange = (next: UsageTab) => {
     if (next !== tab && exportBusy) {
@@ -30,6 +71,13 @@ export function UsageSection({ tab, onTabChange, local }: UsageSectionProps) {
     }
     onTabChange(next);
   };
+
+  const slot = useMemo(
+    () => (
+      <SwitcherSlot host={portalHost} onAttachedChange={setMountedInSlot} />
+    ),
+    [portalHost],
+  );
 
   const switcher = (
     <SegmentedSwitch<UsageTab>
@@ -43,16 +91,18 @@ export function UsageSection({ tab, onTabChange, local }: UsageSectionProps) {
     />
   );
 
-  if (tab === "local") {
-    return (
-      <ShellHeaderAddonContext.Provider value={switcher}>
-        {local}
-      </ShellHeaderAddonContext.Provider>
-    );
-  }
   return (
-    <ExportBusyContext.Provider value={setExportBusy}>
-      <AccountUsagePage switcher={switcher} />
-    </ExportBusyContext.Provider>
+    <>
+      {tab === "local" ? (
+        <ShellHeaderAddonContext.Provider value={slot}>
+          {local}
+        </ShellHeaderAddonContext.Provider>
+      ) : (
+        <ExportBusyContext.Provider value={setExportBusy}>
+          <AccountUsagePage switcher={slot} />
+        </ExportBusyContext.Provider>
+      )}
+      {portalHost && mountedInSlot ? createPortal(switcher, portalHost) : null}
+    </>
   );
 }

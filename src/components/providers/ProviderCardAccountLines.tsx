@@ -386,7 +386,7 @@ export function CopilotAccountSubtitle({
   return fallback;
 }
 
-/** xAI OAuth (SuperGrok 反代) 卡副标题，挂载期间按 15 秒轮询同步过期/默认号切换状态。 */
+/** xAI OAuth (SuperGrok 反代) 卡副标题，订阅列表级单点 15s 轮询维护的账号状态缓存。 */
 export function XaiAccountSubtitle({
   providerName,
   accountId,

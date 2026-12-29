@@ -466,7 +466,7 @@ export function QoderProviderForm({
       >
         {!isEdit && presetSelector}
         {error && (
-          <p role="alert" className="text-sm text-destructive">
+          <p role="alert" className="text-sm text-danger-text">
             {error}
           </p>
         )}
@@ -696,7 +696,7 @@ export function QoderProviderForm({
                               variant="ghost"
                               size="icon"
                               aria-label={t("common.delete")}
-                              className="h-9 w-9 shrink-0 text-fg-2 hover:text-destructive"
+                              className="h-9 w-9 shrink-0 text-fg-2 hover:text-danger-text"
                               onClick={() => {
                                 updateProvider({
                                   models: models.filter(

@@ -43,12 +43,12 @@ import { useNow } from "./useNow";
 
 export { useNow };
 
-/** 沿用 v3 的绿 / 橙 / 红：全灰时几档额度看不出差别（用户反馈） */
+/** 沿用 v3 的绿 / 橙 / 红语义：使用 AA 级语义文字色 token，确保浅深色均达标 */
 export const TONE_TEXT: Record<QuotaTone, string> = {
-  normal: "text-green-600 dark:text-green-400",
+  normal: "text-success-text",
   muted: "text-fg-3",
-  warning: "text-orange-500 dark:text-orange-400",
-  danger: "text-red-500 dark:text-red-400",
+  warning: "text-warning-text",
+  danger: "text-danger-text",
   plain: "",
 };
 

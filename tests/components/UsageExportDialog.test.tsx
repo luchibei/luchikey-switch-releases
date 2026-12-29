@@ -127,4 +127,16 @@ describe("UsageExportDialog", () => {
     });
     expect(onClose).not.toHaveBeenCalled();
   });
+
+  it("styles all export radios with ui-radio and guards option card transitions with motion-safe", () => {
+    renderDialog();
+    const radios = screen.getAllByRole("radio");
+    expect(radios).toHaveLength(4);
+    for (const radio of radios) {
+      expect(radio).toHaveClass("ui-radio");
+      expect(radio.closest("label")).toHaveClass(
+        "motion-safe:transition-colors",
+      );
+    }
+  });
 });

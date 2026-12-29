@@ -376,7 +376,7 @@ export function HomePage({
         className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         {/* 右边少 8px：常显的滚动条占了这一条，内容左右看起来还是各留 30px */}
-        <div className="flex flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
+        <div className="mx-auto flex w-full max-w-[1360px] flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
           {topAlertItems.length > 0 && (
             <div
               data-testid="lk-home-alert-stack"

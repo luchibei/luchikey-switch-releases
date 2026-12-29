@@ -320,6 +320,15 @@
   background-color: var(--lk-panel-2);
 }
 
+/* 使用 bg-subtle（无 bg-surface）的浅灰外框（如 ManagedAccountSelect）：内嵌输入框换白底，
+   避免浅色下 --lk-fill 与 bg-subtle 1.00:1 同底 */
+:root[data-lk-shell="on"] .lk-sheet .rounded-panel.bg-subtle,
+:root[data-lk-shell="on"]
+  :is([role="dialog"], [role="alertdialog"])
+  .rounded-panel.bg-subtle {
+  --lk-reskin-field-bg: var(--lk-page);
+}
+
 /* 只有默认色的边线（border-border）换成更淡的；出错、选中这类有意思的边色
    （border-danger、border-border-strong……）保持上游的 */
 :root[data-lk-shell="on"]
@@ -410,8 +419,13 @@
 
 /* 透明底的供应商图标（带描边的那种）放进 46 的白色圆形底（尺寸由 ProviderCard 在外壳里给），
    和页头的图标一样一圈细线 + 一点投影。自带底色的方块图标（如 LuchiKey）不带描边，保持方圆角；
-   深色下垫了白底的近黑图标（dark:bg-white）也不动，不然看不见 */
-:root[data-lk-shell="on"]
+   仅在 .dark 下排除垫了白底的近黑图标（dark:bg-white），浅色模式恢复全部 26 枚 URL 图标的 46px 圆形徽章 */
+:root[data-lk-shell="on"]:not(.dark)
+  .lk-sheet
+  .rounded-panel:has(> .min-h-card)
+  > .min-h-card
+  > span[aria-hidden="true"].border,
+:root[data-lk-shell="on"].dark
   .lk-sheet
   .rounded-panel:has(> .min-h-card)
   > .min-h-card
