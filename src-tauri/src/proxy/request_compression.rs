@@ -587,9 +587,13 @@ mod tests {
     #[test]
     fn host_matcher_strictly_allows_luchikey_subdomains_only() {
         for allowed in [
+            "luchikeyai.com",
+            "LUCHIKEYAI.COM.",
             "sub2api.luchi.cc",
             "api.luchi.cc",
             "edge.us.luchi.cc",
+            "app.luchikey.org",
+            "APP.LUCHIKEY.ORG.",
             "SUB2API.LUCHIKEY.CN.",
             "api.luchikey.cn",
             "sub2api.luchikey.com",
@@ -885,6 +889,61 @@ mod tests {
             );
             assert_eq!(headers_ce(&headers), Some(UPLOAD_ENCODING));
             assert!(body.len() < orig.len());
+        }
+    }
+
+    #[test]
+    fn compresses_all_five_luchikey_domains_across_conversation_post_paths() {
+        let orig = large_json_payload(MIN_COMPRESS_BYTES + 2048);
+        let hosts = [
+            "luchikeyai.com",
+            "LUCHIKEYAI.COM.",
+            "sub2api.luchi.cc",
+            "app.luchikey.org",
+            "sub2api.luchikey.cn",
+            "sub2api.luchikey.com",
+        ];
+        let paths = [
+            "/v1/responses",
+            "/responses",
+            "/v1/messages",
+            "/messages",
+            "/v1/chat/completions",
+            "/chat/completions",
+        ];
+        let suffixes = ["", "?stream=true", "/"];
+
+        for host in hosts {
+            for path in paths {
+                for suffix in suffixes {
+                    let url = format!("https://{host}{path}{suffix}");
+                    let uri: http::Uri = url.parse().expect("valid URI");
+                    let mut headers = json_headers(orig.len());
+                    let mut body = orig.clone();
+                    assert!(
+                        maybe_compress_request_body_with_disabled(
+                            &uri,
+                            &http::Method::POST,
+                            &mut headers,
+                            &mut body,
+                            false,
+                        ),
+                        "expected zstd compression for POST {url}"
+                    );
+                    assert_eq!(headers_ce(&headers), Some(UPLOAD_ENCODING));
+                    assert_eq!(
+                        headers
+                            .get(http::header::CONTENT_LENGTH)
+                            .unwrap()
+                            .to_str()
+                            .unwrap(),
+                        body.len().to_string()
+                    );
+                    assert!(body.len() < orig.len());
+                    let decoded = zstd::decode_all(&body[..]).expect("valid zstd frame");
+                    assert_eq!(decoded, orig, "round-trip mismatch for {url}");
+                }
+            }
         }
     }
 

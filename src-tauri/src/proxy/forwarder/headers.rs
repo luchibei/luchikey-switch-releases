@@ -381,6 +381,45 @@ pub(super) fn should_request_streaming_gzip_with_disabled(
     crate::proxy::request_compression::is_luchikey_gateway_host(&host)
 }
 
+/// Returns true strictly for model-list endpoints (`/models`, `/v1/models`,
+/// `/v1beta/models`, `/gemini/v1beta/models`, `/agy/v1/models`, etc.), ignoring
+/// query strings, fragments, and a single trailing slash. Rejects model detail
+/// and action routes such as `/v1/models/gpt-5` or `/v1beta/models/g:generateContent`.
+pub(super) fn is_models_list_endpoint(endpoint: &str) -> bool {
+    let path = endpoint
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim_end_matches('/');
+    path == "/models" || path.ends_with("/models")
+}
+
+/// Returns true when a forwarded non-streaming `GET .../models` request targeting
+/// a LuchiKey gateway host should default to `Accept-Encoding: gzip` because the
+/// caller omitted `Accept-Encoding` (the pooled reqwest client sets `.no_gzip()`).
+/// Any client- or provider-supplied `Accept-Encoding` header (including `identity`
+/// or `gzip, br`) is preserved untouched.
+pub(super) fn should_default_models_gzip(
+    method: &http::Method,
+    endpoint: &str,
+    upstream_host: Option<&str>,
+    force_identity_encoding: bool,
+    headers: &axum::http::HeaderMap,
+) -> bool {
+    if *method != http::Method::GET
+        || force_identity_encoding
+        || headers.contains_key(http::header::ACCEPT_ENCODING)
+        || !is_models_list_endpoint(endpoint)
+    {
+        return false;
+    }
+    let Some(raw_host) = upstream_host else {
+        return false;
+    };
+    let host = normalized_host_name(raw_host);
+    crate::proxy::request_compression::is_luchikey_gateway_host(&host)
+}
+
 #[cfg(test)]
 pub(super) fn should_force_identity_encoding(
     endpoint: &str,
@@ -1064,5 +1103,134 @@ mod tests {
         assert!(parse_disable_stream_gzip_env(Some(" TRUE ")));
         // Repeated lookups read the cached OnceLock value consistently.
         assert_eq!(stream_gzip_disabled_by_env(), stream_gzip_disabled_by_env());
+    }
+
+    #[test]
+    fn models_list_endpoint_matcher_accepts_list_paths_only() {
+        for list_path in [
+            "/models",
+            "/models/",
+            "/v1/models",
+            "/v1/models?format=codex",
+            "/v1beta/models",
+            "/v1beta/models?pageSize=100",
+            "/gemini/v1beta/models/",
+            "/gemini/v1/models#frag",
+            "/agy/v1/models",
+            "/agy/v1beta/models?key=k",
+        ] {
+            assert!(
+                is_models_list_endpoint(list_path),
+                "expected model list endpoint: {list_path}"
+            );
+        }
+
+        for non_list in [
+            "",
+            "/",
+            "/v1/responses",
+            "/v1/messages",
+            "/v1/models/gpt-5",
+            "/v1beta/models/gemini-2.5-pro:generateContent",
+            "/v1/models_extra",
+            "/models_list",
+            "/v1/models/compact",
+        ] {
+            assert!(
+                !is_models_list_endpoint(non_list),
+                "expected non-list endpoint to be rejected: {non_list}"
+            );
+        }
+    }
+
+    #[test]
+    fn should_default_models_gzip_covers_all_luchikey_hosts_and_preserves_client_header() {
+        let empty = http::HeaderMap::new();
+        for host in [
+            "luchikeyai.com",
+            "LUCHIKEYAI.COM:443",
+            "sub2api.luchi.cc",
+            "app.luchikey.org",
+            "sub2api.luchikey.cn",
+            "sub2api.luchikey.com.",
+        ] {
+            assert!(
+                should_default_models_gzip(
+                    &http::Method::GET,
+                    "/v1beta/models?pageSize=100",
+                    Some(host),
+                    false,
+                    &empty,
+                ),
+                "expected default gzip on GET /v1beta/models for {host}"
+            );
+            assert!(
+                should_default_models_gzip(
+                    &http::Method::GET,
+                    "/v1/models",
+                    Some(host),
+                    false,
+                    &empty,
+                ),
+                "expected default gzip on GET /v1/models for {host}"
+            );
+        }
+
+        // Non-LuchiKey hosts stay untouched
+        for foreign in ["api.openai.com", "api.anthropic.com", "luchi.cc", "evil.test"] {
+            assert!(!should_default_models_gzip(
+                &http::Method::GET,
+                "/v1/models",
+                Some(foreign),
+                false,
+                &empty,
+            ));
+        }
+
+        // Non-GET methods and non-models paths stay untouched
+        for method in [http::Method::POST, http::Method::PUT, http::Method::HEAD] {
+            assert!(!should_default_models_gzip(
+                &method,
+                "/v1/models",
+                Some("luchikeyai.com"),
+                false,
+                &empty,
+            ));
+        }
+        assert!(!should_default_models_gzip(
+            &http::Method::GET,
+            "/v1beta/models/gemini-2.5-pro:generateContent",
+            Some("luchikeyai.com"),
+            false,
+            &empty,
+        ));
+
+        // force_identity_encoding wins
+        assert!(!should_default_models_gzip(
+            &http::Method::GET,
+            "/v1/models",
+            Some("luchikeyai.com"),
+            true,
+            &empty,
+        ));
+
+        // Existing client Accept-Encoding (identity, gzip, br, deflate) is never overwritten
+        for existing in ["identity", "gzip", "gzip, br", "deflate"] {
+            let mut h = http::HeaderMap::new();
+            h.insert(
+                http::header::ACCEPT_ENCODING,
+                http::HeaderValue::from_static(existing),
+            );
+            assert!(
+                !should_default_models_gzip(
+                    &http::Method::GET,
+                    "/v1/models",
+                    Some("luchikeyai.com"),
+                    false,
+                    &h,
+                ),
+                "must preserve explicit Accept-Encoding: {existing}"
+            );
+        }
     }
 }

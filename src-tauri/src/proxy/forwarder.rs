@@ -2822,6 +2822,26 @@ impl RequestForwarder {
             );
         }
 
+        // Default to Accept-Encoding: gzip on non-streaming GET .../models requests
+        // to LuchiKey gateways when neither the client nor provider overrides specified it.
+        // `response_processor::read_decoded_body` transparently decompresses the response.
+        let target_host_for_models_gzip = ordered_headers
+            .get(http::header::HOST)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        if should_default_models_gzip(
+            method,
+            endpoint,
+            target_host_for_models_gzip.as_deref(),
+            force_identity_encoding,
+            &ordered_headers,
+        ) {
+            ordered_headers.insert(
+                http::header::ACCEPT_ENCODING,
+                http::HeaderValue::from_static("gzip"),
+            );
+        }
+
         // After the user's own header overrides, so a session id set there wins.
         fill_command_code_session(&mut ordered_headers, command_code_session);
 
