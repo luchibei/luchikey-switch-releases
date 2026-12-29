@@ -1237,7 +1237,7 @@ pub async fn update_providers_sort_order(
     })
     .await?;
     let synced = crate::mode::controller::sync_stack_order(state.inner(), &app_type).await;
-    crate::tray::refresh_tray_menu(&app_handle);
+    crate::tray::schedule_tray_refresh(&app_handle);
     synced.map_err(|error| {
         format!("排序已保存，但聚合模型顺序没能更新: {error} (Sort order saved, but the aggregated model order could not be updated)")
     })?;

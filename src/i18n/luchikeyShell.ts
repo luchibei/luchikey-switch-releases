@@ -21,6 +21,8 @@ const zh: Messages = {
     mirrorSwitchedTo: "已切换至线路 {{host}}",
     mirrorSwitchedAuto: "已恢复自动选优线路",
     mirrorSwitchFailed: "切换线路失败：{{error}}",
+    moreBanners: "还有 {{count}} 条提示",
+    collapseBanners: "收起提示",
     tray: {
       todayCost: "今日花费",
       subscriptionLeft: "{{group}} 剩 {{percent}}%",
@@ -59,6 +61,8 @@ const zhTW: Messages = {
     mirrorSwitchedTo: "已切換至線路 {{host}}",
     mirrorSwitchedAuto: "已恢復自動選優線路",
     mirrorSwitchFailed: "切換線路失敗：{{error}}",
+    moreBanners: "還有 {{count}} 條提示",
+    collapseBanners: "收起提示",
     tray: {
       todayCost: "今日花費",
       subscriptionLeft: "{{group}} 剩 {{percent}}%",
@@ -97,6 +101,8 @@ const en: Messages = {
     mirrorSwitchedTo: "Switched relay mirror to {{host}}",
     mirrorSwitchedAuto: "Restored automatic mirror selection",
     mirrorSwitchFailed: "Failed to switch mirror: {{error}}",
+    moreBanners: "{{count}} more notice(s)",
+    collapseBanners: "Show fewer",
     tray: {
       todayCost: "Today's spend",
       subscriptionLeft: "{{group}} {{percent}}% left",

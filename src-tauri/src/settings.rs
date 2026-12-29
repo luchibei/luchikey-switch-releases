@@ -596,6 +596,9 @@ pub struct LocalMigrations {
     /// macOS 旧版 AppleScript Login Item 清理迁移标记：仅执行一次，消除每次冷启 `osascript` TCC 弹窗。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub macos_legacy_login_item_cleaned_v1: Option<bool>,
+    /// LuchiKey 默认收口 `managed_apps` 为 4 主力应用（新装）或 DB 感知并集（存量老用户）的一次性迁移标记。
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub luchikey_narrow_managed_apps_v1: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1500,11 +1503,22 @@ impl AppSettings {
             migrations.luchikey_hide_stepcode_v1 = Some(true);
             migrations.luchikey_show_claude_desktop_v1 = Some(true);
             migrations.luchikey_auto_update_default_on_v1 = Some(true);
+            migrations.luchikey_narrow_managed_apps_v1 = true;
             self.unify_codex_session_history = true;
             self.unify_codex_migrate_existing = Some(true);
             self.auto_update_enabled = true;
+            let existing_visible = self.visible_apps.clone();
             if self.visible_apps.is_none() {
                 self.visible_apps = Some(VisibleApps::edition_default());
+            }
+            // 仅对全新安装（`managed_apps.is_none()` 且尚未套用过 `luchikey_edition_defaults_v1`）
+            // 收口为 4 主力应用（若已有显式 `visible_apps` 则并入可见应用）；存量老用户留给
+            // `lib.rs` 在 `Database::init()` 之后执行 DB 感知迁移，严禁在 DB 打开前盲写。
+            if self.managed_apps.is_none() {
+                self.managed_apps = Some(compute_db_aware_narrowed_managed_apps(
+                    existing_visible.as_ref(),
+                    &std::collections::HashSet::new(),
+                ));
             }
             return;
         }
@@ -2085,6 +2099,84 @@ pub fn clear_codex_unify_migrate_existing() -> Result<(), AppError> {
 /// 这个应用归不归 CC Switch 管。门控点一律调 [`crate::scope::app_enabled`]，不要直接调这里。
 pub(crate) fn manages_app(app: &AppType) -> bool {
     read_settings().manages(app)
+}
+
+/// 计算 LuchiKey `managed_apps` 一次性安全收口名单：
+/// `edition_default (4 主力) ∪ 用户 visible_apps 中为 true 的应用 ∪ SQLite 中已有实际数据的应用`，
+/// 保持 `AppType::all()` 规范顺序。
+pub(crate) fn compute_db_aware_narrowed_managed_apps(
+    visible_apps: Option<&VisibleApps>,
+    db_apps: &std::collections::HashSet<AppType>,
+) -> Vec<String> {
+    let edition_defaults = VisibleApps::edition_default();
+    // 不看启用：一次性 DB 感知收口迁移需遍历全部应用以计算并集
+    AppType::all()
+        .filter(|app| {
+            edition_defaults.is_visible(app)
+                || visible_apps.is_some_and(|visible| visible.is_visible(app))
+                || db_apps.contains(app)
+        })
+        .map(|app| app.as_str().to_string())
+        .collect()
+}
+
+/// 存量老用户一次性 DB 感知收口迁移（须在 `Database::init()` 之后、`workbuddy_config` 与
+/// 后台扫盘之前执行）：
+/// - 已置位 `luchikey_narrow_managed_apps_v1`：直接返回 `Ok(false)`；
+/// - 已有显式 `managed_apps`：仅置位标记并落盘，绝不覆盖用户选择；
+/// - `managed_apps.is_none()`：计算 `edition_default ∪ visible_apps(true) ∪ SQLite 已有数据应用`，
+///   落盘并置位标记，确保绝不隐藏任何有数据的存量应用。
+pub(crate) fn migrate_luchikey_narrow_managed_apps_with_db(
+    db: &crate::database::Database,
+) -> Result<bool, AppError> {
+    let needs_db_scan = {
+        let current = read_settings();
+        if current
+            .local_migrations
+            .as_ref()
+            .is_some_and(|m| m.luchikey_narrow_managed_apps_v1)
+        {
+            return Ok(false);
+        }
+        current.managed_apps.is_none()
+    };
+
+    // 在获取设置写锁之前先只读扫描 SQLite，避免锁序嵌套。
+    let prefetched_db_apps = if needs_db_scan {
+        Some(db.apps_with_persisted_data()?)
+    } else {
+        None
+    };
+
+    let mut guard = write_settings();
+    if guard
+        .local_migrations
+        .as_ref()
+        .is_some_and(|m| m.luchikey_narrow_managed_apps_v1)
+    {
+        return Ok(false);
+    }
+
+    let mut next = guard.clone();
+    if next.managed_apps.is_none() {
+        let db_apps = match prefetched_db_apps {
+            Some(apps) => apps,
+            None => db.apps_with_persisted_data()?,
+        };
+        let narrowed = compute_db_aware_narrowed_managed_apps(next.visible_apps.as_ref(), &db_apps);
+        log::info!(
+            "✓ LuchiKey DB-aware managed_apps migration retained {} app(s): {:?}",
+            narrowed.len(),
+            narrowed
+        );
+        next.managed_apps = Some(narrowed);
+    }
+    next.local_migrations
+        .get_or_insert_with(Default::default)
+        .luchikey_narrow_managed_apps_v1 = true;
+    save_settings_file(&next)?;
+    *guard = next;
+    Ok(true)
 }
 
 /// 当前的启用名单；`None`＝全部启用。
@@ -3791,5 +3883,180 @@ mod tests {
                 .and_then(|s| s.has_encryption_key),
             Some(false)
         );
+    }
+
+    #[test]
+    fn fresh_install_edition_defaults_narrow_managed_apps_but_existing_users_wait_for_db() {
+        // 1. 全新安装：直接收口为 4 主力应用并置位迁移标记
+        let mut fresh = AppSettings::default();
+        fresh.apply_edition_defaults();
+        assert_eq!(
+            fresh.managed_apps,
+            Some(vec![
+                "claude".to_string(),
+                "claude-desktop".to_string(),
+                "codex".to_string(),
+                "gemini".to_string(),
+            ])
+        );
+        assert!(fresh
+            .local_migrations
+            .as_ref()
+            .is_some_and(|m| m.luchikey_narrow_managed_apps_v1));
+
+        // 2. 存量老用户（已有 luchikey_edition_defaults_v1，但无 managed_apps）：
+        // apply_edition_defaults 严禁在 DB 打开前盲写 managed_apps
+        let mut legacy = AppSettings {
+            managed_apps: None,
+            local_migrations: Some(LocalMigrations {
+                luchikey_edition_defaults_v1: Some(true),
+                ..LocalMigrations::default()
+            }),
+            ..AppSettings::default()
+        };
+        legacy.apply_edition_defaults();
+        assert!(
+            legacy.managed_apps.is_none(),
+            "legacy user managed_apps must stay None until DB-aware migration runs"
+        );
+        assert!(
+            !legacy
+                .local_migrations
+                .as_ref()
+                .is_some_and(|m| m.luchikey_narrow_managed_apps_v1),
+            "legacy user migration flag must remain false before DB-aware migration"
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn db_aware_narrow_managed_apps_migration_never_hides_existing_user_data() {
+        let _home = crate::test_support::TestHome::new();
+        let db = crate::database::Database::memory().expect("memory db");
+
+        // 造存量老用户 DB 数据：
+        // - grokbuild 仅有官方内置种子（应被收口掉）
+        // - opencode 有自定义供应商（必须保留）
+        // - hermes 有 MCP 启用（必须保留）
+        // - pi 有提示词（必须保留）
+        // - mcode 有明细用量日志（必须保留）
+        // - kimi 有按日聚合用量（必须保留）
+        // - workbuddy / qoder / stepcode 无数据且不可见（应被收口掉）
+        db.init_default_official_providers()
+            .expect("seed official providers");
+        db.save_provider(
+            &AppType::OpenCode,
+            &crate::provider::Provider::with_id(
+                "user-opencode".into(),
+                "User OpenCode".into(),
+                serde_json::json!({}),
+                None,
+            ),
+        )
+        .expect("save opencode provider");
+        {
+            let conn = db.conn.lock().expect("lock db");
+            conn.execute(
+                "INSERT INTO mcp_servers (id, name, server_config, enabled_hermes)
+                 VALUES ('mcp-h', 'Hermes MCP', '{}', 1)",
+                [],
+            )
+            .expect("insert hermes mcp");
+            conn.execute(
+                "INSERT INTO prompts (id, app_type, name, content, enabled)
+                 VALUES ('p-pi', 'pi', 'Pi Prompt', 'hi', 1)",
+                [],
+            )
+            .expect("insert pi prompt");
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, latency_ms, status_code, created_at
+                 ) VALUES ('req-mcode', '_mcode_session', 'mcode', 'demo', 10, 200, 1000)",
+                [],
+            )
+            .expect("insert mcode usage log");
+            conn.execute(
+                "INSERT INTO usage_daily_rollups (
+                    date, app_type, provider_id, model, request_count, success_count,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    total_cost_usd, avg_latency_ms
+                 ) VALUES ('2026-10-01', 'kimi', 'p1', 'kimi-k2', 1, 1, 10, 5, 0, 0, '0.01', 100)",
+                [],
+            )
+            .expect("insert kimi usage rollup");
+        }
+
+        // 设置老用户 settings：visible_apps 额外打开了 agy，managed_apps 为 None，未迁移
+        let mut visible = VisibleApps::edition_default();
+        visible.agy = true;
+        mutate_settings(|s| {
+            s.visible_apps = Some(visible.clone());
+            s.managed_apps = None;
+            s.local_migrations = Some(LocalMigrations {
+                luchikey_edition_defaults_v1: Some(true),
+                luchikey_narrow_managed_apps_v1: false,
+                ..LocalMigrations::default()
+            });
+        })
+        .expect("seed legacy settings");
+
+        assert!(
+            migrate_luchikey_narrow_managed_apps_with_db(&db).expect("first migration"),
+            "migration must run once"
+        );
+        let after = get_settings();
+        assert!(after
+            .local_migrations
+            .as_ref()
+            .is_some_and(|m| m.luchikey_narrow_managed_apps_v1));
+        let managed = after.managed_apps.expect("managed_apps populated");
+        for must_keep in [
+            "claude",
+            "claude-desktop",
+            "codex",
+            "gemini",
+            "agy",      // visible_apps = true
+            "opencode", // non-seed provider
+            "hermes",   // MCP
+            "pi",       // prompt
+            "mcode",    // proxy_request_logs
+            "kimi",     // usage_daily_rollups
+        ] {
+            assert!(
+                managed.iter().any(|id| id == must_keep),
+                "existing user app `{must_keep}` must be preserved, got {managed:?}"
+            );
+        }
+        for must_drop in ["grokbuild", "workbuddy", "qoder", "stepcode"] {
+            assert!(
+                !managed.iter().any(|id| id == must_drop),
+                "unused app `{must_drop}` should be narrowed out, got {managed:?}"
+            );
+        }
+
+        // 第二次调用幂等跳过
+        assert!(
+            !migrate_luchikey_narrow_managed_apps_with_db(&db).expect("second migration"),
+            "migration must be one-shot"
+        );
+
+        // 已有显式 managed_apps 的老用户：仅置位标记，绝不覆盖显式名单
+        mutate_settings(|s| {
+            s.managed_apps = Some(vec!["claude".to_string(), "workbuddy".to_string()]);
+            s.local_migrations
+                .get_or_insert_with(Default::default)
+                .luchikey_narrow_managed_apps_v1 = false;
+        })
+        .expect("seed explicit managed_apps");
+        assert!(migrate_luchikey_narrow_managed_apps_with_db(&db).expect("explicit migration"));
+        let explicit_after = get_settings();
+        assert_eq!(
+            explicit_after.managed_apps,
+            Some(vec!["claude".to_string(), "workbuddy".to_string()])
+        );
+        assert!(explicit_after
+            .local_migrations
+            .as_ref()
+            .is_some_and(|m| m.luchikey_narrow_managed_apps_v1));
     }
 }

@@ -20,12 +20,165 @@ const PREWARM_MAX_ORIGINS: usize = 16;
 const MIRROR_RACE_STAGGER: Duration = Duration::from_millis(100);
 const MIRROR_RACE_TIMEOUT: Duration = Duration::from_secs(3);
 const MIRROR_RACE_COOLDOWN: Duration = Duration::from_secs(15);
+const FAILOVER_MIRROR_RACE_COOLDOWN: Duration = Duration::from_secs(4);
+const NETWORK_CHANGE_REFRESH_COOLDOWN: Duration = Duration::from_millis(500);
 const TLS_SESSION_CACHE_CAPACITY: usize = 512;
 
 static MIRROR_RACE_STATE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+static FAILOVER_MIRROR_RACE_STATE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+static NETWORK_EPOCH: OnceLock<tokio::sync::watch::Sender<u64>> = OnceLock::new();
+
+#[derive(Default)]
+struct NetworkRefreshState {
+    last_run: Option<Instant>,
+    scheduled: bool,
+    pending: bool,
+    pending_app: Option<tauri::AppHandle>,
+}
+
+static NETWORK_REFRESH_STATE: Mutex<NetworkRefreshState> = Mutex::new(NetworkRefreshState {
+    last_run: None,
+    scheduled: false,
+    pending: false,
+    pending_app: None,
+});
 
 fn mirror_race_state() -> &'static Mutex<HashMap<String, Instant>> {
     MIRROR_RACE_STATE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn failover_mirror_race_state() -> &'static Mutex<HashMap<String, Instant>> {
+    FAILOVER_MIRROR_RACE_STATE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Clear all mirror health-race cooldown entries (prewarm + WS/HTTP failover) so a
+/// fresh proxy or network switch immediately allows racing without waiting out old cooldowns.
+pub(crate) fn clear_mirror_race_state() {
+    if let Ok(mut guard) = mirror_race_state().lock() {
+        guard.clear();
+    }
+    if let Ok(mut guard) = failover_mirror_race_state().lock() {
+        guard.clear();
+    }
+}
+
+fn network_epoch_sender() -> &'static tokio::sync::watch::Sender<u64> {
+    NETWORK_EPOCH.get_or_init(|| {
+        let (tx, _rx) = tokio::sync::watch::channel(0u64);
+        tx
+    })
+}
+
+/// Subscribe to process-wide network/proxy/wake epoch changes so long-lived WebSocket
+/// tunnels can immediately close idle sockets or probe in-flight turns.
+pub(crate) fn subscribe_network_epoch() -> tokio::sync::watch::Receiver<u64> {
+    network_epoch_sender().subscribe()
+}
+
+pub(crate) fn bump_network_epoch() -> u64 {
+    let tx = network_epoch_sender();
+    let mut next = 0u64;
+    tx.send_modify(|epoch| {
+        *epoch = epoch.wrapping_add(1);
+        next = *epoch;
+    });
+    next
+}
+
+fn clear_direct_no_redirect_client() {
+    if let Ok(mut state) = PROXY_STATE.write() {
+        state.direct_no_redirect = None;
+    }
+}
+
+fn execute_network_change_refresh_sync(app_handle: Option<tauri::AppHandle>) {
+    // Reset domain health, relay-account fallback, mirror-race cooldowns, and cached direct
+    // client BEFORE rebuilding pools & re-prewarming so re-prewarm starts from a clean slate.
+    super::forwarder::reset_luchikey_domain_health();
+    if let Some(ref app) = app_handle {
+        use tauri::Manager;
+        if let Some(state) = app.try_state::<crate::commands::RelayAccountState>() {
+            state.reset_fallback();
+        }
+    }
+    clear_mirror_race_state();
+    clear_direct_no_redirect_client();
+
+    refresh_system_proxy();
+
+    if let Some(ref app) = app_handle {
+        use tauri::{Emitter, Manager};
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.emit("luchikey://system-resumed", ());
+        } else {
+            let _ = app.emit("luchikey://system-resumed", ());
+        }
+    }
+}
+
+/// Debounced network/wake self-healing entrypoint shared across Windows (`WM_POWERBROADCAST` +
+/// `NotifyIpInterfaceChange`), macOS (`NSWorkspaceDidWakeNotification` + wake watchdog), and
+/// Linux (wake watchdog).
+///
+/// Non-blocking: executes immediately on the async runtime when idle and coalesces bursts
+/// within [`NETWORK_CHANGE_REFRESH_COOLDOWN`] into at most one trailing refresh.
+pub(crate) fn trigger_network_change_refresh(app_handle: Option<tauri::AppHandle>) {
+    let should_spawn = {
+        let mut state = NETWORK_REFRESH_STATE
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.pending = true;
+        if app_handle.is_some() {
+            state.pending_app = app_handle;
+        }
+        if state.scheduled {
+            false
+        } else {
+            state.scheduled = true;
+            true
+        }
+    };
+    if !should_spawn {
+        return;
+    }
+
+    let runner = async move {
+        loop {
+            let wait = {
+                let state = NETWORK_REFRESH_STATE
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state
+                    .last_run
+                    .map(|last| NETWORK_CHANGE_REFRESH_COOLDOWN.saturating_sub(last.elapsed()))
+                    .unwrap_or(Duration::ZERO)
+            };
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
+            let app = {
+                let mut state = NETWORK_REFRESH_STATE
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !std::mem::take(&mut state.pending) {
+                    state.scheduled = false;
+                    return;
+                }
+                state.last_run = Some(Instant::now());
+                state.pending_app.take()
+            };
+            let _ = tokio::task::spawn_blocking(move || {
+                execute_network_change_refresh_sync(app);
+            })
+            .await;
+        }
+    };
+
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(runner);
+    } else {
+        tauri::async_runtime::spawn(runner);
+    }
 }
 
 /// Process-wide TLS 1.3 session-resumption cache shared across HTTP/2 pooled clients,
@@ -56,13 +209,11 @@ pub(crate) fn detect_wake_jump(
     wall.saturating_sub(mono_elapsed) >= threshold
 }
 
-/// Lightweight cross-platform wake/resume watchdog for macOS & Linux (Windows uses
-/// `WM_POWERBROADCAST` directly in `tray_compat.rs`). Rebuilds stale proxy pools,
-/// resets LuchiKey domain health, and re-prewarms active origins after sleep.
+/// Lightweight cross-platform wake/resume and proxy-change fallback watchdog for macOS & Linux
+/// (Windows uses `WM_POWERBROADCAST` + `NotifyIpInterfaceChange` in `tray_compat.rs`).
 #[cfg(not(windows))]
 pub(crate) fn spawn_wake_refresh_watchdog(app_handle: tauri::AppHandle) {
-    use tauri::Emitter;
-    const POLL_INTERVAL: Duration = Duration::from_secs(10);
+    const POLL_INTERVAL: Duration = Duration::from_secs(2);
     const WAKE_JUMP_THRESHOLD: Duration = Duration::from_secs(15);
 
     tauri::async_runtime::spawn(async move {
@@ -78,27 +229,46 @@ pub(crate) fn spawn_wake_refresh_watchdog(app_handle: tauri::AppHandle) {
             last_mono = now_mono;
             if detect_wake_jump(wall_elapsed, mono_elapsed, WAKE_JUMP_THRESHOLD) {
                 log::info!(
-                    "[HttpClient] Detected system resume (wall={}ms mono={}ms); refreshing pools",
+                    "[HttpClient] Detected system resume (wall={}ms mono={}ms); triggering debounced refresh",
                     wall_elapsed.map(|d| d.as_millis()).unwrap_or(0),
                     mono_elapsed.as_millis()
                 );
-                let _ = tokio::task::spawn_blocking(refresh_system_proxy).await;
-                super::forwarder::reset_luchikey_domain_health();
-                let _ = app_handle.emit("luchikey://system-resumed", ());
+                trigger_network_change_refresh(Some(app_handle.clone()));
+            } else {
+                // macOS/Linux fallback: detect system proxy toggle within 2s without
+                // requiring unverified SCDynamicStore callback FFI.
+                let following_system_proxy = PROXY_STATE
+                    .read()
+                    .map(|s| s.proxy_url.is_none() && s.client.is_some())
+                    .unwrap_or(false);
+                if following_system_proxy {
+                    let changed = tokio::task::spawn_blocking(|| {
+                        invalidate_system_proxy_cache();
+                        refresh_if_system_proxy_changed()
+                    })
+                    .await
+                    .unwrap_or(false);
+                    if changed {
+                        reprewarm_remembered_luchikey_origins();
+                    }
+                }
             }
         }
     });
 }
 
 /// Runs a staggered read-only `HEAD /health` Happy-Eyeballs race across LuchiKey
-/// mirror domains (optionally excluding `exclude_domain`) and commits the fastest
-/// healthy winner to `health`. Cancels remaining in-flight probes immediately once a
-/// winner responds. Strictly read-only (zero billing).
+/// mirror domains (optionally excluding `exclude_domain`). When `commit_winner` is `true`,
+/// commits the fastest healthy winner to `health`; pass `false` for cold WebSocket races so
+/// only a real 101 handshake commits the winning mirror without advancing `epoch` prematurely.
+/// Cancels remaining in-flight probes immediately once a winner responds. Strictly read-only (zero billing).
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn race_luchikey_mirrors_health_excluding_with<F, Fut>(
     health: &super::forwarder::LuchiKeyDomainHealth,
     family_key: &str,
     configured_idx: usize,
     exclude_domain: Option<usize>,
+    commit_winner: bool,
     stagger: Duration,
     attempt_timeout: Duration,
     probe: F,
@@ -140,13 +310,15 @@ where
     while let Some(res) = set.join_next().await {
         if let Ok((winner_idx, true)) = res {
             set.abort_all();
-            health.commit_healthy_at(
-                family_key,
-                configured_idx,
-                plan.start_epoch,
-                winner_idx,
-                Instant::now(),
-            );
+            if commit_winner {
+                health.commit_healthy_at(
+                    family_key,
+                    configured_idx,
+                    plan.start_epoch,
+                    winner_idx,
+                    Instant::now(),
+                );
+            }
             return Some(winner_idx);
         }
     }
@@ -156,6 +328,7 @@ where
 /// Runs a staggered read-only `HEAD /health` Happy-Eyeballs race across all 5 LuchiKey
 /// mirror domains and commits the fastest healthy winner to `health`. Cancels remaining
 /// in-flight probes immediately once a winner responds. Strictly read-only (zero billing).
+#[cfg(test)]
 pub(crate) async fn race_luchikey_mirrors_health_with<F, Fut>(
     health: &super::forwarder::LuchiKeyDomainHealth,
     family_key: &str,
@@ -173,6 +346,7 @@ where
         family_key,
         configured_idx,
         None,
+        true,
         stagger,
         attempt_timeout,
         probe,
@@ -180,29 +354,48 @@ where
     .await
 }
 
-fn try_claim_mirror_race_slot(family_key: &str, force: bool) -> bool {
+fn try_claim_race_slot_in(
+    state: &Mutex<HashMap<String, Instant>>,
+    key: &str,
+    cooldown: Duration,
+    force: bool,
+) -> bool {
     let now = Instant::now();
-    let mut guard = mirror_race_state()
+    let mut guard = state
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     if !force {
-        if let Some(last) = guard.get(family_key) {
-            if now.saturating_duration_since(*last) < MIRROR_RACE_COOLDOWN {
+        if let Some(last) = guard.get(key) {
+            if now.saturating_duration_since(*last) < cooldown {
                 return false;
             }
         }
     }
-    if !guard.contains_key(family_key) && guard.len() >= PREWARM_MAX_ORIGINS {
+    if !guard.contains_key(key) && guard.len() >= PREWARM_MAX_ORIGINS {
         guard.clear();
     }
-    guard.insert(family_key.to_string(), now);
+    guard.insert(key.to_string(), now);
     true
+}
+
+fn try_claim_mirror_race_slot(family_key: &str, force: bool) -> bool {
+    try_claim_race_slot_in(mirror_race_state(), family_key, MIRROR_RACE_COOLDOWN, force)
+}
+
+fn try_claim_failover_mirror_race_slot(slot_key: &str) -> bool {
+    try_claim_race_slot_in(
+        failover_mirror_race_state(),
+        slot_key,
+        FAILOVER_MIRROR_RACE_COOLDOWN,
+        false,
+    )
 }
 
 async fn run_mirror_head_race(
     family: &str,
     configured_idx: usize,
     exclude_domain: Option<usize>,
+    commit_winner: bool,
     max_timeout: Duration,
 ) -> Option<usize> {
     let attempt_timeout = MIRROR_RACE_TIMEOUT.min(max_timeout);
@@ -214,6 +407,7 @@ async fn run_mirror_head_race(
         family,
         configured_idx,
         exclude_domain,
+        commit_winner,
         MIRROR_RACE_STAGGER,
         attempt_timeout,
         |host, _idx, timeout| async move {
@@ -254,23 +448,38 @@ async fn run_mirror_head_race(
 }
 
 /// Awaited read-only `HEAD /health` race excluding a just-failed mirror domain (used by
-/// cold WebSocket handshakes so they jump directly to a healthy mirror instead of stepping
-/// serially). Respects the shared 15s [`MIRROR_RACE_COOLDOWN`].
+/// cold WebSocket handshakes with `commit_winner = false` and HTTP Attempt 0 failover with
+/// `commit_winner = true`). Uses an independent 4s debounce (`FAILOVER_MIRROR_RACE_COOLDOWN`)
+/// separate from background prewarm's 15s cooldown.
 pub(crate) async fn race_luchikey_mirrors_health_excluding_await(
     family_key: &str,
     configured_idx: usize,
     exclude_domain: usize,
+    commit_winner: bool,
     max_timeout: Duration,
 ) -> Option<usize> {
-    if max_timeout.is_zero() || !try_claim_mirror_race_slot(family_key, false) {
+    let slot_key = if commit_winner {
+        format!("http:{family_key}")
+    } else {
+        format!("ws:{family_key}")
+    };
+    if max_timeout.is_zero() || !try_claim_failover_mirror_race_slot(&slot_key) {
         return None;
     }
-    run_mirror_head_race(family_key, configured_idx, Some(exclude_domain), max_timeout).await
+    run_mirror_head_race(
+        family_key,
+        configured_idx,
+        Some(exclude_domain),
+        commit_winner,
+        max_timeout,
+    )
+    .await
 }
 
 /// Fire-and-forget staggered `HEAD /health` race across all 5 LuchiKey domains to pick the
 /// fastest healthy mirror without waiting on serial connect timeouts. Immediately warms the
 /// winner's `UploadPool::Large` (`fast_connect = true`) pool to match `send.rs`.
+#[allow(dead_code)]
 pub(crate) fn race_luchikey_mirrors_health(family_key: &str, configured_idx: usize) -> bool {
     race_luchikey_mirrors_health_inner(family_key, configured_idx, false)
 }
@@ -288,7 +497,8 @@ fn race_luchikey_mirrors_health_inner(
     }
     let family = family_key.to_string();
     handle.spawn(async move {
-        let _ = run_mirror_head_race(&family, configured_idx, None, MIRROR_RACE_TIMEOUT).await;
+        let _ =
+            run_mirror_head_race(&family, configured_idx, None, true, MIRROR_RACE_TIMEOUT).await;
     });
     true
 }
@@ -418,9 +628,10 @@ fn prewarm_health_url(health_url: &str, force: bool) -> bool {
         guard.origins.insert(health_url.to_string(), Some(now));
     }
 
-    // For standard LuchiKey gateway origins, let the staggered HEAD /health race pick the
-    // fastest healthy mirror and warm both `Regular` and `Large` `fast_connect = true` pools
-    // (matching `send.rs` `use_fast_connect = true`), avoiding unused 10s-pool connections.
+    // For standard LuchiKey gateway origins (when NOT user-pinned to a specific mirror),
+    // let the staggered HEAD /health race pick the fastest healthy mirror and warm both
+    // `Regular` and `Large` `fast_connect = true` pools (matching `send.rs` `use_fast_connect = true`).
+    // User-pinned mirrors stay on the single pinned domain via `prewarm_pool` below.
     if let Some((family_key, configured_idx)) = url::Url::parse(health_url)
         .ok()
         .filter(|u| u.port().is_none_or(|p| p == 443))
@@ -429,7 +640,9 @@ fn prewarm_health_url(health_url: &str, force: bool) -> bool {
                 .and_then(super::request_compression::luchikey_gateway_family_and_domain)
         })
     {
-        return race_luchikey_mirrors_health_inner(&family_key, configured_idx, force);
+        if !super::forwarder::global_luchikey_domain_health().is_pinned_for_family(&family_key) {
+            return race_luchikey_mirrors_health_inner(&family_key, configured_idx, force);
+        }
     }
 
     let fast_connect = should_use_fast_connect_for_prewarm(health_url);
@@ -514,6 +727,7 @@ struct ProxyHttpState {
     forwarder_large_upload: Option<Client>,
     forwarder_fast_no_redirect: Option<Client>,
     forwarder_fast_large_upload: Option<Client>,
+    direct_no_redirect: Option<Client>,
     generation: u64,
     no_redirect: Option<Client>,
     no_redirect_by_proxy: Option<HashMap<Option<String>, Client>>,
@@ -682,6 +896,7 @@ static PROXY_STATE: RwLock<ProxyHttpState> = RwLock::new(ProxyHttpState {
     forwarder_large_upload: None,
     forwarder_fast_no_redirect: None,
     forwarder_fast_large_upload: None,
+    direct_no_redirect: None,
     generation: 0,
     no_redirect: None,
     no_redirect_by_proxy: None,
@@ -709,9 +924,6 @@ const PROXY_ENV_KEYS: [&str; 6] = [
 
 /// 不走任何代理的客户端：上游是本机地址（Ollama、LM Studio 等）时使用
 static DIRECT_CLIENT: OnceLock<Client> = OnceLock::new();
-
-/// 不走代理且不跟随重定向的本机直连客户端
-static DIRECT_NO_REDIRECT_CLIENT: OnceLock<Client> = OnceLock::new();
 
 /// CC Switch 代理服务器当前监听的端口
 static CC_SWITCH_PROXY_PORT: OnceLock<RwLock<u16>> = OnceLock::new();
@@ -858,6 +1070,7 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
         forwarder_large_upload: None,
         forwarder_fast_no_redirect: None,
         forwarder_fast_large_upload: None,
+        direct_no_redirect: None,
         generation: state.generation.wrapping_add(1),
         no_redirect: None,
         no_redirect_by_proxy: None,
@@ -869,8 +1082,10 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
 
     super::hyper_client::clear_raw_pool();
     reset_prewarm_cooldowns();
+    clear_mirror_race_state();
     super::ws::clear_ws_filtered_network();
     crate::app_update::clear_last_check_hit_origin();
+    bump_network_epoch();
 
     log::info!(
         "[GlobalProxy] Applied: {}",
@@ -921,6 +1136,7 @@ pub fn refresh_if_system_proxy_changed() -> bool {
         forwarder_large_upload: None,
         forwarder_fast_no_redirect: None,
         forwarder_fast_large_upload: None,
+        direct_no_redirect: None,
         generation: state.generation.wrapping_add(1),
         no_redirect: None,
         no_redirect_by_proxy: None,
@@ -931,25 +1147,34 @@ pub fn refresh_if_system_proxy_changed() -> bool {
     drop(previous);
     super::hyper_client::clear_raw_pool();
     reset_prewarm_cooldowns();
+    clear_mirror_race_state();
     super::forwarder::reset_luchikey_domain_health();
     super::ws::clear_ws_filtered_network();
     crate::app_update::clear_last_check_hit_origin();
+    bump_network_epoch();
     log::info!("[GlobalProxy] System proxy changed, rebuilt HTTP client");
     true
 }
 
 /// 强制刷新代理客户端（例如系统休眠唤醒后）。
-/// 无论跟随系统代理还是配置了显式全局代理，均重建 `reqwest` 连接池、清空 raw 池、
-/// 重置共享域名健康表并重新预热 LuchiKey 活跃源站。
+/// 无论跟随系统代理还是配置了显式全局代理，均重建 `reqwest` 连接池、清空 raw 池与直连无重定向缓存、
+/// 重置共享域名健康表、推进网络代际并重新预热 LuchiKey 活跃源站。
 #[allow(dead_code)]
 pub fn refresh_system_proxy() {
     invalidate_system_proxy_cache();
     let explicit_proxy = PROXY_STATE.read().ok().and_then(|s| s.proxy_url.clone());
-    if let Some(proxy_url) = explicit_proxy {
-        let _ = apply_proxy(Some(&proxy_url));
-    } else if !refresh_if_system_proxy_changed() {
-        let _ = apply_proxy(None);
+    let rebuilt = if let Some(proxy_url) = explicit_proxy {
+        apply_proxy(Some(&proxy_url)).is_ok()
+    } else if refresh_if_system_proxy_changed() {
+        true
+    } else {
+        apply_proxy(None).is_ok()
+    };
+    if !rebuilt {
+        clear_direct_no_redirect_client();
+        bump_network_epoch();
     }
+    clear_mirror_race_state();
     super::forwarder::reset_luchikey_domain_health();
     super::ws::clear_ws_filtered_network();
     crate::app_update::clear_last_check_hit_origin();
@@ -960,6 +1185,7 @@ pub fn refresh_system_proxy() {
 /// 同时与 `system_proxy_no_redirect_candidate` 协同完成系统代理退出后的无感自愈）。
 ///
 /// `pool` 决定用哪个连接池，见 [`UploadPool`]。
+#[cfg(test)]
 pub(crate) fn forwarder_no_redirect_for_url(url: &str, pool: UploadPool) -> Result<Client, String> {
     forwarder_no_redirect_for_url_with_connect(url, pool, false)
 }
@@ -1028,8 +1254,12 @@ pub(crate) async fn forwarder_route_for_url_with_connect_async(
         if !wants_pooled_client(None) {
             return Ok((None, None));
         }
-        if let Some(client) = DIRECT_NO_REDIRECT_CLIENT.get() {
-            return Ok((None, Some(client.clone())));
+        if let Some(client) = PROXY_STATE
+            .read()
+            .ok()
+            .and_then(|s| s.direct_no_redirect.clone())
+        {
+            return Ok((None, Some(client)));
         }
         let client = tokio::task::spawn_blocking(direct_no_redirect_client)
             .await
@@ -1185,6 +1415,9 @@ pub(crate) fn adopt_system_proxy_candidate(candidate: Client, generation: u64) {
     state.client = Some(candidate);
     state.forwarder_no_redirect = forwarder_no_redirect;
     state.forwarder_large_upload = None;
+    state.forwarder_fast_no_redirect = None;
+    state.forwarder_fast_large_upload = None;
+    state.direct_no_redirect = None;
     state.system_snapshot = Some(snapshot);
     state.generation = generation.wrapping_add(1);
     state.no_redirect = None;
@@ -1192,12 +1425,16 @@ pub(crate) fn adopt_system_proxy_candidate(candidate: Client, generation: u64) {
     state.https_only = None;
     drop(state);
     super::hyper_client::clear_raw_pool();
+    reset_prewarm_cooldowns();
+    clear_mirror_race_state();
     super::ws::clear_ws_filtered_network();
+    crate::app_update::clear_last_check_hit_origin();
+    bump_network_epoch();
     log::info!("[GlobalProxy] [GP-011] System proxy changed, rebuilt client for the current one");
 }
 
 /// 用转发器重试成功的不跟随重定向候选客户端同步更新转发器与全局客户端。
-/// 候选只放进它所属的连接池，另一个池清空后按需重建。
+/// 候选只放进它所属的连接池，另一个池与 fast-connect 池清空后按需重建。
 pub(crate) fn adopt_system_proxy_no_redirect_candidate(
     candidate: Client,
     generation: u64,
@@ -1219,6 +1456,9 @@ pub(crate) fn adopt_system_proxy_no_redirect_candidate(
         UploadPool::Regular => (Some(candidate), None),
         UploadPool::Large => (None, Some(candidate)),
     };
+    state.forwarder_fast_no_redirect = None;
+    state.forwarder_fast_large_upload = None;
+    state.direct_no_redirect = None;
     state.system_snapshot = Some(snapshot);
     state.generation = generation.wrapping_add(1);
     state.no_redirect = None;
@@ -1226,7 +1466,11 @@ pub(crate) fn adopt_system_proxy_no_redirect_candidate(
     state.https_only = None;
     drop(state);
     super::hyper_client::clear_raw_pool();
+    reset_prewarm_cooldowns();
+    clear_mirror_race_state();
     super::ws::clear_ws_filtered_network();
+    crate::app_update::clear_last_check_hit_origin();
+    bump_network_epoch();
     log::info!("[GlobalProxy] [GP-011] System proxy changed, rebuilt client for the current one");
 }
 
@@ -2144,12 +2388,25 @@ fn build_no_redirect_direct_client() -> Result<Client, String> {
 }
 
 fn direct_no_redirect_client() -> Result<Client, String> {
-    if let Some(client) = DIRECT_NO_REDIRECT_CLIENT.get() {
-        return Ok(client.clone());
+    loop {
+        let generation = {
+            let state = PROXY_STATE
+                .read()
+                .map_err(|_| "Failed to read HTTP client state: lock poisoned".to_string())?;
+            if let Some(client) = state.direct_no_redirect.as_ref() {
+                return Ok(client.clone());
+            }
+            state.generation
+        };
+        let client = build_no_redirect_direct_client()?;
+        let mut state = PROXY_STATE
+            .write()
+            .map_err(|_| "Failed to update HTTP client state: lock poisoned".to_string())?;
+        if state.generation != generation {
+            continue;
+        }
+        return Ok(state.direct_no_redirect.get_or_insert(client).clone());
     }
-    let client = build_no_redirect_direct_client()?;
-    let _ = DIRECT_NO_REDIRECT_CLIENT.set(client.clone());
-    Ok(DIRECT_NO_REDIRECT_CLIENT.get().cloned().unwrap_or(client))
 }
 
 fn effective_system_proxy_for_cache(url: &str) -> Option<String> {
@@ -4114,6 +4371,7 @@ mod tests {
             "sub2api",
             0,
             Some(0),
+            true,
             Duration::from_millis(5),
             Duration::from_millis(100),
             move |_host, idx, _timeout| {
@@ -4134,6 +4392,132 @@ mod tests {
             health.preferred_host_for_host("luchikeyai.com").as_deref(),
             Some("sub2api.luchikey.cn")
         );
+    }
+
+    #[tokio::test]
+    async fn race_luchikey_mirrors_health_excluding_with_commit_false_does_not_mutate_health() {
+        let health = super::super::forwarder::LuchiKeyDomainHealth::new();
+        let plan_before = health.plan_order_at("sub2api", 0, Instant::now());
+        let start_epoch = plan_before.start_epoch;
+        drop(plan_before);
+
+        let winner = race_luchikey_mirrors_health_excluding_with(
+            &health,
+            "sub2api",
+            0,
+            Some(0),
+            false,
+            Duration::from_millis(5),
+            Duration::from_millis(100),
+            |_host, idx, _timeout| async move { idx == 2 },
+        )
+        .await;
+        assert_eq!(winner, Some(2));
+        assert_eq!(
+            health.active_index_for("sub2api"),
+            None,
+            "commit_winner=false must not prematurely commit mirror or advance epoch"
+        );
+
+        // Subsequent real WS 101 commit with original start_epoch must succeed!
+        health.commit_healthy_at("sub2api", 0, start_epoch, 2, Instant::now());
+        assert_eq!(health.active_index_for("sub2api"), Some(2));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn adopt_system_proxy_candidate_clears_fast_connect_and_direct_pools() {
+        let _env = test_support::SystemProxyEnv::enter();
+        apply_proxy(None).expect("apply direct proxy");
+
+        // Populate fast-connect and direct_no_redirect slots + mirror race cooldowns.
+        let _ = forwarder_no_redirect_for_url_with_connect(
+            "https://luchikeyai.com/v1/responses",
+            UploadPool::Regular,
+            true,
+        )
+        .expect("build fast regular");
+        let _ = forwarder_no_redirect_for_url_with_connect(
+            "https://luchikeyai.com/v1/responses",
+            UploadPool::Large,
+            true,
+        )
+        .expect("build fast large");
+        let _ = direct_no_redirect_client().expect("build direct no redirect");
+        assert!(try_claim_mirror_race_slot("sub2api", true));
+        assert!(try_claim_failover_mirror_race_slot("ws:sub2api"));
+        {
+            let state = PROXY_STATE.read().unwrap();
+            assert!(state.forwarder_fast_no_redirect.is_some());
+            assert!(state.forwarder_fast_large_upload.is_some());
+            assert!(state.direct_no_redirect.is_some());
+        }
+
+        let (cand, gen_before) =
+            system_proxy_no_redirect_candidate(UploadPool::Regular).expect("candidate");
+        adopt_system_proxy_no_redirect_candidate(cand, gen_before, UploadPool::Regular);
+        {
+            let state = PROXY_STATE.read().unwrap();
+            assert!(state.forwarder_fast_no_redirect.is_none());
+            assert!(state.forwarder_fast_large_upload.is_none());
+            assert!(state.direct_no_redirect.is_none());
+        }
+        // Mirror race cooldowns were cleared so an immediate WS race is permitted.
+        assert!(try_claim_failover_mirror_race_slot("ws:sub2api"));
+
+        // Same invariant for adopt_system_proxy_candidate.
+        let _ = forwarder_no_redirect_for_url_with_connect(
+            "https://luchikeyai.com/v1/responses",
+            UploadPool::Regular,
+            true,
+        )
+        .expect("rebuild fast regular");
+        let _ = forwarder_no_redirect_for_url_with_connect(
+            "https://luchikeyai.com/v1/responses",
+            UploadPool::Large,
+            true,
+        )
+        .expect("rebuild fast large");
+        let (cand2, gen_before2) = system_proxy_candidate().expect("candidate 2");
+        adopt_system_proxy_candidate(cand2, gen_before2);
+        {
+            let state = PROXY_STATE.read().unwrap();
+            assert!(state.forwarder_fast_no_redirect.is_none());
+            assert!(state.forwarder_fast_large_upload.is_none());
+            assert!(state.direct_no_redirect.is_none());
+        }
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn prewarm_respects_pinned_mirror_and_network_refresh_bumps_epoch() {
+        let _env = test_support::SystemProxyEnv::enter();
+        apply_proxy(None).expect("reset proxy");
+
+        // Pin mirror to app.luchikey.org (idx 2): prewarm_health_url must NOT race away from it.
+        let health = super::super::forwarder::global_luchikey_domain_health();
+        health.apply_preferred_origin(Some("https://app.luchikey.org"));
+        assert!(health.is_pinned_for_family("sub2api"));
+        clear_mirror_race_state();
+        let _ = prewarm_health_url("https://app.luchikey.org/health", true);
+        assert!(
+            mirror_race_state().lock().unwrap().is_empty(),
+            "pinned mirror prewarm must take single-domain prewarm_pool instead of 5-domain race"
+        );
+        health.clear_preferred_origin();
+        if let Ok(mut guard) = prewarm_state().lock() {
+            guard.origins.remove("https://app.luchikey.org/health");
+        }
+
+        // Direct no-redirect client clears & NETWORK_EPOCH advances on refresh.
+        let _ = direct_no_redirect_client().expect("populate direct_no_redirect");
+        let mut epoch_rx = subscribe_network_epoch();
+        let before = *epoch_rx.borrow();
+        execute_network_change_refresh_sync(None);
+        assert!(epoch_rx.has_changed().unwrap_or(false));
+        let after = *epoch_rx.borrow_and_update();
+        assert!(after > before, "expected network epoch to advance");
+        assert!(PROXY_STATE.read().unwrap().direct_no_redirect.is_none());
     }
 
     #[test]

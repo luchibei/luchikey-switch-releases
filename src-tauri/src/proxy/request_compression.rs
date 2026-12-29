@@ -28,12 +28,13 @@ pub(crate) fn zstd_level_for_len(len: usize) -> i32 {
         UPLOAD_ZSTD_LEVEL
     }
 }
-const ASYNC_COMPRESS_THRESHOLD_BYTES: usize = 1024 * 1024;
-const MAX_COMPRESS_INPUT_BYTES: usize = 32 * 1024 * 1024;
+pub(crate) const ASYNC_COMPRESS_THRESHOLD_BYTES: usize = 128 * 1024;
+pub(crate) const MAX_COMPRESS_INPUT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONCURRENT_ASYNC_COMPRESSIONS: usize = 8;
 pub(crate) const HOST_GZIP_415_COOLDOWN: Duration = Duration::from_secs(15 * 60);
 const MAX_COOLDOWN_ENTRIES: usize = 64;
-static COMPRESS_SEMAPHORE: Semaphore = Semaphore::const_new(MAX_CONCURRENT_ASYNC_COMPRESSIONS);
+pub(crate) static COMPRESS_SEMAPHORE: Semaphore =
+    Semaphore::const_new(MAX_CONCURRENT_ASYNC_COMPRESSIONS);
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
 pub(crate) const LUCHIKEY_DOMAIN_SUFFIXES: [&str; 5] = [
     ".luchikeyai.com",
@@ -372,10 +373,10 @@ pub(crate) fn is_zstd_400_rejection_body(body: &[u8]) -> bool {
         })
 }
 
-/// Conditionally compresses large (`>= 64 KiB`) JSON `POST`/`PUT`/`PATCH` request bodies
+/// Conditionally compresses large (`>= 24 KiB`) JSON `POST`/`PUT`/`PATCH` request bodies
 /// targeting LuchiKey gateway hosts (`*.luchi.cc`, `*.luchikey.cn`, `*.luchikey.com`).
 ///
-/// Payloads `>= 1 MiB` (and `<= 32 MiB`) are compressed on Tokio's blocking
+/// Payloads `>= 128 KiB` (and `<= 32 MiB`) are compressed on Tokio's blocking
 /// pool under a concurrency semaphore to avoid stalling async worker threads;
 /// smaller payloads compress inline. Hosts that recently returned `415 Unsupported Media Type`
 /// are bypassed during cooldown.
@@ -386,14 +387,13 @@ pub(crate) async fn maybe_compress_request_body_for_host_async(
     headers: &mut http::HeaderMap,
     body: &mut Vec<u8>,
 ) -> Result<bool, ProxyError> {
-    let disabled = std::env::var(DISABLE_GZIP_ENV).ok();
     maybe_compress_request_body_async_with_policy(
         uri,
         policy_host,
         method,
         headers,
         body,
-        is_gzip_disabled_by_env(disabled.as_deref()),
+        upload_compression_disabled(),
         global_host_cooldown(),
         Instant::now(),
     )
@@ -647,7 +647,7 @@ mod tests {
     }
 
     #[test]
-    fn compresses_64kib_plus_luchikey_post_put_patch_and_roundtrips() {
+    fn compresses_24kib_plus_luchikey_post_put_patch_and_roundtrips() {
         let orig = large_json_payload(MIN_COMPRESS_BYTES + 1024);
         assert!(orig.len() >= MIN_COMPRESS_BYTES);
 
@@ -709,8 +709,9 @@ mod tests {
     }
 
     #[test]
-    fn enforces_exact_64kib_threshold_boundary() {
+    fn enforces_exact_24kib_threshold_boundary() {
         assert_eq!(MIN_COMPRESS_BYTES, 24 * 1024);
+        assert_eq!(ASYNC_COMPRESS_THRESHOLD_BYTES, 128 * 1024);
         assert_eq!(zstd_level_for_len(24 * 1024), 3);
         assert_eq!(zstd_level_for_len(FAST_UPLOAD_ZSTD_THRESHOLD_BYTES), 3);
         assert_eq!(zstd_level_for_len(FAST_UPLOAD_ZSTD_THRESHOLD_BYTES + 1), 1);
@@ -1066,7 +1067,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn compresses_large_1mib_body_via_spawn_blocking_and_cn_host() {
+    async fn compresses_large_128kib_body_via_spawn_blocking_and_cn_host() {
         let uri: http::Uri = "https://sub2api.luchikey.cn/v1/responses".parse().unwrap();
         let orig = large_json_payload(ASYNC_COMPRESS_THRESHOLD_BYTES + 64 * 1024);
         assert!(orig.len() >= ASYNC_COMPRESS_THRESHOLD_BYTES);

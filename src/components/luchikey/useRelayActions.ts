@@ -44,7 +44,10 @@ import {
   requestDesktopAppRestart,
   showDesktopRestartableToast,
 } from "@/utils/desktopRestartToast";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import {
+  formatLocalSwitchError,
+  translateLocalSwitchError,
+} from "@/utils/errorUtils";
 import { routeSwitchNotification } from "@/utils/routeSwitchNotification";
 import { relayQueryKeys } from "./account/queries";
 
@@ -270,10 +273,13 @@ export function useRelaySwitch() {
         if (result.error === "relay_not_configured") {
           toast.info(t("luchikey.switch.noRelay"));
         } else {
+          const localizedError = result.error
+            ? translateLocalSwitchError(result.error, t) || result.error
+            : t("common.unknown");
           toast.error(
             t("luchikey.switch.failed", {
               app: apps,
-              error: result.error ?? t("common.unknown"),
+              error: localizedError,
             }),
             { duration: 8000, closeButton: true },
           );
@@ -422,9 +428,12 @@ export function useToggleCodexImageGeneration() {
             { duration: 8000, closeButton: true },
           );
         } else {
+          const localizedError = result.error
+            ? translateLocalSwitchError(result.error, t) || result.error
+            : t("common.unknown");
           toast.error(
             t("luchikey.tools.codexImageToggleFailed", {
-              error: result.error ?? t("common.unknown"),
+              error: localizedError,
             }),
             { duration: 8000, closeButton: true },
           );
@@ -508,7 +517,7 @@ export function useUpgradeCodexWebSocket() {
     } catch (error) {
       toast.error(
         t("luchikey.tools.codexWsFailed", {
-          error: extractErrorMessage(error) || t("common.unknown"),
+          error: formatLocalSwitchError(error, t) || t("common.unknown"),
         }),
         { duration: 10000, closeButton: true },
       );
@@ -593,7 +602,9 @@ export function useApplyRelayKey() {
               defaultValue:
                 "Claude Desktop 当前卡片包含非 Claude 模型路由映射。请先在 Claude Desktop 开启「本地路由模式」，再应用此 Key。",
             })
-          : (result.error ?? t("common.unknown"));
+          : result.error
+            ? translateLocalSwitchError(result.error, t) || result.error
+            : t("common.unknown");
         const errorText = result.savedBeforeSwitchError
           ? t("luchikey.setup.savedPartialSwitchFailed", {
               error: rawError,

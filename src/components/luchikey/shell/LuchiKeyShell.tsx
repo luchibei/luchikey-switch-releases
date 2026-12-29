@@ -11,6 +11,7 @@ import {
 import { useTranslation } from "react-i18next";
 import {
   ChevronDown,
+  ChevronUp,
   Globe,
   Headset,
   LogIn,
@@ -83,7 +84,9 @@ export interface LuchiKeyShellProps extends WalletPaneProps {
     error?: unknown;
     onSignIn: () => void;
   };
-  /** 白纸里的内容（环境变量警告条、当前页、更新提示） */
+  /** 环境变量冲突警告条（由壳层与公告/离线横幅统一走优先级单槽位，避免并发压空首屏） */
+  envBanner?: ReactNode;
+  /** 白纸里的内容（当前页、更新提示） */
   children: ReactNode;
 }
 
@@ -156,6 +159,7 @@ export function LuchiKeyShell({
   mainRef,
   gatewayBanner,
   sessionExpiredBanner,
+  envBanner,
   children,
   ...pane
 }: LuchiKeyShellProps) {
@@ -176,6 +180,8 @@ export function LuchiKeyShell({
   const inSettings = pane.view === "settings";
   const relayAccount = useOptionalRelayAccount();
   const signedIn = Boolean(relayAccount?.signedIn);
+  const [tickerActiveCount, setTickerActiveCount] = useState(0);
+  const [shellBannersExpanded, setShellBannersExpanded] = useState(false);
   const palette = useCommandPalette();
   const [paletteEverOpened, setPaletteEverOpened] = useState(false);
   if (palette.open && !paletteEverOpened) {
@@ -183,6 +189,28 @@ export function LuchiKeyShell({
   }
   const contact = useContactSupport();
   usePageScrollEdge();
+
+  // 壳层顶部横幅优先级单槽位（同屏默认仅展示最高优先级 1 条 +「更多」展开），避免多条横幅并发挤空首屏
+  type ShellBannerId = "gateway" | "session" | "env" | "ticker";
+  const showSessionBanner =
+    !inSettings && pane.view !== "lkHome" && Boolean(sessionExpiredBanner);
+  const activeShellBanners: ShellBannerId[] = [];
+  if (!inSettings) {
+    if (gatewayBanner) activeShellBanners.push("gateway");
+    if (showSessionBanner) activeShellBanners.push("session");
+    if (envBanner) activeShellBanners.push("env");
+    if (signedIn && tickerActiveCount > 0) activeShellBanners.push("ticker");
+  }
+  const hiddenShellBannerCount = Math.max(0, activeShellBanners.length - 1);
+  const primaryShellBanner = activeShellBanners[0] ?? null;
+  const isShellBannerVisible = (id: ShellBannerId) =>
+    shellBannersExpanded || primaryShellBanner === id;
+
+  useEffect(() => {
+    if (hiddenShellBannerCount === 0 && shellBannersExpanded) {
+      setShellBannersExpanded(false);
+    }
+  }, [hiddenShellBannerCount, shellBannersExpanded]);
 
   // 手动收起/展开钱包栏时执行 200ms 纯合成层盖板过渡；拖窗口自动收起则直接到位并清理旧动画
   useLayoutEffect(() => {
@@ -364,108 +392,159 @@ export function LuchiKeyShell({
               tabIndex={-1}
               className="lk-sheet relative isolate flex min-w-0 flex-1 flex-col overflow-hidden focus:outline-none"
             >
-              <div
-                data-lk-ticker-slot=""
-                className="lk-ticker-slot mx-5 shrink-0"
-              >
-                <div className="min-h-0 overflow-hidden">
-                  {!inSettings && signedIn && (
-                    <Suspense fallback={null}>
-                      <AnnouncementTicker />
-                    </Suspense>
+              {!inSettings && (
+                <div
+                  data-testid="lk-shell-banner-slot"
+                  className="flex shrink-0 flex-col"
+                >
+                  {gatewayBanner && isShellBannerVisible("gateway") && (
+                    <div
+                      role="status"
+                      data-testid="lk-gateway-offline-banner"
+                      className="mx-5 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[color-mix(in_srgb,var(--lk-status-warn-dot)_32%,transparent)] bg-[var(--lk-status-warn-bg)] px-3.5 py-2 text-[var(--lk-status-warn-fg)]"
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-2">
+                        <WifiOff
+                          className="h-4 w-4 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span
+                          title={gatewayBanner.error}
+                          className="min-w-0 truncate text-[12.5px] font-medium"
+                        >
+                          {gatewayBanner.error}
+                        </span>
+                      </div>
+                      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                        <OfflineMirrorButton />
+                        <PillButton
+                          size="sm"
+                          variant="outline"
+                          onClick={gatewayBanner.onOpenProxy}
+                        >
+                          {t("luchikey.nav.checkProxy")}
+                        </PillButton>
+                        <PillButton
+                          size="sm"
+                          variant="outline"
+                          onClick={gatewayBanner.onRetry}
+                        >
+                          {t("luchikey.home.retry")}
+                        </PillButton>
+                        <PillButton
+                          size="sm"
+                          variant="outline"
+                          icon={Headset}
+                          onClick={() =>
+                            contact.open({
+                              topic: t(
+                                "luchikey.contact.topics.gatewayOffline",
+                              ),
+                              detail: gatewayBanner.error,
+                            })
+                          }
+                        >
+                          {t("luchikey.contact.link")}
+                        </PillButton>
+                        <button
+                          type="button"
+                          aria-label={t("luchikey.nav.dismissNotice")}
+                          onClick={gatewayBanner.onDismiss}
+                          className="inline-flex h-7 w-7 items-center justify-center rounded-full text-current opacity-80 motion-safe:transition-colors hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
+                        >
+                          <X className="h-3.5 w-3.5" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                  {showSessionBanner &&
+                    sessionExpiredBanner &&
+                    isShellBannerVisible("session") && (
+                      <div
+                        role="status"
+                        data-testid="lk-session-expired-banner"
+                        className="mx-5 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[color-mix(in_srgb,var(--lk-status-warn-dot)_32%,transparent)] bg-[var(--lk-status-warn-bg)] px-3.5 py-2 text-[var(--lk-status-warn-fg)]"
+                      >
+                        <div className="flex min-w-0 flex-1 items-center gap-2">
+                          <TriangleAlert
+                            className="h-4 w-4 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span
+                            title={formatSessionExpiredMessage(
+                              t,
+                              sessionExpiredBanner.error,
+                            )}
+                            className="min-w-0 truncate text-[12.5px] font-medium"
+                          >
+                            {formatSessionExpiredMessage(
+                              t,
+                              sessionExpiredBanner.error,
+                            )}
+                          </span>
+                        </div>
+                        <PillButton
+                          size="sm"
+                          icon={LogIn}
+                          onClick={sessionExpiredBanner.onSignIn}
+                        >
+                          {t("luchikey.home.reSignIn")}
+                        </PillButton>
+                      </div>
+                    )}
+                  {envBanner && isShellBannerVisible("env") && (
+                    <div
+                      data-testid="lk-shell-env-banner"
+                      className="mx-5 mt-3 overflow-hidden rounded-[14px]"
+                    >
+                      {envBanner}
+                    </div>
+                  )}
+                  <div
+                    data-lk-ticker-slot=""
+                    className="lk-ticker-slot mx-5 shrink-0"
+                  >
+                    <div className="min-h-0 overflow-hidden">
+                      {signedIn && (
+                        <Suspense fallback={null}>
+                          <AnnouncementTicker
+                            suppressed={
+                              !shellBannersExpanded &&
+                              primaryShellBanner !== null &&
+                              primaryShellBanner !== "ticker"
+                            }
+                            onActiveCountChange={setTickerActiveCount}
+                          />
+                        </Suspense>
+                      )}
+                    </div>
+                  </div>
+                  {hiddenShellBannerCount > 0 && (
+                    <div className="mx-5 mt-1.5 flex items-center">
+                      <PillButton
+                        variant="link"
+                        size="sm"
+                        data-testid="lk-shell-banner-more"
+                        aria-expanded={shellBannersExpanded}
+                        trailingIcon={
+                          shellBannersExpanded ? ChevronUp : ChevronDown
+                        }
+                        className="px-1 text-[12px]"
+                        onClick={() => setShellBannersExpanded((prev) => !prev)}
+                      >
+                        {shellBannersExpanded
+                          ? t("luchikey.shell.collapseBanners", {
+                              defaultValue: "收起提示",
+                            })
+                          : t("luchikey.shell.moreBanners", {
+                              count: hiddenShellBannerCount,
+                              defaultValue: `还有 ${hiddenShellBannerCount} 条提示`,
+                            })}
+                      </PillButton>
+                    </div>
                   )}
                 </div>
-              </div>
-              {!inSettings && gatewayBanner && (
-                <div
-                  role="status"
-                  data-testid="lk-gateway-offline-banner"
-                  className="mx-5 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[color-mix(in_srgb,var(--lk-status-warn-dot)_32%,transparent)] bg-[var(--lk-status-warn-bg)] px-3.5 py-2 text-[var(--lk-status-warn-fg)]"
-                >
-                  <div className="flex min-w-0 flex-1 items-center gap-2">
-                    <WifiOff className="h-4 w-4 shrink-0" aria-hidden="true" />
-                    <span
-                      title={gatewayBanner.error}
-                      className="min-w-0 truncate text-[12.5px] font-medium"
-                    >
-                      {gatewayBanner.error}
-                    </span>
-                  </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    <OfflineMirrorButton />
-                    <PillButton
-                      size="sm"
-                      variant="outline"
-                      onClick={gatewayBanner.onOpenProxy}
-                    >
-                      {t("luchikey.nav.checkProxy")}
-                    </PillButton>
-                    <PillButton
-                      size="sm"
-                      variant="outline"
-                      onClick={gatewayBanner.onRetry}
-                    >
-                      {t("luchikey.home.retry")}
-                    </PillButton>
-                    <PillButton
-                      size="sm"
-                      variant="outline"
-                      icon={Headset}
-                      onClick={() =>
-                        contact.open({
-                          topic: t("luchikey.contact.topics.gatewayOffline"),
-                          detail: gatewayBanner.error,
-                        })
-                      }
-                    >
-                      {t("luchikey.contact.link")}
-                    </PillButton>
-                    <button
-                      type="button"
-                      aria-label={t("luchikey.nav.dismissNotice")}
-                      onClick={gatewayBanner.onDismiss}
-                      className="inline-flex h-7 w-7 items-center justify-center rounded-full text-current opacity-80 motion-safe:transition-colors hover:bg-black/5 hover:opacity-100 dark:hover:bg-white/10"
-                    >
-                      <X className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  </div>
-                </div>
               )}
-              {!inSettings &&
-                pane.view !== "lkHome" &&
-                sessionExpiredBanner && (
-                  <div
-                    role="status"
-                    data-testid="lk-session-expired-banner"
-                    className="mx-5 mt-3 flex shrink-0 flex-wrap items-center justify-between gap-2 rounded-[14px] border border-[color-mix(in_srgb,var(--lk-status-warn-dot)_32%,transparent)] bg-[var(--lk-status-warn-bg)] px-3.5 py-2 text-[var(--lk-status-warn-fg)]"
-                  >
-                    <div className="flex min-w-0 flex-1 items-center gap-2">
-                      <TriangleAlert
-                        className="h-4 w-4 shrink-0"
-                        aria-hidden="true"
-                      />
-                      <span
-                        title={formatSessionExpiredMessage(
-                          t,
-                          sessionExpiredBanner.error,
-                        )}
-                        className="min-w-0 truncate text-[12.5px] font-medium"
-                      >
-                        {formatSessionExpiredMessage(
-                          t,
-                          sessionExpiredBanner.error,
-                        )}
-                      </span>
-                    </div>
-                    <PillButton
-                      size="sm"
-                      icon={LogIn}
-                      onClick={sessionExpiredBanner.onSignIn}
-                    >
-                      {t("luchikey.home.reSignIn")}
-                    </PillButton>
-                  </div>
-                )}
               <div
                 ref={pageStageRef}
                 data-lk-page-stage=""

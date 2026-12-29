@@ -34,6 +34,8 @@ const UPDATE_ENDPOINT_TIMEOUT: Duration = Duration::from_secs(12);
 const UPDATE_ENDPOINT_TIMEOUT_SLACK: Duration = Duration::from_secs(2);
 /// 更新清单检查兜底总超时（至少大于 `endpoints.len() * (12s + 2s) + 5s`）。
 const UPDATE_CHECK_MIN_TOTAL_TIMEOUT: Duration = Duration::from_secs(33);
+/// 内存 `PENDING` 已有同版本已验签安装包时，安装前撤回校验的短超时上限（超时或网络异常直接放行已验签包，避免干等 150s）。
+pub const PENDING_REVOCATION_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
 fn per_endpoint_check_timeout() -> Duration {
     UPDATE_ENDPOINT_TIMEOUT + UPDATE_ENDPOINT_TIMEOUT_SLACK
@@ -126,6 +128,9 @@ pub struct AutoUpdateStatus {
     pub ready: Option<ReadyUpdate>,
     /// 有应用在用路由服务：重启会切断进行中的请求，安装提示里要写明。
     pub routing_in_use: bool,
+    /// 当前代理活跃连接与在途 WS 对话数，前端据此决定是否弹二次确认或等待排空。
+    #[serde(default)]
+    pub active_connections: u64,
 }
 
 /// 便携版：可执行文件旁边有 `portable.ini`。便携版没有安装器，只能去下载页手动换。
@@ -280,7 +285,15 @@ pub fn ready() -> Option<ReadyUpdate> {
     })
 }
 
+#[cfg(test)]
 pub fn status(routing_in_use: bool) -> AutoUpdateStatus {
+    status_with_active_connections(routing_in_use, 0)
+}
+
+pub fn status_with_active_connections(
+    routing_in_use: bool,
+    active_connections: u64,
+) -> AutoUpdateStatus {
     AutoUpdateStatus {
         supported: auto_install_supported(),
         self_install_block_reason: self_install_block_reason(),
@@ -288,7 +301,22 @@ pub fn status(routing_in_use: bool) -> AutoUpdateStatus {
         downloading: DOWNLOADING.load(Ordering::SeqCst),
         ready: ready(),
         routing_in_use,
+        active_connections,
     }
+}
+
+/// 异步采集自动更新状态快照，填充实时 `routing_in_use` 与 `active_request_count()`。
+pub async fn snapshot(state: &crate::store::AppState) -> AutoUpdateStatus {
+    let routing_in_use = crate::tray::routing_in_use(state);
+    let active_connections = state.proxy_service.active_request_count().await;
+    status_with_active_connections(routing_in_use, active_connections)
+}
+
+/// 内存中是否已有待安装包（不消费缓存），返回其版本号。
+pub fn pending_version() -> Option<String> {
+    pending_guard()
+        .as_ref()
+        .map(|pending| pending.update.version.clone())
 }
 
 /// 若内存中已有该版本的待安装包，直接取出（避免安装时额外复制十几 MB 缓冲区）。
@@ -690,10 +718,11 @@ fn updater_endpoints_for_app(app: &AppHandle, effective_origin: Option<&str>) ->
     prioritize_updater_endpoints(urls, effective_origin)
 }
 
-fn build_updater_for_endpoints(
+fn build_updater_for_endpoints_with_timeout(
     app: &AppHandle,
     endpoints: Vec<url::Url>,
     use_configured_proxy: bool,
+    endpoint_timeout: Duration,
 ) -> Result<(Updater, Duration), String> {
     // LuchiKey 版不走上游的更新通道（那边的安装包是 CC Switch）。检查、下载、安装都经过
     // 这里，所以在这一处拦住就够了。
@@ -710,7 +739,7 @@ fn build_updater_for_endpoints(
     }
     let total_timeout = compute_update_check_total_timeout(endpoints.len());
 
-    let mut builder = app.updater_builder().timeout(UPDATE_ENDPOINT_TIMEOUT);
+    let mut builder = app.updater_builder().timeout(endpoint_timeout);
     if !endpoints.is_empty() {
         builder = builder
             .endpoints(endpoints)
@@ -764,20 +793,50 @@ async fn check_endpoints_sequentially(
     endpoints: &[url::Url],
     use_configured_proxy: bool,
 ) -> Result<Option<Update>, String> {
+    check_endpoints_sequentially_with_timeout(
+        app,
+        endpoints,
+        use_configured_proxy,
+        UPDATE_ENDPOINT_TIMEOUT,
+        per_endpoint_check_timeout(),
+        None,
+    )
+    .await
+}
+
+async fn check_endpoints_sequentially_with_timeout(
+    app: &AppHandle,
+    endpoints: &[url::Url],
+    use_configured_proxy: bool,
+    endpoint_timeout: Duration,
+    per_endpoint_timeout: Duration,
+    max_total_timeout: Option<Duration>,
+) -> Result<Option<Update>, String> {
     if endpoints.is_empty() {
-        let (updater, total_timeout) =
-            build_updater_for_endpoints(app, Vec::new(), use_configured_proxy)?;
-        return tokio::time::timeout(total_timeout, updater.check())
+        let (updater, total_timeout) = build_updater_for_endpoints_with_timeout(
+            app,
+            Vec::new(),
+            use_configured_proxy,
+            endpoint_timeout,
+        )?;
+        let budget = match max_total_timeout {
+            Some(cap) => total_timeout.min(cap),
+            None => total_timeout,
+        };
+        return tokio::time::timeout(budget, updater.check())
             .await
             .map_err(|_| "检查更新超时，请检查网络或代理设置后重试".to_string())?
             .map_err(|err| format!("检查更新失败: {err}"));
     }
 
-    let per_endpoint_timeout = per_endpoint_check_timeout();
     let mut last_err: Option<String> = None;
     for endpoint in endpoints {
-        let (updater, _) =
-            build_updater_for_endpoints(app, vec![endpoint.clone()], use_configured_proxy)?;
+        let (updater, _) = build_updater_for_endpoints_with_timeout(
+            app,
+            vec![endpoint.clone()],
+            use_configured_proxy,
+            endpoint_timeout,
+        )?;
         match tokio::time::timeout(per_endpoint_timeout, updater.check()).await {
             Ok(Ok(update)) => {
                 record_last_check_hit_url(endpoint);
@@ -797,6 +856,108 @@ async fn check_endpoints_sequentially(
         }
     }
     Err(last_err.unwrap_or_else(|| "检查更新失败".to_string()))
+}
+
+/// 已有内存 `PENDING` 包时，安装前快速撤回校验的结果。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingRevocationOutcome<U> {
+    /// 远端在短超时内返回了有效清单（同版本或更新版本）。
+    Checked(U),
+    /// 远端明确返回无可用更新（版本已被撤回或已是最新）：必须作废 `PENDING`。
+    RevokedOrUpToDate,
+    /// 短超时或网络出错：直接放行内存中已验签的 `PENDING` 包。
+    FallbackToPending { reason: String },
+}
+
+pub(crate) async fn run_pending_revocation_check<U, Fut>(
+    check_fut: Fut,
+    timeout: Duration,
+) -> PendingRevocationOutcome<U>
+where
+    Fut: std::future::Future<Output = Result<Option<U>, String>>,
+{
+    match tokio::time::timeout(timeout, check_fut).await {
+        Ok(Ok(Some(update))) => PendingRevocationOutcome::Checked(update),
+        Ok(Ok(None)) => PendingRevocationOutcome::RevokedOrUpToDate,
+        Ok(Err(err)) => PendingRevocationOutcome::FallbackToPending { reason: err },
+        Err(_) => PendingRevocationOutcome::FallbackToPending {
+            reason: format!("安装前清单撤回校验超时（{}s）", timeout.as_secs()),
+        },
+    }
+}
+
+async fn check_for_update_with_budget(
+    app: &AppHandle,
+    max_total_timeout: Duration,
+) -> Result<Option<Update>, String> {
+    let preferred_origin = last_check_hit_origin().or_else(|| effective_relay_origin(app));
+    let endpoints = updater_endpoints_for_app(app, preferred_origin.as_deref());
+    let endpoint_timeout = UPDATE_ENDPOINT_TIMEOUT.min(max_total_timeout);
+    let per_endpoint_timeout = per_endpoint_check_timeout().min(max_total_timeout);
+    let has_any_proxy = should_attempt_direct_fallback(
+        crate::proxy::http_client::get_current_proxy_url().is_some(),
+        &endpoints,
+        crate::proxy::http_client::effective_proxy_url_for,
+    );
+    let deadline = tokio::time::Instant::now() + max_total_timeout;
+
+    let first_attempt = tokio::time::timeout_at(
+        deadline,
+        check_endpoints_sequentially_with_timeout(
+            app,
+            &endpoints,
+            true,
+            endpoint_timeout,
+            per_endpoint_timeout,
+            Some(max_total_timeout),
+        ),
+    )
+    .await;
+    let update = match first_attempt {
+        Ok(Ok(u)) => u,
+        Ok(Err(err)) if has_any_proxy => {
+            if tokio::time::Instant::now() >= deadline {
+                return Err(err);
+            }
+            log::warn!("快速撤回校验经代理失败，在剩余短超时预算内尝试 no_proxy 直连");
+            tokio::time::timeout_at(
+                deadline,
+                check_endpoints_sequentially_with_timeout(
+                    app,
+                    &endpoints,
+                    false,
+                    endpoint_timeout,
+                    per_endpoint_timeout,
+                    Some(max_total_timeout),
+                ),
+            )
+            .await
+            .map_err(|_| format!("安装前清单撤回校验超时（{}s）", max_total_timeout.as_secs()))??
+        }
+        Ok(Err(e)) => return Err(e),
+        Err(_) => {
+            return Err(format!(
+                "安装前清单撤回校验超时（{}s）",
+                max_total_timeout.as_secs()
+            ))
+        }
+    };
+    if let Some(ref u) = update {
+        verify_update_signature_version(&u.signature, &u.version)?;
+    }
+    Ok(update)
+}
+
+/// 内存 `PENDING` 已有已验签安装包时的安装前清单撤回校验（短超时 5s）：
+/// 远端明确返回无更新时作废缓存；超时或网络异常直接放行已验签包。
+pub(crate) async fn check_for_update_for_pending(
+    app: &AppHandle,
+) -> PendingRevocationOutcome<Update> {
+    run_pending_revocation_check(
+        check_for_update_with_budget(app, PENDING_REVOCATION_CHECK_TIMEOUT),
+        PENDING_REVOCATION_CHECK_TIMEOUT,
+    )
+    .await
 }
 
 /// 检查是否有可用更新，拆出单 endpoint 14s 与外层总超时（>= n*14s + 5s）、配置/系统代理错误自动 `no_proxy` 直连回退，
@@ -2055,5 +2216,70 @@ mod tests {
         assert!(!shared
             .join(format!("{APP}-1.0.61-installer.msi"))
             .exists());
+    }
+
+    #[test]
+    fn auto_update_status_serializes_active_connections_camel_case() {
+        let st = status_with_active_connections(true, 3);
+        assert!(st.routing_in_use);
+        assert_eq!(st.active_connections, 3);
+        let value = serde_json::to_value(&st).expect("serialize AutoUpdateStatus");
+        assert_eq!(value["routingInUse"], serde_json::json!(true));
+        assert_eq!(value["activeConnections"], serde_json::json!(3));
+
+        let default_st = status(false);
+        assert_eq!(default_st.active_connections, 0);
+    }
+
+    #[tokio::test]
+    async fn pending_revocation_check_falls_back_on_short_timeout_or_error_and_honors_revocation() {
+        // 1. 远端快速确认有版本：返回 Checked
+        let checked = run_pending_revocation_check(
+            async { Ok::<Option<&'static str>, String>(Some("1.0.76")) },
+            Duration::from_millis(200),
+        )
+        .await;
+        assert_eq!(checked, PendingRevocationOutcome::Checked("1.0.76"));
+
+        // 2. 远端明确返回 None（已撤回或已是最新）：返回 RevokedOrUpToDate，不得放行旧包
+        let revoked = run_pending_revocation_check(
+            async { Ok::<Option<&'static str>, String>(None) },
+            Duration::from_millis(200),
+        )
+        .await;
+        assert_eq!(revoked, PendingRevocationOutcome::RevokedOrUpToDate);
+
+        // 3. 网络错误：立即放行已验签 PENDING 包
+        let errored = run_pending_revocation_check(
+            async { Err::<Option<&'static str>, String>("network unreachable".to_string()) },
+            Duration::from_millis(200),
+        )
+        .await;
+        assert!(matches!(
+            errored,
+            PendingRevocationOutcome::FallbackToPending { ref reason }
+                if reason.contains("network unreachable")
+        ));
+
+        // 4. 慢网络超过短超时上限：立即中止并放行已验签 PENDING 包，不干等 150s
+        let started = tokio::time::Instant::now();
+        let timed_out = run_pending_revocation_check(
+            async {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                Ok::<Option<&'static str>, String>(Some("1.0.76"))
+            },
+            Duration::from_millis(80),
+        )
+        .await;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "short timeout must abort quickly, elapsed={:?}",
+            started.elapsed()
+        );
+        assert!(matches!(
+            timed_out,
+            PendingRevocationOutcome::FallbackToPending { ref reason }
+                if reason.contains("超时")
+        ));
     }
 }

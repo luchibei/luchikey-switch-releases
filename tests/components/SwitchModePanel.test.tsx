@@ -41,7 +41,10 @@ vi.mock("@/components/providers/ProviderCard", () => ({
           <button
             key={button.key}
             data-testid={`${button.key}-${provider.id}`}
-            disabled={Boolean(button.disabledReason)}
+            data-loading={button.loading ? "true" : undefined}
+            disabled={Boolean(
+              button.disabledReason || button.disabled || button.loading,
+            )}
             onClick={button.onClick}
           >
             {button.label}
@@ -1755,5 +1758,44 @@ describe("SwitchModePanel — routing and aggregation turned off", () => {
     expect(
       await screen.findByText("mode.notice.serviceDown"),
     ).toBeInTheDocument();
+  });
+
+  it("holds loading/disabled state on switch buttons while an async provider switch is in flight to prevent double-clicks", async () => {
+    mockMode("direct", "a", "a");
+    let finishSwitch!: () => void;
+    const onSwitch = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSwitch = resolve;
+        }),
+    );
+
+    renderPanel(
+      "claude",
+      {
+        a: provider("a"),
+        b: provider("b"),
+        c: provider("c"),
+      },
+      onSwitch,
+    );
+
+    const switchB = await screen.findByTestId("switch-b");
+    const switchC = screen.getByTestId("switch-c");
+    fireEvent.click(switchB);
+    expect(onSwitch).toHaveBeenCalledTimes(1);
+    expect(switchB).toHaveAttribute("data-loading", "true");
+    expect(switchB).toBeDisabled();
+    expect(switchC).toBeDisabled();
+
+    // Duplicate click while switching is ignored
+    fireEvent.click(switchB);
+    fireEvent.click(switchC);
+    expect(onSwitch).toHaveBeenCalledTimes(1);
+
+    finishSwitch();
+    await waitFor(() => expect(switchB).not.toBeDisabled());
+    expect(switchB).not.toHaveAttribute("data-loading");
+    expect(switchC).not.toBeDisabled();
   });
 });

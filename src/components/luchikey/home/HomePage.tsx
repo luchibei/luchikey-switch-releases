@@ -92,11 +92,13 @@ interface HomePageProps {
   visibleApps: VisibleApps;
   onNavigate: (page: GlobalPage) => void;
   onOpenApp: (app: RelayAppId) => void;
+  /** 打开工具页并直接切到「本地路由」页签（首页本地路由引导使用） */
+  onOpenAppRoute?: (app: RelayAppId) => void;
 }
 
 /**
  * 客户端首页（风格 D，放在右边的白纸里）：页头问候 + 刷新；第一屏是要紧的事——余额不足提醒、
- * 今日概况条（今日花费、今日请求、可用 Key）、新手三步、三个工具的状态与切换；
+ * 今日概况条（今日花费、今日请求、可用 Key）、四个主力工具的状态与切换、新手引导；
  * 下面是服务状态、在线工作室、用量概览（Token 与累计四格、近 7 天花费图）。
  * 余额和常用操作（充值、兑换码、签到、新建 Key）在左边的钱包栏，这里不重复。
  */
@@ -104,6 +106,7 @@ export function HomePage({
   visibleApps,
   onNavigate,
   onOpenApp,
+  onOpenAppRoute,
 }: HomePageProps) {
   const { t } = useTranslation();
   const { status, loading, signedIn, sessionExpired, sessionError, openLogin } =
@@ -377,7 +380,7 @@ export function HomePage({
         className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
         {/* 右边少 8px：常显的滚动条占了这一条，内容左右看起来还是各留 30px */}
-        <div className="mx-auto flex w-full max-w-[1360px] flex-col gap-[26px] pb-6 pe-[22px] ps-[30px] pt-[22px]">
+        <div className="mx-auto flex w-full max-w-[1360px] flex-col gap-[22px] pb-6 pe-[22px] ps-[30px] pt-[18px]">
           {topAlertItems.length > 0 && (
             <div
               data-testid="lk-home-alert-stack"
@@ -414,25 +417,8 @@ export function HomePage({
             <SignedOutCard onSignIn={openLogin} />
           )}
           {signedIn && <TodayStrip onShowOverview={scrollToUsageOverview} />}
-          {signedIn && (
-            <NewUserChecklist
-              // 换账号时重来：「×」只隐藏当前账号的这张卡
-              key={status?.user?.id ?? "none"}
-              onRedeem={() => {
-                requestRedeemFocus();
-                onNavigate("lkWallet");
-              }}
-              onCreateKey={() => {
-                requestCreateKey();
-                onNavigate("lkKeys");
-              }}
-              onSetUpTool={() =>
-                setQuickSetup({ appId: firstToolToSetUp(cliInstalledByApp) })
-              }
-              onOpenTutorial={() => void openConsole("tutorial")}
-            />
-          )}
 
+          {/* 默认 1000×650 首屏优先呈现 4 张主力工具卡，新手四步引导置于工具区下方避免顶出视口 */}
           <HomeSection
             id="lk-home-tools"
             title={t("luchikey.home.toolsTitle")}
@@ -472,6 +458,25 @@ export function HomePage({
             )}
           </HomeSection>
 
+          {signedIn && (
+            <NewUserChecklist
+              // 换账号时重来：「×」只隐藏当前账号的这张卡
+              key={status?.user?.id ?? "none"}
+              onRedeem={() => {
+                requestRedeemFocus();
+                onNavigate("lkWallet");
+              }}
+              onCreateKey={() => {
+                requestCreateKey();
+                onNavigate("lkKeys");
+              }}
+              onSetUpTool={() =>
+                setQuickSetup({ appId: firstToolToSetUp(cliInstalledByApp) })
+              }
+              onOpenTutorial={() => void openConsole("tutorial")}
+            />
+          )}
+
           {/* 低紧急度引导放到「我的工具」下方，避免异步返回时把核心工具区推走引发 CLS */}
           <div
             data-testid="lk-home-nudges"
@@ -479,7 +484,12 @@ export function HomePage({
           >
             {signedIn && <SecurityTotpNudgeBanner onNavigate={onNavigate} />}
             <CodexWsReminder />
-            <LocalRoutingTipBanner onOpenApp={onOpenApp} />
+            <LocalRoutingTipBanner
+              visibleApps={visibleApps}
+              proxyRunning={proxyRunning ?? null}
+              onOpenApp={onOpenApp}
+              onOpenAppRoute={onOpenAppRoute}
+            />
           </div>
 
           <HomeStudioSection />

@@ -8,6 +8,7 @@ import { EDITION } from "@/config/edition";
 const settingsApi = vi.hoisted(() => ({
   openExternal: vi.fn(),
   installUpdateAndRestart: vi.fn(),
+  restartAppToRecover: vi.fn(),
   openPortableUpdateDownload: vi.fn(),
   checkUpdates: vi.fn(),
 }));
@@ -35,6 +36,7 @@ const updateState = vi.hoisted(() => ({
         autoUpdateSupported: boolean;
         selfInstallBlockReason?: string | null;
         routingInUse: boolean;
+        activeConnections?: number;
         autoUpdateDownloading: boolean;
         downloadProgress: { downloaded: number; total?: number | null } | null;
         refreshAutoUpdate: () => Promise<void>;
@@ -150,6 +152,7 @@ beforeEach(() => {
   tauriInvoke.mockReset().mockResolvedValue(true);
   settingsApi.openExternal.mockReset().mockResolvedValue(undefined);
   settingsApi.installUpdateAndRestart.mockReset().mockResolvedValue(true);
+  settingsApi.restartAppToRecover.mockReset().mockResolvedValue(undefined);
   settingsApi.openPortableUpdateDownload
     .mockReset()
     .mockResolvedValue(undefined);
@@ -683,6 +686,68 @@ describe("EditionAboutSection", () => {
       await user.click(screen.getByRole("button", { name: "common.retry" }));
       expect(checkUpdate).toHaveBeenCalledTimes(1);
       expect(settingsApi.installUpdateAndRestart).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it("prompts for confirmation when activeConnections > 0 and offers restart recovery on UAC_CANCELLED failure", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    updateState.value = {
+      hasUpdate: true,
+      updateInfo: {
+        currentVersion: "1.0.75",
+        availableVersion: "1.0.76",
+      },
+      isChecking: false,
+      error: null,
+      isDismissed: false,
+      dismissUpdate: vi.fn(),
+      checkUpdate: vi.fn().mockResolvedValue(true),
+      resetDismiss: vi.fn(),
+      clearUpdate: vi.fn(),
+      readyUpdate: { version: "1.0.76" },
+      autoUpdateSupported: true,
+      routingInUse: true,
+      activeConnections: 2,
+      autoUpdateDownloading: false,
+      downloadProgress: null,
+      refreshAutoUpdate: vi.fn().mockResolvedValue(undefined),
+      startAutoDownload: vi.fn().mockResolvedValue(undefined),
+    };
+    settingsApi.installUpdateAndRestart.mockRejectedValueOnce(
+      new Error("UAC_CANCELLED: canceled by user"),
+    );
+    const user = userEvent.setup();
+    try {
+      render(<EditionAboutSection isPortable={false} />);
+      expect(
+        screen.getByTestId("about-update-routing-hint"),
+      ).toBeInTheDocument();
+
+      await user.click(
+        screen.getByRole("button", { name: "settings.updateTo" }),
+      );
+      expect(settingsApi.installUpdateAndRestart).not.toHaveBeenCalled();
+      expect(
+        await screen.findByTestId("update-install-confirm-dialog"),
+      ).toBeInTheDocument();
+
+      await user.click(screen.getByTestId("update-confirm-wait-and-restart"));
+      await waitFor(() =>
+        expect(settingsApi.installUpdateAndRestart).toHaveBeenCalledWith({
+          waitForActive: true,
+        }),
+      );
+      expect(toast.error).toHaveBeenCalledWith(
+        "已取消管理员授权，更新未安装",
+        expect.objectContaining({
+          action: expect.objectContaining({ label: "重启应用恢复" }),
+        }),
+      );
+      const recoverBtn = await screen.findByTestId("about-restart-to-recover");
+      await user.click(recoverBtn);
+      expect(settingsApi.restartAppToRecover).toHaveBeenCalledTimes(1);
     } finally {
       spy.mockRestore();
     }

@@ -139,6 +139,85 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::{fmt, sync::Arc};
 
 static STARTUP_DEEPLINK: AtomicBool = AtomicBool::new(false);
+static APP_EXITING: AtomicBool = AtomicBool::new(false);
+
+/// 应用是否已进入退出清理流程（供长周期后台任务如 Codex 会话迁移轮询及时中止）。
+pub(crate) fn is_app_exiting() -> bool {
+    APP_EXITING.load(Ordering::Acquire)
+}
+
+/// 启动阶段挂给原生托盘 / Linux 托盘的轻量占位菜单（零 DB/磁盘读盘），
+/// 让主窗口立刻呈现，随后由后台任务异步重建完整动态菜单。
+fn build_startup_placeholder_tray_menu(
+    app: &tauri::AppHandle,
+) -> Result<tauri::menu::Menu<tauri::Wry>, tauri::Error> {
+    use tauri::menu::{MenuBuilder, MenuItem};
+
+    let texts = crate::tray_panel::PanelTexts::current();
+    let builder = MenuBuilder::new(app);
+    #[cfg(target_os = "linux")]
+    let builder = {
+        let open_panel = MenuItem::with_id(
+            app,
+            crate::tray_panel::OPEN_PANEL_ID,
+            texts.open_panel,
+            true,
+            None::<&str>,
+        )?;
+        builder.item(&open_panel).separator()
+    };
+    let open_main = MenuItem::with_id(app, "show_main", texts.open_main, true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", texts.quit, true, None::<&str>)?;
+    builder.item(&open_main).separator().item(&quit).build()
+}
+
+struct WarmAccountManagers {
+    copilot: crate::proxy::providers::copilot_auth::CopilotAuthManager,
+    agy: crate::services::agy_account::AgyAccountManager,
+    workbuddy: crate::services::workbuddy_account::WorkBuddyAccountManager,
+    grokbuild_desktop: crate::services::grokbuild_desktop_account::GrokBuildDesktopAccountManager,
+    codebuddy: crate::services::codebuddy_account::CodebuddyAccountManager,
+    stepcode: crate::services::stepcode_account::StepCodeAccountManager,
+    claude: crate::services::claude_account::ClaudeAccountManager,
+}
+
+impl WarmAccountManagers {
+    fn load_parallel(data_dir: std::path::PathBuf) -> Self {
+        use crate::proxy::providers::copilot_auth::CopilotAuthManager;
+        use crate::services::agy_account::AgyAccountManager;
+        use crate::services::claude_account::ClaudeAccountManager;
+        use crate::services::codebuddy_account::CodebuddyAccountManager;
+        use crate::services::grokbuild_desktop_account::GrokBuildDesktopAccountManager;
+        use crate::services::stepcode_account::StepCodeAccountManager;
+        use crate::services::workbuddy_account::WorkBuddyAccountManager;
+
+        std::thread::scope(|s| {
+            let copilot_dir = data_dir.clone();
+            let copilot = s.spawn(move || CopilotAuthManager::new(copilot_dir));
+            let agy_dir = data_dir.clone();
+            let agy = s.spawn(move || AgyAccountManager::new(agy_dir));
+            let workbuddy_dir = data_dir.clone();
+            let workbuddy = s.spawn(move || WorkBuddyAccountManager::new(workbuddy_dir));
+            let codebuddy_dir = data_dir.clone();
+            let codebuddy = s.spawn(move || CodebuddyAccountManager::new(codebuddy_dir));
+            let stepcode_dir = data_dir.clone();
+            let stepcode = s.spawn(move || StepCodeAccountManager::new(stepcode_dir));
+            let claude_dir = data_dir.clone();
+            let claude = s.spawn(move || ClaudeAccountManager::new(claude_dir));
+            let grokbuild_desktop = GrokBuildDesktopAccountManager::new(data_dir);
+
+            Self {
+                copilot: copilot.join().expect("copilot auth manager warmup"),
+                agy: agy.join().expect("agy account manager warmup"),
+                workbuddy: workbuddy.join().expect("workbuddy account manager warmup"),
+                grokbuild_desktop,
+                codebuddy: codebuddy.join().expect("codebuddy account manager warmup"),
+                stepcode: stepcode.join().expect("stepcode account manager warmup"),
+                claude: claude.join().expect("claude account manager warmup"),
+            }
+        })
+    }
+}
 
 /// 无 GUI 急救参数：快速摘除 15721 本地代理接管并退出（供 `panic_hook` 崩溃自愈与用户手动急救使用）。
 pub const DETACH_PROXY_ARG: &str = "--detach-proxy";
@@ -1102,6 +1181,13 @@ pub fn run() {
 
             // 初始化数据库
             let app_config_dir = crate::config::get_app_config_dir();
+            // A10：趁 SQLite 初始化、启动导入与托盘装配期间在后台阻塞线程池并行预热 7 个账号管理器，
+            // 避免主 UI 线程串行同步读盘，同时确保 `setup()` 返回前全部 `app.manage` 零竞态落位。
+            let (warmup_tx, warmup_rx) = std::sync::mpsc::sync_channel(1);
+            let warmup_data_dir = app_config_dir.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                let _ = warmup_tx.send(WarmAccountManagers::load_parallel(warmup_data_dir));
+            });
             let db_path = app_config_dir.join("cc-switch.db");
             let json_path = app_config_dir.join("config.json");
 
@@ -1258,6 +1344,13 @@ pub fn run() {
                 }
             }
 
+            // S3：在 Database::init()（及旧版 JSON 迁移）之后、WorkBuddy 探测与后台扫盘之前，
+            // 对存量老用户执行一次性 DB 感知 managed_apps 收口迁移，保留所有在 visible_apps 或
+            // SQLite（非默认供应商 / MCP / 提示词 / Skills / 路由 / 用量记录）中有数据的应用。
+            if let Err(e) = crate::settings::migrate_luchikey_narrow_managed_apps_with_db(&db) {
+                log::warn!("✗ Failed to run DB-aware managed_apps migration: {e}");
+            }
+
             let app_state = AppState::new(db);
 
             // 设置 AppHandle 用于代理故障转移时的 UI 更新
@@ -1323,27 +1416,16 @@ pub fn run() {
                 Err(e) => log::warn!("✗ Failed to read skills migration flag: {e}"),
             }
 
-            // 1.5. 自动导入 live 配置 + seed 官方预设供应商（Claude / Claude Desktop / Codex / Gemini / Grok Build）
+            // 1.5. 首屏必需导入：先自动导入当前 live 配置并 seed 官方预设供应商。
             //
             // 先 import 后 seed 是有意为之：先把用户手动配置的 settings.json / auth.json / .env
             // 落成 "default" provider 设为 current，再追加官方预设（is_current=false）。
             // 降级回旧版时，旧版的回填和整份写入仍靠这一行保住用户原来的 live 配置。
             //
-            // 尚未手动选过 WorkBuddy 版本且本机只安装了其中一版时，自动固定为该版本，
-            // 避免非中文界面的老用户升级后按默认语言规则被切到另一版。要排在导入之前：
-            // 导入读的是选中版本的 models.json。
-            if let Some(edition) = crate::workbuddy_config::init_edition_from_installed() {
-                log::info!(
-                    "✓ Detected installed WorkBuddy edition: {}",
-                    edition.display_name()
-                );
-            }
-
-            // 1.5. 首屏必需导入：先自动导入当前 live 配置并 seed 官方预设供应商。
-            //
             // LuchiKey 版：Shell 抑制了上游首启教程（不会触发 `complete_initial_setup`），
             // 因此此处必须跳过上游的 `scope::begin_initial_setup()`，避免全新安装用户被锁死在
-            // 「零启用应用」状态；直接按当前启用范围执行同步首屏导入，其余扫描放后台并发执行。
+            // 「零启用应用」状态；直接按当前启用范围执行同步首屏导入，其余扫描与 WorkBuddy 版本
+            // 探测放后台 `spawn_blocking` 按启用名单并发执行。
             let first_run_already_confirmed = crate::settings::get_settings()
                 .first_run_notice_confirmed
                 .unwrap_or(false);
@@ -1444,6 +1526,18 @@ pub fn run() {
                 tauri::async_runtime::spawn_blocking(move || {
                     use std::sync::atomic::{AtomicBool, Ordering};
                     let any_changed = AtomicBool::new(false);
+
+                    // S3：WorkBuddy 版本探测门控 `app_enabled(WorkBuddy)` 并移出主线程，
+                    // 仍严格排在累加式应用（含 WorkBuddy models.json）导入之前。
+                    if crate::scope::app_enabled(&AppType::WorkBuddy) {
+                        if let Some(edition) = crate::workbuddy_config::init_edition_from_installed()
+                        {
+                            log::info!(
+                                "✓ Detected installed WorkBuddy edition: {}",
+                                edition.display_name()
+                            );
+                        }
+                    }
 
                     std::thread::scope(|s| {
                         // 1.6. 自动同步累加模式应用的原生 providers 到数据库（按启用名单门控）
@@ -1746,7 +1840,10 @@ pub fn run() {
                 tray_builder = tray_builder.tooltip(tray::DEFAULT_TRAY_TOOLTIP);
             }
             if native_menu {
-                let menu = tray::create_tray_menu(app.handle(), &app_state)?;
+                // A10：先挂轻量占位菜单立即出窗，完整动态菜单在 `app.manage` 就绪后由后台异步刷新。
+                let menu = build_startup_placeholder_tray_menu(app.handle())?;
+                #[cfg(target_os = "windows")]
+                crate::tray_compat::remember_native_menu(&menu);
                 tray_builder = tray_builder.menu(&menu);
             }
 
@@ -1768,8 +1865,12 @@ pub fn run() {
             tray::mark_initial_tray_icon_applied();
             #[cfg(target_os = "macos")]
             macos_tray_menu::install(&_tray);
+            #[cfg(target_os = "macos")]
+            crate::macos_tray_window::register_macos_wake_observer(app.handle().clone());
             #[cfg(target_os = "windows")]
             tray_compat::install(app.handle());
+            #[cfg(windows)]
+            crate::tray_compat::register_windows_network_change_listener(app.handle().clone());
             #[cfg(not(windows))]
             proxy::http_client::spawn_wake_refresh_watchdog(app.handle().clone());
             crate::services::auto_sync::start_worker::<
@@ -1789,15 +1890,23 @@ pub fn run() {
             let skill_service = SkillService::new();
             app.manage(commands::skill::SkillServiceState(Arc::new(skill_service)));
 
+            // 回收后台并行预热的 7 个账号管理器并零竞态注入 Tauri State（避免后续 IPC/托盘读取竞态）
+            let warm_accounts = match warmup_rx.recv() {
+                Ok(managers) => managers,
+                Err(error) => {
+                    log::warn!("后台预热账号管理器任务异常，回退同步加载: {error}");
+                    WarmAccountManagers::load_parallel(crate::config::get_app_config_dir())
+                }
+            };
+
             // 初始化 CopilotAuthManager
             {
-                use crate::proxy::providers::copilot_auth::CopilotAuthManager;
                 use commands::CopilotAuthState;
                 use tokio::sync::RwLock;
 
-                let app_config_dir = crate::config::get_app_config_dir();
-                let copilot_auth_manager = CopilotAuthManager::new(app_config_dir);
-                app.manage(CopilotAuthState(Arc::new(RwLock::new(copilot_auth_manager))));
+                app.manage(CopilotAuthState(Arc::new(RwLock::new(
+                    warm_accounts.copilot,
+                ))));
                 log::info!("✓ CopilotAuthManager initialized");
             }
 
@@ -1821,64 +1930,59 @@ pub fn run() {
             }
 
             // Antigravity 官方账号（授权中心加号、切 agy 的全局登录）
-            {
-                use crate::services::agy_account::AgyAccountManager;
-                let manager = AgyAccountManager::new(crate::config::get_app_config_dir());
-                app.manage(commands::AgyAccountState(Arc::new(manager)));
-            }
+            app.manage(commands::AgyAccountState(Arc::new(warm_accounts.agy)));
 
             // WorkBuddy 官方账号（授权中心收录、切换桌面端登录的快照）
-            {
-                use crate::services::workbuddy_account::WorkBuddyAccountManager;
-                let manager = WorkBuddyAccountManager::new(crate::config::get_app_config_dir());
-                app.manage(commands::WorkBuddyAccountState(Arc::new(manager)));
-            }
+            app.manage(commands::WorkBuddyAccountState(Arc::new(
+                warm_accounts.workbuddy,
+            )));
             // Grok Build Desktop 官方账号（授权中心收录、切换 Desktop state.vscdb 登录快照）
-            {
-                use crate::services::grokbuild_desktop_account::GrokBuildDesktopAccountManager;
-                let manager =
-                    GrokBuildDesktopAccountManager::new(crate::config::get_app_config_dir());
-                app.manage(commands::GrokBuildDesktopAccountState(Arc::new(manager)));
-            }
+            app.manage(commands::GrokBuildDesktopAccountState(Arc::new(
+                warm_accounts.grokbuild_desktop,
+            )));
             // CodeBuddy 官方账号（授权中心收录、切 CodeBuddy 的全局登录）
             {
-                use crate::services::codebuddy_account::CodebuddyAccountManager;
-                let manager = Arc::new(CodebuddyAccountManager::new(
-                    crate::config::get_app_config_dir(),
-                ));
+                let manager = Arc::new(warm_accounts.codebuddy);
                 app.manage(commands::CodebuddyAccountState(manager.clone()));
-                // 上次退出时终端登录还没登完：删掉 CC Switch 写的登出标记，恢复原来的登录
-                tauri::async_runtime::spawn(async move {
-                    match manager.recover_stale_marker().await {
-                        Ok(true) => log::info!("[CodebuddyAccount] 已恢复上次未完成登录前的登录"),
-                        Ok(false) => {}
-                        Err(error) => log::warn!("[CodebuddyAccount] 恢复上次登录前的登出标记失败: {error}"),
-                    }
-                });
+                if crate::scope::app_enabled(&AppType::Codebuddy) {
+                    // 上次退出时终端登录还没登完：删掉 CC Switch 写的登出标记，恢复原来的登录
+                    tauri::async_runtime::spawn(async move {
+                        match manager.recover_stale_marker().await {
+                            Ok(true) => {
+                                log::info!("[CodebuddyAccount] 已恢复上次未完成登录前的登录")
+                            }
+                            Ok(false) => {}
+                            Err(error) => log::warn!(
+                                "[CodebuddyAccount] 恢复上次登录前的登出标记失败: {error}"
+                            ),
+                        }
+                    });
+                }
             }
 
             // Step Code 官方账号（Step Plan 云端轮询 OAuth、多账号快照切换与额度）
-            {
-                use crate::services::stepcode_account::StepCodeAccountManager;
-                let manager = StepCodeAccountManager::new(crate::config::get_app_config_dir());
-                app.manage(commands::StepCodeAccountState(Arc::new(manager)));
-            }
+            app.manage(commands::StepCodeAccountState(Arc::new(
+                warm_accounts.stepcode,
+            )));
 
             // Claude Code 官方订阅账号（授权中心加号；每个账号一个 CLAUDE_CONFIG_DIR）
             {
-                use crate::services::claude_account::ClaudeAccountManager;
                 let data_dir = crate::config::get_app_config_dir();
-                let manager = ClaudeAccountManager::new(data_dir.clone());
-                app.manage(commands::ClaudeAccountState(Arc::new(manager)));
-                let db = app.state::<AppState>().db.clone();
-                std::thread::spawn(move || {
-                    // 上次切换登录时崩溃、断电：先补完（配置操作在前面已补完，指针已落定）
-                    crate::services::provider::claude_official::recover_login_switch(&db);
-                    // 默认目录的设置、MCP 可能在 CC Switch 没运行时改过
-                    if crate::scope::app_enabled(&AppType::Claude) {
+                app.manage(commands::ClaudeAccountState(Arc::new(warm_accounts.claude)));
+                if crate::scope::app_enabled(&AppType::Claude) {
+                    let db = app.state::<AppState>().db.clone();
+                    std::thread::spawn(move || {
+                        // 上次切换登录时崩溃、断电：先补完（配置操作在前面已补完，指针已落定）
+                        crate::services::provider::claude_official::recover_login_switch(&db);
+                        // 默认目录的设置、MCP 可能在 CC Switch 没运行时改过
                         crate::services::claude_account::sync_all_shared(&data_dir);
-                    }
-                });
+                    });
+                }
+            }
+
+            // A10：核心状态与 7 个账号管理器全部就绪后，非阻塞异步将占位原生托盘菜单替换为完整菜单。
+            if native_menu {
+                tray::schedule_tray_refresh(app.handle());
             }
 
             // 初始化全局出站代理 HTTP 客户端前先登记当前配置的本地代理端口，确保自环跳过判定准确。
@@ -2058,9 +2162,11 @@ pub fn run() {
                             } else {
                                 crate::services::session_usage::SessionSyncResult::default()
                             };
-                            // 仅在低频后台定时同步与启动回填结束后回收 SQLite 页缓存，
-                            // 不影响前台用量页高频自动刷新的热缓存。
-                            db.shrink_memory();
+                            // 仅在启动回填或实际导入了新行后回收 SQLite 页缓存，
+                            // 避免每 10 分钟空转把热页缓存驱逐掉。
+                            if backfill || result.imported > 0 {
+                                db.shrink_memory();
+                            }
                             result
                         });
                         match task.await {
@@ -2240,6 +2346,7 @@ pub fn run() {
             commands::get_log_config,
             commands::set_log_config,
             commands::restart_app,
+            commands::restart_app_to_recover,
             commands::install_update_and_restart,
             commands::get_auto_update_status,
             commands::download_app_update,
@@ -2810,6 +2917,7 @@ pub fn run() {
 /// 把接上代理的客户端都指回直连（模式和代理路由保留，下次启动再接上），再停止代理。
 /// 客户端不能一直指着代理：开机自启默认关闭，CC Switch 一关客户端就连不上了。
 pub async fn cleanup_before_exit(app_handle: &tauri::AppHandle) {
+    APP_EXITING.store(true, Ordering::Release);
     let _ = tokio::task::spawn_blocking(commands::clear_pending_secret).await;
     // 「添加账号」登到一半就退出：写回被临时清空的 agy 登录
     if let Some(agy) = app_handle.try_state::<commands::AgyAccountState>() {
@@ -2848,6 +2956,7 @@ const SYSTEM_EXIT_CLEANUP_TIMEOUT: std::time::Duration =
 /// 清理放到异步运行时的线程上跑、主线程限时等：万一里面有步骤要等主线程，超时后照常退出，
 /// 不会把进程卡住。
 fn cleanup_before_system_exit(app_handle: &tauri::AppHandle) {
+    APP_EXITING.store(true, Ordering::Release);
     log::info!("系统终止应用，开始退出清理...");
     let handle = app_handle.clone();
     let task = tauri::async_runtime::spawn(async move { cleanup_before_exit(&handle).await });

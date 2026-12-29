@@ -1,12 +1,13 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
-import { useQueries } from "@tanstack/react-query";
-import { ChevronRight, Loader2 } from "lucide-react";
+import { useQueries, useQueryClient } from "@tanstack/react-query";
+import { AlertTriangle, ChevronRight, Loader2 } from "lucide-react";
 import type { AppId } from "@/lib/api";
 import { proxyApi } from "@/lib/api/proxy";
 import { providersQueryOptions } from "@/lib/query/queries";
 import {
+  proxyKeys,
   useGlobalProxyConfig,
   useProxyClientHost,
   useProxyStatusQuery,
@@ -14,6 +15,16 @@ import {
   useUpdateGlobalProxyConfig,
 } from "@/lib/query/proxy";
 import { useProxyStatus } from "@/hooks/useProxyStatus";
+import {
+  isPortBindError,
+  switchToFreeProxyPortAndStart,
+} from "@/components/luchikey/localRoutingOffer";
+import { toast } from "@/lib/toast";
+import {
+  formatLocalSwitchError,
+  stripProxyStartErrorPrefix,
+  translateLocalSwitchError,
+} from "@/utils/errorUtils";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { HelpTip, DisabledReason } from "@/components/ui/help-tip";
@@ -92,6 +103,7 @@ function formatUptime(seconds: number, t: TFunction) {
  */
 export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
   const { t } = useTranslation();
+  const queryClient = useQueryClient();
   const { data: status } = useProxyStatusQuery();
   const running = status?.running ?? false;
   const { startProxyServer, stopProxyServer, stopWithRestore, isPending } =
@@ -108,6 +120,7 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
   const [clientHost, setClientHost] = useState("");
   const [clientHostError, setClientHostError] = useState<string | null>(null);
   const [confirmExitAll, setConfirmExitAll] = useState(false);
+  const [switchingFreePort, setSwitchingFreePort] = useState(false);
   const [failoverApp, setFailoverApp] =
     useState<AppIdWith<"localProxy">>("claude");
 
@@ -215,6 +228,49 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
   const stopReason =
     running && usingCount > 0 ? t("routingSettings.stopBlocked") : undefined;
 
+  const rawLastError = status?.last_error?.trim() || "";
+  const displayLastError = rawLastError
+    ? translateLocalSwitchError(rawLastError, t) ||
+      stripProxyStartErrorPrefix(rawLastError)
+    : "";
+  const lastErrorIsPortBind = Boolean(
+    rawLastError && isPortBindError(rawLastError),
+  );
+
+  const handleSwitchFreePort = async () => {
+    if (switchingFreePort) return;
+    setSwitchingFreePort(true);
+    try {
+      const { port: nextPort } = await switchToFreeProxyPortAndStart(
+        config?.listenPort ?? status?.port,
+      );
+      setPort(String(nextPort));
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: proxyKeys.status }),
+        queryClient.invalidateQueries({ queryKey: proxyKeys.globalConfig }),
+      ]);
+      toast.success(
+        t("luchikey.networkSelfCheck.portSwitched", {
+          port: nextPort,
+          defaultValue: `已切换到空闲端口 :${nextPort} 并启动本地代理`,
+        }),
+        { closeButton: true },
+      );
+    } catch (error) {
+      const detail =
+        formatLocalSwitchError(error, t) ||
+        t("common.unknown", { defaultValue: "未知错误" });
+      toast.error(
+        t("proxy.server.startFailed", {
+          detail,
+          defaultValue: `启动代理服务失败: ${detail}`,
+        }),
+      );
+    } finally {
+      setSwitchingFreePort(false);
+    }
+  };
+
   return (
     <>
       <SettingsBlock title={t("routingSettings.service")}>
@@ -284,13 +340,48 @@ export function RoutingSection({ onOpenApp }: RoutingSectionProps) {
               <Button
                 variant="neutral"
                 size="regular"
-                disabled={isPending}
+                disabled={isPending || switchingFreePort}
                 onClick={() => void startProxyServer()}
               >
                 {t("routingSettings.start")}
               </Button>
             )}
           </div>
+          {displayLastError && (
+            <div
+              role="alert"
+              data-testid="routing-last-error"
+              className="flex flex-wrap items-center justify-between gap-2 bg-danger-soft px-4 py-2.5 text-caption text-danger-text"
+            >
+              <div className="flex min-w-0 flex-1 items-start gap-2">
+                <AlertTriangle
+                  aria-hidden="true"
+                  className="mt-0.5 h-4 w-4 shrink-0"
+                />
+                <span className="min-w-0 break-words">{displayLastError}</span>
+              </div>
+              {lastErrorIsPortBind && !running && (
+                <Button
+                  type="button"
+                  variant="neutral"
+                  size="compact"
+                  data-testid="routing-switch-free-port"
+                  disabled={switchingFreePort || isPending}
+                  onClick={() => void handleSwitchFreePort()}
+                >
+                  {switchingFreePort && (
+                    <Loader2
+                      aria-hidden="true"
+                      className="h-3.5 w-3.5 motion-safe:animate-spin"
+                    />
+                  )}
+                  {t("luchikey.networkSelfCheck.localRoutingSwitchPort", {
+                    defaultValue: "改用空闲端口并启动",
+                  })}
+                </Button>
+              )}
+            </div>
+          )}
 
           <SettingsRow
             label={t("routingSettings.listen")}

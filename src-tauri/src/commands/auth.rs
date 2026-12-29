@@ -1106,7 +1106,7 @@ pub async fn auth_set_default_account(
                     &app,
                     &AppType::Agy,
                 );
-                crate::tray::refresh_tray_menu(&app);
+                crate::tray::schedule_tray_refresh(&app);
             }
             Ok(())
         }

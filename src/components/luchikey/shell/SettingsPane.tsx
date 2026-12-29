@@ -58,7 +58,7 @@ export function SettingsPane({
 }: SettingsPaneProps) {
   const { t } = useTranslation();
   const captionId = useId();
-  const { hasUpdate } = useUpdate();
+  const { hasUpdate, isDismissed } = useUpdate();
   const rail = useShellRail();
   // 读不到版本号（极少见）时底部不写，不影响设置本身
   const { data: version } = useQuery({
@@ -111,7 +111,7 @@ export function SettingsPane({
         className={cn("flex shrink-0 flex-col gap-0.5", rail ? "mt-4" : "mt-2")}
       >
         {SETTINGS_SECTIONS.map((section) => {
-          const updateDot = section === "about" && hasUpdate;
+          const updateDot = section === "about" && hasUpdate && !isDismissed;
           return (
             <NavPill
               key={section}

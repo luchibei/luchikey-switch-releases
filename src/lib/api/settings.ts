@@ -147,8 +147,19 @@ export const settingsApi = {
     return await invoke("restart_app");
   },
 
-  async installUpdateAndRestart(): Promise<boolean> {
+  async installUpdateAndRestart(options?: {
+    waitForActive?: boolean;
+  }): Promise<boolean> {
+    if (options?.waitForActive !== undefined) {
+      return await invoke("install_update_and_restart", {
+        waitForActive: options.waitForActive,
+      });
+    }
     return await invoke("install_update_and_restart");
+  },
+
+  async restartAppToRecover(): Promise<void> {
+    await invoke("restart_app_to_recover");
   },
 
   async getAutoUpdateStatus(): Promise<AutoUpdateStatus> {

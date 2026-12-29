@@ -572,7 +572,10 @@ describe("RelaySetupDialog", () => {
     await screen.findByText(
       "这把 Key 可用于：Claude Desktop、Claude Code、Codex",
     );
-    await user.click(checkbox("Claude Desktop"));
+    // 工具页单工具换 Key：Key 支持 initialApp（Codex）时默认只勾 Codex，不静默勾选其他工具
+    expect(checkbox("Codex")).toBeChecked();
+    expect(checkbox("Claude Desktop")).not.toBeChecked();
+    expect(checkbox("Claude Code")).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "保存并切换" }));
 
     await waitFor(() => expect(onOpenChange).toHaveBeenCalledWith(false));

@@ -453,6 +453,12 @@ function App() {
     providerId: string;
     nonce: number;
   } | null>(null);
+  // 首页本地路由提示点击「查看设置」：打开目标工具页并直接切到 route 页签
+  const [requestedModeView, setRequestedModeView] = useState<{
+    app: AppId;
+    view: AppMode;
+    nonce: number;
+  } | null>(null);
   const [mcpManagementBusy, setMcpManagementBusy] = useState(false);
   const [skillsNavigationBusy, setSkillsNavigationBusy] = useState(false);
   const [promptNavigationBusy, setPromptNavigationBusy] = useState(false);
@@ -648,7 +654,8 @@ function App() {
     error: providersError,
     refetch,
   } = useProvidersQuery(activeApp, {
-    isProxyRunning: currentAppUsesProxy && isProxyRunning,
+    isProxyRunning:
+      currentView === "providers" && currentAppUsesProxy && isProxyRunning,
   });
   const { data: piCurrentState } = usePiCurrentState(
     appHas(activeApp, "piFamily"),
@@ -2113,6 +2120,8 @@ function App() {
         onOpenRoutingSettings={() => openSettings("routing")}
         trayNeedsRoute={trayNeedsRoute}
         onNeedsRouteHandled={() => setTrayNeedsRoute(null)}
+        requestedModeView={requestedModeView}
+        onRequestedModeViewHandled={() => setRequestedModeView(null)}
         onViewChange={handleProviderModeViewChange}
         startupFailure={startupFailure}
         onDismissStartupFailure={() => {
@@ -2346,6 +2355,10 @@ function App() {
             visibleApps={visibleApps}
             onNavigate={openPageFromNav}
             onOpenApp={selectApp}
+            onOpenAppRoute={(app) => {
+              setRequestedModeView({ app, view: "route", nonce: Date.now() });
+              selectApp(app);
+            }}
           />
         );
       case "lkKeys":
@@ -2402,33 +2415,36 @@ function App() {
     return isAppPage(currentView) ? renderAppPage() : renderGlobalPage();
   };
 
-  // 内容区里的东西：LuchiKey 外壳里放进白纸，外壳关着时和上游一样
+  const envBannerNode =
+    showEnvBanner && envConflicts.length > 0 ? (
+      <EnvWarningBanner
+        conflicts={envConflicts}
+        onDismiss={() => {
+          setShowEnvBanner(false);
+          sessionStorage.setItem("env_banner_dismissed", "true");
+        }}
+        onDeleted={async () => {
+          try {
+            const allConflicts = await checkAllEnvConflicts();
+            const flatConflicts = Object.values(allConflicts).flat();
+            setEnvConflicts(flatConflicts);
+            if (flatConflicts.length === 0) {
+              setShowEnvBanner(false);
+            }
+          } catch (error) {
+            console.error(
+              "[App] Failed to re-check conflicts after deletion:",
+              error,
+            );
+          }
+        }}
+      />
+    ) : null;
+
+  // 内容区里的东西：LuchiKey 外壳里放进白纸（环境变量警告条交由壳层优先级单槽位统一调度），外壳关着时和上游一样
   const mainContent = (
     <>
-      {showEnvBanner && envConflicts.length > 0 && (
-        <EnvWarningBanner
-          conflicts={envConflicts}
-          onDismiss={() => {
-            setShowEnvBanner(false);
-            sessionStorage.setItem("env_banner_dismissed", "true");
-          }}
-          onDeleted={async () => {
-            try {
-              const allConflicts = await checkAllEnvConflicts();
-              const flatConflicts = Object.values(allConflicts).flat();
-              setEnvConflicts(flatConflicts);
-              if (flatConflicts.length === 0) {
-                setShowEnvBanner(false);
-              }
-            } catch (error) {
-              console.error(
-                "[App] Failed to re-check conflicts after deletion:",
-                error,
-              );
-            }
-          }}
-        />
-      )}
+      {!LUCHIKEY_SHELL_ENABLED && envBannerNode}
       <div
         key={
           currentView === "settings"
@@ -2524,6 +2540,7 @@ function App() {
             mainRef={mainScrollRef}
             gatewayBanner={gatewayBanner}
             sessionExpiredBanner={sessionExpiredBanner}
+            envBanner={envBannerNode}
           >
             {mainContent}
           </LuchiKeyShell>

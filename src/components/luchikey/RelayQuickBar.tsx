@@ -24,7 +24,10 @@ import { toast } from "@/lib/toast";
 import { reportFrontendError } from "@/lib/frontendLogger";
 import { cn } from "@/lib/utils";
 import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import {
+  formatLocalSwitchError,
+  translateLocalSwitchError,
+} from "@/utils/errorUtils";
 import type { Provider } from "@/types";
 import { appHas } from "@/config/appSpecs";
 import {
@@ -240,7 +243,7 @@ export function RelayQuickBar({
             action === "all"
               ? appNames(RELAY_APPS, i18n.language)
               : APP_DISPLAY_NAME[appId],
-          error: extractErrorMessage(error) || t("common.unknown"),
+          error: formatLocalSwitchError(error, t) || t("common.unknown"),
         }),
         { duration: ERROR_TOAST_MS, closeButton: true },
       );
@@ -264,10 +267,13 @@ export function RelayQuickBar({
     const unchanged = results.filter((result) => result.ok && result.unchanged);
 
     for (const result of failed) {
+      const localized = result.error
+        ? translateLocalSwitchError(result.error, t) || result.error
+        : t("common.unknown");
       toast.error(
         t("luchikey.switch.failed", {
           app: APP_DISPLAY_NAME[result.appId],
-          error: result.error ?? t("common.unknown"),
+          error: localized,
         }),
         { duration: ERROR_TOAST_MS, closeButton: true },
       );
@@ -586,6 +592,7 @@ export function RelayQuickBar({
         open={setupOpen}
         onOpenChange={setSetupOpen}
         initialApp={appId}
+        singleAppDefault
       />
     </>
   );

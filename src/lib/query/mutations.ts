@@ -16,6 +16,7 @@ import type { Provider, SessionMeta, Settings } from "@/types";
 import {
   extractErrorMessage,
   translateKimiProviderMutationError,
+  translateLocalSwitchError,
   translatePiProviderMutationError,
 } from "@/utils/errorUtils";
 import { generateUUID } from "@/utils/uuid";
@@ -235,6 +236,7 @@ export const useAddProviderMutation = (appId: AppId) => {
           : appId === "kimi"
             ? translateKimiProviderMutationError(rawDetail, t)
             : "") ||
+        translateLocalSwitchError(rawDetail, t) ||
         rawDetail ||
         t("common.unknown");
       toast.error(
@@ -350,6 +352,7 @@ export const useUpdateProviderMutation = (appId: AppId) => {
           : appId === "kimi"
             ? translateKimiProviderMutationError(rawDetail, t)
             : "") ||
+        translateLocalSwitchError(rawDetail, t) ||
         rawDetail ||
         t("common.unknown");
       toast.error(
@@ -469,6 +472,7 @@ export const useDeleteProviderMutation = (appId: AppId) => {
           : appId === "kimi"
             ? translateKimiProviderMutationError(rawDetail, t)
             : "") ||
+        translateLocalSwitchError(rawDetail, t) ||
         rawDetail ||
         t("common.unknown");
       toast.error(
@@ -554,7 +558,11 @@ export const useSwitchProviderMutation = (appId: AppId) => {
       }
     },
     onError: (error: Error) => {
-      const detail = extractErrorMessage(error) || t("common.unknown");
+      const rawDetail = extractErrorMessage(error);
+      const detail =
+        translateLocalSwitchError(rawDetail, t) ||
+        rawDetail ||
+        t("common.unknown");
 
       toast.error(
         t("notifications.switchFailedTitle", { defaultValue: "切换失败" }),
@@ -567,7 +575,7 @@ export const useSwitchProviderMutation = (appId: AppId) => {
           action: {
             label: t("common.copy", { defaultValue: "复制" }),
             onClick: () => {
-              void copyText(detail).catch(() => undefined);
+              void copyText(rawDetail || detail).catch(() => undefined);
             },
           },
         },

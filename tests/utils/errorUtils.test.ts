@@ -1,6 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import {
   extractErrorMessage,
+  formatLocalSwitchError,
+  stripProxyStartErrorPrefix,
+  translateLocalSwitchError,
   translateMcpBackendError,
   translateKimiProviderMutationError,
   translatePiProviderMutationError,
@@ -193,5 +196,48 @@ describe("error utilities", () => {
       ),
     ).toBe("settings.toolUninstallError.invalidPlan");
     expect(translateToolUninstallError("unrelated error", t)).toBe("");
+  });
+
+  it("translates common local switch/proxy/config Rust errors and strips duplicate proxy start prefixes", () => {
+    expect(
+      stripProxyStartErrorPrefix(
+        "启动代理服务器失败: 启动代理服务失败: BindFailed 127.0.0.1:15721",
+      ),
+    ).toBe("BindFailed 127.0.0.1:15721");
+
+    expect(
+      translateLocalSwitchError(
+        "启动代理服务器失败: BindFailed: 127.0.0.1:15721 (os error 10048)",
+      ),
+    ).toContain("15721");
+    expect(
+      translateLocalSwitchError("address already in use (EADDRINUSE)"),
+    ).toContain("占用");
+    expect(translateLocalSwitchError("bind failed: os error 10013")).toContain(
+      "系统保留",
+    );
+    expect(
+      translateLocalSwitchError("Access is denied (os error 5)"),
+    ).toContain("权限不足");
+    expect(
+      translateLocalSwitchError(
+        "The process cannot access the file (os error 32)",
+      ),
+    ).toContain("其他程序占用");
+    expect(
+      translateLocalSwitchError("TOML parse error at line 3, column 1"),
+    ).toContain("TOML");
+    expect(
+      translateLocalSwitchError("expected value at line 1 column 1"),
+    ).toContain("JSON");
+    expect(translateLocalSwitchError("database is locked")).toContain(
+      "数据库正忙",
+    );
+    expect(translateLocalSwitchError("unrecognized custom error")).toBe("");
+    expect(
+      formatLocalSwitchError(
+        new Error("启动代理服务器失败: custom diagnostic"),
+      ),
+    ).toBe("custom diagnostic");
   });
 });

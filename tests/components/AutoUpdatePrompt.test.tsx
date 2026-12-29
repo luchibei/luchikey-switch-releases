@@ -11,6 +11,11 @@ const update = vi.hoisted(() => ({
   autoUpdateSupported: true,
   autoUpdateDownloading: false,
   routingInUse: false,
+  activeConnections: 0,
+  pendingConfirmInstall: null as { activeConnections: number } | null,
+  dismissConfirmInstall: vi.fn(() => {
+    update.pendingConfirmInstall = null;
+  }),
   isDismissed: false,
   isInstalling: false,
   downloadProgress: null as {
@@ -39,6 +44,7 @@ const update = vi.hoisted(() => ({
 
 const api = vi.hoisted(() => ({
   installUpdateAndRestart: vi.fn(async () => true),
+  restartAppToRecover: vi.fn(async () => undefined),
   openExternal: vi.fn(async () => {}),
   openPortableUpdateDownload: vi.fn(async (_version: string) => {}),
 }));
@@ -79,11 +85,16 @@ describe("AutoUpdatePrompt", () => {
     update.autoUpdateSupported = true;
     update.autoUpdateDownloading = false;
     update.routingInUse = false;
+    update.activeConnections = 0;
+    update.pendingConfirmInstall = null;
+    update.dismissConfirmInstall.mockClear();
     update.isDismissed = false;
     update.isInstalling = false;
     update.downloadProgress = null;
     api.installUpdateAndRestart.mockReset();
     api.installUpdateAndRestart.mockResolvedValue(true);
+    api.restartAppToRecover.mockReset();
+    api.restartAppToRecover.mockResolvedValue(undefined);
     toastMock.error.mockReset();
     update.dismissUpdate.mockClear();
     update.setIsInstalling.mockClear();
@@ -304,5 +315,62 @@ describe("AutoUpdatePrompt", () => {
 
     await userEvent.keyboard("{Escape}");
     expect(update.dismissUpdate).toHaveBeenCalledTimes(1);
+  });
+
+  it("hides while a modal dialog or alertdialog is open and requires secondary confirmation when activeConnections > 0", async () => {
+    update.readyUpdate = { version: "4.1.0" };
+    update.activeConnections = 2;
+
+    const modal = document.createElement("div");
+    modal.setAttribute("role", "alertdialog");
+    modal.setAttribute("data-state", "open");
+    document.body.appendChild(modal);
+
+    try {
+      render(<AutoUpdatePrompt />);
+      expect(screen.queryByText("autoUpdate.installNow")).toBeNull();
+
+      modal.remove();
+      await waitFor(() =>
+        expect(screen.getByText("autoUpdate.installNow")).toBeInTheDocument(),
+      );
+
+      await userEvent.click(screen.getByText("autoUpdate.installNow"));
+      expect(api.installUpdateAndRestart).not.toHaveBeenCalled();
+      expect(
+        await screen.findByTestId("update-install-confirm-dialog"),
+      ).toBeInTheDocument();
+
+      await userEvent.click(
+        screen.getByTestId("update-confirm-wait-and-restart"),
+      );
+      expect(api.installUpdateAndRestart).toHaveBeenCalledWith({
+        waitForActive: true,
+      });
+    } finally {
+      modal.remove();
+    }
+  });
+
+  it("distinguishes Windows UAC_CANCELLED install failures and offers one-click restart recovery", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    update.readyUpdate = { version: "4.1.0" };
+    api.installUpdateAndRestart.mockRejectedValueOnce(
+      "UAC_CANCELLED: 用户取消了管理员授权",
+    );
+
+    try {
+      render(<AutoUpdatePrompt />);
+      await userEvent.click(screen.getByText("autoUpdate.installNow"));
+      await waitFor(() => expect(toastMock.error).toHaveBeenCalled());
+      const [title, opts] = toastMock.error.mock.calls.at(-1)!;
+      expect(title).toBe("luchikey.errors.updateUacCancelledTitle");
+      expect(opts.description).toBe("用户取消了管理员授权");
+      expect(opts.action.label).toBe("luchikey.errors.updateRestartToRecover");
+      opts.action.onClick();
+      expect(api.restartAppToRecover).toHaveBeenCalledTimes(1);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

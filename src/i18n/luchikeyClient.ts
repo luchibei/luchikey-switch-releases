@@ -265,10 +265,15 @@ const zh: Messages = {
       "长会话不用每次重传全部历史，回复来得更快。会先试连一次，连不通就保持原样。",
     codexWsReminderTitle: "Codex 还在用较慢的连接方式",
     codexWsReminderDismiss: "不再提醒",
-    localRoutingTipTitle: "开启本地路由，上传更省时、换域更稳",
+    localRoutingTipTitle: "为 {{app}} 开启本地路由，请求更快、换线更稳",
+    localRoutingTipTitleMulti:
+      "为 {{app}} 等 {{count}} 个工具开启本地路由，请求更快、换线更稳",
     localRoutingTipDesc:
-      "自动启用 zstd 请求压缩、WebSocket 压缩与 5 域故障转移，直连模式下这些加速不会生效。",
-    localRoutingTipAction: "去开启",
+      "开启后将自动加速长对话上传，并在线路波动时自动切换备用线路，直连模式下这些优化不会生效。",
+    localRoutingTipAction: "一键开启",
+    localRoutingTipEnabling: "正在开启…",
+    localRoutingTipOpenTool: "查看设置",
+    localRoutingTipEnabled: "已为 {{app}} 开启本地路由",
     localRoutingTipDismiss: "不再提醒",
     codexWsUpgraded: "Codex 已升级到 WebSocket",
     codexWsKept: "WebSocket 没有试通，Codex 配置没有改动",
@@ -798,6 +803,37 @@ const zh: Messages = {
     redeemNotFound: "兑换码不存在，请检查后重试",
     redeemLocked: "这个兑换码正在被使用，请稍后再试",
     keyCreateLimited: "新建 Key 太频繁，请稍后再试",
+    localPortInUse: "本地代理端口已被其他程序占用，可改用空闲端口后重试。",
+    localPortInUseNumber:
+      "本地代理端口 {{port}} 已被其他程序占用，可改用空闲端口后重试。",
+    localPortPermissionDenied:
+      "本地代理端口被系统保留或无权监听，可改用其他空闲端口。",
+    localPermissionDenied:
+      "无法写入配置文件：权限不足或被安全软件拦截，请检查文件权限后重试。",
+    localFileBusy: "配置文件正被其他程序占用，请先关闭相关终端或编辑器后重试。",
+    localFileNotFound:
+      "找不到目标配置文件或目录，请确认工具已安装且配置路径有效。",
+    localTomlParse: "配置文件（TOML）格式有误，请检查对应配置文件语法后重试。",
+    localJsonParse: "配置文件（JSON）格式有误，请检查对应配置文件语法后重试。",
+    localDbBusy: "本地配置数据库正忙，请稍候 1–2 秒后重试。",
+    localProviderNotFound: "找不到目标供应商，可能已被删除，请刷新列表后重试。",
+    localProviderInUse:
+      "当前正在使用的供应商无法直接删除，请先切换到其他供应商。",
+    localDiskFull: "磁盘空间不足，无法写入配置文件，请清理空间后重试。",
+    localProxyAlreadyRunning: "本地代理服务已在运行中。",
+    localProxyNotRunning: "本地代理服务未启动。",
+    updateConfirmTitle: "当前有 {{count}} 个活跃对话正在进行",
+    updateConfirmDesc:
+      "立即重启会中断当前通过本地路由进行的对话。建议等待当前对话完成后自动重启安装。",
+    updateConfirmWait: "等待当前对话完成后自动重启",
+    updateConfirmWaiting: "正在等待当前对话完成…",
+    updateConfirmNow: "立即重启",
+    updateUacCancelledTitle: "已取消管理员授权，更新未安装",
+    updateUacCancelledDesc:
+      "安装前已暂停本地代理与单实例保护，建议点击「重启应用恢复」恢复正常运行。",
+    updateRestartToRecover: "重启应用恢复",
+    updateActiveRoutingHint:
+      "当前有 {{count}} 个活跃对话，点击更新前会先确认是否等待完成。",
     keyExists: "这个 Key 已被占用，换一个再试",
     keyTooShort: "自定义 Key 至少要 16 个字符",
     keyInvalidChars: "自定义 Key 只能用字母、数字、下划线（_）和连字符（-）",
@@ -1193,10 +1229,15 @@ const zhTW: Messages = {
       "長對話不用每次重傳全部歷史，回覆來得更快。會先試連一次，連不通就保持原樣。",
     codexWsReminderTitle: "Codex 還在用較慢的連線方式",
     codexWsReminderDismiss: "不再提醒",
-    localRoutingTipTitle: "開啟本機路由，上傳更省時、換域更穩",
+    localRoutingTipTitle: "為 {{app}} 開啟本機路由，請求更快、換線更穩",
+    localRoutingTipTitleMulti:
+      "為 {{app}} 等 {{count}} 個工具開啟本機路由，請求更快、換線更穩",
     localRoutingTipDesc:
-      "自動啟用 zstd 請求壓縮、WebSocket 壓縮與 5 域故障轉移，直連模式下這些加速不會生效。",
-    localRoutingTipAction: "前往開啟",
+      "開啟後將自動加速長對話上傳，並在線路波動時自動切換備用線路，直連模式下這些最佳化不會生效。",
+    localRoutingTipAction: "一鍵開啟",
+    localRoutingTipEnabling: "正在開啟…",
+    localRoutingTipOpenTool: "檢視設定",
+    localRoutingTipEnabled: "已為 {{app}} 開啟本機路由",
     localRoutingTipDismiss: "不再提醒",
     codexWsUpgraded: "Codex 已升級到 WebSocket",
     codexWsKept: "WebSocket 沒有試通，Codex 設定沒有改動",
@@ -1724,6 +1765,38 @@ const zhTW: Messages = {
     redeemNotFound: "兌換碼不存在，請檢查後重試",
     redeemLocked: "這個兌換碼正在被使用，請稍後再試",
     keyCreateLimited: "建立 Key 太頻繁，請稍後再試",
+    localPortInUse: "本機代理連接埠已被其他程式占用，可改用空閒連接埠後重試。",
+    localPortInUseNumber:
+      "本機代理連接埠 {{port}} 已被其他程式占用，可改用空閒連接埠後重試。",
+    localPortPermissionDenied:
+      "本機代理連接埠被系統保留或無權監聽，可改用其他空閒連接埠。",
+    localPermissionDenied:
+      "無法寫入設定檔：權限不足或被防毒軟體攔截，請檢查檔案權限後重試。",
+    localFileBusy: "設定檔正被其他程式占用，請先關閉相關終端機或編輯器後重試。",
+    localFileNotFound:
+      "找不到目標設定檔或目錄，請確認工具已安裝且設定路徑有效。",
+    localTomlParse: "設定檔（TOML）格式有誤，請檢查對應設定檔語法後重試。",
+    localJsonParse: "設定檔（JSON）格式有誤，請檢查對應設定檔語法後重試。",
+    localDbBusy: "本機設定資料庫正忙，請稍候 1–2 秒後重試。",
+    localProviderNotFound:
+      "找不到目標供應商，可能已被刪除，請重新整理清單後重試。",
+    localProviderInUse:
+      "目前正在使用的供應商無法直接刪除，請先切換到其他供應商。",
+    localDiskFull: "磁碟空間不足，無法寫入設定檔，請清理空間後重試。",
+    localProxyAlreadyRunning: "本機代理服務已在執行中。",
+    localProxyNotRunning: "本機代理服務未啟動。",
+    updateConfirmTitle: "目前有 {{count}} 個活躍對話正在進行",
+    updateConfirmDesc:
+      "立即重啟會中斷目前經本機路由進行的對話。建議等待目前對話完成後自動重啟安裝。",
+    updateConfirmWait: "等待目前對話完成後自動重啟",
+    updateConfirmWaiting: "正在等待目前對話完成…",
+    updateConfirmNow: "立即重啟",
+    updateUacCancelledTitle: "已取消管理員授權，更新未安裝",
+    updateUacCancelledDesc:
+      "安裝前已暫停本機代理與單實例保護，建議點選「重啟應用恢復」恢復正常運作。",
+    updateRestartToRecover: "重啟應用恢復",
+    updateActiveRoutingHint:
+      "目前有 {{count}} 個活躍對話，點選更新前會先確認是否等待完成。",
     keyExists: "這個 Key 已被占用，換一個再試",
     keyTooShort: "自訂 Key 至少要 16 個字元",
     keyInvalidChars: "自訂 Key 只能用字母、數字、底線（_）和連字號（-）",
@@ -2141,10 +2214,16 @@ const en: Messages = {
       "Long sessions stop re-uploading their whole history, so replies start sooner. The connection is tested first; if it fails, nothing changes.",
     codexWsReminderTitle: "Codex is on the slower connection",
     codexWsReminderDismiss: "Don't remind me again",
-    localRoutingTipTitle: "Enable Local Routing for faster uploads & failover",
+    localRoutingTipTitle:
+      "Enable Local Routing for {{app}} for faster uploads & failover",
+    localRoutingTipTitleMulti:
+      "Enable Local Routing for {{app}} and {{count}} tools for faster uploads & failover",
     localRoutingTipDesc:
-      "Unlocks automatic zstd upload compression, WebSocket deflate, and 5-domain failover (bypassed in Direct Mode).",
-    localRoutingTipAction: "Configure",
+      "Automatically accelerates long-context uploads and switches to healthy backup routes on failure (unavailable in Direct Mode).",
+    localRoutingTipAction: "Enable now",
+    localRoutingTipEnabling: "Enabling…",
+    localRoutingTipOpenTool: "Settings",
+    localRoutingTipEnabled: "Local Routing enabled for {{app}}",
     localRoutingTipDismiss: "Don't remind me again",
     codexWsUpgraded: "Codex now uses WebSocket",
     codexWsKept:
@@ -2718,6 +2797,45 @@ const en: Messages = {
     redeemNotFound: "No such code. Check it and try again",
     redeemLocked: "This code is being redeemed. Try again later",
     keyCreateLimited: "Too many new keys. Try again later",
+    localPortInUse:
+      "The local proxy port is already in use by another app. Switch to a free port and retry.",
+    localPortInUseNumber:
+      "Local proxy port {{port}} is already in use by another app. Switch to a free port and retry.",
+    localPortPermissionDenied:
+      "The local proxy port is reserved by the system or denied permission. Switch to another free port.",
+    localPermissionDenied:
+      "Cannot write the config file due to insufficient permissions or security software blocking access.",
+    localFileBusy:
+      "The config file is locked by another process. Close related terminals or editors and retry.",
+    localFileNotFound:
+      "Target config file or directory was not found. Check that the tool is installed and its path is valid.",
+    localTomlParse:
+      "The TOML config file has a syntax error. Check the config file format and retry.",
+    localJsonParse:
+      "The JSON config file has a syntax error. Check the config file format and retry.",
+    localDbBusy:
+      "Local settings database is busy. Wait a moment and try again.",
+    localProviderNotFound:
+      "Target provider was not found (it may have been deleted). Refresh and try again.",
+    localProviderInUse:
+      "Cannot delete the active provider. Switch to another provider first.",
+    localDiskFull:
+      "Not enough disk space to write the config file. Free up space and retry.",
+    localProxyAlreadyRunning: "Local proxy server is already running.",
+    localProxyNotRunning: "Local proxy server is not running.",
+    updateConfirmTitle: "{{count}} active conversation(s) in progress",
+    updateConfirmDesc:
+      "Restarting immediately will interrupt active requests routed through the local proxy. Wait for them to finish before restarting.",
+    updateConfirmWait: "Wait for active chats, then restart",
+    updateConfirmWaiting: "Waiting for active chats to finish…",
+    updateConfirmNow: "Restart now",
+    updateUacCancelledTitle:
+      "Administrator elevation canceled; update not installed",
+    updateUacCancelledDesc:
+      "Local routing and single-instance protection were paused before install. Restart the app to restore normal operation.",
+    updateRestartToRecover: "Restart to recover",
+    updateActiveRoutingHint:
+      "{{count}} active conversation(s) running; you will be asked before restarting.",
     keyExists: "This key is already taken. Choose another one",
     keyTooShort: "A custom key needs at least 16 characters",
     keyInvalidChars:

@@ -34,13 +34,41 @@ fn sync_from_database(
     key: &str,
 ) -> Result<SessionSyncResult, AppError> {
     let mut result = SessionSyncResult::default();
+    let message_key = format!("{key}#message");
+    let (initial_cursor, initial_msg_mark): (i64, i64) = {
+        let conn = lock_conn!(*db.read_conn());
+        let cursor = conn.query_row(
+            "SELECT COALESCE(MAX(last_line_offset), 0) FROM session_log_sync WHERE file_path = ?1",
+            [key],
+            |row| row.get::<_, i64>(0),
+        )?;
+        let msg_mark = conn.query_row(
+            "SELECT COALESCE(MAX(last_line_offset), 0) FROM session_log_sync WHERE file_path = ?1",
+            [&message_key],
+            |row| row.get::<_, i64>(0),
+        )?;
+        (cursor, msg_mark)
+    };
+    let source_max_id: i64 = source.query_row(
+        "SELECT COALESCE(MAX(id), 0) FROM local_runtime_token_usage",
+        [],
+        |row| row.get(0),
+    )?;
+    let has_new_usage = source_max_id > initial_cursor;
+    let has_pending_messages = initial_msg_mark < initial_cursor
+        && source_has_pending_message_fill(source, initial_msg_mark, initial_cursor);
+    if !has_new_usage && !has_pending_messages {
+        return Ok(result);
+    }
+
     let mut conn = lock_conn!(db.conn);
     let tx = conn.transaction()?;
-    let mut cursor = tx.query_row(
+    let start_cursor = tx.query_row(
         "SELECT COALESCE(MAX(last_line_offset), 0) FROM session_log_sync WHERE file_path = ?1",
         [&key],
         |row| row.get::<_, i64>(0),
     )?;
+    let mut cursor = start_cursor;
     let mut query = source.prepare(
         "SELECT id, session_id, model, ts, input_tokens,
                 output_tokens, reasoning_tokens, cache_read_tokens, cache_write_tokens, cost_usd
@@ -122,11 +150,39 @@ fn sync_from_database(
         cursor = id;
     }
     drop(rows);
-    // Commit the watermark with the imported rows; pruned logs must never be reimported.
-    save_watermark(&tx, key, cursor)?;
+    if cursor > start_cursor {
+        // Commit the watermark with the imported rows; pruned logs must never be reimported.
+        save_watermark(&tx, key, cursor)?;
+    }
     fill_from_messages(&tx, source, key, cursor)?;
     tx.commit()?;
     Ok(result)
+}
+
+fn source_has_pending_message_fill(
+    source: &rusqlite::Connection,
+    mark: i64,
+    cursor: i64,
+) -> bool {
+    if mark >= cursor {
+        return false;
+    }
+    if source
+        .prepare("SELECT 1 FROM local_runtime_message_rows LIMIT 1")
+        .is_err()
+    {
+        return false;
+    }
+    let Ok(mut stmt) = source.prepare(
+        "SELECT EXISTS(
+            SELECT 1 FROM local_runtime_token_usage
+            WHERE id > ?1 AND id <= ?2 AND (turn_id IS NULL OR turn_id IS NOT NULL)
+         )",
+    ) else {
+        return false;
+    };
+    stmt.query_row([mark, cursor], |row| row.get::<_, bool>(0))
+        .unwrap_or(false)
 }
 
 /// 顾问（advisor）请求不写 `local_runtime_token_usage`：MCode 只把用量记在
@@ -166,6 +222,17 @@ fn sync_advisor_from_database(
         [settled_before],
         |row| row.get::<_, i64>(0),
     )?;
+    let initial_cursor: i64 = {
+        let conn = lock_conn!(*db.read_conn());
+        conn.query_row(
+            "SELECT COALESCE(MAX(last_line_offset), 0) FROM session_log_sync WHERE file_path = ?1",
+            [key],
+            |row| row.get::<_, i64>(0),
+        )?
+    };
+    if settled_mark <= initial_cursor {
+        return Ok(result);
+    }
     let mut conn = lock_conn!(db.conn);
     let tx = conn.transaction()?;
     let cursor = tx.query_row(
@@ -174,26 +241,27 @@ fn sync_advisor_from_database(
         |row| row.get::<_, i64>(0),
     )?;
     let mark = settled_mark.max(cursor);
-    result.files_scanned = 1;
-    if mark > cursor {
-        let mut rows = query.query(params![cursor, mark])?;
-        while let Some(row) = rows.next()? {
-            let id: i64 = row.get(0)?;
-            let session_id: String = row.get(1)?;
-            let message_id: String = row.get(2)?;
-            let created_at_ms: i64 = row.get(3)?;
-            let data_json: String = row.get(4)?;
-            for usage in advisor_usages(&data_json, &session_id, &message_id, id) {
-                if already_recorded_in_usage_table(source, &session_id, &usage, created_at_ms) {
-                    continue;
-                }
-                let changed = insert_advisor_usage(&tx, &session_id, &usage, created_at_ms)?;
-                result.imported += changed;
-                result.skipped += u32::from(changed == 0);
-            }
-        }
-        drop(rows);
+    if mark <= cursor {
+        return Ok(result);
     }
+    result.files_scanned = 1;
+    let mut rows = query.query(params![cursor, mark])?;
+    while let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let session_id: String = row.get(1)?;
+        let message_id: String = row.get(2)?;
+        let created_at_ms: i64 = row.get(3)?;
+        let data_json: String = row.get(4)?;
+        for usage in advisor_usages(&data_json, &session_id, &message_id, id) {
+            if already_recorded_in_usage_table(source, &session_id, &usage, created_at_ms) {
+                continue;
+            }
+            let changed = insert_advisor_usage(&tx, &session_id, &usage, created_at_ms)?;
+            result.imported += changed;
+            result.skipped += u32::from(changed == 0);
+        }
+    }
+    drop(rows);
     save_watermark(&tx, key, mark)?;
     tx.commit()?;
     Ok(result)
@@ -443,11 +511,15 @@ fn fill_from_messages(
     };
     // 只补计时的版本用的是 `#timing`；换一个键，让它已经扫过的行再补一次模型。
     let message_key = format!("{key}#message");
-    let mut mark = tx.query_row(
+    let start_mark = tx.query_row(
         "SELECT COALESCE(MAX(last_line_offset), 0) FROM session_log_sync WHERE file_path = ?1",
         [&message_key],
         |row| row.get::<_, i64>(0),
     )?;
+    let mut mark = start_mark;
+    if mark >= cursor {
+        return Ok(());
+    }
     let settled_before = chrono::Utc::now().timestamp_millis() - MESSAGE_SETTLE_MS;
     let mut settling = true;
     let mut rows = usage.query([mark, cursor])?;
@@ -501,7 +573,10 @@ fn fill_from_messages(
             mark = id;
         }
     }
-    save_watermark(tx, &message_key, mark)
+    if mark > start_mark {
+        save_watermark(tx, &message_key, mark)?;
+    }
+    Ok(())
 }
 
 /// （耗时, 首字）。缺请求时长就没有计时；解码时长不合理时只留耗时。

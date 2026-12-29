@@ -3,16 +3,29 @@ import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Download, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { UpdateInstallConfirmDialog } from "@/components/UpdateInstallConfirmDialog";
 import { EDITION } from "@/config/edition";
 import { useUpdate, useUpdateDownloadProgress } from "@/contexts/UpdateContext";
 import { settingsApi } from "@/lib/api";
-import { formatDownloadProgress } from "@/lib/updater";
+import {
+  formatDownloadProgress,
+  isUacCancelledError,
+  needsAppRestartRecovery,
+  stripUacCancelledPrefix,
+} from "@/lib/updater";
 import { toast } from "@/lib/toast";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { extractErrorMessage } from "@/utils/errorUtils";
 
 // 提示挂着时多久重取一次路由状态（本机 IPC，开销可忽略）
 const ROUTING_REFRESH_MS = 5000;
+const OPEN_MODAL_SELECTOR =
+  '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]';
+
+function hasOpenModal(): boolean {
+  if (typeof document === "undefined") return false;
+  return document.querySelector(OPEN_MODAL_SELECTOR) !== null;
+}
 
 /**
  * 有新版本时，主界面内容区右下角的提示。自动下载开着就等下好再问；没开（默认）就直接问，
@@ -31,6 +44,9 @@ export function AutoUpdatePrompt({
     autoUpdateSupported,
     autoUpdateDownloading,
     routingInUse,
+    activeConnections: rawActiveConnections,
+    pendingConfirmInstall,
+    dismissConfirmInstall,
     downloadProgress: updateProgress,
     clearDownloadProgress,
     isDismissed,
@@ -41,12 +57,32 @@ export function AutoUpdatePrompt({
     resetDismiss,
     clearUpdate,
   } = useUpdate();
+  const activeConnections = rawActiveConnections ?? 0;
   const contextProgress = useUpdateDownloadProgress();
   const downloadProgress = contextProgress ?? updateProgress ?? null;
   const [localInstalling, setLocalInstalling] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const [waitingForActive, setWaitingForActive] = useState(false);
+  const [modalOpen, setModalOpen] = useState(hasOpenModal);
   const progressLabel = formatDownloadProgress(downloadProgress);
   const installing = isInstalling ?? localInstalling;
   const setInstallingState = setIsInstalling ?? setLocalInstalling;
+
+  // 避让打开态模态框（LocalRoutingNotice / LuchiKeyWhatsNewDialog / NoticePopup 等），避免右下角叠层冲突
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const sync = () => setModalOpen(hasOpenModal());
+    sync();
+    if (typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(sync);
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["role", "data-state"],
+    });
+    return () => observer.disconnect();
+  }, []);
 
   const ready = !!readyUpdate;
   // 便携版、deb / rpm 等装不了包：提示照样出，按钮改成去下载页
@@ -55,6 +91,7 @@ export function AutoUpdatePrompt({
   // 后台正在下载时先不问，下好了再问；用户自己点的更新也会走下载，这时提示要留着显示进度
   const visible =
     !hidden &&
+    !modalOpen &&
     !!version &&
     !isDismissed &&
     (ready || installing || !autoUpdateDownloading);
@@ -106,46 +143,102 @@ export function AutoUpdatePrompt({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [visible, installing, dismissUpdate]);
 
-  const handleInstall = useCallback(async () => {
-    if (installing) return;
-    setInstallingState(true);
-    try {
-      resetDismiss();
-      const installed = await settingsApi.installUpdateAndRestart();
-      if (!installed) {
-        // 服务器上已经没有更新了（版本被撤回）：后端不再报这个包，提示随之收起
-        clearUpdate?.();
+  const executeInstall = useCallback(
+    async (options?: { waitForActive?: boolean }) => {
+      if (installing) return;
+      setWaitingForActive(Boolean(options?.waitForActive));
+      setInstallingState(true);
+      try {
+        resetDismiss();
+        const installed = options
+          ? await settingsApi.installUpdateAndRestart(options)
+          : await settingsApi.installUpdateAndRestart();
+        if (!installed) {
+          // 服务器上已经没有更新了（版本被撤回）：后端不再报这个包，提示随之收起
+          clearUpdate?.();
+          clearDownloadProgress?.();
+          setInstallingState(false);
+          setWaitingForActive(false);
+          setConfirmOpen(false);
+          dismissConfirmInstall?.();
+          await refreshAutoUpdate();
+        }
+      } catch (error) {
+        console.error("[AutoUpdatePrompt] Install failed", error);
+        const raw = extractErrorMessage(error);
+        const uacCancelled = isUacCancelledError(raw);
+        const needsRecovery = needsAppRestartRecovery(raw);
+        if (needsRecovery) {
+          const stripped = stripUacCancelledPrefix(raw);
+          toast.error(
+            uacCancelled
+              ? t("luchikey.errors.updateUacCancelledTitle", {
+                  defaultValue: "已取消管理员授权，更新未安装",
+                })
+              : t("autoUpdate.installFailed"),
+            {
+              description:
+                stripped ||
+                (uacCancelled
+                  ? t("luchikey.errors.updateUacCancelledDesc", {
+                      defaultValue:
+                        "安装前已暂停本地代理与单实例保护，建议点击「重启应用恢复」恢复正常运行。",
+                    })
+                  : undefined),
+              closeButton: true,
+              duration: 10000,
+              action: {
+                label: t("luchikey.errors.updateRestartToRecover", {
+                  defaultValue: "重启应用恢复",
+                }),
+                onClick: () => {
+                  void settingsApi.restartAppToRecover().catch(() => {});
+                },
+              },
+            },
+          );
+        } else {
+          toast.error(t("autoUpdate.installFailed"), {
+            description: raw || undefined,
+            closeButton: true,
+            // 装不上时给一条能走通的路：打开下载页手动装（后端按当前线路选域名）
+            action: {
+              label: t("luchikey.about.getNewVersion"),
+              onClick: () =>
+                void invoke("check_for_updates").catch(() =>
+                  settingsApi.openExternal(EDITION.downloadUrl).catch(() => {}),
+                ),
+            },
+          });
+        }
         clearDownloadProgress?.();
         setInstallingState(false);
-        await refreshAutoUpdate();
+        setWaitingForActive(false);
+        setConfirmOpen(false);
+        dismissConfirmInstall?.();
+        void refreshAutoUpdate();
       }
-    } catch (error) {
-      console.error("[AutoUpdatePrompt] Install failed", error);
-      toast.error(t("autoUpdate.installFailed"), {
-        description: extractErrorMessage(error) || undefined,
-        closeButton: true,
-        // 装不上时给一条能走通的路：打开下载页手动装（后端按当前线路选域名）
-        action: {
-          label: t("luchikey.about.getNewVersion"),
-          onClick: () =>
-            void invoke("check_for_updates").catch(() =>
-              settingsApi.openExternal(EDITION.downloadUrl).catch(() => {}),
-            ),
-        },
-      });
-      clearDownloadProgress?.();
-      setInstallingState(false);
-      void refreshAutoUpdate();
+    },
+    [
+      clearDownloadProgress,
+      clearUpdate,
+      dismissConfirmInstall,
+      installing,
+      refreshAutoUpdate,
+      resetDismiss,
+      setInstallingState,
+      t,
+    ],
+  );
+
+  const handleInstall = useCallback(() => {
+    if (installing) return;
+    if (activeConnections > 0) {
+      setConfirmOpen(true);
+      return;
     }
-  }, [
-    clearDownloadProgress,
-    clearUpdate,
-    installing,
-    refreshAutoUpdate,
-    resetDismiss,
-    setInstallingState,
-    t,
-  ]);
+    void executeInstall();
+  }, [activeConnections, executeInstall, installing]);
 
   const handleOpenDownload = useCallback(() => {
     void settingsApi
@@ -161,7 +254,26 @@ export function AutoUpdatePrompt({
     dismissUpdate();
   }, [dismissUpdate, t, version]);
 
-  if (!visible) return null;
+  const activeConfirmDialogOpen = confirmOpen || pendingConfirmInstall != null;
+  const confirmConnections =
+    pendingConfirmInstall?.activeConnections ?? activeConnections;
+
+  const confirmDialog = activeConfirmDialogOpen ? (
+    <UpdateInstallConfirmDialog
+      open
+      activeConnections={confirmConnections}
+      installing={installing}
+      waitingForActive={waitingForActive}
+      onWaitAndInstall={() => void executeInstall({ waitForActive: true })}
+      onInstallNow={() => void executeInstall({ waitForActive: false })}
+      onCancel={() => {
+        setConfirmOpen(false);
+        dismissConfirmInstall?.();
+      }}
+    />
+  ) : null;
+
+  if (!visible) return confirmDialog;
 
   const body = ready
     ? routingInUse
@@ -174,62 +286,66 @@ export function AutoUpdatePrompt({
         : t("luchikey.updatePrompt.body");
 
   return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="pointer-events-auto absolute bottom-16 end-4 z-30 w-[264px] max-w-[calc(100%-2rem)] rounded-panel border border-border bg-surface px-3 pb-3 pt-2 shadow-v7-lg duration-200 animate-in fade-in slide-in-from-bottom-2 motion-reduce:animate-none"
-    >
-      {/* 图标放进标题行，文字和按钮共用卡片的左右内边距：两个按钮等宽铺满，左右两边都对齐 */}
-      <div className="flex flex-col gap-0.5">
-        <p className="flex items-center gap-1.5 text-body font-medium text-fg-1">
-          <Download className="h-3.5 w-3.5 shrink-0 text-action-text" />
-          {t(ready ? "autoUpdate.readyTitle" : "luchikey.updatePrompt.title", {
-            version,
-          })}
-        </p>
-        {/* 缩进 = 图标宽 14px + 间距 6px，和标题文字左对齐 */}
-        <p className="ps-5 text-caption text-fg-2">{body}</p>
-        {installing && progressLabel && (
-          <p className="ps-5 text-caption tabular-nums text-fg-2">
-            {progressLabel}
-          </p>
-        )}
-        <div className="grid grid-cols-2 gap-1.5 pt-2">
-          <Button
-            type="button"
-            variant="neutral"
-            size="compact"
-            onClick={handleLater}
-            disabled={installing}
-          >
-            {t("autoUpdate.later")}
-          </Button>
-          <Button
-            type="button"
-            variant="solid"
-            size="compact"
-            onClick={() =>
-              manual ? handleOpenDownload() : void handleInstall()
-            }
-            disabled={installing}
-          >
-            {installing ? (
-              <>
-                <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
-                {t("settings.updating")}
-              </>
-            ) : (
-              t(
-                ready
-                  ? "autoUpdate.installNow"
-                  : manual
-                    ? "luchikey.updatePrompt.openDownload"
-                    : "luchikey.updatePrompt.updateNow",
-              )
+    <>
+      {confirmDialog}
+      <div
+        role="status"
+        aria-live="polite"
+        className="pointer-events-auto absolute bottom-16 end-4 z-30 w-[264px] max-w-[calc(100%-2rem)] rounded-panel border border-border bg-surface px-3 pb-3 pt-2 shadow-v7-lg duration-200 animate-in fade-in slide-in-from-bottom-2 motion-reduce:animate-none"
+      >
+        {/* 图标放进标题行，文字和按钮共用卡片的左右内边距：两个按钮等宽铺满，左右两边都对齐 */}
+        <div className="flex flex-col gap-0.5">
+          <p className="flex items-center gap-1.5 text-body font-medium text-fg-1">
+            <Download className="h-3.5 w-3.5 shrink-0 text-action-text" />
+            {t(
+              ready ? "autoUpdate.readyTitle" : "luchikey.updatePrompt.title",
+              {
+                version,
+              },
             )}
-          </Button>
+          </p>
+          {/* 缩进 = 图标宽 14px + 间距 6px，和标题文字左对齐 */}
+          <p className="ps-5 text-caption text-fg-2">{body}</p>
+          {installing && progressLabel && (
+            <p className="ps-5 text-caption tabular-nums text-fg-2">
+              {progressLabel}
+            </p>
+          )}
+          <div className="grid grid-cols-2 gap-1.5 pt-2">
+            <Button
+              type="button"
+              variant="neutral"
+              size="compact"
+              onClick={handleLater}
+              disabled={installing}
+            >
+              {t("autoUpdate.later")}
+            </Button>
+            <Button
+              type="button"
+              variant="solid"
+              size="compact"
+              onClick={() => (manual ? handleOpenDownload() : handleInstall())}
+              disabled={installing}
+            >
+              {installing ? (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                  {t("settings.updating")}
+                </>
+              ) : (
+                t(
+                  ready
+                    ? "autoUpdate.installNow"
+                    : manual
+                      ? "luchikey.updatePrompt.openDownload"
+                      : "luchikey.updatePrompt.updateNow",
+                )
+              )}
+            </Button>
+          </div>
         </div>
       </div>
-    </div>
+    </>
   );
 }

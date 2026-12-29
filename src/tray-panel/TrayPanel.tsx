@@ -49,7 +49,10 @@ import { isRelayError, relayAccountApi } from "@/lib/api/relayAccount";
 import { formatUsd } from "@/lib/luchikey/format";
 import { primarySubscriptionMeter } from "@/lib/luchikey/subscription";
 import { isImeComposing } from "@/utils/domUtils";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import {
+  extractErrorMessage,
+  formatLocalSwitchError,
+} from "@/utils/errorUtils";
 import type { AppMode } from "@/types/proxy";
 import {
   CHANGED_EVENT,
@@ -780,6 +783,7 @@ function SubRow({
   checkedText,
   retryingQuota,
   retryQuotaLabel,
+  pendingActionId,
   onRetryQuota,
   onAction,
 }: {
@@ -792,6 +796,7 @@ function SubRow({
   checkedText: string | null;
   retryingQuota?: boolean;
   retryQuotaLabel?: string;
+  pendingActionId?: string | null;
   onRetryQuota?: (appId?: string, providerId?: string) => void;
   onAction: (id: string) => void;
 }) {
@@ -822,11 +827,15 @@ function SubRow({
     provider?.quota && provider.quota.lines.length === 0 && provider.quota.note,
   );
 
+  const isRowPending = pendingActionId === row.id;
+  const isRowDisabled = !row.enabled || pendingActionId != null;
+
   const rowButton = (
     <button
       type="button"
       data-nav="sub"
-      disabled={!row.enabled}
+      disabled={isRowDisabled}
+      aria-busy={isRowPending || undefined}
       onClick={() => onAction(row.id)}
       className={cn(
         // 图标 | 名称 | 右侧（余额 / 使用中，纵向居中）；多档额度另起一行铺到右边缘
@@ -836,11 +845,16 @@ function SubRow({
           : "grid-cols-[auto_minmax(0,1fr)]",
         "items-center",
         FOCUS_RING,
-        row.enabled ? ROW_HOVER : "cursor-default opacity-55",
+        !isRowDisabled ? ROW_HOVER : "cursor-default opacity-55",
       )}
     >
       <span className="flex h-6 w-6 shrink-0 items-center justify-center">
-        {row.checked ? (
+        {isRowPending ? (
+          <Loader2
+            aria-hidden="true"
+            className="h-4 w-4 text-blue-700 motion-safe:animate-spin dark:text-blue-400"
+          />
+        ) : row.checked ? (
           <Check
             className="h-4 w-4 text-blue-700 dark:text-blue-400"
             strokeWidth={2.5}
@@ -944,6 +958,7 @@ function SubPanel({
   onQuery,
   retryingQuota,
   retryQuotaLabel,
+  pendingActionId,
   onRetryQuota,
   onAction,
   searchRef,
@@ -955,6 +970,7 @@ function SubPanel({
   onQuery: (value: string) => void;
   retryingQuota?: boolean;
   retryQuotaLabel?: string;
+  pendingActionId?: string | null;
   onRetryQuota?: (appId?: string, providerId?: string) => void;
   onAction: (id: string) => void;
   searchRef: React.RefObject<HTMLInputElement>;
@@ -1015,6 +1031,7 @@ function SubPanel({
               checkedText={app.checkedText}
               retryingQuota={retryingQuota}
               retryQuotaLabel={retryQuotaLabel}
+              pendingActionId={pendingActionId}
               onRetryQuota={onRetryQuota}
               onAction={onAction}
             />
@@ -1029,12 +1046,16 @@ function FooterButton({
   icon,
   text,
   title,
+  disabled,
+  loading,
   onClick,
   className,
 }: {
   icon: React.ReactNode;
   text: string;
   title?: string;
+  disabled?: boolean;
+  loading?: boolean;
   onClick: () => void;
   className?: string;
 }) {
@@ -1043,16 +1064,25 @@ function FooterButton({
       type="button"
       data-nav="footer"
       title={title}
+      disabled={disabled || loading}
+      aria-busy={loading || undefined}
       onClick={onClick}
       className={cn(
         "flex min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px]",
         FOCUS_RING,
-        ROW_HOVER,
+        disabled || loading ? "cursor-default opacity-55" : ROW_HOVER,
         className,
       )}
     >
       <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
-        {icon}
+        {loading ? (
+          <Loader2
+            aria-hidden="true"
+            className="h-4 w-4 motion-safe:animate-spin"
+          />
+        ) : (
+          icon
+        )}
       </span>
       <span className="truncate">{text}</span>
     </button>
@@ -1169,9 +1199,13 @@ export function TrayPanel() {
   const visibilityGenRef = useRef(0);
   const prevAccountLabelRef = useRef<string | null>(null);
   const prevAccountBalanceRef = useRef<number | null | undefined>(undefined);
+  const [pendingActionId, setPendingActionId] = useState<string | null>(null);
+  const pendingActionRef = useRef<string | null>(null);
+  const [confirmingUpdate, setConfirmingUpdate] = useState(false);
   const markHidden = useCallback(() => {
     visibilityGenRef.current += 1;
     setPanelVisible(false);
+    setConfirmingUpdate(false);
   }, []);
 
   useEffect(() => {
@@ -1297,6 +1331,7 @@ export function TrayPanel() {
       }
       setOpenApp(null);
       setQuery("");
+      setConfirmingUpdate(false);
       const cold = !lastState.current;
       const loading = load({ invalidateRelay: true });
       void queryClient.invalidateQueries({ queryKey: ["settings"] });
@@ -1652,7 +1687,14 @@ export function TrayPanel() {
     panelVisible,
     panelError,
     query,
+    confirmingUpdate,
   ]);
+
+  useEffect(() => {
+    if (!state?.update && confirmingUpdate) {
+      setConfirmingUpdate(false);
+    }
+  }, [state?.update, confirmingUpdate]);
 
   useEffect(() => {
     const observer = new ResizeObserver(() => relayout());
@@ -1662,6 +1704,9 @@ export function TrayPanel() {
   }, [relayout, openEntry, placement]);
 
   const action = useCallback((id: string) => {
+    if (pendingActionRef.current !== null) return;
+    pendingActionRef.current = id;
+    setPendingActionId(id);
     window.clearTimeout(errorTimerRef.current);
     void Promise.resolve(trayPanelApi.action(id))
       .then(() => {
@@ -1672,14 +1717,32 @@ export function TrayPanel() {
       .catch((error) => {
         reportTrayInvokeError("action")(error);
         const fallback = getFallbackPanelTexts(placementRef.current?.texts);
+        const t = loadedI18n?.isInitialized
+          ? (key: string, opts?: Record<string, unknown>) =>
+              loadedI18n!.t(
+                key,
+                opts as {
+                  defaultValue: string;
+                  group?: string;
+                  percent?: number;
+                },
+              )
+          : undefined;
         setPanelError({
-          message: extractErrorMessage(error) || fallback.actionFailed,
+          message:
+            formatLocalSwitchError(error, t) ||
+            extractErrorMessage(error) ||
+            fallback.actionFailed,
           retryActionId: id,
         });
         window.clearTimeout(errorTimerRef.current);
         errorTimerRef.current = window.setTimeout(() => {
           setPanelError(null);
         }, 8000);
+      })
+      .finally(() => {
+        pendingActionRef.current = null;
+        setPendingActionId(null);
       });
   }, []);
 
@@ -2075,21 +2138,124 @@ export function TrayPanel() {
                   </div>
                 ))}
               {state?.update && (
-                <button
-                  key={state.update.id}
-                  type="button"
-                  data-nav="update"
-                  data-other-item
-                  onClick={() => action(state.update!.id)}
-                  className={cn(
-                    "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-blue-700 dark:text-blue-400",
-                    FOCUS_RING,
-                    ROW_HOVER,
+                <div className="flex flex-col gap-1" data-other-item>
+                  <button
+                    key={state.update.id}
+                    type="button"
+                    data-nav="update"
+                    data-other-item
+                    title={state.updateRoutingHint ?? undefined}
+                    disabled={pendingActionId !== null}
+                    aria-busy={
+                      pendingActionId === state.update.id ||
+                      pendingActionId === "app_update:install:wait" ||
+                      pendingActionId === "app_update:install:now" ||
+                      undefined
+                    }
+                    onClick={() => {
+                      if ((state.activeConnections ?? 0) > 0) {
+                        setConfirmingUpdate((prev) => !prev);
+                      } else {
+                        action(state.update!.id);
+                      }
+                    }}
+                    className={cn(
+                      "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-blue-700 dark:text-blue-400",
+                      FOCUS_RING,
+                      pendingActionId !== null
+                        ? "cursor-default opacity-55"
+                        : ROW_HOVER,
+                    )}
+                  >
+                    {pendingActionId === state.update.id ||
+                    pendingActionId === "app_update:install:wait" ||
+                    pendingActionId === "app_update:install:now" ? (
+                      <Loader2
+                        aria-hidden="true"
+                        className="mt-0.5 h-3.5 w-3.5 shrink-0 motion-safe:animate-spin"
+                      />
+                    ) : (
+                      <Download className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                    )}
+                    <span className="min-w-0 flex-1">
+                      <span className="block">{state.update.text}</span>
+                      {state.updateRoutingHint && (
+                        <span className="mt-0.5 block text-[11px] font-normal text-amber-800 dark:text-amber-400">
+                          {state.updateRoutingHint}
+                        </span>
+                      )}
+                    </span>
+                  </button>
+                  {confirmingUpdate && (state.activeConnections ?? 0) > 0 && (
+                    <div
+                      role="region"
+                      data-testid="tray-update-confirm"
+                      className="mx-1 rounded-lg border border-amber-500/35 bg-amber-500/10 p-2 text-[11.5px] text-foreground"
+                    >
+                      <p className="m-0 font-medium text-amber-900 dark:text-amber-300">
+                        {trayFallbackTexts(
+                          document.documentElement.lang || "en",
+                        ).updateConfirmTitle(state.activeConnections ?? 1)}
+                      </p>
+                      <div className="mt-2 flex flex-col gap-1">
+                        <button
+                          type="button"
+                          data-nav="update"
+                          data-testid="tray-update-confirm-wait"
+                          disabled={pendingActionId !== null}
+                          onClick={() => {
+                            setConfirmingUpdate(false);
+                            action("app_update:install:wait");
+                          }}
+                          className={cn(
+                            "rounded-md bg-blue-600 px-2 py-1 text-left text-[11.5px] font-medium text-white hover:bg-blue-700 disabled:opacity-55",
+                            FOCUS_RING,
+                          )}
+                        >
+                          {
+                            trayFallbackTexts(
+                              document.documentElement.lang || "en",
+                            ).updateConfirmWait
+                          }
+                        </button>
+                        <div className="flex gap-1">
+                          <button
+                            type="button"
+                            data-nav="update"
+                            data-testid="tray-update-confirm-now"
+                            disabled={pendingActionId !== null}
+                            onClick={() => {
+                              setConfirmingUpdate(false);
+                              action("app_update:install:now");
+                            }}
+                            className={cn(
+                              "flex-1 rounded-md bg-black/[0.08] px-2 py-1 text-center text-[11.5px] font-medium hover:bg-black/[0.12] disabled:opacity-55 dark:bg-white/[0.12] dark:hover:bg-white/[0.18]",
+                              FOCUS_RING,
+                            )}
+                          >
+                            {
+                              trayFallbackTexts(
+                                document.documentElement.lang || "en",
+                              ).updateConfirmNow
+                            }
+                          </button>
+                          <button
+                            type="button"
+                            data-nav="update"
+                            disabled={pendingActionId !== null}
+                            onClick={() => setConfirmingUpdate(false)}
+                            className={cn(
+                              "rounded-md px-2 py-1 text-[11.5px] text-muted-foreground hover:bg-black/[0.06] disabled:opacity-55 dark:hover:bg-white/[0.08]",
+                              FOCUS_RING,
+                            )}
+                          >
+                            {fallbackTexts.close}
+                          </button>
+                        </div>
+                      </div>
+                    </div>
                   )}
-                >
-                  <Download className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                  <span>{state.update.text}</span>
-                </button>
+                </div>
               )}
               {state?.problems.map((problem) => (
                 <button
@@ -2097,11 +2263,14 @@ export function TrayPanel() {
                   type="button"
                   data-nav="problem"
                   data-other-item
+                  disabled={pendingActionId !== null}
                   onClick={() => action(problem.id)}
                   className={cn(
                     "flex items-start gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs text-amber-800 dark:text-amber-400",
                     FOCUS_RING,
-                    ROW_HOVER,
+                    pendingActionId !== null
+                      ? "cursor-default opacity-55"
+                      : ROW_HOVER,
                   )}
                 >
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
@@ -2195,15 +2364,26 @@ export function TrayPanel() {
               data-nav="footer"
               role="switch"
               aria-checked={state.lightweight}
+              disabled={pendingActionId !== null}
+              aria-busy={pendingActionId === "lightweight_mode" || undefined}
               onClick={() => action("lightweight_mode")}
               className={cn(
                 "flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px]",
                 FOCUS_RING,
-                ROW_HOVER,
+                pendingActionId !== null
+                  ? "cursor-default opacity-55"
+                  : ROW_HOVER,
               )}
             >
               <span className="flex h-5 w-5 shrink-0 items-center justify-center text-muted-foreground">
-                <Feather className="h-4 w-4" />
+                {pendingActionId === "lightweight_mode" ? (
+                  <Loader2
+                    aria-hidden="true"
+                    className="h-4 w-4 motion-safe:animate-spin"
+                  />
+                ) : (
+                  <Feather className="h-4 w-4" />
+                )}
               </span>
               <span className="flex-1">{texts.lightweightMode}</span>
               <span
@@ -2229,12 +2409,16 @@ export function TrayPanel() {
               className="flex-1"
               icon={<ExternalLink className="h-4 w-4" />}
               text={texts.openMain}
+              disabled={pendingActionId !== null}
+              loading={pendingActionId === "show_main"}
               onClick={() => action("show_main")}
             />
             <FooterButton
               icon={<Power className="h-4 w-4" />}
               text={texts.quit}
               title={state?.quitHint ?? undefined}
+              disabled={pendingActionId !== null}
+              loading={pendingActionId === "quit"}
               onClick={() => action("quit")}
             />
           </div>
@@ -2270,6 +2454,7 @@ export function TrayPanel() {
                 ).retryQuota,
               },
             )}
+            pendingActionId={pendingActionId}
             onRetryQuota={handleRetryQuota}
             onAction={action}
             searchRef={searchRef}
@@ -2347,6 +2532,18 @@ function trayFallbackTexts(locale: string) {
       : isZh
         ? "重试查询额度"
         : "Retry quota check",
+    updateConfirmTitle: (count: number) =>
+      isTw
+        ? `目前有 ${count} 個活躍對話，直接重啟將中斷連線`
+        : isZh
+          ? `当前有 ${count} 个活跃对话，直接重启将中断连接`
+          : `${count} active chat(s) running; restarting now will interrupt them`,
+    updateConfirmWait: isTw
+      ? "等待目前對話完成後自動重啟"
+      : isZh
+        ? "等待当前对话完成后自动重启"
+        : "Wait for active chats, then restart",
+    updateConfirmNow: isTw ? "立即重啟" : isZh ? "立即重启" : "Restart now",
   };
 }
 
@@ -2514,7 +2711,7 @@ function LuchikeyTrayCard({
         {balanceText && (
           <span
             data-testid="tray-luchikey-balance"
-            className="shrink-0 text-[12px] font-bold tabular-nums text-emerald-700 dark:text-emerald-400"
+            className="shrink-0 text-[12px] font-bold tabular-nums text-emerald-800 dark:text-emerald-400"
           >
             {balanceText}
           </span>

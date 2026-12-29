@@ -187,4 +187,35 @@ describe("ProviderCardActions — open terminal", () => {
       }),
     ).not.toBeInTheDocument();
   });
+
+  it("shows loading state and disables primary action while switching to prevent double-clicks", () => {
+    const onSwitch = vi.fn();
+    render(
+      <ProviderCardActions
+        providerName="Kimi"
+        presentation={{
+          chips: [],
+          buttons: [
+            {
+              key: "switch",
+              label: "providerCard.action.switch",
+              loading: true,
+              disabled: true,
+              onClick: onSwitch,
+            },
+          ],
+        }}
+        onEdit={vi.fn()}
+        onDelete={vi.fn()}
+      />,
+    );
+    const btn = screen.getByRole("button", {
+      name: "providerCard.action.switch",
+    });
+    expect(btn).toBeDisabled();
+    expect(btn).toHaveAttribute("aria-busy", "true");
+    expect(btn.querySelector("svg")?.getAttribute("class")).toContain(
+      "motion-safe:animate-spin",
+    );
+  });
 });

@@ -700,7 +700,7 @@ function QuickSetupBody({
                             "flex h-5 w-5 shrink-0 items-center justify-center rounded-full border",
                             checked
                               ? "border-[var(--lk-navy)] bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
-                              : "border-[var(--lk-line-strong)] bg-transparent",
+                              : "border-[color:var(--lk-control-border)] bg-transparent",
                           )}
                         >
                           {checked && <Check className="h-3 w-3" />}

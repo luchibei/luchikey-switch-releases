@@ -71,20 +71,52 @@ function tickerSummary(item: Announcement): string {
     : preview;
 }
 
+export interface AnnouncementTickerProps {
+  /** 被更高优先级壳层横幅暂压时隐藏条幅，仍保持公告计数同步与已打开详情窗可见 */
+  suppressed?: boolean;
+  /** 通知外层壳层当前活跃广播公告数，用于优先级单槽位决定是否展示「更多」 */
+  onActiveCountChange?: (count: number) => void;
+}
+
 /**
  * 顶栏广播公告条（Post-12-19 `show_in_header`）：
  * - 仅展示开启 `show_in_header` 且未过期的公告（按 `id` 降序轮播）；
  * - 尊重 `prefers-reduced-motion`、窗口隐藏/悬停/聚焦时暂停轮播；
  * - 支持点击直接查看全文并标已读、支持按条在当前会话内临时收起（不影响铃铛列表）。
  */
-export function AnnouncementTicker() {
+export function AnnouncementTicker({
+  suppressed = false,
+  onActiveCountChange,
+}: AnnouncementTickerProps = {}) {
   const { signedIn, status } = useRelayAccount();
   const userId = status?.user?.id;
+
+  useEffect(() => {
+    if (!signedIn || !userId) {
+      onActiveCountChange?.(0);
+    }
+  }, [signedIn, userId, onActiveCountChange]);
+
   if (!signedIn || !userId) return null;
-  return <SignedInAnnouncementTicker key={userId} userId={userId} />;
+  return (
+    <SignedInAnnouncementTicker
+      key={userId}
+      userId={userId}
+      suppressed={suppressed}
+      onActiveCountChange={onActiveCountChange}
+    />
+  );
 }
 
-function SignedInAnnouncementTicker({ userId }: { userId: number }) {
+function SignedInAnnouncementTicker({
+  userId,
+  suppressed,
+  onActiveCountChange,
+}: {
+  userId: number;
+  suppressed: boolean;
+  onActiveCountChange?: (count: number) => void;
+}) {
   const { t } = useTranslation();
   const announcements = useAnnouncements();
   const { markRead } = useNoticeActions();
@@ -101,6 +133,16 @@ function SignedInAnnouncementTicker({ userId }: { userId: number }) {
     const active = headerAnnouncements(announcements.data ?? [], nowMs);
     return active.filter((item) => !dismissed.has(item.id));
   }, [announcements.data, nowMs, dismissed]);
+
+  useEffect(() => {
+    onActiveCountChange?.(items.length);
+  }, [items.length, onActiveCountChange]);
+
+  useEffect(() => {
+    return () => {
+      onActiveCountChange?.(0);
+    };
+  }, [onActiveCountChange]);
 
   // 到期自动下线：立即清除挂起期间已过期的公告，否则挑最早过期的定时刷新 nowMs
   useEffect(() => {
@@ -196,7 +238,7 @@ function SignedInAnnouncementTicker({ userId }: { userId: number }) {
 
   return (
     <>
-      {current && (
+      {current && !suppressed && (
         <div
           role="region"
           aria-label={t("luchikey.notices.tickerLabel")}

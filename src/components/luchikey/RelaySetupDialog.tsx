@@ -60,7 +60,11 @@ import {
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
 import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import {
+  extractErrorMessage,
+  formatLocalSwitchError,
+  translateLocalSwitchError,
+} from "@/utils/errorUtils";
 import { useOptionalRelayAccount } from "./account/RelayAccountProvider";
 import {
   captureProfileTarget,
@@ -94,6 +98,19 @@ interface RelaySetupDialogProps {
   onOpenChange: (open: boolean) => void;
   /** 从哪个工具的页面打开的：默认勾选它 */
   initialApp: RelayAppId;
+  /** 单工具换 Key 场景：当 Key 支持 initialApp 时默认只勾 initialApp，不静默连带勾选其他工具 */
+  singleAppDefault?: boolean;
+}
+
+function defaultSelectionForKey(
+  detectedApps: readonly RelayAppId[],
+  initialApp: RelayAppId,
+  singleAppDefault: boolean,
+): RelayAppId[] {
+  if (singleAppDefault && detectedApps.includes(initialApp)) {
+    return [initialApp];
+  }
+  return defaultClaudeRelaySelection(detectedApps, initialApp);
 }
 
 const appNames = (apps: readonly RelayAppId[], language: string | undefined) =>
@@ -110,6 +127,7 @@ export function RelaySetupDialog({
   open,
   onOpenChange,
   initialApp,
+  singleAppDefault = true,
 }: RelaySetupDialogProps) {
   const { t, i18n } = useTranslation();
   const openConsole = useOpenRelayConsole();
@@ -245,7 +263,7 @@ export function RelaySetupDialog({
     if (!manualSelectionRef.current) {
       setSelected(
         tools.length && !incompatible
-          ? defaultClaudeRelaySelection(tools, initialApp)
+          ? defaultSelectionForKey(tools, initialApp, singleAppDefault)
           : [initialApp],
       );
     }
@@ -279,7 +297,9 @@ export function RelaySetupDialog({
             result.status === "ok" &&
             result.apps.length > 0
           ) {
-            setSelected(defaultClaudeRelaySelection(result.apps, initialApp));
+            setSelected(
+              defaultSelectionForKey(result.apps, initialApp, singleAppDefault),
+            );
           }
           if (result.status === "ok") {
             void accountKeyContext(trimmedKey)
@@ -310,7 +330,14 @@ export function RelaySetupDialog({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [open, trimmedKey, initialApp, accountKeyContext, queryClient]);
+  }, [
+    open,
+    trimmedKey,
+    initialApp,
+    singleAppDefault,
+    accountKeyContext,
+    queryClient,
+  ]);
 
   const toggleApp = (app: RelayAppId, checked: boolean) => {
     manualSelectionRef.current = true;
@@ -355,7 +382,11 @@ export function RelaySetupDialog({
           verified.status === "ok" &&
           verified.apps.length > 0
         ) {
-          apps = defaultClaudeRelaySelection(verified.apps, initialApp);
+          apps = defaultSelectionForKey(
+            verified.apps,
+            initialApp,
+            singleAppDefault,
+          );
           if (latestKey.current === trimmedKey) {
             setSelected(apps);
           }
@@ -419,7 +450,9 @@ export function RelaySetupDialog({
               defaultValue:
                 "Claude Desktop 当前卡片包含非 Claude 模型路由映射。请先在 Claude Desktop 开启「本地路由模式」，再应用此 Key。",
             })
-          : (result.error ?? t("common.unknown"));
+          : result.error
+            ? translateLocalSwitchError(result.error, t) || result.error
+            : t("common.unknown");
         const errorText = result.savedBeforeSwitchError
           ? t("luchikey.setup.savedPartialSwitchFailed", {
               error: rawError,
@@ -496,7 +529,7 @@ export function RelaySetupDialog({
         mountedRef.current &&
         isSameSessionTarget(queryClient, sessionTarget)
       ) {
-        setFormError(extractErrorMessage(err) || String(err));
+        setFormError(formatLocalSwitchError(err, t) || String(err));
       }
     } finally {
       savingRef.current = false;

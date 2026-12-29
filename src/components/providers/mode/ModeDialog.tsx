@@ -19,7 +19,7 @@ import {
   SelectValue,
 } from "@/components/ui/select";
 import { APP_DISPLAY_NAME } from "@/components/shell/AppGlyph";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { formatLocalSwitchError } from "@/utils/errorUtils";
 import { logFrontendInfo } from "@/lib/frontendLogger";
 import { isOfficialAccount } from "@/utils/providerCapabilities";
 import { agyWireProtocol } from "@/components/providers/presentation";
@@ -291,7 +291,7 @@ function EnterBody({
       await onEnter(target, pick, showSubagent ? subagent : undefined);
       onClose();
     } catch (err) {
-      setError(extractErrorMessage(err) || t("common.unknown"));
+      setError(formatLocalSwitchError(err, t) || t("common.unknown"));
     } finally {
       setBusy(false);
     }
@@ -404,7 +404,7 @@ function EnterBody({
           disabled={busy || !pick}
           onClick={() => void confirm()}
         >
-          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          {busy && <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />}
           {target === "route"
             ? t("mode.dialog.confirmRoute")
             : t("mode.dialog.confirmStack")}
@@ -473,7 +473,7 @@ function ExitBody({
       await onExit(state.useProviderId);
       onClose();
     } catch (err) {
-      setError(extractErrorMessage(err) || t("common.unknown"));
+      setError(formatLocalSwitchError(err, t) || t("common.unknown"));
     } finally {
       setBusy(false);
     }
@@ -527,7 +527,7 @@ function ExitBody({
           disabled={busy}
           onClick={() => void confirm()}
         >
-          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          {busy && <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />}
           {t("mode.dialog.confirmDirect")}
         </Button>
       </div>
@@ -563,7 +563,7 @@ function NeedsRouteBody({
       await onEnter("route", state.providerId);
       onClose();
     } catch (err) {
-      setError(extractErrorMessage(err) || t("common.unknown"));
+      setError(formatLocalSwitchError(err, t) || t("common.unknown"));
     } finally {
       setBusy(false);
     }
@@ -627,7 +627,7 @@ function NeedsRouteBody({
           disabled={busy}
           onClick={() => void route()}
         >
-          {busy && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+          {busy && <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />}
           {t(
             routingOn
               ? "mode.dialog.routeAndUse"

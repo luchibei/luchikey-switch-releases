@@ -245,7 +245,7 @@ pub(crate) async fn sync_all_official_account_cards_on_startup(app_handle: &taur
                 .await;
     }
     if changed {
-        crate::tray::refresh_tray_menu(app_handle);
+        crate::tray::schedule_tray_refresh(app_handle);
     }
 }
 

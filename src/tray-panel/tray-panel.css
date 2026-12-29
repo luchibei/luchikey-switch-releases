@@ -248,13 +248,15 @@ html[data-layout="floating"] .tp-sub[data-side="left"] {
   }
 
   .tp-quota > span:first-child,
-  [data-testid="tray-relay-usage-sub-track"] {
+  [data-testid="tray-relay-usage-sub-track"],
+  [data-testid="tray-luchikey-sub-track"] {
     border: 1px solid CanvasText;
     background: Canvas;
   }
 
   .tp-quota > span:first-child > span,
-  [data-testid="tray-relay-usage-sub-bar"] {
+  [data-testid="tray-relay-usage-sub-bar"],
+  [data-testid="tray-luchikey-sub-bar"] {
     forced-color-adjust: none;
     background-color: Highlight;
   }

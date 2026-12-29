@@ -207,7 +207,7 @@ pub async fn add_to_failover_queue(
     })
     .await?;
     drop(_guard);
-    crate::tray::refresh_tray_menu(&app);
+    crate::tray::schedule_tray_refresh(&app);
     Ok(())
 }
 
@@ -224,7 +224,7 @@ pub async fn remove_from_failover_queue(
         .proxy_service
         .remove_from_failover_queue(&app_enum, &provider_id)
         .await?;
-    crate::tray::refresh_tray_menu(&app);
+    crate::tray::schedule_tray_refresh(&app);
     Ok(())
 }
 
@@ -385,7 +385,7 @@ pub async fn set_auto_failover_enabled(
     }
 
     // 刷新托盘，确保状态同步（Linux 重建原生菜单，其它平台通知托盘面板，不挂原生菜单）
-    crate::tray::refresh_tray_menu(&app);
+    crate::tray::schedule_tray_refresh(&app);
 
     Ok(())
 }

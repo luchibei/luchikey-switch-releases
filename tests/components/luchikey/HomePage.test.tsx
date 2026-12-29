@@ -942,6 +942,15 @@ describe("HomePage", () => {
     const checklist = await screen.findByRole("region", {
       name: /四步开始使用/,
     });
+    const toolsHeading = screen.getByRole("heading", {
+      level: 2,
+      name: "我的工具",
+    });
+    // 默认 1000×650 首屏预算：「我的工具」排在四步引导之前，避免 4 张工具卡被顶出首屏
+    expect(
+      toolsHeading.compareDocumentPosition(checklist) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
     // Claude Code 已经配了中转站：第 2 步算完成
     expect(
       within(checklist).getByTestId("lk-home-checklist-tool"),

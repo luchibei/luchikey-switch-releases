@@ -12,7 +12,14 @@ import {
   useProxyTakeoverStatus,
 } from "@/lib/query/proxy";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import {
+  isPortBindError,
+  switchToFreeProxyPortAndStart,
+} from "@/components/luchikey/localRoutingOffer";
+import {
+  extractErrorMessage,
+  formatLocalSwitchError,
+} from "@/utils/errorUtils";
 import { getAppLabel } from "@/config/appConfig";
 
 /**
@@ -46,14 +53,56 @@ export function useProxyStatus({ poll = false }: { poll?: boolean } = {}) {
       queryClient.invalidateQueries({ queryKey: proxyKeys.status });
     },
     onError: (error: Error) => {
+      const raw = extractErrorMessage(error);
       const detail =
-        extractErrorMessage(error) ||
+        formatLocalSwitchError(error, t) ||
         t("common.unknown", { defaultValue: "未知错误" });
+      const portConflict = isPortBindError(raw) || isPortBindError(detail);
       toast.error(
         t("proxy.server.startFailed", {
           detail,
           defaultValue: `启动代理服务失败: ${detail}`,
         }),
+        portConflict
+          ? {
+              duration: 10000,
+              closeButton: true,
+              action: {
+                label: t("luchikey.networkSelfCheck.localRoutingSwitchPort", {
+                  defaultValue: "改用空闲端口并启动",
+                }),
+                onClick: () => {
+                  void switchToFreeProxyPortAndStart(status?.port)
+                    .then(({ port }) => {
+                      toast.success(
+                        t("luchikey.networkSelfCheck.portSwitched", {
+                          port,
+                          defaultValue: `已切换到空闲端口 :${port} 并启动本地代理`,
+                        }),
+                        { closeButton: true },
+                      );
+                      void queryClient.invalidateQueries({
+                        queryKey: proxyKeys.status,
+                      });
+                      void queryClient.invalidateQueries({
+                        queryKey: proxyKeys.globalConfig,
+                      });
+                    })
+                    .catch((switchError) => {
+                      const switchDetail =
+                        formatLocalSwitchError(switchError, t) ||
+                        t("common.unknown", { defaultValue: "未知错误" });
+                      toast.error(
+                        t("proxy.server.startFailed", {
+                          detail: switchDetail,
+                          defaultValue: `启动代理服务失败: ${switchDetail}`,
+                        }),
+                      );
+                    });
+                },
+              },
+            }
+          : undefined,
       );
     },
   });
@@ -161,14 +210,56 @@ export function useProxyStatus({ poll = false }: { poll?: boolean } = {}) {
       }
     },
     onError: (error: Error) => {
+      const raw = extractErrorMessage(error);
       const detail =
-        extractErrorMessage(error) ||
+        formatLocalSwitchError(error, t) ||
         t("common.unknown", { defaultValue: "未知错误" });
+      const portConflict = isPortBindError(raw) || isPortBindError(detail);
       toast.error(
         t("proxy.takeover.failed", {
           detail,
           defaultValue: `操作失败: ${detail}`,
         }),
+        portConflict
+          ? {
+              duration: 10000,
+              closeButton: true,
+              action: {
+                label: t("luchikey.networkSelfCheck.localRoutingSwitchPort", {
+                  defaultValue: "改用空闲端口并启动",
+                }),
+                onClick: () => {
+                  void switchToFreeProxyPortAndStart(status?.port)
+                    .then(({ port }) => {
+                      toast.success(
+                        t("luchikey.networkSelfCheck.portSwitched", {
+                          port,
+                          defaultValue: `已切换到空闲端口 :${port} 并启动本地代理`,
+                        }),
+                        { closeButton: true },
+                      );
+                      void queryClient.invalidateQueries({
+                        queryKey: proxyKeys.status,
+                      });
+                      void queryClient.invalidateQueries({
+                        queryKey: proxyKeys.globalConfig,
+                      });
+                    })
+                    .catch((switchError) => {
+                      const switchDetail =
+                        formatLocalSwitchError(switchError, t) ||
+                        t("common.unknown", { defaultValue: "未知错误" });
+                      toast.error(
+                        t("proxy.server.startFailed", {
+                          detail: switchDetail,
+                          defaultValue: `启动代理服务失败: ${switchDetail}`,
+                        }),
+                      );
+                    });
+                },
+              },
+            }
+          : undefined,
       );
     },
   });
@@ -197,14 +288,56 @@ export function useProxyStatus({ poll = false }: { poll?: boolean } = {}) {
       }
     },
     onError: (error: Error) => {
+      const raw = extractErrorMessage(error);
       const detail =
-        extractErrorMessage(error) ||
+        formatLocalSwitchError(error, t) ||
         t("common.unknown", { defaultValue: "未知错误" });
+      const portConflict = isPortBindError(raw) || isPortBindError(detail);
       toast.error(
         t("proxy.takeover.failed", {
           detail,
           defaultValue: `操作失败: ${detail}`,
         }),
+        portConflict
+          ? {
+              duration: 10000,
+              closeButton: true,
+              action: {
+                label: t("luchikey.networkSelfCheck.localRoutingSwitchPort", {
+                  defaultValue: "改用空闲端口并启动",
+                }),
+                onClick: () => {
+                  void switchToFreeProxyPortAndStart(status?.port)
+                    .then(({ port }) => {
+                      toast.success(
+                        t("luchikey.networkSelfCheck.portSwitched", {
+                          port,
+                          defaultValue: `已切换到空闲端口 :${port} 并启动本地代理`,
+                        }),
+                        { closeButton: true },
+                      );
+                      void queryClient.invalidateQueries({
+                        queryKey: proxyKeys.status,
+                      });
+                      void queryClient.invalidateQueries({
+                        queryKey: proxyKeys.globalConfig,
+                      });
+                    })
+                    .catch((switchError) => {
+                      const switchDetail =
+                        formatLocalSwitchError(switchError, t) ||
+                        t("common.unknown", { defaultValue: "未知错误" });
+                      toast.error(
+                        t("proxy.server.startFailed", {
+                          detail: switchDetail,
+                          defaultValue: `启动代理服务失败: ${switchDetail}`,
+                        }),
+                      );
+                    });
+                },
+              },
+            }
+          : undefined,
       );
     },
   });

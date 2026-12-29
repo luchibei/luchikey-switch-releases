@@ -67,6 +67,36 @@ fn err(error: impl std::fmt::Display) -> String {
     error.to_string()
 }
 
+/// 将同步 DB 锁、设备文件锁与客户端配置文件读写从 Tokio async worker 卸载到阻塞线程池；
+/// 仅当同步调用方通过 `futures::executor::block_on` 在无 Tokio 运行时上下文中进入时原地执行。
+/// 单测模式下保持原地执行，以保留 `scope` / `mode::operation::fault` /
+/// `codex_config::CODEX_OPENAI_OFFICIAL_MODELS_OVERRIDE` 等 `#[cfg(test)] thread_local!` 钩子。
+async fn run_blocking<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> Result<T, String> {
+    #[cfg(not(test))]
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        return handle
+            .spawn_blocking(work)
+            .await
+            .map_err(|error| format!("模式控制后台任务失败: {error}"));
+    }
+    Ok(work())
+}
+
+async fn run_blocking_app<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T, AppError> + Send + 'static,
+) -> Result<T, AppError> {
+    #[cfg(not(test))]
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        return handle
+            .spawn_blocking(work)
+            .await
+            .map_err(|error| AppError::Message(format!("模式控制后台任务失败: {error}")))?;
+    }
+    work()
+}
+
 fn provider(state: &AppState, app: &AppType, id: &str) -> Result<Option<Provider>, String> {
     state.db.get_provider_by_id(id, app).map_err(err)
 }
@@ -99,6 +129,7 @@ fn attached_route(
 }
 
 /// 客户端文件现在对应的是谁。
+#[derive(Clone)]
 enum LiveNow {
     /// 直连投影（或还没写过任何东西）。
     Direct(Option<Provider>),
@@ -512,7 +543,7 @@ async fn write_proxy_classified(
     op_name: &str,
     route: &Provider,
     live_now: &LiveNow,
-    mut target: ModeState,
+    target: ModeState,
     next_stack: Option<StackState>,
 ) -> Result<bool, EnterError> {
     let (proxy_url, codex_base_url) = state
@@ -522,160 +553,220 @@ async fn write_proxy_classified(
         .map_err(EnterError::Transient)?;
     // 改用 CC Switch 的目录时契约可能没变（指针只在 live 里），也要重写。
     let force = op_name == op::ATTACH || op_name == op::CATALOG;
-    let stack = match &next_stack {
-        Some(next) => next.clone(),
-        None => settled_stack(app).map_err(EnterError::Transient)?,
-    };
-    // 各应用把 `contract` 填进 `target` 之后，模式状态和新名单一起落定。
-    let pending = |target: ModeState| PendingTarget {
-        state: Some(target),
-        stack: next_stack.clone(),
-        ..PendingTarget::default()
-    };
-    let unchanged = match app {
-        AppType::Claude => {
-            let members =
-                published_members(state, app, &stack, route).map_err(EnterError::Transient)?;
-            let published = stack::claude_published(&members);
-            let (stack_roles, _) = stack::claude_role_models(&members, &stack.role_bindings);
-            let others: Vec<&Provider> = members
-                .iter()
-                .filter(|member| !member.route)
-                .map(|member| &member.provider)
-                .collect();
-            let (projection, contract) =
-                claude_contract(route, &proxy_url, &published, &stack_roles, &others);
-            let unchanged = !force && live_now.has_contract(&contract.key);
-            let mut patch = direct_patch(live_now.claude_exclusive_owner().as_ref(), &projection);
-            crate::services::provider::claude_official::strip_from_patch(&mut patch);
-            target.contract = Some(contract);
-            claude_direct::run(
-                &state.db,
-                op_name,
-                (!unchanged).then_some(&patch),
-                pending(target),
-            )
-            .map_err(EnterError::from_app_error)?;
-            unchanged
-        }
-        AppType::Gemini => {
-            let projection = GeminiProjection::proxy_contract(
-                &GeminiProjection::of(&route.settings_config, false),
-                &proxy_url,
-                PROXY_TOKEN_PLACEHOLDER,
-            );
-            let contract = contract::gemini(&projection);
-            let unchanged = !force && live_now.has_contract(&contract.key);
-            target.contract = Some(contract);
-            gemini_direct::run(
-                &state.db,
-                op_name,
-                (!unchanged).then_some(&projection),
-                pending(target),
-            )
-            .map_err(EnterError::from_app_error)?;
-            unchanged
-        }
-        AppType::Codex => {
+
+    if *app == AppType::Codex {
+        let state_prep = state.clone();
+        let app_prep = app.clone();
+        let route_prep = route.clone();
+        let live_prep = live_now.clone();
+        let base_url_prep = codex_base_url.clone();
+        let next_stack_prep = next_stack.clone();
+        let (members, mut prepared) = run_blocking(move || -> Result<_, EnterError> {
+            let stack = match &next_stack_prep {
+                Some(next) => next.clone(),
+                None => settled_stack(&app_prep).map_err(EnterError::Transient)?,
+            };
+            let members = published_members(&state_prep, &app_prep, &stack, &route_prep)
+                .map_err(EnterError::Transient)?;
+            let owner = live_prep.codex_owner();
+            let spec = codex_direct::Target::Proxy {
+                route: &route_prep,
+                base_url: &base_url_prep,
+                stack: &members,
+            };
+            let prepared = codex_direct::prepare(&state_prep.codex_oauth_manager, &owner, &spec)
+                .map_err(EnterError::from_app_error)?;
+            Ok((members, prepared))
+        })
+        .await
+        .map_err(EnterError::Transient)??;
+
+        {
             let owner = live_now.codex_owner();
-            let members =
-                published_members(state, app, &stack, route).map_err(EnterError::Transient)?;
             let spec = codex_direct::Target::Proxy {
                 route,
                 base_url: &codex_base_url,
                 stack: &members,
             };
-            let mut prepared = codex_direct::prepare(&state.codex_oauth_manager, &owner, &spec)
-                .map_err(EnterError::from_app_error)?;
             codex_direct::prepare_official_rows(&state.db, &owner, &spec, &mut prepared)
                 .await
                 .map_err(EnterError::from_app_error)?;
-            let planned = codex_direct::plan(&state.db, &owner, &spec, &prepared)
+        }
+
+        let state_run = state.clone();
+        let app_run = app.clone();
+        let op_owned = op_name.to_owned();
+        let route_run = route.clone();
+        let live_run = live_now.clone();
+        let unchanged = run_blocking(move || -> Result<bool, EnterError> {
+            let mut target = target;
+            let owner = live_run.codex_owner();
+            let spec = codex_direct::Target::Proxy {
+                route: &route_run,
+                base_url: &codex_base_url,
+                stack: &members,
+            };
+            let planned = codex_direct::plan(&state_run.db, &owner, &spec, &prepared)
                 .map_err(EnterError::from_app_error)?;
-            let unchanged = !force && live_now.has_contract(&planned.contract.key);
+            let unchanged = !force && live_run.has_contract(&planned.contract.key);
             target.contract = Some(planned.contract.clone());
-            let pending = pending(target);
+            let pending = PendingTarget {
+                state: Some(target),
+                stack: next_stack,
+                ..PendingTarget::default()
+            };
             if unchanged {
-                commit_state(state, app, &pending).map_err(EnterError::Transient)?;
+                commit_state(&state_run, &app_run, &pending).map_err(EnterError::Transient)?;
             } else {
-                codex_direct::run(&state.db, op_name, planned, &prepared, pending)
+                codex_direct::run(&state_run.db, &op_owned, planned, &prepared, pending)
                     .map_err(EnterError::from_app_error)?;
             }
-            unchanged
-        }
-        AppType::GrokBuild => {
-            let base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
-            let projection = GrokProjection::proxy_contract(
-                &grok_direct::projection(route).map_err(EnterError::from_app_error)?,
-                &base_url,
-                PROXY_TOKEN_PLACEHOLDER,
-            )
-            .map_err(EnterError::from_app_error)?;
-            let contract = contract::grok(&projection);
-            let unchanged = !force && live_now.has_contract(&contract.key);
-            target.contract = Some(contract);
-            grok_direct::run(
-                &state.db,
-                op_name,
-                live_now.direct_owner(),
-                (!unchanged).then_some(&projection),
-                pending(target),
-                None,
-                None,
-            )
-            .map_err(EnterError::from_app_error)?;
-            unchanged
-        }
-        AppType::Agy => {
-            let members =
-                published_members(state, app, &stack, route).map_err(EnterError::Transient)?;
-            let route_protocol = agy_project::row_wire_protocol(&route.settings_config);
-            let stack_models = stack::agy_published(&members, Some(route_protocol));
-            let projection = agy_contract(route, &proxy_url, &stack_models)
-                .map_err(EnterError::PermanentConfig)?;
-            let contract = contract::agy(&projection);
-            let unchanged = !force && live_now.has_contract(&contract.key);
-            target.contract = Some(contract);
-            let patch =
-                agy_project::direct_patch(live_now.agy_exclusive_owner().as_ref(), &projection);
-            agy_direct::run(
-                &state.db,
-                op_name,
-                (!unchanged).then_some(&patch as &dyn crate::live::patch::LivePatch),
-                pending(target),
-            )
-            .map_err(EnterError::from_app_error)?;
-            unchanged
-        }
-        AppType::ClaudeDesktop => {
-            let members =
-                published_members(state, app, &stack, route).map_err(EnterError::Transient)?;
-            let profile = claude_desktop_config::route_profile(
-                &state.db,
-                route,
-                &proxy_url,
-                &stack::desktop_published(&members),
-            )
-            .map_err(EnterError::from_app_error)?;
-            let contract = contract::claude_desktop(&profile);
-            let unchanged = !force && live_now.has_contract(&contract.key);
-            target.contract = Some(contract);
-            claude_desktop_config::run(
-                &state.db,
-                op_name,
-                (!unchanged).then_some(DesktopTarget::Profile(&profile)),
-                pending(target),
-            )
-            .map_err(EnterError::from_app_error)?;
-            unchanged
-        }
-        _ => {
-            return Err(EnterError::PermanentConfig(format!(
-                "{} 不支持本地路由",
-                app.as_str()
-            )))
-        }
-    };
+            Ok(unchanged)
+        })
+        .await
+        .map_err(EnterError::Transient)??;
+        return Ok(!unchanged);
+    }
+
+    let state_run = state.clone();
+    let app_run = app.clone();
+    let op_owned = op_name.to_owned();
+    let route_run = route.clone();
+    let live_run = live_now.clone();
+    let unchanged = run_blocking(move || -> Result<bool, EnterError> {
+        let mut target = target;
+        let stack = match &next_stack {
+            Some(next) => next.clone(),
+            None => settled_stack(&app_run).map_err(EnterError::Transient)?,
+        };
+        // 各应用把 `contract` 填进 `target` 之后，模式状态和新名单一起落定。
+        let pending = |target: ModeState| PendingTarget {
+            state: Some(target),
+            stack: next_stack.clone(),
+            ..PendingTarget::default()
+        };
+        let unchanged = match &app_run {
+            AppType::Claude => {
+                let members = published_members(&state_run, &app_run, &stack, &route_run)
+                    .map_err(EnterError::Transient)?;
+                let published = stack::claude_published(&members);
+                let (stack_roles, _) = stack::claude_role_models(&members, &stack.role_bindings);
+                let others: Vec<&Provider> = members
+                    .iter()
+                    .filter(|member| !member.route)
+                    .map(|member| &member.provider)
+                    .collect();
+                let (projection, contract) =
+                    claude_contract(&route_run, &proxy_url, &published, &stack_roles, &others);
+                let unchanged = !force && live_run.has_contract(&contract.key);
+                let mut patch =
+                    direct_patch(live_run.claude_exclusive_owner().as_ref(), &projection);
+                crate::services::provider::claude_official::strip_from_patch(&mut patch);
+                target.contract = Some(contract);
+                claude_direct::run(
+                    &state_run.db,
+                    &op_owned,
+                    (!unchanged).then_some(&patch),
+                    pending(target),
+                )
+                .map_err(EnterError::from_app_error)?;
+                unchanged
+            }
+            AppType::Gemini => {
+                let projection = GeminiProjection::proxy_contract(
+                    &GeminiProjection::of(&route_run.settings_config, false),
+                    &proxy_url,
+                    PROXY_TOKEN_PLACEHOLDER,
+                );
+                let contract = contract::gemini(&projection);
+                let unchanged = !force && live_run.has_contract(&contract.key);
+                target.contract = Some(contract);
+                gemini_direct::run(
+                    &state_run.db,
+                    &op_owned,
+                    (!unchanged).then_some(&projection),
+                    pending(target),
+                )
+                .map_err(EnterError::from_app_error)?;
+                unchanged
+            }
+            AppType::GrokBuild => {
+                let base_url = format!("{}/grokbuild/v1", proxy_url.trim_end_matches('/'));
+                let projection = GrokProjection::proxy_contract(
+                    &grok_direct::projection(&route_run).map_err(EnterError::from_app_error)?,
+                    &base_url,
+                    PROXY_TOKEN_PLACEHOLDER,
+                )
+                .map_err(EnterError::from_app_error)?;
+                let contract = contract::grok(&projection);
+                let unchanged = !force && live_run.has_contract(&contract.key);
+                target.contract = Some(contract);
+                grok_direct::run(
+                    &state_run.db,
+                    &op_owned,
+                    live_run.direct_owner(),
+                    (!unchanged).then_some(&projection),
+                    pending(target),
+                    None,
+                    None,
+                )
+                .map_err(EnterError::from_app_error)?;
+                unchanged
+            }
+            AppType::Agy => {
+                let members = published_members(&state_run, &app_run, &stack, &route_run)
+                    .map_err(EnterError::Transient)?;
+                let route_protocol = agy_project::row_wire_protocol(&route_run.settings_config);
+                let stack_models = stack::agy_published(&members, Some(route_protocol));
+                let projection = agy_contract(&route_run, &proxy_url, &stack_models)
+                    .map_err(EnterError::PermanentConfig)?;
+                let contract = contract::agy(&projection);
+                let unchanged = !force && live_run.has_contract(&contract.key);
+                target.contract = Some(contract);
+                let patch =
+                    agy_project::direct_patch(live_run.agy_exclusive_owner().as_ref(), &projection);
+                agy_direct::run(
+                    &state_run.db,
+                    &op_owned,
+                    (!unchanged).then_some(&patch as &dyn crate::live::patch::LivePatch),
+                    pending(target),
+                )
+                .map_err(EnterError::from_app_error)?;
+                unchanged
+            }
+            AppType::ClaudeDesktop => {
+                let members = published_members(&state_run, &app_run, &stack, &route_run)
+                    .map_err(EnterError::Transient)?;
+                let profile = claude_desktop_config::route_profile(
+                    &state_run.db,
+                    &route_run,
+                    &proxy_url,
+                    &stack::desktop_published(&members),
+                )
+                .map_err(EnterError::from_app_error)?;
+                let contract = contract::claude_desktop(&profile);
+                let unchanged = !force && live_run.has_contract(&contract.key);
+                target.contract = Some(contract);
+                claude_desktop_config::run(
+                    &state_run.db,
+                    &op_owned,
+                    (!unchanged).then_some(DesktopTarget::Profile(&profile)),
+                    pending(target),
+                )
+                .map_err(EnterError::from_app_error)?;
+                unchanged
+            }
+            _ => {
+                return Err(EnterError::PermanentConfig(format!(
+                    "{} 不支持本地路由",
+                    app_run.as_str()
+                )))
+            }
+        };
+        Ok(unchanged)
+    })
+    .await
+    .map_err(EnterError::Transient)??;
     Ok(!unchanged)
 }
 
@@ -890,7 +981,9 @@ pub(crate) async fn lock_settled(
     app: &AppType,
 ) -> Result<OwnedMutexGuard<()>, AppError> {
     let guard = state.proxy_service.lock_switch_for_app(app.as_str()).await;
-    settle_locked(state, app)?;
+    let state = state.clone();
+    let app = app.clone();
+    run_blocking_app(move || settle_locked(&state, &app)).await?;
     Ok(guard)
 }
 
@@ -981,9 +1074,16 @@ async fn try_enter_with_route(
             feature.require().map_err(err)?;
             let explicit = match route {
                 Some(id) => {
-                    let target =
-                        provider(state, app, id)?.ok_or_else(|| format!("供应商不存在: {id}"))?;
-                    reject_unsupported_official(app, &target)?;
+                    let state_q = state.clone();
+                    let app_q = app.clone();
+                    let id_owned = id.to_owned();
+                    let target = run_blocking(move || {
+                        let target = provider(&state_q, &app_q, &id_owned)?
+                            .ok_or_else(|| format!("供应商不存在: {id_owned}"))?;
+                        reject_unsupported_official(&app_q, &target)?;
+                        Ok::<_, String>(target)
+                    })
+                    .await??;
                     Some(target)
                 }
                 None => None,
@@ -1026,39 +1126,49 @@ async fn enter_locked_classified(
             .await
             .map_err(EnterError::Transient)?;
     }
-    let mode = current::mode_state(app);
-    let saved_route = match explicit_route {
-        Some(route) => Some(route),
-        None => route_provider(state, app, &mode).map_err(EnterError::Transient)?,
-    };
-    let route = match saved_route {
-        Some(route) => route,
-        None => direct_provider(state, app)
-            .map_err(EnterError::Transient)?
-            .ok_or_else(|| {
-                EnterError::PermanentConfig(format!(
-                    "{} 没有当前供应商，无法进入代理模式 (No current provider for {})",
-                    app.as_str(),
-                    app.as_str()
-                ))
-            })?,
-    };
-    let next_stack = match stack_mode {
-        Some(on) => {
-            let current = settled_stack(app).map_err(EnterError::Transient)?;
-            let mut next = current.clone();
-            next.enabled = on;
-            if on {
-                add_default(app, &mut next, &route);
-            }
-            (next != current).then_some(next)
-        }
-        None => None,
-    };
-    // 只给日志用，读不到不拦着进入。
-    let was_stack = settled_stack(app).is_ok_and(|stack| stack.enabled);
-    let stack_on = stack_mode.unwrap_or(was_stack);
-    let live_now = LiveNow::of(state, app, &mode).map_err(EnterError::Transient)?;
+    let state_prep = state.clone();
+    let app_prep = app.clone();
+    let (mode, route, next_stack, was_stack, stack_on, live_now) =
+        run_blocking(move || -> Result<_, EnterError> {
+            let mode = current::mode_state(&app_prep);
+            let saved_route = match explicit_route {
+                Some(route) => Some(route),
+                None => route_provider(&state_prep, &app_prep, &mode)
+                    .map_err(EnterError::Transient)?,
+            };
+            let route = match saved_route {
+                Some(route) => route,
+                None => direct_provider(&state_prep, &app_prep)
+                    .map_err(EnterError::Transient)?
+                    .ok_or_else(|| {
+                        EnterError::PermanentConfig(format!(
+                            "{} 没有当前供应商，无法进入代理模式 (No current provider for {})",
+                            app_prep.as_str(),
+                            app_prep.as_str()
+                        ))
+                    })?,
+            };
+            let next_stack = match stack_mode {
+                Some(on) => {
+                    let current = settled_stack(&app_prep).map_err(EnterError::Transient)?;
+                    let mut next = current.clone();
+                    next.enabled = on;
+                    if on {
+                        add_default(&app_prep, &mut next, &route);
+                    }
+                    (next != current).then_some(next)
+                }
+                None => None,
+            };
+            // 只给日志用，读不到不拦着进入。
+            let was_stack = settled_stack(&app_prep).is_ok_and(|stack| stack.enabled);
+            let stack_on = stack_mode.unwrap_or(was_stack);
+            let live_now =
+                LiveNow::of(&state_prep, &app_prep, &mode).map_err(EnterError::Transient)?;
+            Ok((mode, route, next_stack, was_stack, stack_on, live_now))
+        })
+        .await
+        .map_err(EnterError::Transient)??;
     let rewritten = write_proxy_classified(
         state,
         app,
@@ -1232,12 +1342,22 @@ async fn warn_if_official_route(state: &AppState, app: &AppType, route: &Provide
     }
 }
 
+async fn exit_locked_async(
+    state: &AppState,
+    app: &AppType,
+    keep_mode: bool,
+) -> Result<(), String> {
+    let state = state.clone();
+    let app = app.clone();
+    run_blocking(move || exit_locked(&state, &app, keep_mode)).await?
+}
+
 /// 退出代理模式：客户端写回直连指针的供应商，路由保留。
 pub async fn exit(state: &AppState, app: &AppType) -> Result<(), String> {
     require_proxy_app(app)?;
     {
         let _guard = lock_settled(state, app).await.map_err(|e| e.to_string())?;
-        exit_locked(state, app, false)?;
+        exit_locked_async(state, app, false).await?;
     }
     if let Err(error) = state.proxy_service.clear_provider_health_for_app(app).await {
         log::warn!("清除 {} 健康状态失败: {error}", app.as_str());
@@ -1252,12 +1372,21 @@ pub async fn exit(state: &AppState, app: &AppType) -> Result<(), String> {
 pub async fn exit_apps_in_mode(state: &AppState, stack: bool) -> Result<Vec<String>, String> {
     let mut exited = Vec::new();
     for app in route_mode_apps().filter(|app| app.spec().stack) {
-        {
+        let did_exit = {
             let _guard = lock_settled(state, &app).await.map_err(|e| e.to_string())?;
-            if !current::is_proxy(&app) || settled_stack(&app)?.enabled != stack {
-                continue;
-            }
-            exit_locked(state, &app, false)?;
+            let state_run = state.clone();
+            let app_run = app.clone();
+            run_blocking(move || -> Result<bool, String> {
+                if !current::is_proxy(&app_run) || settled_stack(&app_run)?.enabled != stack {
+                    return Ok(false);
+                }
+                exit_locked(&state_run, &app_run, false)?;
+                Ok(true)
+            })
+            .await??
+        };
+        if !did_exit {
+            continue;
         }
         if let Err(error) = state
             .proxy_service
@@ -1355,7 +1484,7 @@ pub async fn exit_all(state: &AppState) -> Result<(), String> {
     let mut errors = Vec::new();
     for app in route_mode_apps() {
         let result = match lock_settled(state, &app).await {
-            Ok(_guard) => exit_locked(state, &app, false),
+            Ok(_guard) => exit_locked_async(state, &app, false).await,
             Err(error) => Err(error.to_string()),
         };
         if let Err(error) = result {
@@ -1420,7 +1549,7 @@ pub async fn turn_off_feature(
 pub async fn detach_all(state: &AppState) {
     for app in route_mode_apps().filter(|app| *app != AppType::ClaudeDesktop) {
         let result = match lock_settled(state, &app).await {
-            Ok(_guard) => exit_locked(state, &app, true),
+            Ok(_guard) => exit_locked_async(state, &app, true).await,
             Err(error) => Err(error.to_string()),
         };
         if let Err(error) = result {
@@ -1442,30 +1571,36 @@ pub async fn detach_all_for_recovery(state: &AppState) -> usize {
     for app in route_mode_apps() {
         let result = match lock_settled(state, &app).await {
             Ok(_guard) => {
-                let mode = current::mode_state(&app);
-                let has_placeholder = state.proxy_service.live_has_proxy_placeholder(&app);
-                if mode.attached {
-                    exit_locked(state, &app, true).map(|()| true)
-                } else if has_placeholder {
-                    direct_provider(state, &app).and_then(|provider| {
-                        let live_now = LiveNow::Direct(provider);
-                        write_direct(
-                            state,
-                            &app,
-                            op::DETACH,
-                            &live_now,
-                            ModeState {
-                                mode: mode.mode,
-                                attached: false,
-                                proxy_route: mode.proxy_route,
-                                contract: None,
-                            },
-                        )
-                        .map(|()| true)
-                    })
-                } else {
-                    Ok(false)
-                }
+                let state_run = state.clone();
+                let app_run = app.clone();
+                run_blocking(move || {
+                    let mode = current::mode_state(&app_run);
+                    let has_placeholder = state_run.proxy_service.live_has_proxy_placeholder(&app_run);
+                    if mode.attached {
+                        exit_locked(&state_run, &app_run, true).map(|()| true)
+                    } else if has_placeholder {
+                        direct_provider(&state_run, &app_run).and_then(|provider| {
+                            let live_now = LiveNow::Direct(provider);
+                            write_direct(
+                                &state_run,
+                                &app_run,
+                                op::DETACH,
+                                &live_now,
+                                ModeState {
+                                    mode: mode.mode,
+                                    attached: false,
+                                    proxy_route: mode.proxy_route,
+                                    contract: None,
+                                },
+                            )
+                            .map(|()| true)
+                        })
+                    } else {
+                        Ok(false)
+                    }
+                })
+                .await
+                .and_then(|inner| inner)
             }
             Err(error) => Err(error.to_string()),
         };
@@ -1508,44 +1643,57 @@ pub async fn switch_route_locked(
     app: &AppType,
     target: &Provider,
 ) -> Result<RouteSwitchResult, String> {
-    let mode = current::mode_state(app);
-    if !mode.is_proxy() {
-        return Err(format!("{} 不在代理模式", app.as_str()));
-    }
-    let new_state = ModeState {
-        proxy_route: Some(target.id.clone()),
-        ..mode.clone()
-    };
-    // Stack 模式下默认那家也在名单里：设为默认的这家（比如托盘里点的）还没添加就一起加上。
-    let current = settled_stack(app)?;
-    let mut next = current.clone();
-    if next.enabled {
-        add_default(app, &mut next, target);
-    }
-    let next_stack = (next != current).then_some(next);
-    let rewritten = if !mode.attached {
-        commit_state(
-            state,
-            app,
-            &PendingTarget {
-                state: Some(new_state),
-                stack: next_stack,
-                ..PendingTarget::default()
-            },
-        )?;
-        false
-    } else {
-        let live_now = LiveNow::of(state, app, &mode)?;
-        write_proxy(
-            state,
-            app,
-            op::ROUTE,
-            target,
-            &live_now,
-            new_state,
-            next_stack,
-        )
-        .await?
+    let state_prep = state.clone();
+    let app_prep = app.clone();
+    let target_prep = target.clone();
+    let (mode, current_enabled, live_and_write) = run_blocking(move || -> Result<_, String> {
+        let mode = current::mode_state(&app_prep);
+        if !mode.is_proxy() {
+            return Err(format!("{} 不在代理模式", app_prep.as_str()));
+        }
+        let new_state = ModeState {
+            proxy_route: Some(target_prep.id.clone()),
+            ..mode.clone()
+        };
+        // Stack 模式下默认那家也在名单里：设为默认的这家（比如托盘里点的）还没添加就一起加上。
+        let current = settled_stack(&app_prep)?;
+        let mut next = current.clone();
+        if next.enabled {
+            add_default(&app_prep, &mut next, &target_prep);
+        }
+        let next_stack = (next != current).then_some(next);
+        if !mode.attached {
+            commit_state(
+                &state_prep,
+                &app_prep,
+                &PendingTarget {
+                    state: Some(new_state),
+                    stack: next_stack,
+                    ..PendingTarget::default()
+                },
+            )?;
+            Ok((mode, current.enabled, None))
+        } else {
+            let live_now = LiveNow::of(&state_prep, &app_prep, &mode)?;
+            Ok((mode, current.enabled, Some((live_now, new_state, next_stack))))
+        }
+    })
+    .await??;
+
+    let rewritten = match live_and_write {
+        None => false,
+        Some((live_now, new_state, next_stack)) => {
+            write_proxy(
+                state,
+                app,
+                op::ROUTE,
+                target,
+                &live_now,
+                new_state,
+                next_stack,
+            )
+            .await?
+        }
     };
     // 编辑路由那家之后也走这里重算契约：路由没换、文件也没动的不记。
     if rewritten || !mode.routes_to(&target.id) {
@@ -1553,7 +1701,7 @@ pub async fn switch_route_locked(
             "[MODE] {} {}：{}模式路由 {} → {}，客户端配置{}",
             app.as_str(),
             op::ROUTE,
-            mode_label(true, current.enabled),
+            mode_label(true, current_enabled),
             mode.proxy_route.as_deref().unwrap_or("（无）"),
             target.id,
             rewrite_label(rewritten)
@@ -1563,7 +1711,7 @@ pub async fn switch_route_locked(
     Ok(RouteSwitchResult {
         kind: if !mode.attached {
             RouteSwitchKind::Remembered
-        } else if current.enabled {
+        } else if current_enabled {
             RouteSwitchKind::Stack
         } else {
             RouteSwitchKind::Route
@@ -1579,15 +1727,22 @@ pub(crate) async fn switch_route_for_failover_locked(
     provider_id: &str,
 ) -> Result<(), String> {
     require_proxy_app(app)?;
-    let target =
-        provider(state, app, provider_id)?.ok_or_else(|| format!("供应商不存在: {provider_id}"))?;
-    reject_unsupported_official(app, &target)?;
-    if current::is_proxy(app) && settled_stack(app)?.enabled {
-        return Err(
-            "聚合模式不做故障转移，请先换回路由模式 (The Aggregation mode has no failover; switch back to the routing mode first)"
-                .to_string(),
-        );
-    }
+    let state_prep = state.clone();
+    let app_prep = app.clone();
+    let id_owned = provider_id.to_owned();
+    let target = run_blocking(move || -> Result<Provider, String> {
+        let target = provider(&state_prep, &app_prep, &id_owned)?
+            .ok_or_else(|| format!("供应商不存在: {id_owned}"))?;
+        reject_unsupported_official(&app_prep, &target)?;
+        if current::is_proxy(&app_prep) && settled_stack(&app_prep)?.enabled {
+            return Err(
+                "聚合模式不做故障转移，请先换回路由模式 (The Aggregation mode has no failover; switch back to the routing mode first)"
+                    .to_string(),
+            );
+        }
+        Ok(target)
+    })
+    .await??;
     switch_route_locked(state, app, &target).await.map(|_| ())
 }
 
@@ -1600,37 +1755,45 @@ pub async fn set_route(
 ) -> Result<RouteSwitchResult, String> {
     require_proxy_app(app)?;
     let _guard = lock_settled(state, app).await.map_err(|e| e.to_string())?;
-    let target =
-        provider(state, app, provider_id)?.ok_or_else(|| format!("供应商不存在: {provider_id}"))?;
-    reject_unsupported_official(app, &target)?;
-    let mode = current::mode_state(app);
-    if mode.is_proxy() {
+    let state_prep = state.clone();
+    let app_prep = app.clone();
+    let id_owned = provider_id.to_owned();
+    let proxy_target = run_blocking(move || -> Result<Option<Provider>, String> {
+        let target = provider(&state_prep, &app_prep, &id_owned)?
+            .ok_or_else(|| format!("供应商不存在: {id_owned}"))?;
+        reject_unsupported_official(&app_prep, &target)?;
+        let mode = current::mode_state(&app_prep);
+        if mode.is_proxy() {
+            return Ok(Some(target));
+        }
+        if mode.proxy_route.as_deref() == Some(id_owned.as_str()) {
+            return Ok(None);
+        }
+        let previous = mode.proxy_route.clone();
+        commit_state(
+            &state_prep,
+            &app_prep,
+            &PendingTarget {
+                state: Some(ModeState {
+                    proxy_route: Some(target.id),
+                    ..mode
+                }),
+                ..PendingTarget::default()
+            },
+        )?;
+        log::info!(
+            "[MODE] {} 直连模式下记下路由 {} → {}，下次进入路由 / 聚合模式时用",
+            app_prep.as_str(),
+            previous.as_deref().unwrap_or("（无）"),
+            id_owned
+        );
+        Ok(None)
+    })
+    .await??;
+
+    if let Some(target) = proxy_target {
         return switch_route_locked(state, app, &target).await;
     }
-    if mode.proxy_route.as_deref() == Some(provider_id) {
-        return Ok(RouteSwitchResult {
-            kind: RouteSwitchKind::Remembered,
-            client_config_changed: false,
-        });
-    }
-    let previous = mode.proxy_route.clone();
-    commit_state(
-        state,
-        app,
-        &PendingTarget {
-            state: Some(ModeState {
-                proxy_route: Some(target.id),
-                ..mode
-            }),
-            ..PendingTarget::default()
-        },
-    )?;
-    log::info!(
-        "[MODE] {} 直连模式下记下路由 {} → {}，下次进入路由 / 聚合模式时用",
-        app.as_str(),
-        previous.as_deref().unwrap_or("（无）"),
-        provider_id
-    );
     Ok(RouteSwitchResult {
         kind: RouteSwitchKind::Remembered,
         client_config_changed: false,
@@ -1644,19 +1807,30 @@ pub(crate) async fn replace_removed_account_route_locked(
     app: &AppType,
     native: &Provider,
 ) -> Result<(), String> {
-    let store = DeviceStore::for_device();
-    let mut mode = state::mode_state(&store, app.as_str()).map_err(err)?;
     let routable =
         crate::services::provider::official_provider_supports_proxy_takeover(app, native);
-    if mode.is_proxy() {
-        if routable {
-            return switch_route_locked(state, app, native).await.map(|_| ());
+    let state_run = state.clone();
+    let app_run = app.clone();
+    let native_id = native.id.clone();
+    let switch_in_proxy = run_blocking(move || -> Result<bool, String> {
+        let store = DeviceStore::for_device();
+        let mut mode = state::mode_state(&store, app_run.as_str()).map_err(err)?;
+        if mode.is_proxy() {
+            if routable {
+                return Ok(true);
+            }
+            exit_locked(&state_run, &app_run, false)?;
+            mode = state::mode_state(&store, app_run.as_str()).map_err(err)?;
         }
-        exit_locked(state, app, false)?;
-        mode = state::mode_state(&store, app.as_str()).map_err(err)?;
+        mode.proxy_route = routable.then_some(native_id);
+        commit_state(&state_run, &app_run, &PendingTarget::mode(mode))?;
+        Ok(false)
+    })
+    .await??;
+    if switch_in_proxy {
+        return switch_route_locked(state, app, native).await.map(|_| ());
     }
-    mode.proxy_route = routable.then(|| native.id.clone());
-    commit_state(state, app, &PendingTarget::mode(mode))
+    Ok(())
 }
 
 /// 代理模式下不能切到不支持代理的官方供应商（Codex 官方账号走客户端自己的登录，除外）。
@@ -1774,23 +1948,39 @@ pub(crate) async fn set_stack_member_holding_lock(
             app.as_str()
         )));
     }
-    settle_locked(state, app).map_err(|error| StackWriteError::unchanged(error.to_string()))?;
+    {
+        let state_settle = state.clone();
+        let app_settle = app.clone();
+        run_blocking_app(move || settle_locked(&state_settle, &app_settle))
+            .await
+            .map_err(|error| StackWriteError::unchanged(error.to_string()))?;
+    }
     if let Err(message) = set_stack_member_locked(state, app, provider_id, enabled).await {
-        let partial = operation::pending_published(&DeviceStore::for_device(), app.as_str())
-            .unwrap_or_else(|error| {
-                log::warn!("读取 {} 的写前意图失败: {error}", app.as_str());
-                None
-            })
-            == Some(true);
+        let app_str = app.as_str().to_owned();
+        let partial = run_blocking(move || {
+            operation::pending_published(&DeviceStore::for_device(), &app_str)
+                .unwrap_or_else(|error| {
+                    log::warn!("读取 {app_str} 的写前意图失败: {error}");
+                    None
+                })
+                == Some(true)
+        })
+        .await
+        .unwrap_or(false);
         return Err(StackWriteError { partial, message });
     }
     // 名单已经落定：读不出提示也不能报成保存失败（界面会以为什么都没改）。
-    Ok(match app {
-        AppType::Codex => settled_stack(app)
-            .ok()
-            .and_then(|stack| codex_stack_notice(state, &stack)),
-        _ => None,
-    })
+    if *app == AppType::Codex {
+        let state_notice = state.clone();
+        return Ok(run_blocking(move || {
+            settled_stack(&AppType::Codex)
+                .ok()
+                .and_then(|stack| codex_stack_notice(&state_notice, &stack))
+        })
+        .await
+        .unwrap_or(None));
+    }
+    Ok(None)
 }
 
 async fn set_stack_member_locked(
@@ -1799,61 +1989,82 @@ async fn set_stack_member_locked(
     provider_id: &str,
     enabled: bool,
 ) -> Result<(), String> {
-    let current = settled_stack(app)?;
-    let mut next = current.clone();
-    if enabled {
-        let target = provider(state, app, provider_id)?
-            .ok_or_else(|| format!("供应商不存在: {provider_id}"))?;
-        check_stack_member(app, &target)?;
-        if *app == AppType::Agy {
-            let route = current::mode_state(app).proxy_route;
-            let route = route.as_deref().filter(|route| *route != provider_id);
-            if let Some(route) = route.and_then(|id| provider(state, app, id).ok().flatten()) {
-                if !crate::proxy::provider_router::same_wire_protocol(app, &route, &target) {
-                    return Err(format!(
-                        "「{}」的协议和默认供应商「{}」不同，不能加入聚合 (\"{}\" speaks a different protocol from the default provider \"{}\" and cannot join the aggregation)",
-                        target.name, route.name, target.name, route.name
-                    ));
+    let state_prep = state.clone();
+    let app_prep = app.clone();
+    let id_owned = provider_id.to_owned();
+    let next = run_blocking(move || -> Result<Option<StackState>, String> {
+        let current = settled_stack(&app_prep)?;
+        let mut next = current.clone();
+        if enabled {
+            let target = provider(&state_prep, &app_prep, &id_owned)?
+                .ok_or_else(|| format!("供应商不存在: {id_owned}"))?;
+            check_stack_member(&app_prep, &target)?;
+            if app_prep == AppType::Agy {
+                let route = current::mode_state(&app_prep).proxy_route;
+                let route = route.as_deref().filter(|route| *route != id_owned);
+                if let Some(route) = route.and_then(|id| provider(&state_prep, &app_prep, id).ok().flatten()) {
+                    if !crate::proxy::provider_router::same_wire_protocol(&app_prep, &route, &target) {
+                        return Err(format!(
+                            "「{}」的协议和默认供应商「{}」不同，不能加入聚合 (\"{}\" speaks a different protocol from the default provider \"{}\" and cannot join the aggregation)",
+                            target.name, route.name, target.name, route.name
+                        ));
+                    }
                 }
             }
+            stack::allocate_key(&mut next, &target);
+            if !next.is_member(&id_owned) {
+                next.members.push(id_owned);
+            }
+        } else {
+            let mode = current::mode_state(&app_prep);
+            if current.enabled && mode.routes_to(&id_owned) {
+                return Err(
+                    "默认供应商不能移除，请先把别的供应商设为默认 (The default provider cannot be removed; set another provider as the default first)"
+                        .to_string(),
+                );
+            }
+            next.members.retain(|id| id != &id_owned);
         }
-        stack::allocate_key(&mut next, &target);
-        if !next.is_member(provider_id) {
-            next.members.push(provider_id.to_string());
-        }
-    } else {
-        let mode = current::mode_state(app);
-        if current.enabled && mode.routes_to(provider_id) {
-            return Err(
-                "默认供应商不能移除，请先把别的供应商设为默认 (The default provider cannot be removed; set another provider as the default first)"
-                    .to_string(),
-            );
-        }
-        next.members.retain(|id| id != provider_id);
-    }
-    if next == current {
+        Ok((next != current).then_some(next))
+    })
+    .await??;
+    let Some(next) = next else {
         return Ok(());
-    }
+    };
     publish_stack(state, app, next).await
 }
 
 /// 落定新的 Stack 名单：代理模式且已接上时和契约一起提交，否则只落定名单。
 async fn publish_stack(state: &AppState, app: &AppType, next: StackState) -> Result<(), String> {
-    match attached_route(state, app)? {
-        Some((mode, route)) => {
-            let live_now = LiveNow::of(state, app, &mode)?;
-            write_proxy(state, app, op::STACK, &route, &live_now, mode, Some(next))
-                .await
-                .map(|_| ())
+    let state_prep = state.clone();
+    let app_prep = app.clone();
+    let next_prep = next.clone();
+    let attached = run_blocking(move || -> Result<Option<(ModeState, Provider, LiveNow)>, String> {
+        match attached_route(&state_prep, &app_prep)? {
+            Some((mode, route)) => {
+                let live_now = LiveNow::of(&state_prep, &app_prep, &mode)?;
+                Ok(Some((mode, route, live_now)))
+            }
+            None => {
+                commit_state(
+                    &state_prep,
+                    &app_prep,
+                    &PendingTarget {
+                        stack: Some(next_prep),
+                        ..PendingTarget::default()
+                    },
+                )?;
+                Ok(None)
+            }
         }
-        None => commit_state(
-            state,
-            app,
-            &PendingTarget {
-                stack: Some(next),
-                ..PendingTarget::default()
-            },
-        ),
+    })
+    .await??;
+    if let Some((mode, route, live_now)) = attached {
+        write_proxy(state, app, op::STACK, &route, &live_now, mode, Some(next))
+            .await
+            .map(|_| ())
+    } else {
+        Ok(())
     }
 }
 
@@ -1872,12 +2083,17 @@ pub async fn set_stack_role_bindings(
         .await
         .map_err(|error| StackWriteError::unchanged(error.to_string()))?;
     if let Err(message) = set_stack_role_bindings_locked(state, app, bindings).await {
-        let partial = operation::pending_published(&DeviceStore::for_device(), app.as_str())
-            .unwrap_or_else(|error| {
-                log::warn!("读取 {} 的写前意图失败: {error}", app.as_str());
-                None
-            })
-            == Some(true);
+        let app_str = app.as_str().to_owned();
+        let partial = run_blocking(move || {
+            operation::pending_published(&DeviceStore::for_device(), &app_str)
+                .unwrap_or_else(|error| {
+                    log::warn!("读取 {app_str} 的写前意图失败: {error}");
+                    None
+                })
+                == Some(true)
+        })
+        .await
+        .unwrap_or(false);
         return Err(StackWriteError { partial, message });
     }
     Ok(())
@@ -1888,40 +2104,53 @@ async fn set_stack_role_bindings_locked(
     app: &AppType,
     bindings: StackRoleBindings,
 ) -> Result<(), String> {
-    let current = settled_stack(app)?;
-    let mode = current::mode_state(app);
-    let route = mode.proxy_route.as_deref().filter(|_| mode.is_proxy());
-    let members = stack::members(&state.db, app, &current, route).map_err(err)?;
-    if bindings == current.role_bindings {
-        return Ok(());
-    }
-    for role in stack::CLAUDE_ROLES {
-        if let Some(target) = stack::role_target(&bindings, role) {
-            if stack::role_target(&current.role_bindings, role) != Some(target)
-                && stack::claude_role_candidate(&members, target).is_none()
-            {
-                return Err(format!("{role} 档绑定的模型未在当前聚合名单中发布"));
+    let state_prep = state.clone();
+    let app_prep = app.clone();
+    let attached = run_blocking(
+        move || -> Result<Option<(ModeState, Provider, LiveNow, StackState)>, String> {
+            let current = settled_stack(&app_prep)?;
+            let mode = current::mode_state(&app_prep);
+            let route = mode.proxy_route.as_deref().filter(|_| mode.is_proxy());
+            let members = stack::members(&state_prep.db, &app_prep, &current, route).map_err(err)?;
+            if bindings == current.role_bindings {
+                return Ok(None);
             }
-        }
-    }
-    let mut next = current;
-    next.role_bindings = bindings;
-    if next.enabled {
-        if let Some((mode, route)) = attached_route(state, app)? {
-            let live_now = LiveNow::of(state, app, &mode)?;
-            return write_proxy(state, app, op::STACK, &route, &live_now, mode, Some(next))
-                .await
-                .map(|_| ());
-        }
-    }
-    commit_state(
-        state,
-        app,
-        &PendingTarget {
-            stack: Some(next),
-            ..PendingTarget::default()
+            for role in stack::CLAUDE_ROLES {
+                if let Some(target) = stack::role_target(&bindings, role) {
+                    if stack::role_target(&current.role_bindings, role) != Some(target)
+                        && stack::claude_role_candidate(&members, target).is_none()
+                    {
+                        return Err(format!("{role} 档绑定的模型未在当前聚合名单中发布"));
+                    }
+                }
+            }
+            let mut next = current;
+            next.role_bindings = bindings;
+            if next.enabled {
+                if let Some((mode, route)) = attached_route(&state_prep, &app_prep)? {
+                    let live_now = LiveNow::of(&state_prep, &app_prep, &mode)?;
+                    return Ok(Some((mode, route, live_now, next)));
+                }
+            }
+            commit_state(
+                &state_prep,
+                &app_prep,
+                &PendingTarget {
+                    stack: Some(next),
+                    ..PendingTarget::default()
+                },
+            )?;
+            Ok(None)
         },
     )
+    .await??;
+    if let Some((mode, route, live_now, next)) = attached {
+        write_proxy(state, app, op::STACK, &route, &live_now, mode, Some(next))
+            .await
+            .map(|_| ())
+    } else {
+        Ok(())
+    }
 }
 
 /// 拖动排序后让 Stack 名单跟界面顺序一致：名单顺序就是客户端看到的聚合模型顺序（Codex 的
@@ -1932,27 +2161,33 @@ pub async fn sync_stack_order(state: &AppState, app: &AppType) -> Result<(), Str
         return Ok(());
     }
     let _guard = lock_settled(state, app).await.map_err(err)?;
-    let current = settled_stack(app)?;
-    if current.members.len() < 2 {
+    let state_prep = state.clone();
+    let app_prep = app.clone();
+    let next = run_blocking(move || -> Result<Option<StackState>, String> {
+        let current = settled_stack(&app_prep)?;
+        if current.members.len() < 2 {
+            return Ok(None);
+        }
+        // 只读排序；读不出来的成员和不在库里的一样排到最后。
+        let providers = state_prep
+            .db
+            .get_provider_rows(&app_prep)
+            .map_err(err)?
+            .into_readable("Stack 排序");
+        let mut next = current.clone();
+        // 稳定排序：sort_index 相同或缺失时保留原名单顺序。
+        next.members.sort_by_key(|id| {
+            providers
+                .get(id)
+                .and_then(|provider| provider.sort_index)
+                .map_or((1, 0), |index| (0, index))
+        });
+        Ok((next != current).then_some(next))
+    })
+    .await??;
+    let Some(next) = next else {
         return Ok(());
-    }
-    // 只读排序；读不出来的成员和不在库里的一样排到最后。
-    let providers = state
-        .db
-        .get_provider_rows(app)
-        .map_err(err)?
-        .into_readable("Stack 排序");
-    let mut next = current.clone();
-    // 稳定排序：sort_index 相同或缺失时保留原名单顺序。
-    next.members.sort_by_key(|id| {
-        providers
-            .get(id)
-            .and_then(|provider| provider.sort_index)
-            .map_or((1, 0), |index| (0, index))
-    });
-    if next == current {
-        return Ok(());
-    }
+    };
     publish_stack(state, app, next).await
 }
 
@@ -2031,7 +2266,9 @@ pub fn stack_views(state: &AppState, app: &AppType) -> Result<StackView, String>
 /// `notice` 说明，不再查目录。没有目录时（直连、路由那家没配目录）照样查：之前在 CC Switch
 /// 的目录时启动的客户端还拿着它。
 pub async fn stack_view_with_clients(state: &AppState, app: &AppType) -> Result<StackView, String> {
-    let mut view = stack_views(state, app)?;
+    let state_view = state.clone();
+    let app_view = app.clone();
+    let mut view = run_blocking(move || stack_views(&state_view, &app_view)).await??;
     if matches!(app, AppType::Codex) {
         let check_catalog = view.notice != Some("routeOwnsCatalog");
         (view.stale_clients, view.stale_revision) = codex_direct::off_runtime(move || {
@@ -2091,21 +2328,34 @@ fn codex_stack_notice_with_reasons(
 pub async fn adopt_codex_stack_catalog(state: &AppState) -> Result<Option<&'static str>, String> {
     let app = AppType::Codex;
     let _guard = lock_settled(state, &app).await.map_err(err)?;
-    let Some((mode, mut route)) = attached_route(state, &app)? else {
+    let state_prep = state.clone();
+    let prepared = run_blocking(move || -> Result<Option<(ModeState, Provider, LiveNow)>, String> {
+        let Some((mode, mut route)) = attached_route(&state_prep, &AppType::Codex)? else {
+            return Ok(None);
+        };
+        if let Some(settings) = codex_direct::settings_without_row_catalog(&route) {
+            state_prep
+                .db
+                .update_provider_settings_config(&AppType::Codex, &route.id, &settings)
+                .map_err(err)?;
+            route.settings_config = settings;
+        }
+        let live_now = LiveNow::of(&state_prep, &AppType::Codex, &mode)?;
+        Ok(Some((mode, route, live_now)))
+    })
+    .await??;
+    let Some((mode, route, live_now)) = prepared else {
         return Ok(None);
     };
-    if let Some(settings) = codex_direct::settings_without_row_catalog(&route) {
-        state
-            .db
-            .update_provider_settings_config(&app, &route.id, &settings)
-            .map_err(err)?;
-        route.settings_config = settings;
-    }
-    let live_now = LiveNow::of(state, &app, &mode)?;
     write_proxy(state, &app, op::CATALOG, &route, &live_now, mode, None).await?;
-    Ok(settled_stack(&app)
-        .ok()
-        .and_then(|stack| codex_stack_notice(state, &stack)))
+    let state_notice = state.clone();
+    Ok(run_blocking(move || {
+        settled_stack(&AppType::Codex)
+            .ok()
+            .and_then(|stack| codex_stack_notice(&state_notice, &stack))
+    })
+    .await
+    .unwrap_or(None))
 }
 
 /// 聚合子 agent 设置（「经典子 agent」开关、子 agent 模型和推理强度）变了：Codex 在 Stack
@@ -2114,13 +2364,21 @@ pub async fn adopt_codex_stack_catalog(state: &AppState) -> Result<Option<&'stat
 pub async fn resync_codex_stack_catalog(state: &AppState) -> Result<(), String> {
     let app = AppType::Codex;
     let _guard = lock_settled(state, &app).await.map_err(err)?;
-    if !settled_stack(&app)?.enabled {
-        return Ok(());
-    }
-    let Some((mode, route)) = attached_route(state, &app)? else {
+    let state_prep = state.clone();
+    let prepared = run_blocking(move || -> Result<Option<(ModeState, Provider, LiveNow)>, String> {
+        if !settled_stack(&AppType::Codex)?.enabled {
+            return Ok(None);
+        }
+        let Some((mode, route)) = attached_route(&state_prep, &AppType::Codex)? else {
+            return Ok(None);
+        };
+        let live_now = LiveNow::of(&state_prep, &AppType::Codex, &mode)?;
+        Ok(Some((mode, route, live_now)))
+    })
+    .await??;
+    let Some((mode, route, live_now)) = prepared else {
         return Ok(());
     };
-    let live_now = LiveNow::of(state, &app, &mode)?;
     write_proxy(state, &app, op::APPLY, &route, &live_now, mode, None)
         .await
         .map(|_| ())
@@ -2131,10 +2389,18 @@ pub async fn resync_codex_stack_catalog(state: &AppState) -> Result<(), String> 
 pub async fn resync_codex_proxy(state: &AppState) -> Result<(), String> {
     let app = AppType::Codex;
     let _guard = lock_settled(state, &app).await.map_err(err)?;
-    let Some((mode, route)) = attached_route(state, &app)? else {
+    let state_prep = state.clone();
+    let prepared = run_blocking(move || -> Result<Option<(ModeState, Provider, LiveNow)>, String> {
+        let Some((mode, route)) = attached_route(&state_prep, &AppType::Codex)? else {
+            return Ok(None);
+        };
+        let live_now = LiveNow::of(&state_prep, &AppType::Codex, &mode)?;
+        Ok(Some((mode, route, live_now)))
+    })
+    .await??;
+    let Some((mode, route, live_now)) = prepared else {
         return Ok(());
     };
-    let live_now = LiveNow::of(state, &app, &mode)?;
     write_proxy(state, &app, op::APPLY, &route, &live_now, mode, None)
         .await
         .map(|_| ())
@@ -2143,7 +2409,10 @@ pub async fn resync_codex_proxy(state: &AppState) -> Result<(), String> {
 /// 路由供应商的行或代理地址变了：按新契约重写客户端（契约没变就什么都不做）。调用方
 /// 持有切换锁。返回客户端配置文件是否发生变化。
 pub async fn resync_route_locked(state: &AppState, app: &AppType) -> Result<bool, String> {
-    let Some((_, route)) = attached_route(state, app)? else {
+    let state_prep = state.clone();
+    let app_prep = app.clone();
+    let route = run_blocking(move || attached_route(&state_prep, &app_prep)).await??;
+    let Some((_, route)) = route else {
         return Ok(false);
     };
     switch_route_locked(state, app, &route)
@@ -2160,26 +2429,45 @@ pub async fn resync_saved_row_locked(
     app: &AppType,
     provider: &Provider,
 ) -> Result<bool, String> {
-    let mode = current::mode_state(app);
-    if !mode.is_proxy() {
-        return Ok(false);
+    let app_prep = app.clone();
+    let provider_id = provider.id.clone();
+    enum SavedRowAction {
+        None,
+        SwitchToSaved,
+        ResyncCurrent,
     }
-    if mode.routes_to(&provider.id) {
-        return switch_route_locked(state, app, provider)
-            .await
-            .map(|result| {
-                result.client_config_changed
-                    || (*app == AppType::Agy && result.kind == RouteSwitchKind::Route)
-            });
+    let action = run_blocking(move || {
+        let mode = current::mode_state(&app_prep);
+        if !mode.is_proxy() {
+            return SavedRowAction::None;
+        }
+        if mode.routes_to(&provider_id) {
+            return SavedRowAction::SwitchToSaved;
+        }
+        let in_stack = stack::is_member(&app_prep, &provider_id).unwrap_or_else(|error| {
+            log::warn!("读取 {} 的 Stack 模型失败: {error}", app_prep.as_str());
+            false
+        });
+        if in_stack {
+            SavedRowAction::ResyncCurrent
+        } else {
+            SavedRowAction::None
+        }
+    })
+    .await?;
+
+    match action {
+        SavedRowAction::None => Ok(false),
+        SavedRowAction::SwitchToSaved => {
+            switch_route_locked(state, app, provider)
+                .await
+                .map(|result| {
+                    result.client_config_changed
+                        || (*app == AppType::Agy && result.kind == RouteSwitchKind::Route)
+                })
+        }
+        SavedRowAction::ResyncCurrent => resync_route_locked(state, app).await,
     }
-    let in_stack = stack::is_member(app, &provider.id).unwrap_or_else(|error| {
-        log::warn!("读取 {} 的 Stack 模型失败: {error}", app.as_str());
-        false
-    });
-    if in_stack {
-        return resync_route_locked(state, app).await;
-    }
-    Ok(false)
 }
 
 pub async fn resync_route(state: &AppState, app: &AppType) -> Result<(), String> {
@@ -2234,15 +2522,23 @@ pub async fn resync_codex_if_behind(state: &AppState) {
 async fn resync_codex_models(state: &AppState) -> Result<(), String> {
     let app = AppType::Codex;
     let _guard = lock_settled(state, &app).await.map_err(err)?;
-    if current::is_proxy(&app) {
+    let state_run = state.clone();
+    let is_proxy = run_blocking(move || -> Result<bool, String> {
+        if current::is_proxy(&AppType::Codex) {
+            return Ok(true);
+        }
+        let Some(provider) = direct_provider(&state_run, &AppType::Codex)? else {
+            return Ok(false);
+        };
+        codex_direct::refresh_catalog(&state_run.db, &provider)
+            .map(|_| false)
+            .map_err(err)
+    })
+    .await??;
+    if is_proxy {
         return resync_route_locked(state, &app).await.map(|_| ());
     }
-    let Some(provider) = direct_provider(state, &app)? else {
-        return Ok(());
-    };
-    codex_direct::refresh_catalog(&state.db, &provider)
-        .map(|_| ())
-        .map_err(err)
+    Ok(())
 }
 
 /// 现在（代理模式、接着、官方做路由、发布了 Stack 模型时）Codex 会用的登录。
@@ -2324,17 +2620,26 @@ pub async fn record_failover_route(
     route_revision: u64,
 ) -> Result<bool, String> {
     let _guard = lock_settled(state, app).await.map_err(|e| e.to_string())?;
-    let mode = current::mode_state(app);
-    if !mode.is_proxy() || mode.proxy_route.as_deref() == Some(provider_id) {
+    let app_check = app.clone();
+    let id_check = provider_id.to_owned();
+    let should_continue = run_blocking(move || -> Result<Option<ModeState>, String> {
+        let mode = current::mode_state(&app_check);
+        if !mode.is_proxy() || mode.proxy_route.as_deref() == Some(id_check.as_str()) {
+            return Ok(None);
+        }
+        if settled_stack(&app_check)?.enabled {
+            log::info!(
+                "[Failover] {} 在 Stack 模式，忽略进入之前的请求转移到 {id_check} 的结果",
+                app_check.as_str()
+            );
+            return Ok(None);
+        }
+        Ok(Some(mode))
+    })
+    .await??;
+    let Some(mode) = should_continue else {
         return Ok(false);
-    }
-    if settled_stack(app)?.enabled {
-        log::info!(
-            "[Failover] {} 在 Stack 模式，忽略进入之前的请求转移到 {provider_id} 的结果",
-            app.as_str()
-        );
-        return Ok(false);
-    }
+    };
     if state.db.route_revision(app) != route_revision
         || !state
             .db
@@ -2344,20 +2649,27 @@ pub async fn record_failover_route(
     {
         return Ok(false);
     }
-    let Some(target) = provider(state, app, provider_id)? else {
-        return Err(format!("供应商不存在: {provider_id}"));
-    };
-    commit_state(
-        state,
-        app,
-        &PendingTarget {
-            state: Some(ModeState {
-                proxy_route: Some(provider_id.to_string()),
-                ..mode
-            }),
-            ..PendingTarget::default()
-        },
-    )?;
+    let state_commit = state.clone();
+    let app_commit = app.clone();
+    let id_commit = provider_id.to_owned();
+    let target = run_blocking(move || -> Result<Provider, String> {
+        let Some(target) = provider(&state_commit, &app_commit, &id_commit)? else {
+            return Err(format!("供应商不存在: {id_commit}"));
+        };
+        commit_state(
+            &state_commit,
+            &app_commit,
+            &PendingTarget {
+                state: Some(ModeState {
+                    proxy_route: Some(id_commit),
+                    ..mode
+                }),
+                ..PendingTarget::default()
+            },
+        )?;
+        Ok(target)
+    })
+    .await??;
     state.proxy_service.set_active_target(app, &target).await;
     Ok(true)
 }
@@ -2387,126 +2699,161 @@ pub async fn startup(state: &AppState) {
     // 接上失败退回直连的应用可能已经把代理拉起来了。
     stop_server_if_unused(state).await;
     // 记一次新启动的 Codex 会读到的目录：兜住启动时补完的操作和 CC Switch 没开时的外部修改。
-    codex_client_catalog::observe(&DeviceStore::for_device());
+    let _ = run_blocking(|| {
+        codex_client_catalog::observe(&DeviceStore::for_device());
+    })
+    .await;
 }
 
 async fn startup_app(state: &AppState, app: &AppType) -> Result<(), String> {
     let had_backup = drain_legacy_backup(state, app).await;
-    let mut mode = current::mode_state(app);
-    // 新版自己接上时写的占位符不算遗留物（比如重启更新时没来得及分离）。
-    let placeholder = !mode.attached && state.proxy_service.live_has_proxy_placeholder(app);
-    let legacy = had_backup || placeholder;
-    let enabled = if *app == AppType::ClaudeDesktop {
-        // 旧版按卡片决定 Desktop 走不走路由：直连指针是模型映射卡就是在用路由。只在第一次
-        // （模式还没有值）时看。
-        let card = mode
-            .mode
-            .is_none()
-            .then(|| claude_desktop_config::legacy_mapping_card(&state.db))
-            .flatten();
-        if let Some(card) = &card {
-            adopt_legacy_desktop_card(state, &mut mode, card)?;
-        }
-        card.is_some()
-    } else {
-        state.db.get_proxy_flags_sync(app).0
-    };
-    let want_proxy = if legacy {
-        enabled
-    } else {
-        mode.mode.map_or(enabled, |mode| mode == Mode::Proxy)
-    };
-    // 功能关着就退回直连：关到一半退出了，或者 settings.json 是从别处拿来的
-    let want_proxy = want_proxy
-        && crate::scope::Feature::Routing.enabled()
-        && (crate::scope::Feature::Stack.enabled()
-            || !app.spec().stack
-            || !settled_stack(app).is_ok_and(|stack| stack.enabled));
-
-    if placeholder {
-        // 旧版留下的接管态：客户端里是旧契约。按「已接上」处理，下面的投影会整体换掉它。
-        mode.attached = true;
+    let routing_enabled = crate::scope::Feature::Routing.enabled();
+    let stack_feature_enabled = crate::scope::Feature::Stack.enabled();
+    enum StartupPlan {
+        WantProxy { was_attached: bool },
+        DirectDone,
+        UpgradeCodexCatalog,
     }
-
-    if want_proxy {
-        let was_attached = mode.attached;
-        let mode = ModeState {
-            mode: Some(Mode::Proxy),
-            ..mode
-        };
-        commit_state(state, app, &PendingTarget::mode(mode))?;
-        match enter_locked_classified(state, app, op::ATTACH, None, None).await {
-            Ok(()) => return Ok(()),
-            Err(enter_err) => {
-                let permanent_config = enter_err.is_permanent_config();
-                let error = enter_err.into_message();
-                let stack = app.spec().stack
-                    && settled_stack(app)
-                        .map(|stack| stack.enabled)
-                        .unwrap_or(false);
-                startup_attach_failures()
-                    .lock_recover()
-                    .push(StartupAttachFailure {
-                        app_type: app.as_str().to_string(),
-                        stack,
-                        error: error.clone(),
-                    });
-                if was_attached || current::mode_state(app).attached || permanent_config {
-                    // 客户端仍指向未启动成功的本地代理（崩溃残留或旧版接管态，或本应用已接管但后续失败），
-                    // 或失败源于永久配置失效（无可用供应商/绑定托管账号已删除）：必须退回直连防失联或永久卡死。
-                    log::error!("启动时接上 {} 的代理失败，退回直连: {error}", app.as_str());
-                    exit_locked(state, app, false)?;
-                } else {
-                    // 正常退出后客户端已处于分离直连态（attached == false），且失败为瞬时故障（如代理起服、
-                    // 文件 IO/锁冲突等）：即使其他应用已拉起共享代理，也不永久覆盖 `mode = Direct`，保留原模式意图供重试恢复。
-                    log::error!(
-                        "启动时接上 {} 的代理失败（客户端已分离，瞬时故障保留代理模式意图等待重试）: {error}",
-                        app.as_str()
-                    );
-                }
-                return Err(error);
+    let state_prep = state.clone();
+    let app_prep = app.clone();
+    let plan = run_blocking(move || -> Result<StartupPlan, String> {
+        let mut mode = current::mode_state(&app_prep);
+        // 新版自己接上时写的占位符不算遗留物（比如重启更新时没来得及分离）。
+        let placeholder =
+            !mode.attached && state_prep.proxy_service.live_has_proxy_placeholder(&app_prep);
+        let legacy = had_backup || placeholder;
+        let enabled = if app_prep == AppType::ClaudeDesktop {
+            // 旧版按卡片决定 Desktop 走不走路由：直连指针是模型映射卡就是在用路由。只在第一次
+            // （模式还没有值）时看。
+            let card = mode
+                .mode
+                .is_none()
+                .then(|| claude_desktop_config::legacy_mapping_card(&state_prep.db))
+                .flatten();
+            if let Some(card) = &card {
+                adopt_legacy_desktop_card(&state_prep, &mut mode, card)?;
             }
-        }
-    }
-
-    if mode.attached || mode.mode != Some(Mode::Direct) {
-        if placeholder {
-            log::warn!(
-                "{} 的客户端配置里有旧版接管留下的代理占位符，已写回直连配置",
-                app.as_str()
-            );
-        }
-        let live_now = if mode.attached {
-            LiveNow::Proxy {
-                contract: mode.contract.clone(),
-                route: route_provider(state, app, &mode)?,
-            }
+            card.is_some()
         } else {
-            LiveNow::Direct(direct_provider(state, app)?)
+            state_prep.db.get_proxy_flags_sync(&app_prep).0
         };
-        write_direct(
-            state,
-            app,
-            op::EXIT,
-            &live_now,
-            ModeState {
-                mode: Some(Mode::Direct),
-                attached: false,
-                proxy_route: mode.proxy_route,
-                contract: None,
-            },
-        )?;
-    } else if *app == AppType::Codex {
-        let db = state.db.clone();
-        let result = codex_direct::off_runtime(move || {
-            if let Some(provider) = current::direct_provider(&db, &AppType::Codex)? {
-                codex_direct::upgrade_persistent_catalog(&db, &provider)?;
+        let want_proxy = if legacy {
+            enabled
+        } else {
+            mode.mode.map_or(enabled, |mode| mode == Mode::Proxy)
+        };
+        // 功能关着就退回直连：关到一半退出了，或者 settings.json 是从别处拿来的
+        let want_proxy = want_proxy
+            && routing_enabled
+            && (stack_feature_enabled
+                || !app_prep.spec().stack
+                || !settled_stack(&app_prep).is_ok_and(|stack| stack.enabled));
+
+        if placeholder {
+            // 旧版留下的接管态：客户端里是旧契约。按「已接上」处理，下面的投影会整体换掉它。
+            mode.attached = true;
+        }
+
+        if want_proxy {
+            let was_attached = mode.attached;
+            let mode = ModeState {
+                mode: Some(Mode::Proxy),
+                ..mode
+            };
+            commit_state(&state_prep, &app_prep, &PendingTarget::mode(mode))?;
+            return Ok(StartupPlan::WantProxy { was_attached });
+        }
+
+        if mode.attached || mode.mode != Some(Mode::Direct) {
+            if placeholder {
+                log::warn!(
+                    "{} 的客户端配置里有旧版接管留下的代理占位符，已写回直连配置",
+                    app_prep.as_str()
+                );
             }
-            Ok::<_, AppError>(())
-        })
-        .await;
-        if !matches!(result, Ok(Ok(()))) {
-            log::warn!("已跳过 Codex 持续模式目录升级，可重新应用供应商配置");
+            let live_now = if mode.attached {
+                LiveNow::Proxy {
+                    contract: mode.contract.clone(),
+                    route: route_provider(&state_prep, &app_prep, &mode)?,
+                }
+            } else {
+                LiveNow::Direct(direct_provider(&state_prep, &app_prep)?)
+            };
+            write_direct(
+                &state_prep,
+                &app_prep,
+                op::EXIT,
+                &live_now,
+                ModeState {
+                    mode: Some(Mode::Direct),
+                    attached: false,
+                    proxy_route: mode.proxy_route,
+                    contract: None,
+                },
+            )?;
+            return Ok(StartupPlan::DirectDone);
+        }
+        if app_prep == AppType::Codex {
+            return Ok(StartupPlan::UpgradeCodexCatalog);
+        }
+        Ok(StartupPlan::DirectDone)
+    })
+    .await??;
+
+    match plan {
+        StartupPlan::WantProxy { was_attached } => {
+            match enter_locked_classified(state, app, op::ATTACH, None, None).await {
+                Ok(()) => return Ok(()),
+                Err(enter_err) => {
+                    let permanent_config = enter_err.is_permanent_config();
+                    let error = enter_err.into_message();
+                    let app_check = app.clone();
+                    let (stack, now_attached) = run_blocking(move || {
+                        let stack = app_check.spec().stack
+                            && settled_stack(&app_check)
+                                .map(|stack| stack.enabled)
+                                .unwrap_or(false);
+                        (stack, current::mode_state(&app_check).attached)
+                    })
+                    .await
+                    .unwrap_or((false, false));
+                    startup_attach_failures()
+                        .lock_recover()
+                        .push(StartupAttachFailure {
+                            app_type: app.as_str().to_string(),
+                            stack,
+                            error: error.clone(),
+                        });
+                    if was_attached || now_attached || permanent_config {
+                        // 客户端仍指向未启动成功的本地代理（崩溃残留或旧版接管态，或本应用已接管但后续失败），
+                        // 或失败源于永久配置失效（无可用供应商/绑定托管账号已删除）：必须退回直连防失联或永久卡死。
+                        log::error!("启动时接上 {} 的代理失败，退回直连: {error}", app.as_str());
+                        exit_locked_async(state, app, false).await?;
+                    } else {
+                        // 正常退出后客户端已处于分离直连态（attached == false），且失败为瞬时故障（如代理起服、
+                        // 文件 IO/锁冲突等）：即使其他应用已拉起共享代理，也不永久覆盖 `mode = Direct`，保留原模式意图供重试恢复。
+                        log::error!(
+                            "启动时接上 {} 的代理失败（客户端已分离，瞬时故障保留代理模式意图等待重试）: {error}",
+                            app.as_str()
+                        );
+                    }
+                    return Err(error);
+                }
+            }
+        }
+        StartupPlan::DirectDone => {}
+        StartupPlan::UpgradeCodexCatalog => {
+            let db = state.db.clone();
+            let result = codex_direct::off_runtime(move || {
+                if let Some(provider) = current::direct_provider(&db, &AppType::Codex)? {
+                    codex_direct::upgrade_persistent_catalog(&db, &provider)?;
+                }
+                Ok::<_, AppError>(())
+            })
+            .await;
+            if !matches!(result, Ok(Ok(()))) {
+                log::warn!("已跳过 Codex 持续模式目录升级，可重新应用供应商配置");
+            }
         }
     }
     Ok(())
@@ -2564,17 +2911,24 @@ async fn drain_legacy_backup(state: &AppState, app: &AppType) -> bool {
         .join("proxy-live-backup");
     let stamp = chrono::Utc::now().format("%Y%m%dT%H%M%SZ");
     let path = dir.join(format!("{}-{stamp}.json", app.as_str()));
-    let saved = serde_json::to_vec_pretty(&json!({
-        "app": app.as_str(),
-        "backedUpAt": backup.backed_up_at,
-        "originalConfig": serde_json::from_str::<Value>(&backup.original_config)
-            .unwrap_or(Value::String(backup.original_config.clone())),
-    }))
-    .map_err(err)
-    .and_then(|bytes| {
-        std::fs::create_dir_all(&dir).map_err(err)?;
-        crate::config::atomic_write_private(&path, &bytes).map_err(err)
-    });
+    let app_str = app.as_str().to_owned();
+    let dir_clone = dir.clone();
+    let path_clone = path.clone();
+    let saved = run_blocking(move || {
+        serde_json::to_vec_pretty(&json!({
+            "app": app_str,
+            "backedUpAt": backup.backed_up_at,
+            "originalConfig": serde_json::from_str::<Value>(&backup.original_config)
+                .unwrap_or(Value::String(backup.original_config.clone())),
+        }))
+        .map_err(err)
+        .and_then(|bytes| {
+            std::fs::create_dir_all(&dir_clone).map_err(err)?;
+            crate::config::atomic_write_private(&path_clone, &bytes).map_err(err)
+        })
+    })
+    .await
+    .and_then(|inner| inner);
     match saved {
         Ok(()) => {
             if let Err(error) = state.db.delete_live_backup(app).await {

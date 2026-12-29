@@ -183,9 +183,16 @@ describe("LuchiKeyWhatsNewDialog", () => {
     }
   });
 
-  it("defines non-empty zh, zh-TW, and en copy for every whats-new entry including 1.0.73 and 1.0.72", () => {
+  it("defines non-empty zh, zh-TW, and en copy for every whats-new entry including 1.0.76, 1.0.73 and 1.0.72 without leaked internal identifiers", () => {
+    expect(LUCHIKEY_WHATS_NEW["1.0.76"]).toBeDefined();
     expect(LUCHIKEY_WHATS_NEW["1.0.73"]).toBeDefined();
     expect(LUCHIKEY_WHATS_NEW["1.0.72"]).toBeDefined();
+    expect(JSON.stringify(LUCHIKEY_WHATS_NEW["1.0.74"])).not.toContain(
+      "zero billing risk",
+    );
+    expect(JSON.stringify(LUCHIKEY_WHATS_NEW["1.0.75"])).not.toContain(
+      "fast_connect=true",
+    );
     for (const [version, entry] of Object.entries(LUCHIKEY_WHATS_NEW)) {
       expect(entry.version).toBe(version);
       expect(entry.items.length).toBeGreaterThan(0);
@@ -195,6 +202,22 @@ describe("LuchiKeyWhatsNewDialog", () => {
           expect(item.detail[lang]?.trim().length).toBeGreaterThan(0);
         }
       }
+    }
+  });
+
+  it("does not open on top of an already-open alertdialog", async () => {
+    const alertDialog = document.createElement("div");
+    alertDialog.setAttribute("role", "alertdialog");
+    alertDialog.setAttribute("data-state", "open");
+    document.body.appendChild(alertDialog);
+    try {
+      window.localStorage.setItem(LUCHIKEY_WHATS_NEW_STORAGE_KEY, "1.0.75");
+      getVersionMock.mockResolvedValue("1.0.76");
+      render(<LuchiKeyWhatsNewDialog />);
+      await waitFor(() => expect(getVersionMock).toHaveBeenCalledTimes(1));
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    } finally {
+      alertDialog.remove();
     }
   });
 

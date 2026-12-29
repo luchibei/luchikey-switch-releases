@@ -322,7 +322,7 @@ pub async fn open_provider_terminal(
                     &app_handle,
                     &AppType::Agy,
                 );
-                crate::tray::refresh_tray_menu(&app_handle);
+                crate::tray::schedule_tray_refresh(&app_handle);
             }
             Ok(false) => {}
             Err(error) => {

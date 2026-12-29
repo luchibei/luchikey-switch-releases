@@ -217,6 +217,7 @@ fn run_at_paths(
     }
 }
 
+#[cfg(test)]
 pub fn get_status(db: &Database, proxy_running: bool) -> Result<ClaudeDesktopStatus, AppError> {
     get_status_with_desktop_apps(db, proxy_running, None)
 }

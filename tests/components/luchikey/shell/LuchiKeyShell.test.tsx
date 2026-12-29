@@ -1,6 +1,6 @@
 import { createRef, type ReactNode } from "react";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, render, screen, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { http, HttpResponse } from "msw";
@@ -89,8 +89,13 @@ const contactOpen = vi.hoisted(() => vi.fn());
 vi.mock("@/components/luchikey/support/contact/ContactCenter", () => ({
   useContactSupport: () => ({ open: contactOpen, hasChannels: true }),
 }));
+const updateMock = vi.hoisted(() => ({
+  hasUpdate: false,
+  isDismissed: false,
+  updateInfo: null as { availableVersion: string } | null,
+}));
 vi.mock("@/contexts/UpdateContext", () => ({
-  useUpdate: () => ({ hasUpdate: false, updateInfo: null }),
+  useUpdate: () => updateMock,
 }));
 vi.mock("@/components/luchikey/useOpenRelayConsole", () => ({
   useOpenRelayConsole: () => vi.fn(),
@@ -169,6 +174,9 @@ beforeEach(() => {
   account.loading = false;
   account.loginOpen = false;
   account.status = undefined;
+  updateMock.hasUpdate = false;
+  updateMock.isDismissed = false;
+  updateMock.updateInfo = null;
 });
 
 describe("LuchiKeyShell", () => {
@@ -754,5 +762,102 @@ describe("LuchiKeyShell", () => {
     } finally {
       HTMLElement.prototype.animate = originalAnimate;
     }
+  });
+
+  it("consolidates gatewayBanner, envBanner, and AnnouncementTicker into a priority single-slot with expand toggle", async () => {
+    const user = userEvent.setup();
+    account.signedIn = true;
+    account.status = { user: { id: 77, email: "slot@example.com" } };
+    server.use(
+      http.post("http://tauri.local/relay_call", async ({ request }) => {
+        const body = (await request.json().catch(() => ({}))) as {
+          endpoint?: string;
+        };
+        if (body.endpoint === "announcements.list") {
+          return HttpResponse.json([
+            {
+              id: 501,
+              title: "维护公告",
+              content: "今晚维护",
+              notify_mode: "banner",
+              show_in_header: true,
+              read_at: null,
+              created_at: "2026-12-29T00:00:00Z",
+              updated_at: null,
+              starts_at: null,
+              ends_at: null,
+            },
+          ]);
+        }
+        return HttpResponse.json([]);
+      }),
+    );
+    const mainRef = createRef<HTMLElement>();
+    const client = createTestQueryClient();
+    client.setQueryDefaults(["settings"], { staleTime: Infinity });
+    client.setQueryData(["settings"], {});
+
+    render(
+      <QueryClientProvider client={client}>
+        <WindowChromeProvider controls={null} placement="strip">
+          <LuchiKeyShell
+            view="lkHome"
+            activeApp="claude"
+            visibleApps={RELAY_TOOLS}
+            settingsSection="general"
+            mainRef={mainRef}
+            onSelectApp={vi.fn()}
+            onSelectPage={vi.fn()}
+            onSelectSettingsSection={vi.fn()}
+            onExitSettings={vi.fn()}
+            gatewayBanner={{
+              error: "网关离线",
+              onRetry: vi.fn(),
+              onOpenProxy: vi.fn(),
+              onDismiss: vi.fn(),
+            }}
+            envBanner={<div data-testid="mock-env-banner">环境变量冲突</div>}
+          >
+            <p>page-body</p>
+          </LuchiKeyShell>
+        </WindowChromeProvider>
+      </QueryClientProvider>,
+    );
+
+    // Highest priority (gatewayBanner) is shown; envBanner & ticker are collapsed behind the single-slot toggle
+    expect(screen.getByTestId("lk-gateway-offline-banner")).toBeInTheDocument();
+    expect(screen.queryByTestId("mock-env-banner")).toBeNull();
+    expect(screen.queryByTestId("lk-announcement-ticker")).toBeNull();
+
+    const moreBtn = await screen.findByTestId("lk-shell-banner-more");
+    await waitFor(() => expect(moreBtn).toHaveTextContent("还有 2 条提示"));
+    await user.click(moreBtn);
+    expect(screen.getByTestId("mock-env-banner")).toBeInTheDocument();
+    expect(screen.getByTestId("lk-announcement-ticker")).toBeInTheDocument();
+    expect(moreBtn).toHaveTextContent("收起提示");
+
+    await user.click(moreBtn);
+    expect(screen.queryByTestId("mock-env-banner")).toBeNull();
+    expect(screen.queryByTestId("lk-announcement-ticker")).toBeNull();
+  });
+
+  it("aligns the SettingsPane About update dot with !isDismissed", () => {
+    updateMock.hasUpdate = true;
+    updateMock.isDismissed = false;
+    const first = renderShell({ view: "settings", settingsSection: "general" });
+    const aboutBtnVisible = screen.getByRole("button", {
+      name: "settings.sections.about",
+    });
+    expect(aboutBtnVisible).toHaveAccessibleDescription(
+      "nav.settingsHasUpdate",
+    );
+    first.unmount();
+
+    updateMock.isDismissed = true;
+    renderShell({ view: "settings", settingsSection: "general" });
+    const aboutBtnDismissed = screen.getByRole("button", {
+      name: "settings.sections.about",
+    });
+    expect(aboutBtnDismissed).not.toHaveAccessibleDescription();
   });
 });

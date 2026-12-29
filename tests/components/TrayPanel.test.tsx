@@ -2258,4 +2258,71 @@ describe("TrayPanel compact quota presentation", () => {
     });
     expect(relayStatusMock).toHaveBeenCalledTimes(1);
   });
+
+  it("shows updateRoutingHint, requires inline confirmation when activeConnections > 0, and prevents double-clicking tray actions", async () => {
+    vi.useRealTimers();
+    let resolveAction!: () => void;
+    vi.mocked(trayPanelApi.action)
+      .mockReset()
+      .mockImplementation(
+        () =>
+          new Promise<void>((resolve) => {
+            resolveAction = resolve;
+          }),
+      );
+    const activeUpdateState: TrayPanelState = {
+      ...state,
+      update: { id: "app_update:install", text: "Restart to install v1.0.76" },
+      activeConnections: 2,
+      updateRoutingHint: "2 active requests will be interrupted",
+      luchikey: {
+        signedIn: true,
+        accountLabel: "user@example.com",
+        balance: 12.5,
+        quickLinks: [],
+      },
+    };
+    relayStatusMock.mockResolvedValue(null);
+    vi.mocked(trayPanelApi.state).mockResolvedValue(activeUpdateState);
+    vi.mocked(trayPanelApi.placement).mockResolvedValue({
+      ...windows,
+      seq: 55,
+    });
+
+    renderPanel();
+    const updateBtn = await screen.findByRole("button", {
+      name: /Restart to install v1\.0\.76/,
+    });
+    expect(updateBtn).toHaveAttribute(
+      "title",
+      "2 active requests will be interrupted",
+    );
+    // Balance badge uses text-emerald-800 for macOS dark-wallpaper AA contrast
+    expect(screen.getByTestId("tray-luchikey-balance")).toHaveClass(
+      "text-emerald-800",
+    );
+
+    // Clicking update with activeConnections > 0 opens inline confirm instead of immediately invoking action
+    fireEvent.click(updateBtn);
+    expect(trayPanelApi.action).not.toHaveBeenCalled();
+    expect(screen.getByTestId("tray-update-confirm")).toBeInTheDocument();
+
+    // Choosing wait sends app_update:install:wait and blocks duplicate clicks while pending
+    fireEvent.click(screen.getByTestId("tray-update-confirm-wait"));
+    expect(trayPanelApi.action).toHaveBeenCalledTimes(1);
+    expect(trayPanelApi.action).toHaveBeenCalledWith("app_update:install:wait");
+
+    const openMainBtn = screen.getByRole("button", {
+      name: "Open main window",
+    });
+    expect(openMainBtn).toBeDisabled();
+    fireEvent.click(openMainBtn);
+    expect(trayPanelApi.action).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolveAction();
+      await Promise.resolve();
+    });
+    await waitFor(() => expect(openMainBtn).not.toBeDisabled());
+  });
 });

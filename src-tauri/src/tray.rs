@@ -115,6 +115,12 @@ pub struct TrayTexts {
     pub quit_stops_routing: &'static str,
     /// 自动更新已下好新版本时的菜单项：`{version}`
     pub install_update: &'static str,
+    /// 自动更新已下好新版本且有应用在用路由服务时的菜单项：`{version}`
+    pub install_update_stops_routing: &'static str,
+    /// 有应用在用路由服务时，托盘面板「重启并更新」的警示说明。
+    pub update_routing_hint: &'static str,
+    /// 存在活跃代理请求/WS 对话时，托盘面板「重启并更新」的警示说明：`{count}`
+    pub update_active_connections_hint: &'static str,
     pub projects_label: &'static str,
     pub no_project_label: &'static str,
     pub header_direct: &'static str,
@@ -264,6 +270,9 @@ impl TrayTexts {
                 quit: "Quit LuchiKey",
                 quit_stops_routing: "Quit LuchiKey (stops the routing service)",
                 install_update: "Restart to update to v{version}",
+                install_update_stops_routing: "Restart to update to v{version} (interrupts active routing)",
+                update_routing_hint: "Routing service is in use; restarting will interrupt ongoing requests",
+                update_active_connections_hint: "{count} active request(s) in progress; restarting will interrupt them",
                 projects_label: "Projects",
                 no_project_label: "No project",
                 header_direct: "Direct",
@@ -346,6 +355,9 @@ impl TrayTexts {
                 quit: "LuchiKey 종료",
                 quit_stops_routing: "LuchiKey 종료 (라우팅 서비스 중지)",
                 install_update: "재시작하여 v{version}(으)로 업데이트",
+                install_update_stops_routing: "재시작하여 v{version}(으)로 업데이트 (진행 중인 라우팅 중단)",
+                update_routing_hint: "라우팅 서비스를 사용 중입니다. 재시작하면 진행 중인 요청이 중단됩니다",
+                update_active_connections_hint: "현재 {count}개의 활성 요청이 진행 중입니다. 재시작하면 중단됩니다",
                 projects_label: "프로젝트",
                 no_project_label: "프로젝트 없음",
                 header_direct: "직접 연결",
@@ -426,6 +438,9 @@ impl TrayTexts {
                 quit: "LuchiKey beenden",
                 quit_stops_routing: "LuchiKey beenden (Routing-Dienst wird gestoppt)",
                 install_update: "Neu starten und auf v{version} aktualisieren",
+                install_update_stops_routing: "Neu starten und auf v{version} aktualisieren (unterbricht aktives Routing)",
+                update_routing_hint: "Der Routing-Dienst wird verwendet; ein Neustart unterbricht laufende Anfragen",
+                update_active_connections_hint: "{count} aktive Anfrage(n) laufen; ein Neustart unterbricht sie",
                 projects_label: "Projekte",
                 no_project_label: "Kein Projekt",
                 header_direct: "Direkt",
@@ -508,6 +523,9 @@ impl TrayTexts {
                 quit: "Выйти из LuchiKey",
                 quit_stops_routing: "Выйти из LuchiKey (служба маршрутизации остановится)",
                 install_update: "Перезапустить и обновить до v{version}",
+                install_update_stops_routing: "Перезапустить и обновить до v{version} (прервёт активную маршрутизацию)",
+                update_routing_hint: "Служба маршрутизации используется; перезапуск прервёт текущие запросы",
+                update_active_connections_hint: "Выполняется активных запросов: {count}; перезапуск прервёт их",
                 projects_label: "Проекты",
                 no_project_label: "Без проекта",
                 header_direct: "Напрямую",
@@ -589,6 +607,9 @@ impl TrayTexts {
                 quit: "LuchiKey'den çık",
                 quit_stops_routing: "LuchiKey'den çık (yönlendirme hizmeti durur)",
                 install_update: "Yeniden başlat ve v{version} sürümüne güncelle",
+                install_update_stops_routing: "Yeniden başlat ve v{version} sürümüne güncelle (etkin yönlendirme kesilir)",
+                update_routing_hint: "Yönlendirme hizmeti kullanımda; yeniden başlatma süren istekleri keser",
+                update_active_connections_hint: "Şu anda {count} etkin istek sürüyor; yeniden başlatma bunları keser",
                 projects_label: "Projeler",
                 no_project_label: "Proje yok",
                 header_direct: "Doğrudan",
@@ -669,6 +690,9 @@ impl TrayTexts {
                 quit: "LuchiKey を終了",
                 quit_stops_routing: "LuchiKey を終了（ルーティングサービスが停止します）",
                 install_update: "再起動して v{version} に更新",
+                install_update_stops_routing: "再起動して v{version} に更新（ルーティング中の通信が中断されます）",
+                update_routing_hint: "ルーティングサービスを使用中です。再起動すると処理中のリクエストが中断されます",
+                update_active_connections_hint: "現在 {count} 件の通信が進行中です。再起動すると中断されます",
                 projects_label: "プロジェクト",
                 no_project_label: "プロジェクトを使用しない",
                 header_direct: "直接接続",
@@ -751,6 +775,9 @@ impl TrayTexts {
                 quit: "退出 LuchiKey",
                 quit_stops_routing: "退出 LuchiKey（路由服務會停止）",
                 install_update: "重新啟動並更新到 v{version}",
+                install_update_stops_routing: "重新啟動並更新到 v{version}（會中斷進行中的路由請求）",
+                update_routing_hint: "有應用正在使用路由服務，重新啟動將中斷進行中的請求",
+                update_active_connections_hint: "目前有 {count} 條活躍對話/請求，重新啟動將中斷它們",
                 projects_label: "專案",
                 no_project_label: "不使用專案",
                 header_direct: "直連",
@@ -831,6 +858,9 @@ impl TrayTexts {
                 quit: "退出 LuchiKey",
                 quit_stops_routing: "退出 LuchiKey（路由服务会停止）",
                 install_update: "重启并更新到 v{version}",
+                install_update_stops_routing: "重启并更新到 v{version}（会中断进行中的路由请求）",
+                update_routing_hint: "有应用正在使用路由服务，重启将中断进行中的请求",
+                update_active_connections_hint: "当前有 {count} 条活跃对话/请求，重启将中断它们",
                 projects_label: "项目",
                 no_project_label: "不使用项目",
                 header_direct: "直连",
@@ -2171,6 +2201,250 @@ fn has_current_provider(app: &AppType) -> bool {
     !app.spec().additive
 }
 
+/// 托盘只读快照专用的 SQLite 只读连接封装：全部走 `db.read_conn()`（文件型 WAL 库走独立只读连接，
+/// `:memory:` 回退到主连接），避免与写库/切供应商/代理记账争抢写锁。
+fn load_tray_provider_rows(
+    db: &crate::database::Database,
+    app_type: &AppType,
+) -> Result<indexmap::IndexMap<String, Provider>, AppError> {
+    let conn = crate::database::lock_recovering(db.read_conn())?;
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, name, settings_config, website_url, category, created_at, sort_index, notes, icon, icon_color, meta, in_failover_queue
+             FROM providers
+             WHERE app_type = ?1
+             ORDER BY COALESCE(sort_index, 999999), created_at ASC, id ASC",
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+    let rows = stmt
+        .query_map(rusqlite::params![app_type], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+                row.get::<_, Option<usize>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
+                row.get::<_, bool>(11)?,
+            ))
+        })
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+    let mut providers = indexmap::IndexMap::new();
+    for row_res in rows {
+        let (
+            id,
+            name,
+            settings_raw,
+            website_url,
+            category,
+            created_at,
+            sort_index,
+            notes,
+            icon,
+            icon_color,
+            meta_raw,
+            in_failover_queue,
+        ) = row_res.map_err(|e| AppError::Database(e.to_string()))?;
+        let Some(settings_raw) = settings_raw else {
+            continue;
+        };
+        let Ok(settings_config) = serde_json::from_str::<serde_json::Value>(&settings_raw) else {
+            continue;
+        };
+        let mut meta = match meta_raw {
+            Some(raw) => match serde_json::from_str::<crate::provider::ProviderMeta>(&raw) {
+                Ok(parsed) => parsed,
+                Err(_) => continue,
+            },
+            None => crate::provider::ProviderMeta::default(),
+        };
+        // The endpoint table is authoritative, including when it is empty.
+        meta.custom_endpoints.clear();
+        providers.insert(
+            id.clone(),
+            Provider {
+                id,
+                name,
+                settings_config,
+                website_url,
+                category,
+                created_at,
+                sort_index,
+                notes,
+                icon,
+                icon_color,
+                meta: Some(meta),
+                in_failover_queue,
+            },
+        );
+    }
+
+    if providers.is_empty() {
+        return Ok(providers);
+    }
+
+    let mut stmt_endpoints = conn
+        .prepare_cached(
+            "SELECT e.provider_id, e.url, e.added_at
+             FROM provider_endpoints e
+             INNER JOIN providers p ON p.id = e.provider_id AND p.app_type = e.app_type
+             WHERE e.app_type = ?1
+             ORDER BY e.added_at ASC, e.url ASC",
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    let endpoints = stmt_endpoints
+        .query_map(rusqlite::params![app_type], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+            ))
+        })
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+    for endpoint in endpoints {
+        let (provider_id, url, added_at) =
+            endpoint.map_err(|e| AppError::Database(e.to_string()))?;
+        if let Some(meta) = providers
+            .get_mut(&provider_id)
+            .and_then(|provider| provider.meta.as_mut())
+        {
+            meta.custom_endpoints.insert(
+                url.clone(),
+                crate::settings::CustomEndpoint {
+                    url,
+                    added_at: added_at.unwrap_or(0),
+                    last_used: None,
+                },
+            );
+        }
+    }
+
+    Ok(providers)
+}
+
+fn load_tray_profiles(
+    db: &crate::database::Database,
+) -> Result<Vec<crate::database::Profile>, AppError> {
+    let conn = crate::database::lock_recovering(db.read_conn())?;
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id, name, payload, sort_order, created_at, updated_at
+             FROM profiles
+             ORDER BY sort_order IS NULL, sort_order, created_at, id",
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(crate::database::Profile {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                payload: row.get(2)?,
+                sort_order: row.get(3)?,
+                created_at: row.get(4)?,
+                updated_at: row.get(5)?,
+            })
+        })
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    rows.collect::<Result<Vec<_>, _>>()
+        .map_err(|e| AppError::Database(e.to_string()))
+}
+
+fn load_tray_failover_queue_ids(
+    db: &crate::database::Database,
+    app_type: &AppType,
+) -> Result<Vec<String>, AppError> {
+    let conn = crate::database::lock_recovering(db.read_conn())?;
+    let mut stmt = conn
+        .prepare_cached(
+            "SELECT id
+             FROM providers
+             WHERE app_type = ?1 AND in_failover_queue = 1
+             ORDER BY COALESCE(sort_index, 999999), id ASC",
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    let ids = stmt
+        .query_map(rusqlite::params![app_type], |row| row.get::<_, String>(0))
+        .map_err(|e| AppError::Database(e.to_string()))?
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    Ok(ids)
+}
+
+fn load_tray_current_profile_id(
+    db: &crate::database::Database,
+    scope: &str,
+) -> Result<Option<String>, AppError> {
+    let conn = crate::database::lock_recovering(db.read_conn())?;
+    let key = format!("current_profile_id_{scope}");
+    let mut stmt = conn
+        .prepare_cached("SELECT value FROM settings WHERE key = ?1")
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    let mut rows = stmt
+        .query(rusqlite::params![key])
+        .map_err(|e| AppError::Database(e.to_string()))?;
+    if let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+        Ok(Some(
+            row.get(0).map_err(|e| AppError::Database(e.to_string()))?,
+        ))
+    } else {
+        Ok(None)
+    }
+}
+
+fn load_tray_proxy_flags(db: &crate::database::Database, app_type: &AppType) -> (bool, bool) {
+    let Ok(conn) = crate::database::lock_recovering(db.read_conn()) else {
+        return (false, false);
+    };
+    conn.query_row(
+        "SELECT enabled, auto_failover_enabled FROM proxy_config WHERE app_type = ?1",
+        rusqlite::params![app_type],
+        |row| Ok((row.get::<_, i32>(0)? != 0, row.get::<_, i32>(1)? != 0)),
+    )
+    .unwrap_or((false, false))
+}
+
+fn load_tray_proxy_client_port(db: &crate::database::Database) -> u16 {
+    let default_port = crate::proxy::types::ProxyConfig::default().listen_port;
+    let Ok(conn) = crate::database::lock_recovering(db.read_conn()) else {
+        return default_port;
+    };
+    conn.query_row(
+        "SELECT listen_port FROM proxy_config WHERE app_type = 'claude'",
+        [],
+        |row| row.get::<_, i32>(0),
+    )
+    .ok()
+    .and_then(|port| u16::try_from(port).ok())
+    .unwrap_or(default_port)
+}
+
+fn load_tray_is_omo_provider_current(
+    db: &crate::database::Database,
+    app_type: &AppType,
+    provider_id: &str,
+    category: &str,
+) -> Result<bool, AppError> {
+    let conn = crate::database::lock_recovering(db.read_conn())?;
+    match conn.query_row(
+        "SELECT is_current FROM providers
+         WHERE id = ?1 AND app_type = ?2 AND category = ?3",
+        rusqlite::params![provider_id, app_type, category],
+        |row| row.get(0),
+    ) {
+        Ok(is_current) => Ok(is_current),
+        Err(rusqlite::Error::QueryReturnedNoRows) => Ok(false),
+        Err(e) => Err(AppError::Database(e.to_string())),
+    }
+}
+
 /// 累加式应用已写进配置的那几家，和主界面 `isInConfig` 同一口径（OMO / OMO Slim 看当前启用的
 /// 那家）。读不到客户端配置时为 `None`，不让一份坏配置把整个托盘带崩。
 fn added_provider_ids(
@@ -2184,7 +2458,7 @@ fn added_provider_ids(
             for (id, provider) in rows {
                 let added = match provider.category.as_deref() {
                     Some(category @ ("omo" | "omo-slim")) => {
-                        db.is_omo_provider_current(app, id, category)?
+                        load_tray_is_omo_provider_current(db, app, id, category)?
                     }
                     _ => providers.contains_key(id),
                 };
@@ -2261,7 +2535,7 @@ fn tray_mode(app_state: &AppState, app: &AppType) -> TrayMode {
     if crate::mode::stack::stack_mode_now(app) {
         return TrayMode::Stack;
     }
-    let (_, auto_failover) = app_state.db.get_proxy_flags_sync(app);
+    let (_, auto_failover) = load_tray_proxy_flags(&app_state.db, app);
     if auto_failover {
         TrayMode::Failover
     } else {
@@ -2269,7 +2543,12 @@ fn tray_mode(app_state: &AppState, app: &AppType) -> TrayMode {
     }
 }
 
-fn collect_app_snapshot(
+struct CollectedAppSnapshot {
+    snapshot: AppSnapshot,
+    rows: indexmap::IndexMap<String, Provider>,
+}
+
+fn collect_app_snapshot_with_rows(
     app_state: &AppState,
     texts: &TrayTexts,
     settings: &crate::settings::AppSettings,
@@ -2277,9 +2556,9 @@ fn collect_app_snapshot(
     service_running: Option<bool>,
     profiles: &[crate::database::Profile],
     accounts: &TrayAccountLabels,
-) -> Result<AppSnapshot, AppError> {
+) -> Result<CollectedAppSnapshot, AppError> {
     // 读不出来的行不进托盘（没有能切换的内容），也不拖垮整个菜单。
-    let rows = app_state.db.get_provider_rows(app)?.readable;
+    let rows = load_tray_provider_rows(&app_state.db, app)?;
     // 另一个版本收录的 Qoder 账号卡不显示（同主界面）
     let mut rows = if *app == AppType::Qoder {
         crate::services::provider::qoder::without_hidden_accounts(rows)
@@ -2323,11 +2602,8 @@ fn collect_app_snapshot(
     };
 
     let queue = if mode == TrayMode::Failover {
-        app_state
-            .db
-            .get_failover_queue(app)?
+        load_tray_failover_queue_ids(&app_state.db, app)?
             .into_iter()
-            .map(|item| item.provider_id)
             .filter(|id| rows.contains_key(id))
             .collect()
     } else {
@@ -2357,9 +2633,7 @@ fn collect_app_snapshot(
                     .iter()
                     .map(|profile| (profile.id.clone(), profile.name.clone()))
                     .collect(),
-                current: app_state
-                    .db
-                    .get_current_profile_id(scope.as_str())?
+                current: load_tray_current_profile_id(&app_state.db, scope.as_str())?
                     .filter(|id| !id.is_empty()),
             })
         })
@@ -2379,7 +2653,29 @@ fn collect_app_snapshot(
         profiles,
     };
     snapshot.service_down = service_running == Some(false) && snapshot.uses_service();
-    Ok(snapshot)
+    Ok(CollectedAppSnapshot { snapshot, rows })
+}
+
+#[cfg(test)]
+fn collect_app_snapshot(
+    app_state: &AppState,
+    texts: &TrayTexts,
+    settings: &crate::settings::AppSettings,
+    app: &AppType,
+    service_running: Option<bool>,
+    profiles: &[crate::database::Profile],
+    accounts: &TrayAccountLabels,
+) -> Result<AppSnapshot, AppError> {
+    collect_app_snapshot_with_rows(
+        app_state,
+        texts,
+        settings,
+        app,
+        service_running,
+        profiles,
+        accounts,
+    )
+    .map(|collected| collected.snapshot)
 }
 
 // ─── 问题区的状态 ─────────────────────────────────────────────────────────────
@@ -2416,7 +2712,7 @@ pub fn mark_startup_settled(app: &tauri::AppHandle) {
         }
     }
     STARTUP_SETTLED.store(true, Ordering::Release);
-    refresh_tray_menu(app);
+    schedule_tray_refresh(app);
 }
 
 /// 清掉某个应用的问题行，返回有没有清掉东西。
@@ -2851,6 +3147,12 @@ fn problem_text(texts: &TrayTexts, problem: &TrayProblem) -> String {
 
 /// 托盘 / 面板里「重启并更新」的事件 id。
 const INSTALL_UPDATE_ID: &str = "app_update:install";
+/// 托盘面板二次确认后：等当前活跃对话/请求排空再重启安装。
+const INSTALL_UPDATE_WAIT_ID: &str = "app_update:install:wait";
+/// 托盘面板二次确认后：忽略活跃请求立即重启安装。
+const INSTALL_UPDATE_NOW_ID: &str = "app_update:install:now";
+/// 托盘点击安装更新时若存在活跃连接且主窗口存活，向主窗口发送确认事件。
+pub const UPDATE_CONFIRM_INSTALL_EVENT: &str = "app-update-confirm-install";
 fn problem_id(problem: &TrayProblem) -> String {
     match problem {
         TrayProblem::ServiceDown { .. } => "nav:settings:routing".to_string(),
@@ -3185,9 +3487,14 @@ fn build_menu_model(
     // 窗口找不回来时托盘是唯一入口，「打开 LuchiKey」一直放在最上面。
     menu.push(TrayEntry::item("show_main", texts.show_main));
     if let Some(version) = &status.update_ready {
+        let template = if status.routing_in_use {
+            texts.install_update_stops_routing
+        } else {
+            texts.install_update
+        };
         menu.push(TrayEntry::item(
             INSTALL_UPDATE_ID,
-            fill(texts.install_update, &[("version", version)]),
+            fill(template, &[("version", version)]),
         ));
     }
     menu.push(TrayEntry::Separator);
@@ -3229,49 +3536,50 @@ fn build_menu_model(
 
 // ─── 读状态 → 模型 ─────────────────────────────────────────────────────────────
 
-struct TrayModel {
-    entries: Vec<TrayEntry>,
-    status: MenuStatus,
-}
+type TrayProviderRowsByApp = HashMap<AppType, indexmap::IndexMap<String, Provider>>;
 
-fn collect_snapshots(
+fn collect_snapshots_with_rows(
     app_state: &AppState,
     texts: &TrayTexts,
-) -> Result<(Vec<AppSnapshot>, Vec<TrayProblem>), AppError> {
+) -> Result<(Vec<AppSnapshot>, TrayProviderRowsByApp, Vec<TrayProblem>), AppError> {
     let settings = crate::settings::get_settings();
     let running = service_running(app_state);
     let profiles = if settings.show_profile_switcher {
-        app_state.db.get_all_profiles()?
+        load_tray_profiles(&app_state.db)?
     } else {
         Vec::new()
     };
 
     let accounts = TrayAccountLabels::load_from_disk(&crate::config::get_app_config_dir());
-    let mut snapshots = Vec::new();
-    for app in &shown_tray_apps(&settings) {
-        snapshots.push(collect_app_snapshot(
+    let shown = shown_tray_apps(&settings);
+    let mut snapshots = Vec::with_capacity(shown.len());
+    let mut rows_by_app = HashMap::with_capacity(shown.len());
+    for app in &shown {
+        let collected = collect_app_snapshot_with_rows(
             app_state, texts, &settings, app, running, &profiles, &accounts,
-        )?);
+        )?;
+        rows_by_app.insert(app.clone(), collected.rows);
+        snapshots.push(collected.snapshot);
     }
 
     let port = snapshots
         .iter()
         .any(|snapshot| snapshot.service_down)
-        .then(|| app_state.db.get_proxy_client_endpoint_sync().1);
+        .then(|| load_tray_proxy_client_port(&app_state.db));
     let visible: Vec<(AppType, bool)> = snapshots
         .iter()
         .map(|snapshot| (snapshot.app.clone(), snapshot.mode == TrayMode::Direct))
         .collect();
     let problems = collect_problems(port, &visible);
     mark_attention(&mut snapshots, &problems);
-    Ok((snapshots, problems))
+    Ok((snapshots, rows_by_app, problems))
 }
 
-fn collect_status(
+fn collect_status_with_rows(
     app_state: &AppState,
     texts: &TrayTexts,
-) -> Result<(Vec<AppSnapshot>, MenuStatus), AppError> {
-    let (snapshots, problems) = collect_snapshots(app_state, texts)?;
+) -> Result<(Vec<AppSnapshot>, TrayProviderRowsByApp, MenuStatus), AppError> {
+    let (snapshots, rows_by_app, problems) = collect_snapshots_with_rows(app_state, texts)?;
     let status = MenuStatus {
         problems,
         feedback: current_feedback(),
@@ -3296,25 +3604,38 @@ fn collect_status(
             .map(|snapshot| (snapshot.app.clone(), snapshot.added.clone()))
             .collect(),
     };
-    Ok((snapshots, status))
+    Ok((snapshots, rows_by_app, status))
 }
 
-fn collect_model(app_state: &AppState, texts: &TrayTexts) -> Result<TrayModel, AppError> {
-    let (snapshots, status) = collect_status(app_state, texts)?;
-    let entries = build_menu_model(
-        texts,
-        &status,
-        &snapshots,
-        crate::lightweight::is_lightweight_mode(),
-        chrono::Local::now(),
-    );
-    Ok(TrayModel { entries, status })
+fn collect_status(
+    app_state: &AppState,
+    texts: &TrayTexts,
+) -> Result<(Vec<AppSnapshot>, MenuStatus), AppError> {
+    let (snapshots, _, status) = collect_status_with_rows(app_state, texts)?;
+    Ok((snapshots, status))
 }
 
 /// 退出会让它们断开的情况：路由服务在跑，且有应用在路由 / 聚合模式（含 Claude Desktop；和
 /// `controller::stop_server_if_unused` 的「在用」同一口径，隐藏的应用也算）。
 pub(crate) fn routing_in_use(app_state: &AppState) -> bool {
     app_state.proxy_service.running_now() == Some(true) && crate::mode::current::any_proxy()
+}
+
+fn format_update_routing_hint(
+    texts: &TrayTexts,
+    routing_in_use: bool,
+    active_connections: u64,
+) -> Option<String> {
+    if active_connections > 0 {
+        Some(fill(
+            texts.update_active_connections_hint,
+            &[("count", &active_connections.to_string())],
+        ))
+    } else if routing_in_use {
+        Some(texts.update_routing_hint.to_string())
+    } else {
+        None
+    }
 }
 
 // ─── 模型 → 托盘面板 ───────────────────────────────────────────────────────────
@@ -3326,6 +3647,10 @@ pub(crate) fn routing_in_use(app_state: &AppState) -> bool {
 pub struct PanelModel {
     /// 自动更新已下好新版本：点了重启安装。
     pub update: Option<PanelLink>,
+    /// 当前代理活跃请求与在途 WS 对话总数，前端据此决定是否弹出更新二次确认。
+    pub active_connections: u64,
+    /// 有应用在用路由服务或存在活跃连接时，更新按钮的警示说明。
+    pub update_routing_hint: Option<String>,
     pub problems: Vec<PanelLink>,
     pub feedback: Option<String>,
     /// LuchiKey 登录状态、可用余额与快捷导航入口。
@@ -3572,14 +3897,19 @@ fn panel_rows(
 
 pub(crate) fn collect_panel_model(app_state: &AppState) -> Result<PanelModel, AppError> {
     let texts = TrayTexts::current();
-    let (snapshots, status) = collect_status(app_state, &texts)?;
+    let (snapshots, provider_rows_by_app, status) = collect_status_with_rows(app_state, &texts)?;
+    let active_connections =
+        futures::executor::block_on(app_state.proxy_service.active_request_count());
     let now = chrono::Local::now();
+    let empty_rows = indexmap::IndexMap::new();
 
     let mut apps = Vec::with_capacity(snapshots.len());
     for snapshot in &snapshots {
         let app = snapshot.app.as_str();
-        let providers = app_state.db.get_provider_rows(&snapshot.app)?.readable;
-        let (header, rows) = panel_rows(&app_state.usage_cache, &texts, snapshot, &providers, now);
+        let providers = provider_rows_by_app
+            .get(&snapshot.app)
+            .unwrap_or(&empty_rows);
+        let (header, rows) = panel_rows(&app_state.usage_cache, &texts, snapshot, providers, now);
         let quota = snapshot
             .quota
             .as_ref()
@@ -3615,11 +3945,16 @@ pub(crate) fn collect_panel_model(app_state: &AppState) -> Result<PanelModel, Ap
         });
     }
 
+    let update_routing_hint =
+        format_update_routing_hint(&texts, status.routing_in_use, active_connections);
+
     Ok(PanelModel {
         update: status.update_ready.as_ref().map(|version| PanelLink {
             id: INSTALL_UPDATE_ID.to_string(),
             text: fill(texts.install_update, &[("version", version)]),
         }),
+        active_connections,
+        update_routing_hint,
         problems: status
             .problems
             .iter()
@@ -3719,30 +4054,37 @@ struct BuiltTrayMenu {
     status: MenuStatus,
 }
 
-fn build_tray_menu_payload(
+fn build_tray_menu_from_collected(
     app: &tauri::AppHandle,
-    app_state: &AppState,
+    texts: TrayTexts,
+    snapshots: &[AppSnapshot],
+    status: MenuStatus,
 ) -> Result<BuiltTrayMenu, AppError> {
-    let texts = TrayTexts::current();
-    let model = collect_model(app_state, &texts)?;
+    let entries = build_menu_model(
+        &texts,
+        &status,
+        snapshots,
+        crate::lightweight::is_lightweight_mode(),
+        chrono::Local::now(),
+    );
 
     let mut handles = HashMap::new();
     let mut builder = MenuBuilder::new(app);
     // Linux 点图标只能出原生菜单，最上面放一项打开托盘面板。
     #[cfg(target_os = "linux")]
     {
-        let texts = crate::tray_panel::PanelTexts::current();
+        let panel_texts = crate::tray_panel::PanelTexts::current();
         let item = MenuItem::with_id(
             app,
             crate::tray_panel::OPEN_PANEL_ID,
-            texts.open_panel,
+            panel_texts.open_panel,
             true,
             None::<&str>,
         )
         .map_err(menu_error)?;
         builder = builder.item(&item).separator();
     }
-    for entry in &model.entries {
+    for entry in &entries {
         builder = match attach_entry(app, entry, &mut handles)? {
             Some(item) => builder.item(&item),
             None => builder.separator(),
@@ -3753,23 +4095,17 @@ fn build_tray_menu_payload(
         menu,
         handles,
         texts,
-        status: model.status,
+        status,
     })
 }
 
-/// 创建初始动态托盘菜单（供启动阶段构造 `TrayIconBuilder` 使用）。
-pub fn create_tray_menu(
+fn build_tray_menu_payload(
     app: &tauri::AppHandle,
     app_state: &AppState,
-) -> Result<Menu<tauri::Wry>, AppError> {
-    let built = build_tray_menu_payload(app, app_state)?;
-    #[cfg(target_os = "windows")]
-    crate::tray_compat::remember_native_menu(&built.menu);
-
-    *TRAY_SECTION_SUBMENUS.lock_recover() = built.handles;
-    update_problem_indicator(app, &built.texts, &built.status.problems);
-    *LAST_STATUS.lock_recover() = built.status;
-    Ok(built.menu)
+) -> Result<BuiltTrayMenu, AppError> {
+    let texts = TrayTexts::current();
+    let (snapshots, status) = collect_status(app_state, &texts)?;
+    build_tray_menu_from_collected(app, texts, &snapshots, status)
 }
 
 // ─── 图标圆点和悬停提示 ───────────────────────────────────────────────────────
@@ -4210,44 +4546,13 @@ fn apply_problem_indicator_on_main_thread(
     apply_indicator_snapshot_on_main_thread(app, generation, has_dot, light_theme, tooltip);
 }
 
-/// 问题区有内容时托盘图标加圆点、悬停提示写第一条问题（macOS 不设提示，见
-/// `TRAY_TOOLTIP_ENABLED`）；问题都消失后换回原图标和提示。只在变了时才动（Linux 每次换图标
-/// 都要写临时文件）。
-fn update_problem_indicator(app: &tauri::AppHandle, texts: &TrayTexts, problems: &[TrayProblem]) {
-    let has_dot = !problems.is_empty();
-    let light_theme = tray_uses_light_theme();
-    let tooltip = if TRAY_TOOLTIP_ENABLED {
-        tray_tooltip(texts, problems)
-    } else {
-        String::new()
-    };
-    *DESIRED_PROBLEM_INDICATOR.lock_recover() = Some((has_dot, tooltip.clone()));
-    // 启动时第一次建菜单那会儿托盘图标还没建，等下一次重建。
-    if app.tray_by_id(TRAY_ID).is_none() {
-        return;
-    }
-    let generation = INDICATOR_GENERATION.fetch_add(1, Ordering::AcqRel) + 1;
-    let app_for_main = app.clone();
-    if let Err(e) = app.run_on_main_thread(move || {
-        apply_indicator_snapshot_on_main_thread(
-            &app_for_main,
-            generation,
-            has_dot,
-            light_theme,
-            tooltip,
-        );
-    }) {
-        log::warn!("[Tray] 派发托盘图标更新到主线程失败: {e}");
-    }
-}
-
 /// 就地更新各应用行的标题（额度变化时走这条），避免 `set_menu` 关掉用户正开着的菜单。
 /// 句柄由上一次 `create_tray_menu` 填充；为空（从未构建过菜单）时无事发生。
 fn update_tray_usage_labels(app: &tauri::AppHandle) {
-    // Linux（AppIndicator）上 `Submenu::set_text` 不稳，标题会变空（#3385）：一律整菜单重建。
+    // Linux（AppIndicator）上 `Submenu::set_text` 不稳，标题会变空（#3385）：走非阻塞防抖全量重建。
     #[cfg(target_os = "linux")]
     {
-        refresh_tray_menu(app);
+        schedule_tray_refresh(app);
     }
     #[cfg(not(target_os = "linux"))]
     {
@@ -4260,7 +4565,7 @@ fn update_tray_usage_labels(app: &tauri::AppHandle) {
             return;
         };
         let texts = TrayTexts::current();
-        let Ok((snapshots, _)) = collect_snapshots(app_state.inner(), &texts) else {
+        let Ok((snapshots, _, _)) = collect_snapshots_with_rows(app_state.inner(), &texts) else {
             return;
         };
         // 先拷出句柄再改标题：`set_text` 要回主线程执行，不能拿着锁等。
@@ -4391,16 +4696,10 @@ fn commit_tray_update_on_main_thread(
 
 fn dispatch_tray_update(app: &tauri::AppHandle, force_style: bool) {
     if let Some((generation, update)) = prepare_tray_update(app, force_style) {
-        let app_for_main = app.clone();
-        if let Err(e) = app.run_on_main_thread(move || {
-            if let Err(err) = commit_tray_update_on_main_thread(&app_for_main, generation, update) {
-                log::error!("{err}");
-            }
-        }) {
-            log::error!("派发托盘菜单更新到主线程失败: {e}");
-        }
+        dispatch_prepared_tray_update(app, generation, update);
+    } else {
+        crate::tray_panel::notify_changed(app);
     }
-    crate::tray_panel::notify_changed(app);
 }
 
 pub(crate) async fn refresh_tray_menu_async(app: &tauri::AppHandle) -> Result<bool, String> {
@@ -4509,17 +4808,68 @@ pub fn schedule_tray_status_check(app: &tauri::AppHandle) {
     tauri::async_runtime::spawn_blocking(move || refresh_tray_if_status_changed(&app));
 }
 
+/// 仅在采集期间没有更晚启动的托盘重建时原子递增并认领下一代代数，防止过期快照覆盖并发更新。
+fn try_claim_unchanged_generation(counter: &AtomicU64, observed_before: u64) -> Option<u64> {
+    let next = observed_before + 1;
+    counter
+        .compare_exchange(observed_before, next, Ordering::AcqRel, Ordering::Acquire)
+        .ok()
+        .map(|_| next)
+}
+
+fn dispatch_prepared_tray_update(
+    app: &tauri::AppHandle,
+    generation: u64,
+    update: PreparedTrayUpdate,
+) {
+    let app_for_main = app.clone();
+    if let Err(e) = app.run_on_main_thread(move || {
+        if let Err(err) = commit_tray_update_on_main_thread(&app_for_main, generation, update) {
+            log::error!("{err}");
+        }
+    }) {
+        log::error!("派发托盘菜单更新到主线程失败: {e}");
+    }
+    crate::tray_panel::notify_changed(app);
+}
+
 fn refresh_tray_if_status_changed(app: &tauri::AppHandle) {
     let Some(state) = app.try_state::<AppState>() else {
         return;
     };
+    let generation_before = MENU_GENERATION.load(Ordering::Acquire);
     let texts = TrayTexts::current();
-    let Ok((_, status)) = collect_status(state.inner(), &texts) else {
+    let Ok((snapshots, status)) = collect_status(state.inner(), &texts) else {
         return;
     };
-    if *LAST_STATUS.lock_recover() != status {
-        refresh_tray_menu(app);
+    if *LAST_STATUS.lock_recover() == status {
+        return;
     }
+    // 复用刚刚采集好的 `(snapshots, status)` 直接构建提交，消除二次查库与 7 份账号 JSON 重复读盘；
+    // 若采集期间已有更晚发起的托盘重建，则放弃本次旧快照，交由更新一代提交。
+    let Some(generation) = try_claim_unchanged_generation(&MENU_GENERATION, generation_before)
+    else {
+        return;
+    };
+    let prepared = if crate::tray_panel::uses_native_menu() {
+        match build_tray_menu_from_collected(app, texts, &snapshots, status) {
+            Ok(built) => PreparedTrayUpdate::Native {
+                built,
+                force_style: false,
+            },
+            Err(e) => {
+                log::error!("创建托盘菜单失败: {e}");
+                return;
+            }
+        }
+    } else {
+        PreparedTrayUpdate::Panel {
+            texts,
+            status,
+            force_style: false,
+        }
+    };
+    dispatch_prepared_tray_update(app, generation, prepared);
 }
 
 // ─── 点击 ────────────────────────────────────────────────────────────────────
@@ -5167,6 +5517,104 @@ fn toggle_lightweight_mode_blocking(app: &tauri::AppHandle) -> Result<(), String
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayInstallMode {
+    /// 常规托盘点击：若存在活跃连接且主窗口存活，改为唤主窗弹二次确认。
+    CheckActiveThenInstall,
+    /// 已在托盘面板二次确认：等待活跃请求排空后再安装。
+    WaitForActive,
+    /// 已在托盘面板二次确认：立即安装，不再回弹确认。
+    Immediate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayInstallAction {
+    ConfirmInMainWindow { active_connections: u64 },
+    Install { wait_for_active: Option<bool> },
+}
+
+fn plan_tray_install_action(
+    mode: TrayInstallMode,
+    active_connections: u64,
+    has_main_window: bool,
+) -> TrayInstallAction {
+    match mode {
+        TrayInstallMode::WaitForActive => TrayInstallAction::Install {
+            wait_for_active: Some(true),
+        },
+        TrayInstallMode::Immediate => TrayInstallAction::Install {
+            wait_for_active: Some(false),
+        },
+        TrayInstallMode::CheckActiveThenInstall => {
+            if active_connections > 0 && has_main_window {
+                TrayInstallAction::ConfirmInMainWindow { active_connections }
+            } else if active_connections > 0 {
+                // 轻量模式无主窗口可承接确认弹窗时，仍等待活跃请求排空再重启
+                TrayInstallAction::Install {
+                    wait_for_active: Some(true),
+                }
+            } else {
+                TrayInstallAction::Install {
+                    wait_for_active: Some(false),
+                }
+            }
+        }
+    }
+}
+
+fn spawn_tray_install_update(app: &tauri::AppHandle, mode: TrayInstallMode) {
+    // 弹窗或关于页已经在装了：这次点击什么都不做
+    if crate::app_update::is_installing() {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let active_connections = match app.try_state::<AppState>() {
+            Some(state) => state.proxy_service.active_request_count().await,
+            None => 0,
+        };
+        let has_main_window = app.get_webview_window("main").is_some();
+        let wait_for_active =
+            match plan_tray_install_action(mode, active_connections, has_main_window) {
+                TrayInstallAction::ConfirmInMainWindow { active_connections } => {
+                    let reveal_app = app.clone();
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        show_main_window(&reveal_app);
+                    })
+                    .await;
+                    if let Err(e) = app.emit(
+                        UPDATE_CONFIRM_INSTALL_EVENT,
+                        serde_json::json!({ "activeConnections": active_connections }),
+                    ) {
+                        log::error!("发射 {UPDATE_CONFIRM_INSTALL_EVENT} 事件失败: {e}");
+                        Some(true)
+                    } else {
+                        return;
+                    }
+                }
+                TrayInstallAction::Install { wait_for_active } => wait_for_active,
+            };
+
+        if let Err(e) =
+            crate::commands::install_update_and_restart(app.clone(), wait_for_active).await
+        {
+            log::error!("托盘安装更新失败: {e}");
+            // 失败原因只有主界面能说清：打开关于页，用户在那里重试会看到报错
+            let nav_app = app.clone();
+            let _ = tauri::async_runtime::spawn_blocking(move || {
+                navigate(
+                    &nav_app,
+                    TrayNavigation {
+                        section: Some("about".to_string()),
+                        ..Default::default()
+                    },
+                );
+            })
+            .await;
+        }
+    });
+}
+
 /// 供 `tray_panel_action`（已在阻塞线程池运行）同步执行托盘面板动作并向前端返回真实结果，
 /// 任何供应商切换、项目应用、轻量模式、外链打开、主窗口恢复或非法动作失败都不会被静默吞掉。
 pub(crate) fn handle_tray_panel_action_blocking(
@@ -5178,25 +5626,15 @@ pub(crate) fn handle_tray_panel_action_blocking(
     match event_id {
         "show_main" => show_main_window_checked(app),
         INSTALL_UPDATE_ID => {
-            if !crate::app_update::is_installing() {
-                let app = app.clone();
-                tauri::async_runtime::spawn(async move {
-                    if let Err(e) = crate::commands::install_update_and_restart(app.clone()).await {
-                        log::error!("托盘安装更新失败: {e}");
-                        let nav_app = app.clone();
-                        let _ = tauri::async_runtime::spawn_blocking(move || {
-                            navigate(
-                                &nav_app,
-                                TrayNavigation {
-                                    section: Some("about".to_string()),
-                                    ..Default::default()
-                                },
-                            );
-                        })
-                        .await;
-                    }
-                });
-            }
+            spawn_tray_install_update(app, TrayInstallMode::CheckActiveThenInstall);
+            Ok(())
+        }
+        INSTALL_UPDATE_WAIT_ID => {
+            spawn_tray_install_update(app, TrayInstallMode::WaitForActive);
+            Ok(())
+        }
+        INSTALL_UPDATE_NOW_ID => {
+            spawn_tray_install_update(app, TrayInstallMode::Immediate);
             Ok(())
         }
         "open_website" => open_website_blocking(app),
@@ -5258,28 +5696,13 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
             }
         }
         INSTALL_UPDATE_ID => {
-            // 弹窗或关于页已经在装了：这次点击什么都不做
-            if crate::app_update::is_installing() {
-                return;
-            }
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                if let Err(e) = crate::commands::install_update_and_restart(app.clone()).await {
-                    log::error!("托盘安装更新失败: {e}");
-                    // 失败原因只有主界面能说清：打开关于页，用户在那里重试会看到报错
-                    let nav_app = app.clone();
-                    let _ = tauri::async_runtime::spawn_blocking(move || {
-                        navigate(
-                            &nav_app,
-                            TrayNavigation {
-                                section: Some("about".to_string()),
-                                ..Default::default()
-                            },
-                        );
-                    })
-                    .await;
-                }
-            });
+            spawn_tray_install_update(app, TrayInstallMode::CheckActiveThenInstall);
+        }
+        INSTALL_UPDATE_WAIT_ID => {
+            spawn_tray_install_update(app, TrayInstallMode::WaitForActive);
+        }
+        INSTALL_UPDATE_NOW_ID => {
+            spawn_tray_install_update(app, TrayInstallMode::Immediate);
         }
         "open_website" => {
             let app = app.clone();
@@ -5324,9 +5747,8 @@ pub fn handle_tray_menu_event(app: &tauri::AppHandle, event_id: &str) {
 static LAST_TRAY_USAGE_REFRESH: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 const MIN_TRAY_USAGE_REFRESH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// 合并多次快速触发的"usage 标题软更新"：批量刷新期间多个 usage 命令
-/// 同时成功时，只会产生一次就地 `set_text` 批量调用。走软更新而不是
-/// `refresh_tray_menu` 整建，避免用户打开中的菜单被 macOS 系统关闭。
+/// 合并多次快速触发的托盘全量刷新：所有 async IPC 热路径及启动占位菜单填充均走此非阻塞防抖入口，
+/// 避免在 Tokio worker 线程同步锁库/读盘阻塞并发请求与 UI 响应。
 static TRAY_REBUILD_SCHEDULED: AtomicBool = AtomicBool::new(false);
 
 pub fn schedule_tray_refresh(app: &tauri::AppHandle) {
@@ -5335,10 +5757,25 @@ pub fn schedule_tray_refresh(app: &tauri::AppHandle) {
     }
     let app = app.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        // 50ms 合窗：让同一轮 React Query / 托盘批量刷新触发的多个写入
-        // 共享一次标题更新。
+        // 50ms 合窗：让同一轮高频切换 / 批量写入共享一次完整托盘刷新。
         std::thread::sleep(std::time::Duration::from_millis(50));
         TRAY_REBUILD_SCHEDULED.store(false, Ordering::Release);
+        refresh_tray_menu(&app);
+    });
+}
+
+/// 合并多次快速触发的「仅额度标题软更新」：走就地 `set_text` 而不整建原生菜单，
+/// 避免批量额度刷新期间把用户正打开的 macOS 原生菜单关掉。
+static TRAY_USAGE_LABEL_REFRESH_SCHEDULED: AtomicBool = AtomicBool::new(false);
+
+fn schedule_tray_usage_refresh(app: &tauri::AppHandle) {
+    if TRAY_USAGE_LABEL_REFRESH_SCHEDULED.swap(true, Ordering::AcqRel) {
+        return;
+    }
+    let app = app.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        TRAY_USAGE_LABEL_REFRESH_SCHEDULED.store(false, Ordering::Release);
         update_tray_usage_labels(&app);
     });
 }
@@ -5407,8 +5844,8 @@ fn collect_failed_usage_targets_for_app(
     app_type: &AppType,
     push_unique: &mut impl FnMut(TrayUsageTarget),
 ) {
-    let rows = match app_state.db.get_provider_rows(app_type) {
-        Ok(rows) => rows.readable,
+    let rows = match load_tray_provider_rows(&app_state.db, app_type) {
+        Ok(rows) => rows,
         Err(e) => {
             log::warn!("[Tray] 读取{}供应商失败: {e}", app_type.display_name());
             return;
@@ -5455,8 +5892,8 @@ fn collect_retry_usage_targets(
 
     match (requested_app, requested_provider_id) {
         (Some(app_type), Some(pid)) => {
-            let rows = match app_state.db.get_provider_rows(&app_type) {
-                Ok(rows) => rows.readable,
+            let rows = match load_tray_provider_rows(&app_state.db, &app_type) {
+                Ok(rows) => rows,
                 Err(e) => {
                     log::warn!("[Tray] 读取{}供应商失败: {e}", app_type.display_name());
                     return targets;
@@ -5500,8 +5937,8 @@ fn collect_retry_usage_targets(
         }
         (None, Some(pid)) => {
             for app_type in shown_tray_apps(settings) {
-                let rows = match app_state.db.get_provider_rows(&app_type) {
-                    Ok(rows) => rows.readable,
+                let rows = match load_tray_provider_rows(&app_state.db, &app_type) {
+                    Ok(rows) => rows,
                     Err(e) => {
                         log::warn!("[Tray] 读取{}供应商失败: {e}", app_type.display_name());
                         continue;
@@ -5667,7 +6104,7 @@ pub(crate) async fn retry_usage_in_tray(
         .map(|target| execute_tray_usage_target(app, target, true));
     join_all(usage_futures).await;
 
-    schedule_tray_refresh(app);
+    schedule_tray_usage_refresh(app);
     crate::tray_panel::notify_changed(app);
     Ok(())
 }
@@ -5819,8 +6256,8 @@ pub(crate) async fn refresh_panel_provider_usage(app: &tauri::AppHandle) {
         let official_manual_only = settings.official_quota_manual_only;
         let mut due = Vec::new();
         for app_type in shown_tray_apps(&settings) {
-            let rows = match db.get_provider_rows(&app_type) {
-                Ok(rows) => rows.readable,
+            let rows = match load_tray_provider_rows(&db, &app_type) {
+                Ok(rows) => rows,
                 Err(e) => {
                     log::warn!("[Tray] 读取{}供应商失败: {e}", app_type.display_name());
                     continue;
@@ -6331,5 +6768,192 @@ mod luchikey_summary_tests {
 
         crate::settings::set_current_provider(&AppType::Claude, None).unwrap();
         crate::settings::set_current_provider(&AppType::Codex, None).unwrap();
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn panel_model_exposes_active_connections_and_update_routing_hint() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        // 1. 活跃连接数 > 0 优先展示带连接数的警示；活跃为 0 且在用路由展示路由警示；均无则为 None。
+        for &lang in crate::settings::LANGUAGES {
+            let texts = TrayTexts::from_language(lang);
+            assert_eq!(format_update_routing_hint(&texts, false, 0), None);
+            let routing_hint =
+                format_update_routing_hint(&texts, true, 0).expect("routing hint");
+            assert_eq!(routing_hint, texts.update_routing_hint);
+            let active_hint =
+                format_update_routing_hint(&texts, true, 3).expect("active hint");
+            assert!(
+                active_hint.contains('3'),
+                "locale {lang} active hint must include connection count: {active_hint}"
+            );
+            assert_ne!(active_hint, routing_hint, "{lang}");
+        }
+
+        // 2. PanelModel JSON 导出 camelCase 字段 `activeConnections` 与 `updateRoutingHint`。
+        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+        let state = AppState::new(db);
+        let model = collect_panel_model(&state).expect("collect panel model");
+        assert_eq!(model.active_connections, 0);
+        assert_eq!(model.update_routing_hint, None);
+        let json = serde_json::to_value(&model).expect("serialize PanelModel");
+        assert_eq!(json["activeConnections"], serde_json::json!(0));
+        assert!(json.get("updateRoutingHint").is_some());
+    }
+
+    #[test]
+    fn native_tray_install_update_warns_when_routing_in_use_and_plans_confirm() {
+        let now = chrono::Local::now();
+        for &lang in crate::settings::LANGUAGES {
+            let texts = TrayTexts::from_language(lang);
+            let idle_status = MenuStatus {
+                update_ready: Some("1.0.76".to_string()),
+                routing_in_use: false,
+                ..Default::default()
+            };
+            let idle_menu = build_menu_model(&texts, &idle_status, &[], false, now);
+            let idle_text = idle_menu
+                .iter()
+                .find_map(|entry| match entry {
+                    TrayEntry::Item { id, text, .. } if id == INSTALL_UPDATE_ID => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .expect("idle install update item");
+            assert!(idle_text.contains("1.0.76"), "{lang}: {idle_text}");
+
+            let busy_status = MenuStatus {
+                update_ready: Some("1.0.76".to_string()),
+                routing_in_use: true,
+                ..Default::default()
+            };
+            let busy_menu = build_menu_model(&texts, &busy_status, &[], false, now);
+            let busy_text = busy_menu
+                .iter()
+                .find_map(|entry| match entry {
+                    TrayEntry::Item { id, text, .. } if id == INSTALL_UPDATE_ID => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .expect("busy install update item");
+            assert!(busy_text.contains("1.0.76"), "{lang}: {busy_text}");
+            assert_ne!(
+                idle_text, busy_text,
+                "locale {lang} must warn on install_update when routing_in_use"
+            );
+        }
+
+        // 原生托盘点击安装决策：有活跃连接且主窗存活 -> 唤主窗发 confirm；无主窗但活跃 -> 排空安装；归零 -> 立即安装；
+        // 托盘面板确认后的 wait/now -> 直达安装不回弹 confirm。
+        assert_eq!(
+            plan_tray_install_action(TrayInstallMode::CheckActiveThenInstall, 2, true),
+            TrayInstallAction::ConfirmInMainWindow {
+                active_connections: 2
+            }
+        );
+        assert_eq!(
+            plan_tray_install_action(TrayInstallMode::CheckActiveThenInstall, 2, false),
+            TrayInstallAction::Install {
+                wait_for_active: Some(true)
+            }
+        );
+        assert_eq!(
+            plan_tray_install_action(TrayInstallMode::CheckActiveThenInstall, 0, true),
+            TrayInstallAction::Install {
+                wait_for_active: Some(false)
+            }
+        );
+        assert_eq!(
+            plan_tray_install_action(TrayInstallMode::WaitForActive, 5, true),
+            TrayInstallAction::Install {
+                wait_for_active: Some(true)
+            }
+        );
+        assert_eq!(
+            plan_tray_install_action(TrayInstallMode::Immediate, 5, true),
+            TrayInstallAction::Install {
+                wait_for_active: Some(false)
+            }
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn tray_snapshot_reuses_rows_via_read_conn_and_generation_cas_blocks_stale_commit() {
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = std::sync::Arc::new(crate::database::Database::memory().unwrap());
+        let good = Provider::with_id(
+            "good-claude".into(),
+            "Good Claude".into(),
+            serde_json::json!({ "env": {} }),
+            None,
+        );
+        let broken = Provider::with_id(
+            "broken-claude".into(),
+            "Broken Claude".into(),
+            serde_json::json!({ "env": {} }),
+            None,
+        );
+        db.save_provider(&AppType::Claude, &good).unwrap();
+        db.save_provider(&AppType::Claude, &broken).unwrap();
+        db.conn
+            .lock()
+            .unwrap()
+            .execute(
+                "UPDATE providers SET meta = '{' WHERE app_type = 'claude' AND id = 'broken-claude'",
+                [],
+            )
+            .unwrap();
+        crate::settings::set_current_provider(&AppType::Claude, Some("good-claude")).unwrap();
+
+        // 1. 只读快照经 `read_conn()` 跳过坏行并返回可读行，且 `collect_status_with_rows` 透传同一份 rows 供面板复用。
+        let state = AppState::new(db);
+        let texts = TrayTexts::from_language("zh");
+        let (snapshots, rows_by_app, _status) =
+            collect_status_with_rows(&state, &texts).expect("collect status with rows");
+        let claude_snapshot = snapshots
+            .iter()
+            .find(|s| s.app == AppType::Claude)
+            .expect("claude snapshot");
+        let claude_rows = rows_by_app
+            .get(&AppType::Claude)
+            .expect("claude rows passed through");
+        assert!(claude_rows.contains_key("good-claude"));
+        assert!(
+            !claude_rows.contains_key("broken-claude"),
+            "corrupted JSON row must be skipped identically to get_provider_rows"
+        );
+        assert_eq!(claude_snapshot.providers.len(), claude_rows.len());
+
+        let panel = collect_panel_model(&state).expect("collect panel model");
+        let claude_panel = panel
+            .apps
+            .iter()
+            .find(|a| a.app == "claude")
+            .expect("claude panel");
+        assert_eq!(claude_panel.current.as_deref(), Some("Good Claude"));
+        assert!(claude_panel
+            .rows
+            .iter()
+            .any(|row| row.id == "prov:claude:good-claude" && row.checked));
+
+        // 2. `refresh_tray_if_status_changed` 的代数 CAS：无并发重建时直接认领下一代；
+        //    若采集期间已有更晚发起的重建推进了代数，则拒绝提交过期快照。
+        let counter = AtomicU64::new(7);
+        assert_eq!(try_claim_unchanged_generation(&counter, 7), Some(8));
+        assert_eq!(counter.load(Ordering::Acquire), 8);
+        assert_eq!(
+            try_claim_unchanged_generation(&counter, 7),
+            None,
+            "stale snapshot must not overwrite a newer generation"
+        );
+
+        crate::settings::set_current_provider(&AppType::Claude, None).unwrap();
     }
 }

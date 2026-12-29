@@ -18,13 +18,24 @@ const mocks = vi.hoisted(() => ({
     downloading: false,
     ready: null as { version: string } | null,
     routingInUse: false,
+    activeConnections: 0,
   },
   checkForUpdate: vi.fn(),
   downloadAppUpdate: vi.fn(),
+  toastError: vi.fn(),
 }));
 
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn(async () => () => {}),
+}));
+
+vi.mock("@/lib/toast", () => ({
+  toast: {
+    error: mocks.toastError,
+    success: vi.fn(),
+    info: vi.fn(),
+    warning: vi.fn(),
+  },
 }));
 
 vi.mock("@/lib/api/settings", () => ({
@@ -61,9 +72,11 @@ describe("UpdateProvider auto update", () => {
     mocks.status.ready = null;
     mocks.status.enabled = false;
     mocks.status.downloading = false;
+    mocks.status.activeConnections = 0;
     mocks.checkForUpdate.mockReset();
     mocks.downloadAppUpdate.mockReset();
     mocks.downloadAppUpdate.mockResolvedValue(null);
+    mocks.toastError.mockReset();
   });
 
   afterEach(() => {
@@ -459,5 +472,56 @@ describe("UpdateProvider auto update", () => {
       await ctx.refreshAutoUpdate();
     });
     expect(latestProgress).toBeNull();
+  });
+
+  it("keeps silent auto-download failures quiet by default, exposes activeConnections, and listens for app-update-confirm-install", async () => {
+    const spy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      handlers.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+    mocks.status.activeConnections = 3;
+    mocks.downloadAppUpdate.mockRejectedValue(new Error("mirror timeout"));
+
+    try {
+      render(
+        <UpdateProvider enabled>
+          <Probe />
+        </UpdateProvider>,
+      );
+
+      await waitFor(() => {
+        expect(ctx.activeConnections).toBe(3);
+        expect(handlers.has("app-update-confirm-install")).toBe(true);
+      });
+
+      // Default silent=true: records error without popping red toast.error
+      await act(async () => {
+        await ctx.startAutoDownload();
+      });
+      expect(ctx.error).toBe("mirror timeout");
+      expect(mocks.toastError).not.toHaveBeenCalled();
+
+      // Explicit silent=false: pops toast.error
+      await act(async () => {
+        await ctx.startAutoDownload({ silent: false });
+      });
+      expect(mocks.toastError).toHaveBeenCalledTimes(1);
+
+      // Native tray active-connection confirmation event
+      act(() => {
+        handlers.get("app-update-confirm-install")?.({
+          payload: { activeConnections: 2 },
+        });
+      });
+      expect(ctx.pendingConfirmInstall).toEqual({ activeConnections: 2 });
+      act(() => {
+        ctx.dismissConfirmInstall();
+      });
+      expect(ctx.pendingConfirmInstall).toBeNull();
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

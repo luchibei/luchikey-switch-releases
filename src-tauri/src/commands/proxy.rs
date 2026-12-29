@@ -96,7 +96,7 @@ pub async fn set_proxy_takeover_for_app(
     } else {
         crate::mode::controller::exit(state.inner(), &app).await?;
     }
-    crate::tray::refresh_tray_menu(&app_handle);
+    crate::tray::schedule_tray_refresh(&app_handle);
     crate::commands::sync_grok_desktop_after_mode_change(&app_handle, &app).await;
     Ok(())
 }
@@ -149,7 +149,7 @@ pub async fn set_proxy_route(
     let app = require_mode_app(&app_type)?;
     let result = crate::mode::controller::set_route(state.inner(), &app, &provider_id).await;
     // 已经在路由 / 聚合模式时换的是正在用的那家，托盘跟着变
-    crate::tray::refresh_tray_menu(&app_handle);
+    crate::tray::schedule_tray_refresh(&app_handle);
     // 直连模式下只是记下来，正在用的那家没变
     if result.is_ok() && crate::mode::current::is_proxy(&app) {
         crate::commands::sync_grok_desktop_after_mode_change(&app_handle, &app).await;
@@ -173,7 +173,7 @@ pub async fn exit_proxy_apps_in_mode(
 ) -> Result<Vec<String>, String> {
     let result = crate::mode::controller::exit_apps_in_mode(state.inner(), stack).await;
     if result.is_ok() {
-        crate::tray::refresh_tray_menu(&app_handle);
+        crate::tray::schedule_tray_refresh(&app_handle);
     }
     result
 }
@@ -229,7 +229,7 @@ pub async fn set_proxy_stack_member(
         crate::mode::controller::set_stack_member(state.inner(), &app, &provider_id, enabled).await;
     // 托盘的聚合子菜单只列名单成员；部分写入也已经改了名单，一律重建。
     // 不重建的话，托盘里还列着刚移出的那家，点一下会把它重新加回并设为默认
-    crate::tray::refresh_tray_menu(&app_handle);
+    crate::tray::schedule_tray_refresh(&app_handle);
     result
 }
 

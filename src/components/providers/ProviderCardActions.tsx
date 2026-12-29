@@ -224,7 +224,9 @@ export function ProviderCardActions({
           )}
           {onTest && (
             <DropdownMenuItem disabled={isTesting} onSelect={onTest}>
-              {isTesting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {isTesting && (
+                <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+              )}
               {t("provider.connectivityCheck")}
             </DropdownMenuItem>
           )}
@@ -333,6 +335,7 @@ function PrimaryButton({
 }) {
   const { t } = useTranslation();
   const inShell = useInLuchiKeyShell();
+  const isDisabled = Boolean(button.disabled || button.loading);
   if (inShell && button.key === "switch") {
     // LuchiKey 外壳里（效果图 D-Tool）：直连页的「切换」是带字的浅蓝胶囊「▶ 启用」
     return (
@@ -341,6 +344,8 @@ function PrimaryButton({
           variant="soft"
           size="sm"
           icon={Play}
+          loading={button.loading}
+          disabled={isDisabled}
           aria-label={t("luchikey.tools.enableProvider", {
             name: providerName,
           })}
@@ -352,12 +357,22 @@ function PrimaryButton({
     );
   }
   const Icon = BUTTON_ICON[button.key] ?? CircleDot;
-  const icon = <Icon className="h-4 w-4" strokeWidth={1.5} />;
+  const icon = button.loading ? (
+    <Loader2
+      aria-hidden="true"
+      className="h-4 w-4 motion-safe:animate-spin"
+      strokeWidth={1.5}
+    />
+  ) : (
+    <Icon className="h-4 w-4" strokeWidth={1.5} />
+  );
   return (
     <IconAction tip={button.label} disabledReason={button.disabledReason}>
       <Button
         variant="quiet"
         size="icon-compact"
+        disabled={isDisabled}
+        aria-busy={button.loading || undefined}
         aria-label={button.label}
         onClick={button.onClick}
       >

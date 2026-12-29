@@ -1388,30 +1388,78 @@ fn sse_data_starts_output(event_name: Option<&str>, data: &str) -> bool {
 
 struct SseUsageFinishGuard {
     collector: Option<SseUsageCollector>,
+    sse: SseBuffer,
+    tag: &'static str,
+    /// Un-inspected chunk yielded to downstream before SSE/JSON parsing (when `terminal_hook`
+    /// is `None`). Retained here so dropping the stream right at a `yield` suspension point
+    /// still feeds final usage events into `collector` before `collector.finish()`.
+    pending_chunk: Option<Bytes>,
 }
 
 impl SseUsageFinishGuard {
-    fn new(collector: SseUsageCollector) -> Self {
+    fn new(collector: Option<SseUsageCollector>, sse: SseBuffer, tag: &'static str) -> Self {
         Self {
-            collector: Some(collector),
+            collector,
+            sse,
+            tag,
+            pending_chunk: None,
         }
     }
 
     fn disarm(&mut self) {
         self.collector = None;
+        self.pending_chunk = None;
     }
 }
 
 impl Drop for SseUsageFinishGuard {
     fn drop(&mut self) {
-        if let Some(collector) = self.collector.take() {
-            if let Ok(handle) = tokio::runtime::Handle::try_current() {
-                handle.spawn(async move {
-                    collector.finish().await;
-                });
-            } else {
-                log::warn!("SSE 用量收尾保护触发时 Tokio runtime 不可用，跳过异步 finish");
-            }
+        let Some(collector) = self.collector.take() else {
+            return;
+        };
+        let mut sse = std::mem::take(&mut self.sse);
+        let pending_chunk = self.pending_chunk.take();
+        let tag = self.tag;
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                let mut tracker = SuccessTerminalTracker::default();
+                let mut events = Vec::new();
+                let collector_opt = Some(collector.clone());
+                if let Some(chunk) = pending_chunk {
+                    sse.push_bytes(&chunk);
+                    while let Some(block) = sse.next_block() {
+                        let inspection = inspect_sse_event_block_sync(
+                            tag,
+                            block,
+                            &collector_opt,
+                            false,
+                            &mut tracker,
+                        );
+                        if let Some(event) = inspection.push_event {
+                            events.push(event);
+                        }
+                    }
+                }
+                let tail = sse.take_tail();
+                if !tail.trim().is_empty() {
+                    let inspection = inspect_sse_event_block_sync(
+                        tag,
+                        &tail,
+                        &collector_opt,
+                        false,
+                        &mut tracker,
+                    );
+                    if let Some(event) = inspection.push_event {
+                        events.push(event);
+                    }
+                }
+                for event in events {
+                    collector.push(event).await;
+                }
+                collector.finish().await;
+            });
+        } else {
+            log::warn!("SSE 用量收尾保护触发时 Tokio runtime 不可用，跳过异步 finish");
         }
     }
 }
@@ -2095,20 +2143,23 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
         let _conn_guard = connection_guard;
-        let mut sse = SseBuffer::with_max_pending_bytes(max_pending_sse_bytes);
         let mut error_sanitizer = SseErrorSanitizer::new(
             max_pending_sse_bytes.min(MAX_PENDING_ERROR_SANITIZE_BYTES),
         );
-        let mut collector = usage_collector;
         let mut terminal_hook = terminal_hook;
         let mut terminal_tracker = SuccessTerminalTracker::default();
-        let mut finish_guard = collector.clone().map(SseUsageFinishGuard::new);
+        let mut finish_guard = SseUsageFinishGuard::new(
+            usage_collector,
+            SseBuffer::with_max_pending_bytes(max_pending_sse_bytes),
+            tag,
+        );
         let force_model = force_response_model
             .map(|m| m.trim().to_string())
             .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("unknown"));
         let mut rewrite_active = force_model.is_some();
-        let inspect_sse_events =
-            collector.is_some() || terminal_hook.is_some() || log::log_enabled!(log::Level::Debug);
+        let inspect_sse_events = finish_guard.collector.is_some()
+            || terminal_hook.is_some()
+            || log::log_enabled!(log::Level::Debug);
         let mut sse_overflow_warned = false;
         let mut is_first_chunk = true;
 
@@ -2165,20 +2216,20 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                         // 仅在收到 `message_start` 前按完整 SSE event 边界缓冲改写，
                         // 处理完 `message_start` 后立即切回原生透传，避免阻塞后续单行心跳或
                         // 超大事件。
-                        if let Err(e) = sse.try_push_bytes(&bytes) {
+                        if let Err(e) = finish_guard.sse.try_push_bytes(&bytes) {
                             log::error!("[{tag}] SSE model rewrite buffer error: {e}");
                             yield Err(e);
                             break;
                         }
                         loop {
                             let step = {
-                                let Some(block) = sse.next_block() else {
+                                let Some(block) = finish_guard.sse.next_block() else {
                                     break;
                                 };
                                 let inspection = inspect_sse_event_block_sync(
                                     tag,
                                     block,
-                                    &collector,
+                                    &finish_guard.collector,
                                     terminal_hook.is_some(),
                                     &mut terminal_tracker,
                                 );
@@ -2208,7 +2259,9 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                                     hook().await;
                                 }
                             }
-                            if let (Some(c), Some(event)) = (&collector, inspection.push_event) {
+                            if let (Some(c), Some(event)) =
+                                (&finish_guard.collector, inspection.push_event)
+                            {
                                 c.push(event).await;
                             }
                             yield Ok(out_bytes);
@@ -2218,54 +2271,104 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                             }
                         }
                         if !rewrite_active {
-                            let remainder = sse.take_pending_bytes();
+                            let remainder = finish_guard.sse.take_pending_bytes();
                             if !remainder.is_empty() {
-                                if inspect_sse_events {
-                                    sse.push_bytes(&remainder);
-                                    if sse.dropped_oversized_events() > 0 && !sse_overflow_warned {
-                                        sse_overflow_warned = true;
-                                        log::warn!(
-                                            "[{tag}] SSE inspection buffer exceeded {max_pending_sse_bytes} bytes; skipping oversized event(s) and resuming at next delimiter"
-                                        );
-                                    }
-                                    loop {
-                                        let inspection = {
-                                            let Some(block) = sse.next_block() else {
-                                                break;
+                                let remainder_bytes = Bytes::from(remainder);
+                                if terminal_hook.is_some() {
+                                    if inspect_sse_events {
+                                        finish_guard.sse.push_bytes(&remainder_bytes);
+                                        if finish_guard.sse.dropped_oversized_events() > 0
+                                            && !sse_overflow_warned
+                                        {
+                                            sse_overflow_warned = true;
+                                            log::warn!(
+                                                "[{tag}] SSE inspection buffer exceeded {max_pending_sse_bytes} bytes; skipping oversized event(s) and resuming at next delimiter"
+                                            );
+                                        }
+                                        loop {
+                                            let inspection = {
+                                                let Some(block) = finish_guard.sse.next_block()
+                                                else {
+                                                    break;
+                                                };
+                                                inspect_sse_event_block_sync(
+                                                    tag,
+                                                    block,
+                                                    &finish_guard.collector,
+                                                    terminal_hook.is_some(),
+                                                    &mut terminal_tracker,
+                                                )
                                             };
-                                            inspect_sse_event_block_sync(
-                                                tag,
-                                                block,
-                                                &collector,
-                                                terminal_hook.is_some(),
-                                                &mut terminal_tracker,
-                                            )
-                                        };
-                                        if inspection.fire_terminal_hook {
-                                            if let Some(hook) = terminal_hook.take() {
-                                                hook().await;
+                                            if inspection.fire_terminal_hook {
+                                                if let Some(hook) = terminal_hook.take() {
+                                                    hook().await;
+                                                }
+                                            }
+                                            if let (Some(c), Some(event)) =
+                                                (&finish_guard.collector, inspection.push_event)
+                                            {
+                                                c.push(event).await;
                                             }
                                         }
-                                        if let (Some(c), Some(event)) =
-                                            (&collector, inspection.push_event)
+                                    }
+                                    for out in error_sanitizer
+                                        .push(remainder_bytes)
+                                        .into_iter()
+                                        .flatten()
+                                    {
+                                        yield Ok(out);
+                                    }
+                                } else {
+                                    if inspect_sse_events {
+                                        finish_guard.pending_chunk = Some(remainder_bytes.clone());
+                                    }
+                                    for out in error_sanitizer
+                                        .push(remainder_bytes)
+                                        .into_iter()
+                                        .flatten()
+                                    {
+                                        yield Ok(out);
+                                    }
+                                    if let Some(deferred) = finish_guard.pending_chunk.take() {
+                                        finish_guard.sse.push_bytes(&deferred);
+                                        if finish_guard.sse.dropped_oversized_events() > 0
+                                            && !sse_overflow_warned
                                         {
-                                            c.push(event).await;
+                                            sse_overflow_warned = true;
+                                            log::warn!(
+                                                "[{tag}] SSE inspection buffer exceeded {max_pending_sse_bytes} bytes; skipping oversized event(s) and resuming at next delimiter"
+                                            );
+                                        }
+                                        loop {
+                                            let inspection = {
+                                                let Some(block) = finish_guard.sse.next_block()
+                                                else {
+                                                    break;
+                                                };
+                                                inspect_sse_event_block_sync(
+                                                    tag,
+                                                    block,
+                                                    &finish_guard.collector,
+                                                    false,
+                                                    &mut terminal_tracker,
+                                                )
+                                            };
+                                            if let (Some(c), Some(event)) =
+                                                (&finish_guard.collector, inspection.push_event)
+                                            {
+                                                c.push(event).await;
+                                            }
                                         }
                                     }
-                                }
-                                for out in error_sanitizer
-                                    .push(Bytes::from(remainder))
-                                    .into_iter()
-                                    .flatten()
-                                {
-                                    yield Ok(out);
                                 }
                             }
                         }
-                    } else {
+                    } else if terminal_hook.is_some() {
                         if inspect_sse_events {
-                            sse.push_bytes(&bytes);
-                            if sse.dropped_oversized_events() > 0 && !sse_overflow_warned {
+                            finish_guard.sse.push_bytes(&bytes);
+                            if finish_guard.sse.dropped_oversized_events() > 0
+                                && !sse_overflow_warned
+                            {
                                 sse_overflow_warned = true;
                                 log::warn!(
                                     "[{tag}] SSE inspection buffer exceeded {max_pending_sse_bytes} bytes; skipping oversized event(s) and resuming at next delimiter"
@@ -2275,13 +2378,13 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                             // 尝试解析并记录完整的 SSE 事件（借用 &str，无每事件 block.to_string() 拷贝）
                             loop {
                                 let inspection = {
-                                    let Some(block) = sse.next_block() else {
+                                    let Some(block) = finish_guard.sse.next_block() else {
                                         break;
                                     };
                                     inspect_sse_event_block_sync(
                                         tag,
                                         block,
-                                        &collector,
+                                        &finish_guard.collector,
                                         terminal_hook.is_some(),
                                         &mut terminal_tracker,
                                     )
@@ -2291,7 +2394,8 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                                         hook().await;
                                     }
                                 }
-                                if let (Some(c), Some(event)) = (&collector, inspection.push_event)
+                                if let (Some(c), Some(event)) =
+                                    (&finish_guard.collector, inspection.push_event)
                                 {
                                     c.push(event).await;
                                 }
@@ -2300,6 +2404,46 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
 
                         for out in error_sanitizer.push(bytes).into_iter().flatten() {
                             yield Ok(out);
+                        }
+                    } else {
+                        // 无 terminal_hook 时先向客户端 yield 原始 SSE 帧再解析大终结帧（如
+                        // `response.completed` / `message_delta`），消除尾包 JSON 解析阻塞；
+                        // `finish_guard.pending_chunk` 确保客户端在 yield 点直接断开也不丢用量。
+                        if inspect_sse_events {
+                            finish_guard.pending_chunk = Some(bytes.clone());
+                        }
+                        for out in error_sanitizer.push(bytes).into_iter().flatten() {
+                            yield Ok(out);
+                        }
+                        if let Some(deferred) = finish_guard.pending_chunk.take() {
+                            finish_guard.sse.push_bytes(&deferred);
+                            if finish_guard.sse.dropped_oversized_events() > 0
+                                && !sse_overflow_warned
+                            {
+                                sse_overflow_warned = true;
+                                log::warn!(
+                                    "[{tag}] SSE inspection buffer exceeded {max_pending_sse_bytes} bytes; skipping oversized event(s) and resuming at next delimiter"
+                                );
+                            }
+                            loop {
+                                let inspection = {
+                                    let Some(block) = finish_guard.sse.next_block() else {
+                                        break;
+                                    };
+                                    inspect_sse_event_block_sync(
+                                        tag,
+                                        block,
+                                        &finish_guard.collector,
+                                        false,
+                                        &mut terminal_tracker,
+                                    )
+                                };
+                                if let (Some(c), Some(event)) =
+                                    (&finish_guard.collector, inspection.push_event)
+                                {
+                                    c.push(event).await;
+                                }
+                            }
                         }
                     }
                 }
@@ -2314,21 +2458,28 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                     // trailing blank line. Inspect this tail when rewriting models, when a
                     // protocol callback is present, or when collecting usage (Gemini puts
                     // usageMetadata in the last event); otherwise stay lazy.
-                    if let Some(c) = collector.as_ref().filter(|_| sse.dropped_oversized_events() == 0) {
+                    if let Some(c) = finish_guard
+                        .collector
+                        .as_ref()
+                        .filter(|_| finish_guard.sse.dropped_oversized_events() == 0)
+                    {
                         c.upstream_ended();
                     }
-                    if rewrite_active || terminal_hook.is_some() || collector.is_some() {
-                        let tail = sse.take_tail();
+                    if rewrite_active || terminal_hook.is_some() || finish_guard.collector.is_some()
+                    {
+                        let tail = finish_guard.sse.take_tail();
                         if !tail.trim().is_empty() {
                             // The callback is handled below, so only feed the collector here.
                             let inspection = inspect_sse_event_block_sync(
                                 tag,
                                 &tail,
-                                &collector,
+                                &finish_guard.collector,
                                 false,
                                 &mut terminal_tracker,
                             );
-                            if let (Some(c), Some(event)) = (&collector, inspection.push_event) {
+                            if let (Some(c), Some(event)) =
+                                (&finish_guard.collector, inspection.push_event)
+                            {
                                 c.push(event).await;
                             }
                             if terminal_hook.is_some() {
@@ -2393,12 +2544,10 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
             }
         }
 
-        if let Some(c) = collector.take() {
+        if let Some(c) = finish_guard.collector.take() {
             c.finish().await;
         }
-        if let Some(guard) = &mut finish_guard {
-            guard.disarm();
-        }
+        finish_guard.disarm();
     }
 }
 
@@ -4892,6 +5041,73 @@ mod tests {
         assert_eq!(
             sanitize_stream_error_for_log("connection reset by peer"),
             "connection reset by peer"
+        );
+    }
+
+    #[tokio::test]
+    async fn passthrough_without_terminal_hook_yields_large_terminal_frame_before_parsing_and_preserves_usage_on_early_drop(
+    ) {
+        let padding = "x".repeat(600 * 1024);
+        let terminal_frame = format!(
+            "event: response.completed\ndata: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_big\",\"output_text\":\"{padding}\",\"usage\":{{\"input_tokens\":123,\"output_tokens\":45}}}}}}\n\n"
+        );
+        let raw_stream = futures::stream::iter(vec![Ok::<Bytes, std::io::Error>(Bytes::from(
+            terminal_frame.clone(),
+        ))]);
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<Vec<Value>>();
+        let tx_cell = std::sync::Mutex::new(Some(tx));
+        let collector = SseUsageCollector::new(
+            std::time::Instant::now(),
+            Some(crate::proxy::handler_config::codex_stream_usage_event_filter),
+            move |events, _| {
+                if let Some(sender) = tx_cell.lock().unwrap().take() {
+                    let _ = sender.send(events);
+                }
+            },
+        );
+        let collector_probe = collector.clone();
+
+        let logged = create_logged_passthrough_stream_with_terminal_hook(
+            raw_stream,
+            "Codex",
+            Some(collector),
+            StreamingTimeoutConfig {
+                first_byte_timeout: 5,
+                idle_timeout: 5,
+            },
+            None,
+            None,
+        );
+        let mut logged = Box::pin(logged);
+
+        let yielded = logged
+            .next()
+            .await
+            .expect("chunk yielded")
+            .expect("chunk ok");
+        assert_eq!(yielded.as_ref(), terminal_frame.as_bytes());
+        assert!(
+            collector_probe.inner.events.lock().await.head.is_empty(),
+            "large terminal frame must be yielded before JSON usage parsing runs"
+        );
+
+        // Even if the client drops the stream right at the yield suspension point without
+        // polling to EOF, `SseUsageFinishGuard::drop` still parses and finishes usage.
+        drop(logged);
+
+        let collected = tokio::time::timeout(Duration::from_secs(2), rx)
+            .await
+            .expect("collector callback must fire after early drop")
+            .expect("oneshot ok");
+        assert_eq!(collected.len(), 1);
+        assert_eq!(
+            collected[0].pointer("/response/usage/input_tokens"),
+            Some(&serde_json::json!(123))
+        );
+        assert_eq!(
+            collected[0].pointer("/response/usage/output_tokens"),
+            Some(&serde_json::json!(45))
         );
     }
 }

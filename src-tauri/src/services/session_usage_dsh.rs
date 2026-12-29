@@ -1580,6 +1580,7 @@ mod tests {
                 conn: std::sync::Arc::new(std::sync::Mutex::new(
                     rusqlite::Connection::open(path).unwrap(),
                 )),
+                read_conn: None,
                 read_cache: Default::default(),
                 log_count_cache: std::sync::Arc::new(std::sync::Mutex::new(None)),
                 route_revisions: Default::default(),

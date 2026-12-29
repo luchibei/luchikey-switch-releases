@@ -6,6 +6,7 @@ import {
   useCallback,
   useEffect,
   useMemo,
+  useRef,
   useState,
   type RefObject,
 } from "react";
@@ -43,7 +44,14 @@ import {
 import { showDesktopRestartableToast } from "@/utils/desktopRestartToast";
 import { DESKTOP_CAPABLE_APPS } from "@/lib/api/desktopApp";
 import { showSuccessWithDesktopRestart } from "@/lib/grokDesktopSync";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import {
+  isPortBindError,
+  switchToFreeProxyPortAndStart,
+} from "@/components/luchikey/localRoutingOffer";
+import {
+  extractErrorMessage,
+  formatLocalSwitchError,
+} from "@/utils/errorUtils";
 import { Button } from "@/components/ui/button";
 import { Notice } from "@/components/ui/notice";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
@@ -108,6 +116,9 @@ interface SwitchModePanelProps extends ListCallbacks {
   /** 托盘里点了直连下需要路由的那家：到这页后弹同一个「需要路由」对话框 */
   needsRouteRequest?: { providerId: string; nonce: number };
   onNeedsRouteHandled?: () => void;
+  /** 外部请求切到指定模式页签（例如首页本地路由提示直达 route Tab） */
+  requestedView?: { view: AppMode; nonce: number };
+  onRequestedViewHandled?: () => void;
   /** 正在看的那格变了：新增 / 编辑供应商按它选表单布局。需要是稳定的回调 */
   onViewChange?: (app: AppIdWith<"routeMode">, view: AppMode) => void;
 }
@@ -133,6 +144,8 @@ export function SwitchModePanel({
   onDismissStartupFailure,
   needsRouteRequest,
   onNeedsRouteHandled,
+  requestedView,
+  onRequestedViewHandled,
   onViewChange,
   ...listCallbacks
 }: SwitchModePanelProps) {
@@ -159,9 +172,22 @@ export function SwitchModePanel({
   // 离开页面再回来、或生效的模式变了，一律落在生效的那格（「查看中」不持久化）
   const [view, setView] = useState<AppMode>(active);
   const [searchSlot, setSearchSlot] = useState<HTMLDivElement | null>(null);
+  const [switchingProviderId, setSwitchingProviderId] = useState<string | null>(
+    null,
+  );
+  const switchingRef = useRef(false);
+  const [switchingFreePort, setSwitchingFreePort] = useState(false);
   useEffect(() => {
     setView(active);
   }, [app, active]);
+  useEffect(() => {
+    if (!requestedView) return;
+    if (modes.includes(requestedView.view)) {
+      setView(requestedView.view);
+    }
+    onRequestedViewHandled?.();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [requestedView?.nonce]);
   useEffect(() => {
     onViewChange?.(app, view);
   }, [app, view, onViewChange]);
@@ -302,7 +328,29 @@ export function SwitchModePanel({
   const { mutate: setStackMemberMutate } = setStackMember;
   const handleProviderSwitch = useCallback(
     (provider: Provider) => {
-      void onSwitch(provider);
+      if (switchingRef.current) return;
+      switchingRef.current = true;
+      setSwitchingProviderId(provider.id);
+      try {
+        const result = onSwitch(provider);
+        if (
+          result !== null &&
+          (typeof result === "object" || typeof result === "function") &&
+          typeof (result as PromiseLike<unknown>).then === "function"
+        ) {
+          void Promise.resolve(result).finally(() => {
+            switchingRef.current = false;
+            setSwitchingProviderId(null);
+          });
+          return;
+        }
+      } catch (error) {
+        switchingRef.current = false;
+        setSwitchingProviderId(null);
+        throw error;
+      }
+      switchingRef.current = false;
+      setSwitchingProviderId(null);
     },
     [onSwitch],
   );
@@ -317,6 +365,7 @@ export function SwitchModePanel({
       queue: queueIds,
       stackMembers,
       serviceRunning,
+      switchingProviderId,
       routingReason: (provider: Provider) =>
         getRoutingReason(app, provider, t) ?? "",
       actions: {
@@ -352,7 +401,7 @@ export function SwitchModePanel({
         // 聚合生效时换默认当场生效（同切换供应商）；没生效时只记下选择，切换时的确认框预选它
         stackSetDefault: (provider: Provider) =>
           active === "stack"
-            ? void onSwitch(provider)
+            ? handleProviderSwitch(provider)
             : void rememberDefault(provider),
       },
     }),
@@ -364,7 +413,6 @@ export function SwitchModePanel({
       exitAndUse,
       failoverOn,
       handleProviderSwitch,
-      onSwitch,
       queueIds,
       queueMove,
       rememberDefault,
@@ -373,6 +421,7 @@ export function SwitchModePanel({
       serviceRunning,
       setStackMemberMutate,
       stackMembers,
+      switchingProviderId,
       t,
       view,
     ],
@@ -461,15 +510,57 @@ export function SwitchModePanel({
     .filter((provider) => !blockedFromRouting(app, provider))
     .map((provider) => provider.id);
 
+  const switchToFreePortAndRestart = async () => {
+    if (switchingFreePort) return;
+    setSwitchingFreePort(true);
+    try {
+      const { port } = await switchToFreeProxyPortAndStart();
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: proxyKeys.status }),
+        queryClient.invalidateQueries({ queryKey: proxyKeys.globalConfig }),
+      ]);
+      toast.success(
+        t("luchikey.networkSelfCheck.portSwitched", {
+          port,
+          defaultValue: `已切换到空闲端口 :${port} 并启动本地代理`,
+        }),
+        { closeButton: true },
+      );
+    } catch (error) {
+      toast.error(
+        t("proxy.server.startFailed", {
+          detail: formatLocalSwitchError(error, t) || t("common.unknown"),
+        }),
+      );
+    } finally {
+      setSwitchingFreePort(false);
+    }
+  };
+
   const startService = async () => {
     try {
       await proxyApi.startProxyServer();
       await queryClient.invalidateQueries({ queryKey: proxyKeys.status });
     } catch (error) {
+      const raw = extractErrorMessage(error);
+      const detail = formatLocalSwitchError(error, t) || t("common.unknown");
+      const portConflict = isPortBindError(raw) || isPortBindError(detail);
       toast.error(
         t("proxy.server.startFailed", {
-          detail: extractErrorMessage(error) || t("common.unknown"),
+          detail,
         }),
+        portConflict
+          ? {
+              duration: 10000,
+              closeButton: true,
+              action: {
+                label: t("luchikey.networkSelfCheck.localRoutingSwitchPort", {
+                  defaultValue: "改用空闲端口并启动",
+                }),
+                onClick: () => void switchToFreePortAndRestart(),
+              },
+            }
+          : undefined,
       );
     }
   };
@@ -535,6 +626,11 @@ export function SwitchModePanel({
     );
   }
   if (startupFailure) {
+    const startupErrorText =
+      formatLocalSwitchError(startupFailure.error, t) || startupFailure.error;
+    const startupPortConflict =
+      isPortBindError(startupFailure.error) ||
+      isPortBindError(startupErrorText);
     notices.push(
       <Notice
         key="startup"
@@ -546,31 +642,66 @@ export function SwitchModePanel({
         onDismiss={onDismissStartupFailure}
         dismissLabel={t("common.close")}
         actions={
-          <Button
-            variant="neutral"
-            size="compact"
-            onClick={() =>
-              void modeActions
-                .enter(
-                  startupFailure.stack ? "stack" : "route",
-                  routeId,
-                  nameOf(routeId),
-                )
-                .then(() => onDismissStartupFailure?.())
-                .catch((error) =>
-                  toast.error(
-                    t("mode.toast.failed", {
-                      detail: extractErrorMessage(error) || t("common.unknown"),
-                    }),
-                  ),
-                )
-            }
-          >
-            {t("common.retry")}
-          </Button>
+          <>
+            {startupPortConflict && (
+              <Button
+                variant="neutral"
+                size="compact"
+                disabled={switchingFreePort}
+                onClick={() =>
+                  void switchToFreePortAndRestart().then(() =>
+                    modeActions
+                      .enter(
+                        startupFailure.stack ? "stack" : "route",
+                        routeId,
+                        nameOf(routeId),
+                      )
+                      .then(() => onDismissStartupFailure?.())
+                      .catch((error) =>
+                        toast.error(
+                          t("mode.toast.failed", {
+                            detail:
+                              formatLocalSwitchError(error, t) ||
+                              t("common.unknown"),
+                          }),
+                        ),
+                      ),
+                  )
+                }
+              >
+                {t("luchikey.networkSelfCheck.localRoutingSwitchPort", {
+                  defaultValue: "改用空闲端口并启动",
+                })}
+              </Button>
+            )}
+            <Button
+              variant="neutral"
+              size="compact"
+              onClick={() =>
+                void modeActions
+                  .enter(
+                    startupFailure.stack ? "stack" : "route",
+                    routeId,
+                    nameOf(routeId),
+                  )
+                  .then(() => onDismissStartupFailure?.())
+                  .catch((error) =>
+                    toast.error(
+                      t("mode.toast.failed", {
+                        detail:
+                          formatLocalSwitchError(error, t) ||
+                          t("common.unknown"),
+                      }),
+                    ),
+                  )
+              }
+            >
+              {t("common.retry")}
+            </Button>
+          </>
         }
       >
-        {startupFailure.error}
+        {startupErrorText}
       </Notice>,
     );
   }

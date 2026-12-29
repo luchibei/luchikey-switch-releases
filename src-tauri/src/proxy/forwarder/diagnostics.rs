@@ -117,13 +117,15 @@ pub(super) fn extract_json_error_message(body: &Value) -> Option<String> {
 pub(super) fn map_reqwest_send_error(error: reqwest::Error) -> ProxyError {
     let is_timeout = error.is_timeout();
     let is_connect = error.is_connect();
+    let kind = crate::proxy::error::classify_reqwest_error(&error);
     let detail = crate::proxy::error::describe_reqwest_error(error);
+    let formatted = crate::proxy::error::format_classified_network_error(kind, &detail);
     if is_timeout {
-        ProxyError::Timeout(format!("上游请求超时: {detail}"))
+        ProxyError::Timeout(format!("上游请求超时：{formatted}"))
     } else if is_connect {
-        ProxyError::ForwardFailed(format!("上游连接失败: {detail}"))
+        ProxyError::ForwardFailed(format!("上游连接失败：{formatted}"))
     } else {
-        ProxyError::ForwardFailed(format!("上游请求发送失败: {detail}"))
+        ProxyError::ForwardFailed(format!("上游请求发送失败：{formatted}"))
     }
 }
 
@@ -235,5 +237,32 @@ pub(super) fn value_for_log(value: &Value) -> String {
         Value::Null => "null".to_string(),
         Value::Array(values) => format!("array(len={})", values.len()),
         Value::Object(values) => format!("object(len={})", values.len()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn map_reqwest_send_error_includes_chinese_root_cause_guidance_and_strips_url() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let target = format!("http://127.0.0.1:{port}/v1/responses?key=sk-secret-value");
+        let err = crate::proxy::http_client::get_for_url(&target)
+            .get(&target)
+            .send()
+            .await
+            .expect_err("closed port must refuse connection");
+
+        let mapped = map_reqwest_send_error(err);
+        let msg = mapped.to_string();
+        assert!(matches!(mapped, ProxyError::ForwardFailed(_)), "{msg}");
+        assert!(msg.contains("连接被拒绝"), "{msg}");
+        assert!(msg.contains("系统代理"), "{msg}");
+        assert!(msg.contains("error sending request"), "{msg}");
+        assert!(!msg.contains("sk-secret-value"), "{msg}");
     }
 }

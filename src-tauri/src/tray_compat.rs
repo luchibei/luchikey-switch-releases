@@ -9,6 +9,8 @@
 //! 下右键再自己弹出当前菜单。Explorer 下矩形取得到，消息原样交给 tray-icon。
 
 use crate::sync_utils::MutexExt;
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
@@ -16,8 +18,11 @@ use std::time::{Duration, Instant};
 use tauri::menu::{ContextMenu, Menu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{AppHandle, PhysicalPosition, PhysicalSize, Rect, Wry};
-use tauri::{Emitter, Manager};
-use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, S_OK, WPARAM};
+use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, NO_ERROR, POINT, RECT, S_OK, WPARAM};
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    NotifyIpInterfaceChange, MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE,
+};
+use windows_sys::Win32::Networking::WinSock::AF_UNSPEC;
 use windows_sys::Win32::UI::Shell::{
     DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass, Shell_NotifyIconGetRect,
     NOTIFYICONIDENTIFIER,
@@ -70,7 +75,133 @@ pub fn install(app: &AppHandle) {
 
 const SETTING_CHANGE_DEBOUNCE: Duration = Duration::from_millis(500);
 const SETTING_CHANGE_MAX_WAIT: Duration = Duration::from_millis(1500);
+const NETWORK_CHANGE_DEBOUNCE: Duration = Duration::from_millis(500);
+const NETWORK_CHANGE_MAX_WAIT: Duration = Duration::from_millis(1500);
 const MAX_SETTING_CHANGE_AREA_UNITS: usize = 128;
+
+#[derive(Default)]
+struct NetworkChangeDebounceState {
+    pending: bool,
+    last_event: Option<Instant>,
+    scheduled: bool,
+}
+
+static NETWORK_CHANGE_APP: OnceLock<AppHandle> = OnceLock::new();
+static IP_CHANGE_LISTENER_REGISTERED: AtomicBool = AtomicBool::new(false);
+static IP_CHANGE_NOTIFY_HANDLE: OnceLock<usize> = OnceLock::new();
+static NETWORK_CHANGE_DEBOUNCE_STATE: Mutex<NetworkChangeDebounceState> =
+    Mutex::new(NetworkChangeDebounceState {
+        pending: false,
+        last_event: None,
+        scheduled: false,
+    });
+
+fn schedule_network_change_debounced_with(
+    state_lock: &'static Mutex<NetworkChangeDebounceState>,
+    debounce: Duration,
+    max_wait: Duration,
+    on_fire: impl Fn() + Send + Sync + 'static,
+) {
+    let should_spawn = {
+        let mut state = state_lock.lock_recover();
+        state.pending = true;
+        state.last_event = Some(Instant::now());
+        if state.scheduled {
+            false
+        } else {
+            state.scheduled = true;
+            true
+        }
+    };
+    if !should_spawn {
+        return;
+    }
+    let runner = async move {
+        let mut batch_started = Instant::now();
+        loop {
+            let wait = {
+                let state = state_lock.lock_recover();
+                let debounce_left = state
+                    .last_event
+                    .map(|t| debounce.saturating_sub(t.elapsed()))
+                    .unwrap_or(Duration::ZERO);
+                let max_left = max_wait.saturating_sub(batch_started.elapsed());
+                debounce_left.min(max_left)
+            };
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+                continue;
+            }
+            let should_run = {
+                let mut state = state_lock.lock_recover();
+                if !std::mem::take(&mut state.pending) {
+                    state.scheduled = false;
+                    return;
+                }
+                true
+            };
+            if should_run {
+                on_fire();
+            }
+            batch_started = Instant::now();
+        }
+    };
+    if let Ok(handle) = tokio::runtime::Handle::try_current() {
+        handle.spawn(runner);
+    } else {
+        tauri::async_runtime::spawn(runner);
+    }
+}
+
+unsafe extern "system" fn ip_interface_change_callback(
+    _caller_context: *const c_void,
+    _row: *const MIB_IPINTERFACE_ROW,
+    _notification_type: MIB_NOTIFICATION_TYPE,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        schedule_network_change_debounced_with(
+            &NETWORK_CHANGE_DEBOUNCE_STATE,
+            NETWORK_CHANGE_DEBOUNCE,
+            NETWORK_CHANGE_MAX_WAIT,
+            || {
+                let app = NETWORK_CHANGE_APP.get().or_else(|| APP.get()).cloned();
+                crate::proxy::http_client::trigger_network_change_refresh(app);
+            },
+        );
+    }));
+}
+
+/// 注册 Windows IP 接口变更监听（Wi-Fi / VPN TUN / 网卡切换），经 500ms 防抖触发网络自愈。
+#[cfg(windows)]
+pub(crate) fn register_windows_network_change_listener(app: tauri::AppHandle) {
+    let _ = APP.set(app.clone());
+    let _ = NETWORK_CHANGE_APP.set(app);
+    if IP_CHANGE_LISTENER_REGISTERED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    let mut notify_handle: HANDLE = std::ptr::null_mut();
+    // SAFETY: `ip_interface_change_callback` matches `PIPINTERFACE_CHANGE_CALLBACK` and never
+    // unwinds across FFI; `initialnotification = false` avoids a spurious startup refresh.
+    let status = unsafe {
+        NotifyIpInterfaceChange(
+            AF_UNSPEC,
+            Some(ip_interface_change_callback),
+            std::ptr::null(),
+            false,
+            &mut notify_handle,
+        )
+    };
+    if status != NO_ERROR {
+        IP_CHANGE_LISTENER_REGISTERED.store(false, Ordering::Release);
+        log::warn!("[TrayCompat] NotifyIpInterfaceChange 注册失败: code={status}");
+        return;
+    }
+    let _ = IP_CHANGE_NOTIFY_HANDLE.set(notify_handle as usize);
+    log::debug!("[TrayCompat] Registered Windows IP interface change listener");
+}
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 struct SettingChangeInterest {
@@ -245,20 +376,7 @@ unsafe extern "system" fn subclass_proc(
                 schedule_setting_change(interest);
             }
             WM_POWERBROADCAST if wparam == PBT_APMRESUMEAUTOMATIC => {
-                tauri::async_runtime::spawn_blocking(|| {
-                    crate::proxy::http_client::refresh_system_proxy();
-                });
-                if let Some(app) = APP.get() {
-                    if let Some(state) = app.try_state::<crate::commands::RelayAccountState>() {
-                        state.reset_fallback();
-                    }
-                    crate::proxy::forwarder::reset_luchikey_domain_health();
-                    if let Some(window) = app.get_webview_window("main") {
-                        let _ = window.emit("luchikey://system-resumed", ());
-                    } else {
-                        let _ = app.emit("luchikey://system-resumed", ());
-                    }
-                }
+                crate::proxy::http_client::trigger_network_change_refresh(APP.get().cloned());
             }
             WM_NCDESTROY => {
                 let _ = RemoveWindowSubclass(hwnd, Some(subclass_proc), id);
@@ -406,6 +524,36 @@ mod tests {
                 theme: false,
                 proxy: false,
             }
+        );
+    }
+
+    #[tokio::test]
+    async fn network_change_debouncer_coalesces_burst_into_single_refresh() {
+        use std::sync::{atomic::AtomicUsize, Arc};
+        static TEST_DEBOUNCE_STATE: Mutex<NetworkChangeDebounceState> =
+            Mutex::new(NetworkChangeDebounceState {
+                pending: false,
+                last_event: None,
+                scheduled: false,
+            });
+        let fires = Arc::new(AtomicUsize::new(0));
+        for _ in 0..5 {
+            let counter = Arc::clone(&fires);
+            schedule_network_change_debounced_with(
+                &TEST_DEBOUNCE_STATE,
+                Duration::from_millis(40),
+                Duration::from_millis(200),
+                move || {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                },
+            );
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(120)).await;
+        assert_eq!(
+            fires.load(Ordering::SeqCst),
+            1,
+            "burst of IP interface change callbacks must coalesce into one refresh"
         );
     }
 }

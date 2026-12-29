@@ -14,6 +14,7 @@ use crate::store::{AppState, WeakAppState};
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock, Weak};
+use std::time::Duration;
 use tauri::Emitter;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
@@ -184,10 +185,7 @@ impl ProxyService {
             app_handle,
             self.headless_app_state_handle(),
         );
-        let info = server
-            .start()
-            .await
-            .map_err(|e| format!("启动代理服务器失败: {e}"))?;
+        let info = server.start().await.map_err(|e| e.to_string())?;
         if let Err(e) = self
             .persist_ephemeral_listen_port_if_needed(&config, info.port)
             .await
@@ -739,6 +737,33 @@ impl ProxyService {
         self.server.read().await.is_some()
     }
 
+    /// 返回当前在途的本地代理请求总数（HTTP 活跃连接数 + WebSocket 在途轮次数）。
+    pub async fn active_request_count(&self) -> u64 {
+        let http_active = match self.server.read().await.as_ref() {
+            Some(server) => server.get_status().await.active_connections as u64,
+            None => 0,
+        };
+        http_active.saturating_add(crate::proxy::ws::active_ws_turns_in_flight())
+    }
+
+    /// 轮询等待在途代理请求全部排空（每 200ms 检查一次）：
+    /// 在 `max_wait` 内归零返回 `true`，超时仍有在途请求返回 `false`。
+    pub async fn wait_for_active_requests_drain(&self, max_wait: Duration) -> bool {
+        const POLL_INTERVAL: Duration = Duration::from_millis(200);
+        let deadline = tokio::time::Instant::now() + max_wait;
+        loop {
+            if self.active_request_count().await == 0 {
+                return true;
+            }
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return false;
+            }
+            let remaining = deadline.saturating_duration_since(now);
+            tokio::time::sleep(remaining.min(POLL_INTERVAL)).await;
+        }
+    }
+
     pub(crate) async fn active_listen_endpoint(&self) -> Option<(String, u16)> {
         let server = self.server.read().await;
         if let Some(server) = server.as_ref() {
@@ -1153,6 +1178,124 @@ mod tests {
             body.contains("\"type\":\"done\""),
             "long stream was truncated before done event: {body}"
         );
+
+        service.stop().await.unwrap();
+        upstream_handle.abort();
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn wait_for_active_requests_drain_observes_inflight_requests_and_timeout() {
+        use axum::{body::Body, routing::post, Router};
+
+        let _home = crate::test_support::TempUserHome::new();
+        crate::settings::reload_settings().expect("reload settings");
+
+        let db = Arc::new(Database::memory().unwrap());
+        let service = ProxyService::new(db.clone());
+        // 未启动且无在途请求时立即返回 true
+        assert_eq!(service.active_request_count().await, 0);
+        assert!(
+            service
+                .wait_for_active_requests_drain(Duration::from_millis(50))
+                .await
+        );
+
+        let (started_tx, started_rx) = tokio::sync::oneshot::channel::<()>();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+        let started_tx = Arc::new(tokio::sync::Mutex::new(Some(started_tx)));
+        let release_rx = Arc::new(tokio::sync::Mutex::new(Some(release_rx)));
+        let upstream_app = Router::new().route(
+            "/v1/messages",
+            post(move || {
+                let started_tx = Arc::clone(&started_tx);
+                let release_rx = Arc::clone(&release_rx);
+                async move {
+                    let stream = async_stream::stream! {
+                        yield Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from_static(b"data: {\"type\":\"start\"}\n\n"));
+                        if let Some(tx) = started_tx.lock().await.take() {
+                            let _ = tx.send(());
+                        }
+                        if let Some(rx) = release_rx.lock().await.take() {
+                            let _ = rx.await;
+                        }
+                        yield Ok::<bytes::Bytes, std::io::Error>(bytes::Bytes::from_static(b"data: {\"type\":\"done\"}\n\n"));
+                    };
+                    axum::response::Response::builder()
+                        .status(200)
+                        .header("content-type", "text/event-stream")
+                        .body(Body::from_stream(stream))
+                        .unwrap()
+                }
+            }),
+        );
+        let upstream_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let upstream_port = upstream_listener.local_addr().unwrap().port();
+        let upstream_handle = tokio::spawn(async move {
+            let _ = axum::serve(upstream_listener, upstream_app).await;
+        });
+
+        let provider = Provider::with_id(
+            "drain-claude".into(),
+            "Drain Claude".into(),
+            json!({
+                "env": {
+                    "ANTHROPIC_BASE_URL": format!("http://127.0.0.1:{upstream_port}"),
+                    "ANTHROPIC_AUTH_TOKEN": "test-key"
+                }
+            }),
+            None,
+        );
+        db.save_provider(&AppType::Claude, &provider).unwrap();
+        db.set_current_provider(&AppType::Claude, "drain-claude")
+            .unwrap();
+
+        let mut global = db.get_global_proxy_config().await.unwrap();
+        global.listen_address = "127.0.0.1".to_string();
+        global.listen_port = 0;
+        db.update_global_proxy_config(global).await.unwrap();
+
+        let port = service.start().await.expect("start proxy").port;
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://127.0.0.1:{port}/v1/messages");
+        let inflight = tokio::spawn(async move {
+            let resp = client
+                .post(url)
+                .header("content-type", "application/json")
+                .body(r#"{"model":"claude-3-7-sonnet","stream":true,"messages":[{"role":"user","content":"hi"}]}"#)
+                .send()
+                .await
+                .expect("send streaming request");
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            resp.text().await.expect("read body")
+        });
+
+        tokio::time::timeout(Duration::from_secs(5), started_rx)
+            .await
+            .expect("stream started")
+            .expect("oneshot recv");
+
+        assert!(
+            service.active_request_count().await >= 1,
+            "inflight HTTP stream must be reflected in active_request_count"
+        );
+        // 短超时应返回 false（不强切在途流）
+        assert!(
+            !service
+                .wait_for_active_requests_drain(Duration::from_millis(120))
+                .await
+        );
+
+        // 放行上游响应后应在上限内顺利排空并返回 true
+        let _ = release_tx.send(());
+        assert!(
+            service
+                .wait_for_active_requests_drain(Duration::from_secs(5))
+                .await
+        );
+        let body = inflight.await.expect("join inflight");
+        assert!(body.contains("\"type\":\"done\""));
+        assert_eq!(service.active_request_count().await, 0);
 
         service.stop().await.unwrap();
         upstream_handle.abort();

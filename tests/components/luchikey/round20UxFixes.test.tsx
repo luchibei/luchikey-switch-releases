@@ -318,7 +318,9 @@ describe("Round-20 Desktop Switch UX fixes", () => {
 
     const alert = await screen.findByTestId("tray-panel-error");
     expect(alert).toHaveAttribute("role", "alert");
-    expect(alert).toHaveTextContent("permission denied");
+    expect(alert).toHaveTextContent(
+      /Cannot write the config file due to insufficient permissions|权限不足|權限不足/,
+    );
 
     await user.click(
       screen.getByRole("button", { name: /^(Close|关闭|common\.close)$/i }),

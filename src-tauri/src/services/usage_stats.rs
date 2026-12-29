@@ -16,7 +16,45 @@ use serde::{Deserialize, Serialize};
 use std::cell::OnceCell;
 use std::collections::{HashMap, VecDeque};
 use std::str::FromStr;
-use std::sync::LazyLock;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
+
+/// `proxy_request_logs` 写入修订号：由 `Database` 的 SQLite update/rollback/DDL hook 自动递增，
+/// 供 `effective_usage_log_filter_for_range` 与 `LogCountCache` 感知写入并立即失效缓存。
+static USAGE_REVISION: AtomicU64 = AtomicU64::new(0);
+
+/// 后台日志费用回填写盘防重入守卫：并发分页查询不会堆积重复写任务。
+static BACKFILL_PERSIST_IN_FLIGHT: AtomicBool = AtomicBool::new(false);
+
+struct ResetAtomicBoolGuard(&'static AtomicBool);
+
+impl Drop for ResetAtomicBoolGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+pub(crate) fn bump_usage_revision() {
+    USAGE_REVISION.fetch_add(1, Ordering::AcqRel);
+}
+
+pub(crate) fn usage_revision() -> u64 {
+    USAGE_REVISION.load(Ordering::Acquire)
+}
+
+type RangeFilterCacheKey = (String, String, Option<i64>, Option<i64>);
+
+struct RangeFilterCacheEntry {
+    usage_rev: u64,
+    data_version: i64,
+    total_changes: u64,
+    sql: String,
+}
+
+static RANGE_FILTER_CACHE: LazyLock<Mutex<HashMap<RangeFilterCacheKey, RangeFilterCacheEntry>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+const MAX_RANGE_FILTER_CACHE_ENTRIES: usize = 64;
 
 /// 使用量汇总
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1018,6 +1056,35 @@ pub(crate) fn effective_usage_log_filter_for_range(
     start_date: Option<i64>,
     end_date: Option<i64>,
 ) -> Result<String, AppError> {
+    // 仅对文件型数据库启用跨查询缓存：同一时间窗口下的 6 路 Dashboard 并发查询复用一次扫描结果；
+    // 内存库（单元测试）每次直接计算，避免不同并行测试的匿名 :memory: 连接互相污染。
+    let cache_ctx = if let Some(db_path) = conn.path().filter(|path| !path.is_empty()) {
+        let usage_rev = usage_revision();
+        let (data_version, total_changes) = connection_change_stamp(conn)?;
+        let key = (
+            db_path.to_owned(),
+            log_alias.to_owned(),
+            start_date,
+            end_date,
+        );
+        {
+            let cache = RANGE_FILTER_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if let Some(entry) = cache.get(&key) {
+                if entry.usage_rev == usage_rev
+                    && entry.data_version == data_version
+                    && entry.total_changes == total_changes
+                {
+                    return Ok(entry.sql.clone());
+                }
+            }
+        }
+        Some((key, usage_rev, data_version, total_changes))
+    } else {
+        None
+    };
+
     let lo = start_date
         .map(|v| v.saturating_sub(SESSION_PROXY_DEDUP_WINDOW_SECONDS))
         .unwrap_or(i64::MIN / 2);
@@ -1039,25 +1106,23 @@ pub(crate) fn effective_usage_log_filter_for_range(
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
 
-    if proxy_count == 0 || session_count == 0 {
-        return Ok("1 = 1".to_string());
-    }
-    if proxy_count > session_count {
-        return Ok(effective_usage_log_filter(log_alias));
-    }
-
-    let dp_source = data_source_expr("dedup_p");
-    let ds_source = data_source_expr("dedup_s");
-    let model_match = session_proxy_model_match_sql(
-        "dedup_p.request_id",
-        "dedup_p.model",
-        "dedup_p.request_model",
-        "dedup_s.model",
-        "dedup_s.app_type",
-        &ds_source,
-    );
-    Ok(format!(
-        "{log_alias}.rowid NOT IN (
+    let sql = if proxy_count == 0 || session_count == 0 {
+        "1 = 1".to_string()
+    } else if proxy_count > session_count {
+        effective_usage_log_filter(log_alias)
+    } else {
+        let dp_source = data_source_expr("dedup_p");
+        let ds_source = data_source_expr("dedup_s");
+        let model_match = session_proxy_model_match_sql(
+            "dedup_p.request_id",
+            "dedup_p.model",
+            "dedup_p.request_model",
+            "dedup_s.model",
+            "dedup_s.app_type",
+            &ds_source,
+        );
+        format!(
+            "{log_alias}.rowid NOT IN (
             SELECT dedup_s.rowid
             FROM proxy_request_logs dedup_p
             JOIN proxy_request_logs dedup_s
@@ -1090,16 +1155,42 @@ pub(crate) fn effective_usage_log_filter_for_range(
               AND dedup_p.status_code < 300
               AND dedup_p.created_at BETWEEN {lo} AND {hi}
         )"
-    ))
+        )
+    };
+
+    if let Some((key, usage_rev, data_version, total_changes)) = cache_ctx {
+        // 查询期间若有并发写入（rev 变化），不把旧扫描结果贴成新修订号。
+        if usage_revision() == usage_rev {
+            let mut cache = RANGE_FILTER_CACHE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if cache.len() >= MAX_RANGE_FILTER_CACHE_ENTRIES {
+                cache.clear();
+            }
+            cache.insert(
+                key,
+                RangeFilterCacheEntry {
+                    usage_rev,
+                    data_version,
+                    total_changes,
+                    sql: sql.clone(),
+                },
+            );
+        }
+    }
+
+    Ok(sql)
 }
 
 /// 请求日志总数缓存：每次刷新都 `COUNT(*)` 一遍明细，大范围下最耗时。
-/// 筛选条件、起点没变，且连接上没有任何写入（`total_changes` 没变，增删改都算）
-/// 时复用上次的总数；结束时间往后推时（「当天」这类活动窗口每次刷新都会变），
-/// 再确认新增的时间段里没有行。另设 [`LOG_COUNT_CACHE_TTL`] 兜底。
+/// 筛选条件、起点没变，且跨连接修订号（`usage_rev` + `PRAGMA main.data_version`）
+/// 与本连接 `total_changes()` 都没变时复用上次的总数；结束时间往后推时（「当天」这类活动窗口
+/// 每次刷新都会变），再确认新增的时间段里没有行。另设 [`LOG_COUNT_CACHE_TTL`] 兜底。
 pub(crate) struct LogCountCache {
     key: String,
     end_date: Option<i64>,
+    usage_rev: u64,
+    data_version: i64,
     changes: u64,
     computed_at: std::time::Instant,
     total: u32,
@@ -1107,9 +1198,16 @@ pub(crate) struct LogCountCache {
 
 const LOG_COUNT_CACHE_TTL: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// 这条连接打开以来增删改过的总行数（SQLite 内置函数），任何写入都会让它变。
-fn connection_total_changes(conn: &Connection) -> Result<u64, AppError> {
-    Ok(conn.query_row("SELECT total_changes()", [], |row| row.get::<_, i64>(0))? as u64)
+/// 同时读取 `PRAGMA main.data_version`（捕获其他写连接的 WAL 提交）与 `total_changes()`
+/// （捕获同一连接上的写入，兼容 `:memory:` 回退），确保独立只读连接与内存库都绝不返回过期缓存。
+fn connection_change_stamp(conn: &Connection) -> Result<(i64, u64), AppError> {
+    let data_version: i64 = conn
+        .prepare_cached("PRAGMA main.data_version")?
+        .query_row([], |row| row.get(0))?;
+    let total_changes: i64 = conn
+        .prepare_cached("SELECT total_changes()")?
+        .query_row([], |row| row.get(0))?;
+    Ok((data_version, total_changes as u64))
 }
 
 fn log_count_cache_key(filters: &LogFilters) -> String {
@@ -1132,8 +1230,11 @@ fn cached_log_count(
     let Some(entry) = cache.as_ref() else {
         return Ok(None);
     };
+    let (data_version, changes) = connection_change_stamp(conn)?;
     if entry.key != log_count_cache_key(filters)
-        || entry.changes != connection_total_changes(conn)?
+        || entry.usage_rev != usage_revision()
+        || entry.data_version != data_version
+        || entry.changes != changes
         || entry.computed_at.elapsed() > LOG_COUNT_CACHE_TTL
     {
         return Ok(None);
@@ -1469,7 +1570,7 @@ impl Database {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<UsageSummary, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
 
         let filter = UsageFilter {
             app_type,
@@ -1540,7 +1641,7 @@ impl Database {
         app_type: &str,
         session_id: &str,
     ) -> Result<UsageSummary, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let fresh_input = fresh_input_sql("l");
         let app_type_expr = folded_app_type_sql("l.app_type");
         let data_source = data_source_expr("l");
@@ -1578,7 +1679,7 @@ impl Database {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<Vec<UsageSummaryByApp>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
 
         let filter = UsageFilter {
             app_type: None,
@@ -1705,7 +1806,7 @@ impl Database {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<Vec<DailyStats>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let filter = UsageFilter {
             app_type,
             provider_name,
@@ -1897,7 +1998,7 @@ impl Database {
         if start_ts > end_ts {
             return Ok(Vec::new());
         }
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let filter = UsageFilter {
             app_type,
             provider_name,
@@ -2078,7 +2179,7 @@ impl Database {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<Option<String>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
 
         let filter = UsageFilter {
             app_type,
@@ -2137,7 +2238,7 @@ impl Database {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<Vec<ProviderStats>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
 
         let filter = UsageFilter {
             app_type,
@@ -2298,7 +2399,7 @@ impl Database {
         provider_name: Option<&str>,
         model: Option<&str>,
     ) -> Result<Vec<ModelStats>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
 
         let filter = UsageFilter {
             app_type,
@@ -2493,6 +2594,43 @@ impl Database {
         Ok(stats)
     }
 
+    /// 非阻塞后台持久化内存重算出的零成本回填结果（`AtomicBool` 防重入，不阻塞只读查询连接）。
+    fn schedule_backfill_persist(&self, rows: Vec<RequestLogDetail>) {
+        if rows.is_empty() || BACKFILL_PERSIST_IN_FLIGHT.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let db = self.clone();
+        let task = move || {
+            let _guard = ResetAtomicBoolGuard(&BACKFILL_PERSIST_IN_FLIGHT);
+            let mut conn = match crate::database::lock_recovering(&db.conn) {
+                Ok(conn) => conn,
+                Err(error) => {
+                    log::warn!("后台持久化日志成本回填获取写锁失败: {error}");
+                    return;
+                }
+            };
+            let tx = match conn.transaction() {
+                Ok(tx) => tx,
+                Err(error) => {
+                    log::warn!("启动后台日志成本回填事务失败: {error}");
+                    return;
+                }
+            };
+            if let Err(error) = Self::persist_backfilled_log_costs(&tx, rows.iter()) {
+                log::warn!("后台写入日志成本回填失败: {error}");
+                return;
+            }
+            if let Err(error) = tx.commit() {
+                log::warn!("提交后台日志成本回填事务失败: {error}");
+            }
+        };
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            runtime.spawn_blocking(task);
+        } else {
+            tauri::async_runtime::spawn_blocking(task);
+        }
+    }
+
     /// 获取请求日志列表（分页）
     pub fn get_request_logs(
         &self,
@@ -2500,92 +2638,91 @@ impl Database {
         page: u32,
         page_size: u32,
     ) -> Result<PaginatedLogs, AppError> {
-        let conn = lock_conn!(self.conn);
+        let (logs, total, backfilled_rows) = {
+            let conn = lock_conn!(*self.read_conn());
 
-        let conditions = build_request_log_conditions(&conn, filters)?;
-        let (where_clause, mut params) = conditions.into_where();
+            let conditions = build_request_log_conditions(&conn, filters)?;
+            let (where_clause, mut params) = conditions.into_where();
 
-        // 获取总数
-        let count_sql = format!(
-            "SELECT COUNT(*) FROM proxy_request_logs l
-             LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
-             {where_clause}"
-        );
-        let mut count_cache = lock_conn!(self.log_count_cache);
-        let total: u32 = match cached_log_count(&count_cache, &conn, filters)? {
-            Some(total) => total,
-            None => {
-                let count_params: Vec<&dyn rusqlite::ToSql> =
+            // 获取总数
+            let count_sql = format!(
+                "SELECT COUNT(*) FROM proxy_request_logs l
+                 LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
+                 {where_clause}"
+            );
+            let mut count_cache = lock_conn!(self.log_count_cache);
+            let total: u32 = match cached_log_count(&count_cache, &conn, filters)? {
+                Some(total) => total,
+                None => {
+                    let count_params: Vec<&dyn rusqlite::ToSql> =
+                        params.iter().map(|p| p.as_ref()).collect();
+                    let usage_rev = usage_revision();
+                    let (data_version, changes) = connection_change_stamp(&conn)?;
+                    let total = conn.query_row(&count_sql, count_params.as_slice(), |row| {
+                        row.get::<_, i64>(0).map(|v| v as u32)
+                    })?;
+                    *count_cache = Some(LogCountCache {
+                        key: log_count_cache_key(filters),
+                        end_date: filters.end_date,
+                        usage_rev,
+                        data_version,
+                        changes,
+                        computed_at: std::time::Instant::now(),
+                        total,
+                    });
+                    total
+                }
+            };
+            drop(count_cache);
+
+            // 获取数据
+            let offset = (page as u64)
+                .saturating_mul(page_size as u64)
+                .min(i64::MAX as u64) as i64;
+            params.push(Box::new(page_size as i64));
+            params.push(Box::new(offset));
+
+            let logs_pname = provider_name_coalesce("l", "p");
+            let logs_fresh_input = fresh_input_sql("l");
+            let sql = format!(
+                "SELECT l.request_id, l.provider_id, {logs_pname} as provider_name, l.app_type, l.model,
+                        l.request_model, l.cost_multiplier,
+                        l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
+                        l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd, l.total_cost_usd,
+                        l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
+                        l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
+                        l.input_token_semantics, {logs_fresh_input} AS fresh_input_tokens,
+                        l.reasoning_effort, l.pricing_tier
+                 FROM proxy_request_logs l
+                 LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
+                 {where_clause}
+                 ORDER BY l.created_at DESC
+                 LIMIT ? OFFSET ?"
+            );
+
+            let mut logs = Vec::new();
+            {
+                let mut stmt = conn.prepare(&sql)?;
+                let params_refs: Vec<&dyn rusqlite::ToSql> =
                     params.iter().map(|p| p.as_ref()).collect();
-                let total = conn.query_row(&count_sql, count_params.as_slice(), |row| {
-                    row.get::<_, i64>(0).map(|v| v as u32)
-                })?;
-                *count_cache = Some(LogCountCache {
-                    key: log_count_cache_key(filters),
-                    end_date: filters.end_date,
-                    changes: connection_total_changes(&conn)?,
-                    computed_at: std::time::Instant::now(),
-                    total,
-                });
-                total
+                let rows = stmt.query_map(params_refs.as_slice(), row_to_request_log_detail)?;
+                for row in rows {
+                    logs.push(row?);
+                }
             }
+
+            let mut pricing_cache = HashMap::new();
+            let mut backfilled_rows = Vec::new();
+            for log in logs.iter_mut() {
+                if Self::compute_log_cost_backfill(&conn, log, &mut pricing_cache)? {
+                    backfilled_rows.push(log.clone());
+                }
+            }
+            (logs, total, backfilled_rows)
         };
-        drop(count_cache);
 
-        // 获取数据
-        let offset = (page as u64)
-            .saturating_mul(page_size as u64)
-            .min(i64::MAX as u64) as i64;
-        params.push(Box::new(page_size as i64));
-        params.push(Box::new(offset));
-
-        let logs_pname = provider_name_coalesce("l", "p");
-        let logs_fresh_input = fresh_input_sql("l");
-        let sql = format!(
-            "SELECT l.request_id, l.provider_id, {logs_pname} as provider_name, l.app_type, l.model,
-                    l.request_model, l.cost_multiplier,
-                    l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
-                    l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd, l.total_cost_usd,
-                    l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
-                    l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
-                    l.input_token_semantics, {logs_fresh_input} AS fresh_input_tokens,
-                    l.reasoning_effort, l.pricing_tier
-             FROM proxy_request_logs l
-             LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
-             {where_clause}
-             ORDER BY l.created_at DESC
-             LIMIT ? OFFSET ?"
-        );
-
-        let mut logs = Vec::new();
-        {
-            let mut stmt = conn.prepare(&sql)?;
-            let params_refs: Vec<&dyn rusqlite::ToSql> =
-                params.iter().map(|p| p.as_ref()).collect();
-            let rows = stmt.query_map(params_refs.as_slice(), row_to_request_log_detail)?;
-            for row in rows {
-                logs.push(row?);
-            }
-        }
-
-        let mut pricing_cache = HashMap::new();
-        let mut backfilled_indices = Vec::new();
-        for (idx, log) in logs.iter_mut().enumerate() {
-            if Self::compute_log_cost_backfill(&conn, log, &mut pricing_cache)? {
-                backfilled_indices.push(idx);
-            }
-        }
-        if !backfilled_indices.is_empty() {
-            let tx = conn
-                .unchecked_transaction()
-                .map_err(|e| AppError::Database(format!("启动日志成本回填事务失败: {e}")))?;
-            Self::persist_backfilled_log_costs(
-                &tx,
-                backfilled_indices.iter().map(|&idx| &logs[idx]),
-            )?;
-            tx.commit()
-                .map_err(|e| AppError::Database(format!("提交日志成本回填事务失败: {e}")))?;
-        }
+        // 释放只读锁后再非阻塞异步写回费用，绝不在读路径上争抢主写锁。
+        self.schedule_backfill_persist(backfilled_rows);
 
         Ok(PaginatedLogs {
             data: logs,
@@ -2597,7 +2734,7 @@ impl Database {
 
     /// 导出用的请求日志总数（不分页，不走 30 秒列表总数缓存）。
     pub fn count_request_logs_for_export(&self, filters: &LogFilters) -> Result<u64, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let conditions = build_request_log_conditions(&conn, filters)?;
         let (where_clause, params) = conditions.into_where();
         let sql = format!(
@@ -2624,9 +2761,9 @@ impl Database {
     {
         const BATCH_SIZE: usize = 1_000;
         // 跨源去重要扫一遍整个范围，所以只在取编号时做一次；之后按主键分批取明细。
-        // 每批取完立刻释放全局连接锁，在锁外完成格式化与写盘。
+        // 每批取完立刻释放只读连接锁，在锁外完成格式化与写盘。
         let request_ids: Vec<String> = {
-            let conn = lock_conn!(self.conn);
+            let conn = lock_conn!(*self.read_conn());
             let (where_clause, params) = build_request_log_conditions(&conn, filters)?.into_where();
             let mut stmt = conn.prepare(&format!(
                 "SELECT l.request_id FROM proxy_request_logs l
@@ -2659,7 +2796,7 @@ impl Database {
             let ids = serde_json::to_string(ids)
                 .map_err(|error| AppError::Database(format!("序列化请求编号失败: {error}")))?;
             let batch: Vec<RequestLogDetail> = {
-                let conn = lock_conn!(self.conn);
+                let conn = lock_conn!(*self.read_conn());
                 let mut stmt = conn.prepare_cached(&batch_sql)?;
                 let rows = stmt.query_map([ids], row_to_request_log_detail)?;
                 rows.collect::<Result<_, _>>()?
@@ -2677,34 +2814,44 @@ impl Database {
         &self,
         request_id: &str,
     ) -> Result<Option<RequestLogDetail>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let (detail, needs_persist) = {
+            let conn = lock_conn!(*self.read_conn());
 
-        let detail_pname = provider_name_coalesce("l", "p");
-        let detail_fresh_input = fresh_input_sql("l");
-        let detail_sql = format!(
-            "SELECT l.request_id, l.provider_id, {detail_pname} as provider_name, l.app_type, l.model,
-                    l.request_model, l.cost_multiplier,
-                    l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
-                    l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd, l.total_cost_usd,
-                    l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
-                    l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
-                    l.input_token_semantics, {detail_fresh_input} AS fresh_input_tokens,
-                    l.reasoning_effort, l.pricing_tier
-             FROM proxy_request_logs l
-             LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
-             WHERE l.request_id = ?"
-        );
-        let result = conn.query_row(&detail_sql, [request_id], row_to_request_log_detail);
+            let detail_pname = provider_name_coalesce("l", "p");
+            let detail_fresh_input = fresh_input_sql("l");
+            let detail_sql = format!(
+                "SELECT l.request_id, l.provider_id, {detail_pname} as provider_name, l.app_type, l.model,
+                        l.request_model, l.cost_multiplier,
+                        l.input_tokens, l.output_tokens, l.cache_read_tokens, l.cache_creation_tokens,
+                        l.input_cost_usd, l.output_cost_usd, l.cache_read_cost_usd, l.cache_creation_cost_usd, l.total_cost_usd,
+                        l.is_streaming, l.latency_ms, l.first_token_ms, l.duration_ms,
+                        l.status_code, l.error_message, l.created_at, l.data_source, l.pricing_model,
+                        l.input_token_semantics, {detail_fresh_input} AS fresh_input_tokens,
+                        l.reasoning_effort, l.pricing_tier
+                 FROM proxy_request_logs l
+                 LEFT JOIN providers p ON l.provider_id = p.id AND l.app_type = p.app_type
+                 WHERE l.request_id = ?"
+            );
+            let result = conn.query_row(&detail_sql, [request_id], row_to_request_log_detail);
 
-        match result {
-            Ok(mut detail) => {
-                let mut pricing_cache = HashMap::new();
-                Self::maybe_backfill_log_costs(&conn, &mut detail, &mut pricing_cache)?;
-                Ok(Some(detail))
+            match result {
+                Ok(mut detail) => {
+                    let mut pricing_cache = HashMap::new();
+                    let changed =
+                        Self::compute_log_cost_backfill(&conn, &mut detail, &mut pricing_cache)?;
+                    (Some(detail), changed)
+                }
+                Err(rusqlite::Error::QueryReturnedNoRows) => (None, false),
+                Err(e) => return Err(AppError::Database(e.to_string())),
             }
-            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
-            Err(e) => Err(AppError::Database(e.to_string())),
+        };
+
+        if needs_persist {
+            if let Some(row) = detail.as_ref() {
+                self.schedule_backfill_persist(vec![row.clone()]);
+            }
         }
+        Ok(detail)
     }
 }
 
@@ -2872,7 +3019,6 @@ impl Database {
             Some(total) if !total.is_zero() => {}
             _ => return Ok(false),
         }
-        Self::store_log_costs(conn, log)?;
         Ok(true)
     }
 
@@ -4046,6 +4192,73 @@ mod archived_trend_tests {
             .iter()
             .all(|p| p.request_count == 0 && !p.archived_daily_fallback));
 
+        Ok(())
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn range_filter_cache_invalidates_on_write_and_read_conn_serves_logs_while_writer_locked(
+    ) -> Result<(), AppError> {
+        let _home = crate::test_support::TempUserHome::new();
+        let db = Database::init()?;
+
+        // 1. 初始无数据：range filter 命中 "1 = 1" 并缓存
+        {
+            let ro = lock_conn!(*db.read_conn());
+            let f1 = effective_usage_log_filter_for_range(&ro, "l", Some(0), Some(10_000))?;
+            assert_eq!(f1, "1 = 1");
+            let f2 = effective_usage_log_filter_for_range(&ro, "l", Some(0), Some(10_000))?;
+            assert_eq!(f2, "1 = 1");
+        }
+
+        // 2. 写入 1 条 proxy + 1 条 session 后 update_hook 推进 usage_revision 且 data_version 变化，
+        // 缓存必须立即失效并重算出 NOT IN 去重条件。
+        {
+            let conn = lock_conn!(db.conn);
+            conn.execute(
+                "INSERT INTO proxy_request_logs (
+                    request_id, provider_id, app_type, model, request_model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_creation_tokens,
+                    input_cost_usd, output_cost_usd, cache_read_cost_usd, cache_creation_cost_usd,
+                    total_cost_usd, latency_ms, status_code, created_at, data_source
+                 ) VALUES
+                    ('p-1', 'p', 'claude', 'claude-sonnet-4-5', 'claude-sonnet-4-5',
+                     1000, 200, 0, 0, '0', '0', '0', '0', '0', 100, 200, 5000, 'proxy'),
+                    ('s-1', '_session', 'claude', 'claude-sonnet-4-5', 'claude-sonnet-4-5',
+                     1000, 200, 0, 0, '0', '0', '0', '0', '0', 100, 200, 5001, 'session_log')",
+                [],
+            )?;
+        }
+        {
+            let ro = lock_conn!(*db.read_conn());
+            let f3 = effective_usage_log_filter_for_range(&ro, "l", Some(0), Some(10_000))?;
+            assert!(
+                f3.contains("NOT IN"),
+                "range filter cache must invalidate after insert, got: {f3}"
+            );
+        }
+
+        // 3. 即使主写锁被占用，get_request_logs 走 read_conn + 后台非阻塞回填也不应死锁
+        let _write_guard = db.conn.lock().expect("hold write lock");
+        let db_for_query = db.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            let res = db_for_query.get_request_logs(
+                &LogFilters {
+                    start_date: Some(0),
+                    end_date: Some(10_000),
+                    ..Default::default()
+                },
+                0,
+                20,
+            );
+            let _ = tx.send(res);
+        });
+        let logs = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("get_request_logs must not block on held writer lock")?;
+        assert_eq!(logs.total, 1);
+        handle.join().expect("query thread join");
         Ok(())
     }
 }

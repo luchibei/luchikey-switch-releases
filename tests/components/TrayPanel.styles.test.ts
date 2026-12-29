@@ -99,5 +99,15 @@ describe("TrayPanel backgrounds stay scoped to each platform", () => {
     expect(reducedBlock?.[0]).toContain(
       'html.dark[data-layout="joined"] .tp-card',
     );
+    const forcedColorsBlock = css.match(
+      /@media\s*\(forced-colors:\s*active\)\s*\{[\s\S]*?\n\}/,
+    );
+    expect(forcedColorsBlock).not.toBeNull();
+    expect(forcedColorsBlock?.[0]).toContain(
+      '[data-testid="tray-luchikey-sub-track"]',
+    );
+    expect(forcedColorsBlock?.[0]).toContain(
+      '[data-testid="tray-luchikey-sub-bar"]',
+    );
   });
 });

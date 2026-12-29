@@ -55,7 +55,11 @@ function safeWriteLastSeenVersion(version: string): void {
 
 function hasAnotherOpenDialog(): boolean {
   if (typeof document === "undefined") return false;
-  return document.querySelector('[role="dialog"][data-state="open"]') !== null;
+  return (
+    document.querySelector(
+      '[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"]',
+    ) !== null
+  );
 }
 
 const WHATS_NEW_DEFER_COOLDOWN_MS = 450;

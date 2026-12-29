@@ -10,8 +10,14 @@ import {
 import i18n from "i18next";
 
 const checkAppUpdateDetails = vi.hoisted(() => vi.fn());
+const installUpdateAndRestartMock = vi.hoisted(() => vi.fn());
+const restartAppToRecoverMock = vi.hoisted(() => vi.fn());
 vi.mock("@/lib/api/settings", () => ({
-  settingsApi: { checkAppUpdateDetails },
+  settingsApi: {
+    checkAppUpdateDetails,
+    installUpdateAndRestart: installUpdateAndRestartMock,
+    restartAppToRecover: restartAppToRecoverMock,
+  },
 }));
 vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "1.0.0" }));
 
@@ -19,6 +25,12 @@ import {
   DEFAULT_CHECK_TIMEOUT_MS,
   UpdateCheckTimeoutError,
   checkForUpdate,
+  formatDownloadProgress,
+  installUpdateAndRestart,
+  isUacCancelledError,
+  needsAppRestartRecovery,
+  restartAppToRecover,
+  stripUacCancelledPrefix,
 } from "@/lib/updater";
 import { EDITION } from "@/config/edition";
 import { EDITION_MESSAGES } from "@/i18n/brand";
@@ -126,5 +138,61 @@ describe("in-app update check", () => {
       expect(errEn.message).toContain("Update check timed out after 5s");
       expect(errEn.message).toContain("download page");
     }
+  });
+
+  it("formats mirror-switch and direct-fallback download stages and forwards install/recover wrappers", async () => {
+    expect(
+      formatDownloadProgress({
+        downloaded: 0,
+        total: null,
+        mirror: "static.luchi.cc",
+        stage: "switching_mirror",
+      }),
+    ).toBe("正在切换备用镜像…");
+    expect(
+      formatDownloadProgress({
+        downloaded: 45,
+        total: 100,
+        mirror: "static.luchi.cc",
+        stage: "switching_mirror",
+      }),
+    ).toBe("正在切换备用镜像 · 45%");
+    expect(
+      formatDownloadProgress({
+        downloaded: 0,
+        total: null,
+        stage: "direct_fallback",
+      }),
+    ).toBe("正在直连重试…");
+
+    if (i18n.isInitialized) {
+      await i18n.changeLanguage("en");
+      expect(
+        formatDownloadProgress({ downloaded: 0, stage: "direct_fallback" }),
+      ).toBe("Retrying direct connection…");
+    }
+
+    expect(isUacCancelledError("UAC_CANCELLED: user canceled")).toBe(true);
+    expect(stripUacCancelledPrefix("UAC_CANCELLED: user canceled")).toBe(
+      "user canceled",
+    );
+    expect(needsAppRestartRecovery("UAC_CANCELLED: 1223")).toBe(true);
+    expect(
+      needsAppRestartRecovery(
+        "Windows 更新安装失败: err。安装前已执行退出清理，请重启应用后再试。",
+      ),
+    ).toBe(true);
+    expect(needsAppRestartRecovery("network down")).toBe(false);
+
+    installUpdateAndRestartMock.mockResolvedValueOnce(true);
+    restartAppToRecoverMock.mockResolvedValueOnce(undefined);
+    await expect(
+      installUpdateAndRestart({ waitForActive: true }),
+    ).resolves.toBe(true);
+    expect(installUpdateAndRestartMock).toHaveBeenCalledWith({
+      waitForActive: true,
+    });
+    await restartAppToRecover();
+    expect(restartAppToRecoverMock).toHaveBeenCalledTimes(1);
   });
 });

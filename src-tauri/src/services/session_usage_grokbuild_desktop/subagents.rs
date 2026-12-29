@@ -42,7 +42,20 @@ pub(super) fn sync_log(
     let mut result = SessionSyncResult::default();
     let key = path.to_string_lossy();
     if !enabled {
-        lock_conn!(db.conn).execute("DELETE FROM session_log_sync WHERE file_path = ?1", [&key])?;
+        let has_cursor = {
+            let conn = lock_conn!(*db.read_conn());
+            conn.query_row(
+                "SELECT 1 FROM session_log_sync WHERE file_path = ?1 LIMIT 1",
+                [&key],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some()
+        };
+        if has_cursor {
+            lock_conn!(db.conn)
+                .execute("DELETE FROM session_log_sync WHERE file_path = ?1", [&key])?;
+        }
         return Ok(result);
     }
     let mut file = match fs::File::open(path) {
@@ -52,7 +65,7 @@ pub(super) fn sync_log(
     };
     let meta = file.metadata().map_err(|e| AppError::io(path, e))?;
     let modified = metadata_modified_nanos(&meta);
-    let cursor: Option<i64> = lock_conn!(db.conn)
+    let cursor: Option<i64> = lock_conn!(*db.read_conn())
         .query_row(
             "SELECT last_byte_offset FROM session_log_sync WHERE file_path = ?1",
             [&key],
@@ -92,7 +105,7 @@ pub(super) fn sync_log(
         }
     }
 
-    {
+    if !scan.finished.is_empty() {
         let mut conn = lock_conn!(db.conn);
         let tx = conn.transaction()?;
         for turn in &scan.finished {
@@ -104,7 +117,9 @@ pub(super) fn sync_log(
         }
         tx.commit()?;
     }
-    update_byte_sync_state(db, &key, modified, idle_at as i64)?;
+    if cursor != Some(idle_at as i64) || !scan.finished.is_empty() {
+        update_byte_sync_state(db, &key, modified, idle_at as i64)?;
+    }
     Ok(result)
 }
 

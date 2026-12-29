@@ -13,161 +13,176 @@ use std::time::{Duration, Instant};
 #[tauri::command]
 pub async fn get_config_status(
     state: State<'_, AppState>,
+    desktop_apps: State<'_, crate::services::desktop_app::DesktopApps>,
     app: String,
     workbuddy_edition: Option<crate::workbuddy_config::WorkBuddyEdition>,
 ) -> Result<ConfigStatus, String> {
-    match AppType::from_str(&app)? {
-        AppType::Claude => Ok(config::get_claude_config_status()),
-        AppType::ClaudeDesktop => {
-            let status = crate::claude_desktop_config::get_status(
-                state.db.as_ref(),
-                state.proxy_service.is_running().await,
-            )?;
-            Ok(ConfigStatus {
-                exists: status.configured,
-                path: status.config_library_path.unwrap_or_default(),
-            })
-        }
-        AppType::Codex => {
-            let auth_path = codex_config::get_codex_auth_path();
-            let config_text = codex_config::read_codex_config_text().unwrap_or_default();
-            let exists = auth_path.exists() || !config_text.trim().is_empty();
-            let path = codex_config::get_codex_config_dir()
-                .to_string_lossy()
-                .to_string();
+    let app_type = AppType::from_str(&app)?;
+    let proxy_running = if app_type == AppType::ClaudeDesktop {
+        state.proxy_service.is_running().await
+    } else {
+        false
+    };
+    let db = state.db.clone();
+    let desktop_apps = desktop_apps.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<ConfigStatus, String> {
+        match app_type {
+            AppType::Claude => Ok(config::get_claude_config_status()),
+            AppType::ClaudeDesktop => {
+                let status = crate::claude_desktop_config::get_status_with_desktop_apps(
+                    db.as_ref(),
+                    proxy_running,
+                    Some(&desktop_apps),
+                )?;
+                Ok(ConfigStatus {
+                    exists: status.configured,
+                    path: status.config_library_path.unwrap_or_default(),
+                })
+            }
+            AppType::Codex => {
+                let auth_path = codex_config::get_codex_auth_path();
+                let config_text = codex_config::read_codex_config_text().unwrap_or_default();
+                let exists = auth_path.exists() || !config_text.trim().is_empty();
+                let path = codex_config::get_codex_config_dir()
+                    .to_string_lossy()
+                    .to_string();
 
-            Ok(ConfigStatus { exists, path })
-        }
-        AppType::Gemini => {
-            let env_path = crate::gemini_config::get_gemini_env_path();
-            let exists = env_path.exists();
-            let path = crate::gemini_config::get_gemini_dir()
-                .to_string_lossy()
-                .to_string();
+                Ok(ConfigStatus { exists, path })
+            }
+            AppType::Gemini => {
+                let env_path = crate::gemini_config::get_gemini_env_path();
+                let exists = env_path.exists();
+                let path = crate::gemini_config::get_gemini_dir()
+                    .to_string_lossy()
+                    .to_string();
 
-            Ok(ConfigStatus { exists, path })
-        }
-        AppType::GrokBuild => Ok(crate::grok_config::config_status()),
-        AppType::OpenCode => {
-            let config_path = crate::opencode_config::get_opencode_config_path()?;
-            let exists = config_path.try_exists().map_err(|e| e.to_string())?;
-            let path = crate::opencode_config::get_opencode_dir()
-                .to_string_lossy()
-                .to_string();
+                Ok(ConfigStatus { exists, path })
+            }
+            AppType::GrokBuild => Ok(crate::grok_config::config_status()),
+            AppType::OpenCode => {
+                let config_path = crate::opencode_config::get_opencode_config_path()?;
+                let exists = config_path.try_exists().map_err(|e| e.to_string())?;
+                let path = crate::opencode_config::get_opencode_dir()
+                    .to_string_lossy()
+                    .to_string();
 
-            Ok(ConfigStatus { exists, path })
-        }
-        AppType::OpenClaw => {
-            let config_path = crate::openclaw_config::get_openclaw_config_path();
-            let exists = config_path.exists();
-            let path = crate::openclaw_config::get_openclaw_dir()
-                .to_string_lossy()
-                .to_string();
+                Ok(ConfigStatus { exists, path })
+            }
+            AppType::OpenClaw => {
+                let config_path = crate::openclaw_config::get_openclaw_config_path();
+                let exists = config_path.exists();
+                let path = crate::openclaw_config::get_openclaw_dir()
+                    .to_string_lossy()
+                    .to_string();
 
-            Ok(ConfigStatus { exists, path })
-        }
-        AppType::Hermes => {
-            let config_path = crate::hermes_config::get_hermes_config_path();
-            let exists = config_path.exists();
-            let path = crate::hermes_config::get_hermes_dir()
-                .to_string_lossy()
-                .to_string();
+                Ok(ConfigStatus { exists, path })
+            }
+            AppType::Hermes => {
+                let config_path = crate::hermes_config::get_hermes_config_path();
+                let exists = config_path.exists();
+                let path = crate::hermes_config::get_hermes_dir()
+                    .to_string_lossy()
+                    .to_string();
 
-            Ok(ConfigStatus { exists, path })
-        }
-        AppType::Dsh => {
-            let file = crate::dsh_config::config_path();
-            Ok(ConfigStatus {
-                exists: file.exists(),
-                path: file.to_string_lossy().to_string(),
-            })
-        }
-        AppType::Kimi => {
-            let file = crate::kimi_config::config_path();
-            Ok(ConfigStatus {
-                exists: file.exists(),
-                path: file.to_string_lossy().to_string(),
-            })
-        }
-        AppType::Mcode => {
-            let file = crate::mcode_config::config_path();
-            Ok(ConfigStatus {
-                exists: file.exists(),
-                path: file.parent().unwrap().to_string_lossy().into_owned(),
-            })
-        }
-        AppType::Pi => {
-            let config_path = crate::pi_config::get_pi_models_path()?;
-            let path = crate::pi_config::get_pi_agent_dir()?
-                .to_string_lossy()
-                .to_string();
-            Ok(ConfigStatus {
-                exists: config_path.exists(),
-                path,
-            })
-        }
-        AppType::Agy => Ok(crate::agy_config::config_status()),
-        AppType::Omp => {
-            let config_path = crate::omp_config::get_omp_models_path()?;
-            let path = crate::omp_config::get_omp_agent_dir()?
-                .to_string_lossy()
-                .to_string();
-            Ok(ConfigStatus {
-                exists: config_path.exists(),
-                path,
-            })
-        }
-        AppType::Copilot => {
-            let dir = crate::copilot_config::copilot_dir();
-            Ok(ConfigStatus {
-                exists: dir.exists(),
-                path: dir.to_string_lossy().into_owned(),
-            })
-        }
-        AppType::WorkBuddy => {
-            let directory = workbuddy_edition
-                .map(crate::workbuddy_config::data_dir_for)
-                .unwrap_or_else(crate::workbuddy_config::data_dir);
-            Ok(ConfigStatus {
-                exists: directory.join("models.json").exists()
-                    || crate::workbuddy_config::dir_has_workbuddy_data(&directory),
-                path: directory.to_string_lossy().into_owned(),
-            })
-        }
-        AppType::Codebuddy => Ok(ConfigStatus {
-            exists: crate::codebuddy_config::config_path().exists()
-                || crate::codebuddy_config::settings_path().exists(),
-            path: crate::codebuddy_config::data_dir()
-                .to_string_lossy()
-                .into_owned(),
-        }),
-        AppType::Qoder => {
-            let directory = crate::qoder_config::data_dir(crate::qoder_config::current_edition());
-            Ok(ConfigStatus {
-                exists: directory.join("settings.json").exists(),
-                path: directory.to_string_lossy().into_owned(),
-            })
-        }
-        AppType::ZCode => {
-            let provider_config = crate::zcode_config::get_zcode_provider_config_path();
-            Ok(ConfigStatus {
-                exists: provider_config.exists(),
-                path: crate::zcode_config::get_zcode_dir()
+                Ok(ConfigStatus { exists, path })
+            }
+            AppType::Dsh => {
+                let file = crate::dsh_config::config_path();
+                Ok(ConfigStatus {
+                    exists: file.exists(),
+                    path: file.to_string_lossy().to_string(),
+                })
+            }
+            AppType::Kimi => {
+                let file = crate::kimi_config::config_path();
+                Ok(ConfigStatus {
+                    exists: file.exists(),
+                    path: file.to_string_lossy().to_string(),
+                })
+            }
+            AppType::Mcode => {
+                let file = crate::mcode_config::config_path();
+                Ok(ConfigStatus {
+                    exists: file.exists(),
+                    path: file.parent().unwrap().to_string_lossy().into_owned(),
+                })
+            }
+            AppType::Pi => {
+                let config_path = crate::pi_config::get_pi_models_path()?;
+                let path = crate::pi_config::get_pi_agent_dir()?
+                    .to_string_lossy()
+                    .to_string();
+                Ok(ConfigStatus {
+                    exists: config_path.exists(),
+                    path,
+                })
+            }
+            AppType::Agy => Ok(crate::agy_config::config_status()),
+            AppType::Omp => {
+                let config_path = crate::omp_config::get_omp_models_path()?;
+                let path = crate::omp_config::get_omp_agent_dir()?
+                    .to_string_lossy()
+                    .to_string();
+                Ok(ConfigStatus {
+                    exists: config_path.exists(),
+                    path,
+                })
+            }
+            AppType::Copilot => {
+                let dir = crate::copilot_config::copilot_dir();
+                Ok(ConfigStatus {
+                    exists: dir.exists(),
+                    path: dir.to_string_lossy().into_owned(),
+                })
+            }
+            AppType::WorkBuddy => {
+                let directory = workbuddy_edition
+                    .map(crate::workbuddy_config::data_dir_for)
+                    .unwrap_or_else(crate::workbuddy_config::data_dir);
+                Ok(ConfigStatus {
+                    exists: directory.join("models.json").exists()
+                        || crate::workbuddy_config::dir_has_workbuddy_data(&directory),
+                    path: directory.to_string_lossy().into_owned(),
+                })
+            }
+            AppType::Codebuddy => Ok(ConfigStatus {
+                exists: crate::codebuddy_config::config_path().exists()
+                    || crate::codebuddy_config::settings_path().exists(),
+                path: crate::codebuddy_config::data_dir()
                     .to_string_lossy()
                     .into_owned(),
-            })
+            }),
+            AppType::Qoder => {
+                let directory =
+                    crate::qoder_config::data_dir(crate::qoder_config::current_edition());
+                Ok(ConfigStatus {
+                    exists: directory.join("settings.json").exists(),
+                    path: directory.to_string_lossy().into_owned(),
+                })
+            }
+            AppType::ZCode => {
+                let provider_config = crate::zcode_config::get_zcode_provider_config_path();
+                Ok(ConfigStatus {
+                    exists: provider_config.exists(),
+                    path: crate::zcode_config::get_zcode_dir()
+                        .to_string_lossy()
+                        .into_owned(),
+                })
+            }
+            AppType::StepCode => {
+                let config_path = crate::stepcode_config::get_stepcode_models_path()?;
+                let path = crate::stepcode_config::get_stepcode_config_root()?
+                    .to_string_lossy()
+                    .to_string();
+                Ok(ConfigStatus {
+                    exists: config_path.exists(),
+                    path,
+                })
+            }
         }
-        AppType::StepCode => {
-            let config_path = crate::stepcode_config::get_stepcode_models_path()?;
-            let path = crate::stepcode_config::get_stepcode_config_root()?
-                .to_string_lossy()
-                .to_string();
-            Ok(ConfigStatus {
-                exists: config_path.exists(),
-                path,
-            })
-        }
-    }
+    })
+    .await
+    .map_err(|e| format!("获取配置状态失败: {e}"))?
 }
 
 /// 本机有没有装这个桌面应用（只查应用本体，不看配置文件）。

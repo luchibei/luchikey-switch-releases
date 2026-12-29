@@ -20,6 +20,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
+import { UpdateInstallConfirmDialog } from "@/components/UpdateInstallConfirmDialog";
 import { SettingsRow } from "@/components/settings/SettingsLayout";
 import { providersApi, settingsApi } from "@/lib/api";
 import { EDITION, mapEditionUrlForHost } from "@/config/edition";
@@ -27,7 +28,12 @@ import {
   useOptionalUpdate,
   useUpdateDownloadProgress,
 } from "@/contexts/UpdateContext";
-import { formatDownloadProgress } from "@/lib/updater";
+import {
+  formatDownloadProgress,
+  isUacCancelledError,
+  needsAppRestartRecovery,
+  stripUacCancelledPrefix,
+} from "@/lib/updater";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { toast } from "@/lib/toast";
 import { clearRelayConsoleLogin } from "@/lib/luchikey/console";
@@ -148,6 +154,9 @@ export function EditionAboutSection({
   const autoUpdateSavingRef = useRef(false);
   const [notesExpanded, setNotesExpanded] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
+  const [installNeedsRecovery, setInstallNeedsRecovery] = useState(false);
+  const [confirmInstallOpen, setConfirmInstallOpen] = useState(false);
+  const [waitingForActive, setWaitingForActive] = useState(false);
   const publicSettings = useGatewaySettings(true);
   const relayAccount = useOptionalRelayAccount();
   const relayOrigin =
@@ -180,6 +189,8 @@ export function EditionAboutSection({
   const updateError = updateCtx?.error ?? null;
   const autoUpdateSupported = updateCtx?.autoUpdateSupported ?? false;
   const selfInstallBlockReason = updateCtx?.selfInstallBlockReason ?? null;
+  const routingInUse = updateCtx?.routingInUse ?? false;
+  const activeConnections = updateCtx?.activeConnections ?? 0;
   const autoUpdateDownloading = updateCtx?.autoUpdateDownloading ?? false;
   const isInstalling = updateCtx?.isInstalling ?? localDownloading;
   const setIsInstalling = updateCtx?.setIsInstalling ?? setLocalDownloading;
@@ -276,6 +287,96 @@ export function EditionAboutSection({
     [onAutoSave, refreshAutoUpdate, startAutoDownload],
   );
 
+  const executeInstall = useCallback(
+    async (options?: { waitForActive?: boolean }) => {
+      if (!resetDismiss || isInstalling || autoUpdateDownloading) return;
+      setInstallError(null);
+      setInstallNeedsRecovery(false);
+      setWaitingForActive(Boolean(options?.waitForActive));
+      setIsInstalling(true);
+      try {
+        resetDismiss();
+        const installed = options
+          ? await settingsApi.installUpdateAndRestart(options)
+          : await settingsApi.installUpdateAndRestart();
+        if (!installed) {
+          clearUpdate?.();
+          clearDownloadProgress?.();
+          void refreshAutoUpdate?.();
+          toast.success(t("settings.upToDate"), { closeButton: true });
+        }
+      } catch (error) {
+        reportFrontendError("[EditionAboutSection] Update failed", error);
+        const rawText = extractErrorMessage(error);
+        const uacCancelled = isUacCancelledError(rawText);
+        const needsRecovery = needsAppRestartRecovery(rawText);
+        const errText = sanitizeDisplayError(
+          uacCancelled ? stripUacCancelledPrefix(rawText) : error,
+        );
+        setInstallError(
+          errText ||
+            (uacCancelled
+              ? t("luchikey.errors.updateUacCancelledDesc", {
+                  defaultValue:
+                    "安装前已暂停本地代理与单实例保护，建议点击「重启应用恢复」恢复正常运行。",
+                })
+              : ""),
+        );
+        setInstallNeedsRecovery(needsRecovery);
+        clearDownloadProgress?.();
+        void refreshAutoUpdate?.();
+        if (needsRecovery) {
+          toast.error(
+            uacCancelled
+              ? t("luchikey.errors.updateUacCancelledTitle", {
+                  defaultValue: "已取消管理员授权，更新未安装",
+                })
+              : t("autoUpdate.installFailed"),
+            {
+              description:
+                errText ||
+                (uacCancelled
+                  ? t("luchikey.errors.updateUacCancelledDesc", {
+                      defaultValue:
+                        "安装前已暂停本地代理与单实例保护，建议点击「重启应用恢复」恢复正常运行。",
+                    })
+                  : undefined),
+              closeButton: true,
+              duration: 10000,
+              action: {
+                label: t("luchikey.errors.updateRestartToRecover", {
+                  defaultValue: "重启应用恢复",
+                }),
+                onClick: () => {
+                  void settingsApi.restartAppToRecover().catch(() => {});
+                },
+              },
+            },
+          );
+        } else {
+          toast.error(t("autoUpdate.installFailed"), {
+            description: errText || undefined,
+            closeButton: true,
+          });
+        }
+      } finally {
+        setIsInstalling(false);
+        setWaitingForActive(false);
+        setConfirmInstallOpen(false);
+      }
+    },
+    [
+      autoUpdateDownloading,
+      clearDownloadProgress,
+      clearUpdate,
+      isInstalling,
+      refreshAutoUpdate,
+      resetDismiss,
+      setIsInstalling,
+      t,
+    ],
+  );
+
   const handleCheckUpdate = useCallback(async () => {
     if (!checkUpdate || !resetDismiss) return;
     if (hasUpdate) {
@@ -298,34 +399,16 @@ export function EditionAboutSection({
       }
 
       if (isInstalling || autoUpdateDownloading) return;
-      setInstallError(null);
-      setIsInstalling(true);
-      try {
-        resetDismiss();
-        const installed = await settingsApi.installUpdateAndRestart();
-        if (!installed) {
-          clearUpdate?.();
-          clearDownloadProgress?.();
-          void refreshAutoUpdate?.();
-          toast.success(t("settings.upToDate"), { closeButton: true });
-        }
-      } catch (error) {
-        reportFrontendError("[EditionAboutSection] Update failed", error);
-        const errText = sanitizeDisplayError(error);
-        setInstallError(errText);
-        clearDownloadProgress?.();
-        void refreshAutoUpdate?.();
-        toast.error(t("autoUpdate.installFailed"), {
-          description: errText || undefined,
-          closeButton: true,
-        });
-      } finally {
-        setIsInstalling(false);
+      if (activeConnections > 0) {
+        setConfirmInstallOpen(true);
+        return;
       }
+      await executeInstall();
       return;
     }
 
     setInstallError(null);
+    setInstallNeedsRecovery(false);
     try {
       const available = await checkUpdate();
       if (!available) {
@@ -343,19 +426,17 @@ export function EditionAboutSection({
       });
     }
   }, [
+    activeConnections,
     autoUpdateDownloading,
     autoUpdateSupported,
     checkUpdate,
-    clearDownloadProgress,
-    clearUpdate,
     downloadUrl,
+    executeInstall,
     hasUpdate,
     isInstalling,
     isPortable,
     open,
-    refreshAutoUpdate,
     resetDismiss,
-    setIsInstalling,
     t,
     updateInfo?.availableVersion,
   ]);
@@ -363,6 +444,7 @@ export function EditionAboutSection({
   const handleRecheckUpdate = useCallback(async () => {
     if (!checkUpdate) return;
     setInstallError(null);
+    setInstallNeedsRecovery(false);
     try {
       const available = await checkUpdate();
       if (!available) {
@@ -545,6 +627,21 @@ export function EditionAboutSection({
               )}
             </p>
           ) : null}
+          {!isPortable &&
+            autoUpdateSupported &&
+            (activeConnections > 0 || routingInUse) && (
+              <p
+                data-testid="about-update-routing-hint"
+                className="text-caption text-warning-text"
+              >
+                {activeConnections > 0
+                  ? t("luchikey.errors.updateActiveRoutingHint", {
+                      count: activeConnections,
+                      defaultValue: `当前有 ${activeConnections} 个活跃对话，点击更新前会先确认是否等待完成。`,
+                    })
+                  : t("autoUpdate.readyBodyRouting")}
+              </p>
+            )}
           {isDownloading && progressText ? (
             <p className="flex items-center gap-1.5 text-fg-2">
               <Loader2
@@ -592,6 +689,21 @@ export function EditionAboutSection({
               }: ${sanitizeDisplayError(installError || updateError)}`}
             </span>
             <div className="flex shrink-0 items-center gap-1.5">
+              {installError && installNeedsRecovery && (
+                <Button
+                  type="button"
+                  variant="solid"
+                  size="compact"
+                  data-testid="about-restart-to-recover"
+                  onClick={() =>
+                    void settingsApi.restartAppToRecover().catch(() => {})
+                  }
+                >
+                  {t("luchikey.errors.updateRestartToRecover", {
+                    defaultValue: "重启应用恢复",
+                  })}
+                </Button>
+              )}
               <Button
                 type="button"
                 variant="quiet"
@@ -742,6 +854,17 @@ export function EditionAboutSection({
           {t("luchikey.about.viewUpstream")}
         </Button>
       </div>
+      {confirmInstallOpen && (
+        <UpdateInstallConfirmDialog
+          open
+          activeConnections={activeConnections}
+          installing={isInstalling}
+          waitingForActive={waitingForActive}
+          onWaitAndInstall={() => void executeInstall({ waitForActive: true })}
+          onInstallNow={() => void executeInstall({ waitForActive: false })}
+          onCancel={() => setConfirmInstallOpen(false)}
+        />
+      )}
     </div>
   );
 }

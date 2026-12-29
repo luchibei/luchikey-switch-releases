@@ -121,6 +121,10 @@ export interface PanelLuchikey {
 export interface TrayPanelState {
   /** 自动更新已下好新版本：点了重启安装 */
   update?: PanelLink | null;
+  /** 当前本机代理与 WS 活跃连接数（后端实时计数，可选兼容旧后端） */
+  activeConnections?: number;
+  /** 有路由活跃时对「重启并更新」的提示文案 */
+  updateRoutingHint?: string | null;
   problems: PanelLink[];
   feedback: string | null;
   luchikey?: PanelLuchikey | null;

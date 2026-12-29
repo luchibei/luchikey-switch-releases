@@ -200,4 +200,65 @@ describe("useProxyStatus", () => {
       queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
     });
   });
+
+  it("strips duplicate proxy start prefixes, translates port conflict errors, and offers one-click free-port recovery", async () => {
+    invokeMock.mockImplementation((command: string) => {
+      if (command === "get_proxy_status") {
+        return Promise.resolve({
+          running: false,
+          address: "127.0.0.1",
+          port: 15721,
+          active_connections: 0,
+          total_requests: 0,
+          success_requests: 0,
+          failed_requests: 0,
+          success_rate: 0,
+          uptime_seconds: 0,
+          current_provider: null,
+          current_provider_id: null,
+          last_request_at: null,
+          last_error: null,
+          failover_count: 0,
+        });
+      }
+      if (command === "get_proxy_takeover_status") {
+        return Promise.resolve({
+          claude: false,
+          codex: false,
+          gemini: false,
+          grokbuild: false,
+        });
+      }
+      if (command === "start_proxy_server") {
+        return Promise.reject(
+          new Error(
+            "启动代理服务器失败: BindFailed: 127.0.0.1:15721 (os error 10048)",
+          ),
+        );
+      }
+      if (command === "get_global_proxy_config") {
+        return Promise.resolve({
+          proxyEnabled: false,
+          listenAddress: "127.0.0.1",
+          listenPort: 15721,
+          enableLogging: false,
+        });
+      }
+      return Promise.resolve(null);
+    });
+
+    const { wrapper } = createWrapper();
+    const { result } = renderHook(() => useProxyStatus(), { wrapper });
+    await waitFor(() => expect(result.current.status).toBeDefined());
+
+    await expect(result.current.startProxyServer()).rejects.toThrow();
+    expect(toastErrorMock).toHaveBeenCalledTimes(1);
+    const [message, options] = toastErrorMock.mock.calls[0] as [
+      string,
+      { action?: { label: string; onClick: () => void } },
+    ];
+    expect(message).not.toContain("启动代理服务器失败:");
+    expect(message).toContain("15721");
+    expect(options?.action?.label).toBe("改用空闲端口并启动");
+  });
 });

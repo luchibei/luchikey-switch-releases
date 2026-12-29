@@ -65,6 +65,10 @@ export interface CardButton {
   onClick: () => void;
   /** 不能点的原因：按钮照常画出来，原因挂在按钮的说明卡上 */
   disabledReason?: string;
+  /** 正在切换该卡片时展示 loading 态并禁止连点 */
+  loading?: boolean;
+  /** 列表内已有其他卡片正在切换时暂时禁用主按钮 */
+  disabled?: boolean;
 }
 
 export interface CardPresentation {
@@ -212,6 +216,8 @@ export interface SwitchModeInput {
   /** 需要路由的原因（悬停「需要路由」时的说明） */
   routingReason: (provider: Provider) => string;
   serviceRunning: boolean;
+  /** 正在切换中的供应商 ID（用于按钮 loading 与防连点） */
+  switchingProviderId?: string | null;
   actions: {
     switchDirect: (provider: Provider) => void;
     needsRouteDialog: (provider: Provider) => void;
@@ -272,8 +278,10 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
     queue,
     routeProvider,
     stackMembers,
+    switchingProviderId,
     actions,
   } = input;
+  const anySwitching = Boolean(switchingProviderId);
   // 早期绑定托管账号的 Codex 官方卡没有 category，按身份认
   const official = (p: Provider) => isOfficialAccount(app, p);
 
@@ -350,6 +358,8 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
                   {
                     key: "switch",
                     label: t("providerCard.action.switch"),
+                    loading: switchingProviderId === p.id,
+                    disabled: anySwitching,
                     onClick: () =>
                       providerNeedsRouting(app, p)
                         ? actions.needsRouteDialog(p)
@@ -369,6 +379,7 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
                 {
                   key: "exitAndUse",
                   label: t("providerCard.action.backToDirectAndUse"),
+                  disabled: anySwitching,
                   onClick: () => actions.exitAndUse(p),
                   disabledReason: providerNeedsRouting(app, p)
                     ? t("providerCard.reason.needsRoute", {
@@ -419,6 +430,8 @@ function buildSwitchSectionsByView(input: SwitchModeInput): ProviderSection[] {
                   {
                     key: "routeHere",
                     label: t("providerCard.action.routeHere"),
+                    loading: switchingProviderId === p.id,
+                    disabled: anySwitching,
                     onClick: () => actions.routeTo(p),
                   },
                 ],

@@ -1,8 +1,6 @@
 use crate::app_config::AppType;
 use crate::error::AppError;
-use tauri::AppHandle;
-#[cfg(target_os = "windows")]
-use tauri::Manager;
+use tauri::{AppHandle, Manager};
 
 fn merge_settings_for_save(
     mut incoming: crate::settings::AppSettings,
@@ -139,7 +137,7 @@ pub async fn set_app_managed(
         if app_type == AppType::GrokBuild {
             reconcile_grok_desktop_usage().await;
         }
-        crate::tray::refresh_tray_menu(&handle);
+        crate::tray::schedule_tray_refresh(&handle);
     }
     Ok(change)
 }
@@ -167,7 +165,7 @@ pub async fn set_feature_enabled(
         } else {
             crate::mode::controller::turn_off_feature(state.inner(), feature).await
         };
-        crate::tray::refresh_tray_menu(&handle);
+        crate::tray::schedule_tray_refresh(&handle);
         return changed;
     }
     let changed = crate::settings::set_feature_enabled(feature, enabled)?;
@@ -269,7 +267,7 @@ pub async fn complete_initial_setup(
         log::warn!("初始设置：导入任务失败: {error}");
     }
     reconcile_grok_desktop_usage().await;
-    crate::tray::refresh_tray_menu(&handle);
+    crate::tray::schedule_tray_refresh(&handle);
     Ok(true)
 }
 
@@ -505,11 +503,7 @@ pub async fn save_settings(
         // 托盘只列应用页里开着的应用：不管从哪条路径保存（侧栏「从侧栏隐藏」不会再调
         // update_tray_menu），开关一变就重建托盘。Qoder / WorkBuddy 的「已添加」按当前版本的文件现算，
         // 换了版本或目录也要重建。
-        let app_for_tray = app.clone();
-        let _ = tauri::async_runtime::spawn_blocking(move || {
-            crate::tray::refresh_tray_menu(&app_for_tray);
-        })
-        .await;
+        crate::tray::schedule_tray_refresh(&app);
     }
 
     // 关闭自动更新时立即释放内存里已下载的安装包字节，避免几十 MB 常驻进程。
@@ -817,27 +811,103 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
     Ok(true)
 }
 
+/// 更新安装前等待活跃代理请求/WS 对话自然排空的最大时长。
+const ACTIVE_REQUESTS_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
+#[cfg(any(target_os = "windows", test))]
+const WINDOWS_UAC_CANCELLED_PREFIX: &str = "UAC_CANCELLED:";
+
+#[cfg(any(target_os = "windows", test))]
+fn contains_error_code_1223(lower: &str) -> bool {
+    let bytes = lower.as_bytes();
+    let mut start = 0;
+    while let Some(pos) = lower[start..].find("1223") {
+        let abs = start + pos;
+        let left_ok = abs == 0 || !bytes[abs - 1].is_ascii_digit();
+        let right_ok = abs + 4 == bytes.len() || !bytes[abs + 4].is_ascii_digit();
+        if left_ok && right_ok {
+            return true;
+        }
+        start = abs + 4;
+    }
+    false
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn is_windows_uac_cancelled_error(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    contains_error_code_1223(&lower)
+        || lower.contains("canceled by the user")
+        || lower.contains("cancelled")
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn format_windows_install_error(err: &str) -> String {
+    if is_windows_uac_cancelled_error(err) {
+        format!(
+            "{WINDOWS_UAC_CANCELLED_PREFIX} 已取消管理员权限确认（UAC），更新未安装。安装前已执行退出清理，单实例保护、代理或 Live 接管可能已暂停，请重启应用以恢复正常运行。（{err}）"
+        )
+    } else {
+        format!(
+            "Windows 更新安装失败: {err}。已恢复主窗口与托盘入口；安装前已执行退出清理，单实例保护、代理或 Live 接管可能已暂停，请重启应用后再试。"
+        )
+    }
+}
+
+/// Windows 更新安装失败（如取消 UAC）后的恢复重启：
+/// 安装前已执行过退出清理与单实例锁释放，调用 `app.restart()` 拉起新实例恢复代理与保护。
+#[tauri::command]
+pub async fn restart_app_to_recover(app: tauri::AppHandle) -> Result<(), String> {
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+        app.restart();
+    });
+    Ok(())
+}
+
 /// 下载并安装应用更新，然后由后端直接重启应用。
 ///
-/// 自动更新已经在后台下好同一版本时直接用缓存的包（见 `app_update`）；检查更新失败
-/// （离线）但手里有下好的包，也装那个包。
+/// 自动更新已经在后台下好同一版本时，安装前撤回校验仅给 5s 短超时，超时或离线直接
+/// 放行已验签的 `PENDING` 包（见 `app_update`）；`wait_for_active == Some(true)` 时在
+/// 停机清理前先等待活跃请求排空（最长 90s）。
 #[tauri::command]
-pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> {
+pub async fn install_update_and_restart(
+    app: AppHandle,
+    wait_for_active: Option<bool>,
+) -> Result<bool, String> {
     if !crate::edition::SELF_UPDATE_ENABLED || !crate::app_update::auto_install_supported() {
         return Ok(false);
     }
+    let wait_for_active = wait_for_active.unwrap_or(false);
     // 弹窗、关于页、托盘可能先后点了安装：第二次直接拒绝，避免两次安装同时替换应用、做退出清理
     let Some(_installing) = crate::app_update::begin_install() else {
         return Err("正在安装更新，请稍候".to_string());
     };
-    let checked = match crate::app_update::check_for_update(&app).await {
-        Ok(update) => update,
-        Err(e) => {
-            if let Some((update, bytes)) = crate::app_update::take_any_pending() {
-                log::warn!("检查更新失败（{e}），改装已下载的 {}", update.version);
-                return install_and_restart(app, update, bytes).await;
+    let checked = if crate::app_update::pending_version().is_some() {
+        match crate::app_update::check_for_update_for_pending(&app).await {
+            crate::app_update::PendingRevocationOutcome::Checked(update) => Some(update),
+            crate::app_update::PendingRevocationOutcome::RevokedOrUpToDate => None,
+            crate::app_update::PendingRevocationOutcome::FallbackToPending { reason } => {
+                if let Some((update, bytes)) = crate::app_update::take_any_pending() {
+                    log::warn!(
+                        "安装前短超时撤回校验未完成（{reason}），直接放行已验签的 {}",
+                        update.version
+                    );
+                    return install_and_restart(app, update, bytes, wait_for_active).await;
+                }
+                return Err(reason);
             }
-            return Err(e);
+        }
+    } else {
+        match crate::app_update::check_for_update(&app).await {
+            Ok(update) => update,
+            Err(e) => {
+                if let Some((update, bytes)) = crate::app_update::take_any_pending() {
+                    log::warn!("检查更新失败（{e}），改装已下载的 {}", update.version);
+                    return install_and_restart(app, update, bytes, wait_for_active).await;
+                }
+                return Err(e);
+            }
         }
     };
     let Some(update) = checked else {
@@ -870,7 +940,7 @@ pub async fn install_update_and_restart(app: AppHandle) -> Result<bool, String> 
         }
     };
 
-    install_and_restart(app, update, bytes).await
+    install_and_restart(app, update, bytes, wait_for_active).await
 }
 
 /// macOS 更新会原地替换 `.app` bundle。如果先返回前端、再让旧 WebView 调
@@ -880,8 +950,31 @@ async fn install_and_restart(
     app: AppHandle,
     update: tauri_plugin_updater::Update,
     bytes: Vec<u8>,
+    wait_for_active: bool,
 ) -> Result<bool, String> {
     crate::app_update::verify_update_signature_version(&update.signature, &update.version)?;
+    if wait_for_active {
+        if let Some(state) = app.try_state::<crate::store::AppState>() {
+            log::info!(
+                "等待活跃代理请求与 WS 对话排空后再安装更新（最长 {}s）",
+                ACTIVE_REQUESTS_DRAIN_TIMEOUT.as_secs()
+            );
+            let drained = state
+                .proxy_service
+                .wait_for_active_requests_drain(ACTIVE_REQUESTS_DRAIN_TIMEOUT)
+                .await;
+            if drained {
+                log::info!("活跃请求已全部排空，开始安装应用更新");
+            } else {
+                let remaining = state.proxy_service.active_request_count().await;
+                log::warn!(
+                    "等待活跃请求排空超时（{}s，剩余 {} 条），继续执行更新安装与重启",
+                    ACTIVE_REQUESTS_DRAIN_TIMEOUT.as_secs(),
+                    remaining
+                );
+            }
+        }
+    }
     log::info!("开始安装应用更新: {}", update.version);
 
     #[cfg(target_os = "windows")]
@@ -909,17 +1002,11 @@ async fn install_and_restart(
             if let Some(tray) = app.tray_by_id(crate::tray::TRAY_ID) {
                 let _ = tray.set_visible(true);
             }
-            let app_for_tray = app.clone();
-            let _ = tauri::async_runtime::spawn_blocking(move || {
-                crate::tray::refresh_tray_menu(&app_for_tray);
-            })
-            .await;
+            crate::tray::schedule_tray_refresh(&app);
             if let Some(window) = app.get_webview_window("main") {
                 crate::tray::reveal_main_window(&window, "update-install-failed");
             }
-            return Err(format!(
-                "Windows 更新安装失败: {e}。已恢复主窗口与托盘入口；安装前已执行退出清理，单实例保护、代理或 Live 接管可能已暂停，请重启应用后再试。"
-            ));
+            return Err(format_windows_install_error(&e));
         }
         Ok(true)
     }
@@ -950,14 +1037,12 @@ async fn install_and_restart(
     }
 }
 
-/// 自动更新的状态：能不能自动安装、是否在下载、已下好待装的版本。
+/// 自动更新的状态：能不能自动安装、是否在下载、已下好待装的版本、实时活跃连接数。
 #[tauri::command]
 pub async fn get_auto_update_status(
     state: tauri::State<'_, crate::store::AppState>,
 ) -> Result<crate::app_update::AutoUpdateStatus, String> {
-    Ok(crate::app_update::status(crate::tray::routing_in_use(
-        state.inner(),
-    )))
+    Ok(crate::app_update::snapshot(state.inner()).await)
 }
 
 /// 立刻在后台检查并下载最新版本（打开自动更新开关时调用）。不支持自动安装的机器直接返回空。
@@ -1515,6 +1600,52 @@ mod tests {
                 merge_settings_for_save(incoming, &existing).managed_apps,
                 existing.managed_apps
             );
+        }
+    }
+
+    #[test]
+    fn windows_uac_cancelled_error_classification_and_prefix() {
+        use super::{
+            format_windows_install_error, is_windows_uac_cancelled_error,
+            WINDOWS_UAC_CANCELLED_PREFIX,
+        };
+
+        for uac_err in [
+            "The operation was canceled by the user. (os error 1223)",
+            "os error 1223",
+            "failed to launch installer: error 1223",
+            "User Cancelled elevation prompt",
+            "ERROR_CANCELLED while spawning msiexec",
+            "ShellExecuteEx failed: Canceled by the user",
+        ] {
+            assert!(
+                is_windows_uac_cancelled_error(uac_err),
+                "should classify as UAC cancel: {uac_err}"
+            );
+            let formatted = format_windows_install_error(uac_err);
+            assert!(
+                formatted.starts_with(WINDOWS_UAC_CANCELLED_PREFIX),
+                "expected UAC_CANCELLED: prefix for {uac_err}, got: {formatted}"
+            );
+            assert!(formatted.contains(uac_err));
+        }
+
+        for non_uac_err in [
+            "Access is denied. (os error 5)",
+            "There is not enough space on the disk. (os error 112)",
+            "failed to bind port 12230",
+            "installer exited with code 91223",
+        ] {
+            assert!(
+                !is_windows_uac_cancelled_error(non_uac_err),
+                "must not misclassify non-UAC error: {non_uac_err}"
+            );
+            let formatted = format_windows_install_error(non_uac_err);
+            assert!(
+                !formatted.starts_with(WINDOWS_UAC_CANCELLED_PREFIX),
+                "unexpected UAC_CANCELLED: prefix for {non_uac_err}, got: {formatted}"
+            );
+            assert!(formatted.contains("Windows 更新安装失败"));
         }
     }
 }

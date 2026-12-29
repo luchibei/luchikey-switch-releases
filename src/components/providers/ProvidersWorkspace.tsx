@@ -19,7 +19,7 @@ export interface ProvidersWorkspaceProps {
   providersError: unknown;
   onRetry: () => void;
   scrollRef: RefObject<HTMLDivElement>;
-  onSwitch: (provider: Provider) => void;
+  onSwitch: (provider: Provider) => Promise<void> | void;
   onEnablePiProvider: (
     provider: Provider,
     app: AppIdWith<"piFamily">,
@@ -35,6 +35,12 @@ export interface ProvidersWorkspaceProps {
     nonce: number;
   } | null;
   onNeedsRouteHandled: () => void;
+  requestedModeView?: {
+    app: AppId;
+    view: AppMode;
+    nonce: number;
+  } | null;
+  onRequestedModeViewHandled?: () => void;
   onViewChange: (app: AppId, view: AppMode) => void;
   startupFailure: StartupAttachFailure | undefined;
   onDismissStartupFailure: () => void;
@@ -74,6 +80,8 @@ export function ProvidersWorkspace({
   onOpenRoutingSettings,
   trayNeedsRoute,
   onNeedsRouteHandled,
+  requestedModeView,
+  onRequestedModeViewHandled,
   onViewChange,
   startupFailure,
   onDismissStartupFailure,
@@ -132,6 +140,10 @@ export function ProvidersWorkspace({
             trayNeedsRoute?.app === modeAppId ? trayNeedsRoute : undefined
           }
           onNeedsRouteHandled={onNeedsRouteHandled}
+          requestedView={
+            requestedModeView?.app === modeAppId ? requestedModeView : undefined
+          }
+          onRequestedViewHandled={onRequestedModeViewHandled}
           onViewChange={onViewChange}
           startupFailure={startupFailure}
           onDismissStartupFailure={onDismissStartupFailure}

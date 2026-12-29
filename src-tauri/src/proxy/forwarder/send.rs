@@ -4,18 +4,18 @@
 use super::*;
 use crate::proxy::request_compression::{
     compress_upload, is_host_in_gzip_cooldown, is_luchikey_gateway_host,
-    luchikey_gateway_family_and_domain, luchikey_gateway_host_for_domain, LUCHIKEY_DOMAIN_SUFFIXES,
-    MIN_COMPRESS_BYTES, UPLOAD_ENCODING,
+    luchikey_gateway_family_and_domain, luchikey_gateway_host_for_domain,
+    upload_compression_disabled, ASYNC_COMPRESS_THRESHOLD_BYTES, COMPRESS_SEMAPHORE,
+    LUCHIKEY_DOMAIN_SUFFIXES, MAX_COMPRESS_INPUT_BYTES, MIN_COMPRESS_BYTES, UPLOAD_ENCODING,
 };
 use std::collections::HashMap;
+use std::future::Future;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use tokio::sync::Semaphore;
 
-const ASYNC_SHARED_COMPRESS_THRESHOLD_BYTES: usize = 1024 * 1024;
-const MAX_SHARED_COMPRESS_INPUT_BYTES: usize = 32 * 1024 * 1024;
-const SHARED_DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
-static SHARED_COMPRESS_SEMAPHORE: Semaphore = Semaphore::const_new(8);
+/// Bounded wait for the read-only `HEAD /health` mirror race after HTTP Attempt 0
+/// fails before connecting, so Attempt 1 jumps straight to a working mirror.
+const HTTP_ATTEMPT0_MIRROR_RACE_BUDGET: Duration = Duration::from_millis(1500);
 
 /// Request body passed from the forwarder to the transport layer.
 ///
@@ -48,21 +48,6 @@ impl From<bytes::Bytes> for UpstreamBody {
     }
 }
 
-fn is_shared_gzip_disabled_by_env() -> bool {
-    static DISABLED: OnceLock<bool> = OnceLock::new();
-    *DISABLED.get_or_init(|| {
-        match std::env::var(SHARED_DISABLE_GZIP_ENV)
-            .ok()
-            .as_deref()
-            .map(str::trim)
-        {
-            Some("1") => true,
-            Some(v) if v.eq_ignore_ascii_case("true") => true,
-            _ => false,
-        }
-    })
-}
-
 fn is_json_media_type(headers: &http::HeaderMap) -> bool {
     let Some(ct) = headers
         .get(http::header::CONTENT_TYPE)
@@ -80,7 +65,8 @@ fn is_json_media_type(headers: &http::HeaderMap) -> bool {
 }
 
 /// Compress a shared `Bytes` request body without cloning it into a `Vec<u8>`,
-/// mirroring `request_compression::maybe_compress_request_body_for_host_async`.
+/// sharing the concurrency semaphore, async offload threshold (`128 KiB`), and env toggle
+/// with `request_compression::maybe_compress_request_body_for_host_async`.
 async fn maybe_compress_shared_body_for_host_async(
     uri: &http::Uri,
     policy_host: Option<&str>,
@@ -88,12 +74,12 @@ async fn maybe_compress_shared_body_for_host_async(
     headers: &mut http::HeaderMap,
     plain: &bytes::Bytes,
 ) -> Result<(bytes::Bytes, bool), ProxyError> {
-    if is_shared_gzip_disabled_by_env()
+    if !(MIN_COMPRESS_BYTES..=MAX_COMPRESS_INPUT_BYTES).contains(&plain.len())
         || !matches!(
             *method,
             http::Method::POST | http::Method::PUT | http::Method::PATCH
         )
-        || !(MIN_COMPRESS_BYTES..=MAX_SHARED_COMPRESS_INPUT_BYTES).contains(&plain.len())
+        || upload_compression_disabled()
         || headers.contains_key(http::header::CONTENT_ENCODING)
         || headers.contains_key(http::header::TRANSFER_ENCODING)
         || !policy_host.is_some_and(is_luchikey_gateway_host)
@@ -103,10 +89,10 @@ async fn maybe_compress_shared_body_for_host_async(
         return Ok((plain.clone(), false));
     }
 
-    let compressed = if plain.len() < ASYNC_SHARED_COMPRESS_THRESHOLD_BYTES {
+    let compressed = if plain.len() < ASYNC_COMPRESS_THRESHOLD_BYTES {
         compress_upload(plain)
     } else {
-        let _permit = SHARED_COMPRESS_SEMAPHORE.acquire().await.map_err(|e| {
+        let _permit = COMPRESS_SEMAPHORE.acquire().await.map_err(|e| {
             ProxyError::ForwardFailed(format!("Request compression semaphore closed: {e}"))
         })?;
         let raw = plain.clone();
@@ -785,6 +771,15 @@ impl LuchiKeyDomainHealth {
             .is_some_and(|state| state.pinned_index.is_some())
     }
 
+    /// Current epoch for `family_key` (0 when no failover state exists yet).
+    pub(crate) fn epoch_for_family(&self, family_key: &str) -> u64 {
+        let map = self
+            .entries
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        map.get(family_key).map_or(0, |state| state.epoch)
+    }
+
     /// Resolve the currently preferred healthy mirror host for a LuchiKey gateway host
     /// (used by connection pre-warming so it warms the active sticky mirror instead of a dead primary).
     pub(crate) fn preferred_host_for_host(&self, host: &str) -> Option<String> {
@@ -1047,7 +1042,7 @@ impl UpstreamCandidate {
 
 /// Lazy upstream candidate sequence avoiding eager 5-mirror `Uri` rebuilds and
 /// `redact_url_for_log` (`url::Url::parse`) allocations on the Attempt 0 happy path.
-enum CandidatePlan<'a> {
+enum CandidatePlan {
     Single(Option<UpstreamCandidate>),
     LuchiKeyMirrors {
         base_uri: http::Uri,
@@ -1055,13 +1050,13 @@ enum CandidatePlan<'a> {
         base_target_for_log: String,
         family_key: String,
         configured_idx: usize,
-        order: &'a [usize],
+        order: Vec<usize>,
     },
     #[cfg(test)]
     Explicit(Vec<UpstreamCandidate>),
 }
 
-impl CandidatePlan<'_> {
+impl CandidatePlan {
     fn len(&self) -> usize {
         match self {
             Self::Single(_) => 1,
@@ -1077,6 +1072,45 @@ impl CandidatePlan<'_> {
             Self::LuchiKeyMirrors { order, .. } => order.get(attempt_pos + 1).copied(),
             #[cfg(test)]
             Self::Explicit(list) => list.get(attempt_pos + 1).and_then(|c| c.domain_index),
+        }
+    }
+
+    /// Promote `winner_idx` to the immediately-next attempt slot (`attempt_pos + 1`)
+    /// without re-attempting any candidate already tried at `<= attempt_pos`.
+    fn promote_domain_after(&mut self, attempt_pos: usize, winner_idx: usize) -> bool {
+        let next_pos = attempt_pos + 1;
+        match self {
+            Self::Single(_) => false,
+            Self::LuchiKeyMirrors { order, .. } => {
+                if next_pos >= order.len() {
+                    return false;
+                }
+                let Some(rel) = order[next_pos..].iter().position(|&idx| idx == winner_idx) else {
+                    return false;
+                };
+                if rel > 0 {
+                    let chosen = order.remove(next_pos + rel);
+                    order.insert(next_pos, chosen);
+                }
+                true
+            }
+            #[cfg(test)]
+            Self::Explicit(list) => {
+                if next_pos >= list.len() {
+                    return false;
+                }
+                let Some(rel) = list[next_pos..]
+                    .iter()
+                    .position(|cand| cand.domain_index == Some(winner_idx))
+                else {
+                    return false;
+                };
+                if rel > 0 {
+                    let chosen = list.remove(next_pos + rel);
+                    list.insert(next_pos, chosen);
+                }
+                true
+            }
         }
     }
 
@@ -1251,9 +1285,9 @@ impl RequestForwarder {
                     base_target_for_log: target_for_log.to_string(),
                     family_key: family_key.clone(),
                     configured_idx,
-                    order: &plan.order,
+                    order: plan.order.clone(),
                 };
-                return Box::pin(self.send_upstream_candidates(
+                return Box::pin(self.send_upstream_candidates_with_racer(
                     candidates,
                     Some((health, &family_key, configured_idx, &plan)),
                     method,
@@ -1263,6 +1297,18 @@ impl RequestForwarder {
                     request_is_streaming,
                     preserve_exact_header_case,
                     deadline,
+                    Some(
+                        |family: String, cfg_idx: usize, failed_idx: usize, budget: Duration| async move {
+                            crate::proxy::http_client::race_luchikey_mirrors_health_excluding_await(
+                                &family,
+                                cfg_idx,
+                                failed_idx,
+                                true,
+                                budget,
+                            )
+                            .await
+                        },
+                    ),
                 ))
                 .await;
             }
@@ -1307,6 +1353,42 @@ impl RequestForwarder {
         preserve_exact_header_case: bool,
         deadline: Option<tokio::time::Instant>,
     ) -> Result<ProxyResponse, ProxyError> {
+        self.send_upstream_with_luchikey_targets_and_racer(
+            configured_host,
+            domain_urls,
+            health,
+            method,
+            headers,
+            extensions,
+            body_bytes,
+            request_is_streaming,
+            preserve_exact_header_case,
+            deadline,
+            None::<fn(String, usize, usize, Duration) -> std::future::Ready<Option<usize>>>,
+        )
+        .await
+    }
+
+    #[cfg(test)]
+    #[allow(clippy::too_many_arguments)]
+    async fn send_upstream_with_luchikey_targets_and_racer<F, Fut>(
+        &self,
+        configured_host: &str,
+        domain_urls: [&str; 3],
+        health: &LuchiKeyDomainHealth,
+        method: &http::Method,
+        headers: http::HeaderMap,
+        extensions: &Extensions,
+        body_bytes: impl Into<UpstreamBody>,
+        request_is_streaming: bool,
+        preserve_exact_header_case: bool,
+        deadline: Option<tokio::time::Instant>,
+        mirror_racer: Option<F>,
+    ) -> Result<ProxyResponse, ProxyError>
+    where
+        F: Fn(String, usize, usize, Duration) -> Fut,
+        Fut: Future<Output = Option<usize>>,
+    {
         let body_bytes = body_bytes.into();
         let (family_key, configured_idx) =
             split_luchikey_gateway_host(configured_host).expect("test host must be LuchiKey host");
@@ -1331,7 +1413,7 @@ impl RequestForwarder {
                 domain_index: Some(*domain_idx),
             });
         }
-        self.send_upstream_candidates(
+        self.send_upstream_candidates_with_racer(
             CandidatePlan::Explicit(candidates),
             Some((health, &family_key, configured_idx, &plan)),
             method,
@@ -1341,6 +1423,7 @@ impl RequestForwarder {
             request_is_streaming,
             preserve_exact_header_case,
             deadline,
+            mirror_racer,
         )
         .await
     }
@@ -1348,7 +1431,35 @@ impl RequestForwarder {
     #[allow(clippy::too_many_arguments)]
     async fn send_upstream_candidates(
         &self,
-        mut candidates: CandidatePlan<'_>,
+        candidates: CandidatePlan,
+        failover_ctx: Option<(&LuchiKeyDomainHealth, &str, usize, &DomainFailoverPlan<'_>)>,
+        method: &http::Method,
+        base_headers: http::HeaderMap,
+        extensions: &Extensions,
+        body_bytes: UpstreamBody,
+        request_is_streaming: bool,
+        preserve_exact_header_case: bool,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<ProxyResponse, ProxyError> {
+        self.send_upstream_candidates_with_racer(
+            candidates,
+            failover_ctx,
+            method,
+            base_headers,
+            extensions,
+            body_bytes,
+            request_is_streaming,
+            preserve_exact_header_case,
+            deadline,
+            None::<fn(String, usize, usize, Duration) -> std::future::Ready<Option<usize>>>,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn send_upstream_candidates_with_racer<F, Fut>(
+        &self,
+        mut candidates: CandidatePlan,
         failover_ctx: Option<(&LuchiKeyDomainHealth, &str, usize, &DomainFailoverPlan<'_>)>,
         method: &http::Method,
         mut base_headers: http::HeaderMap,
@@ -1357,7 +1468,12 @@ impl RequestForwarder {
         request_is_streaming: bool,
         preserve_exact_header_case: bool,
         deadline: Option<tokio::time::Instant>,
-    ) -> Result<ProxyResponse, ProxyError> {
+        mirror_racer: Option<F>,
+    ) -> Result<ProxyResponse, ProxyError>
+    where
+        F: Fn(String, usize, usize, Duration) -> Fut,
+        Fut: Future<Output = Option<usize>>,
+    {
         let timeout = if self.non_streaming_timeout.is_zero() {
             std::time::Duration::from_secs(600) // 默认 600 秒
         } else {
@@ -1391,6 +1507,7 @@ impl RequestForwarder {
         let mut cached_compressed_body: Option<bytes::Bytes> = None;
         let mut compression_permanently_skipped = false;
         let mut last_error: Option<ProxyError> = None;
+        let mut current_start_epoch = failover_ctx.map(|(_, _, _, p)| p.start_epoch).unwrap_or(0);
 
         for attempt_pos in 0..candidate_count {
             let Some(candidate) = candidates.materialize(attempt_pos) else {
@@ -1741,6 +1858,7 @@ impl RequestForwarder {
                         if !replay_safe {
                             prefer_next_mirror(
                                 failover_ctx,
+                                current_start_epoch,
                                 candidates.next_domain_index(attempt_pos),
                             );
                         }
@@ -1756,7 +1874,7 @@ impl RequestForwarder {
                             health.commit_healthy_at(
                                 family_key,
                                 configured_idx,
-                                plan.start_epoch,
+                                current_start_epoch,
                                 domain_idx,
                                 Instant::now(),
                             );
@@ -1781,12 +1899,40 @@ impl RequestForwarder {
                         let outer_deadline_passed =
                             deadline.is_some_and(|at| at <= tokio::time::Instant::now());
                         let replay_safe = repeatable || !may_have_reached_upstream;
-                        if !may_have_reached_upstream && attempt_pos == 0 {
-                            if let Some((_, family_key, configured_idx, _)) = failover_ctx {
-                                crate::proxy::http_client::race_luchikey_mirrors_health(
-                                    family_key,
-                                    configured_idx,
-                                );
+                        if !may_have_reached_upstream
+                            && attempt_pos == 0
+                            && has_more_candidates
+                            && !outer_deadline_passed
+                            && replay_safe
+                        {
+                            if let (
+                                Some((health, family_key, configured_idx, _)),
+                                Some(failed_idx),
+                                Some(ref racer),
+                            ) = (failover_ctx, candidate.domain_index, &mirror_racer)
+                            {
+                                let race_budget = deadline
+                                    .map(|at| {
+                                        at.saturating_duration_since(tokio::time::Instant::now())
+                                            .min(HTTP_ATTEMPT0_MIRROR_RACE_BUDGET)
+                                    })
+                                    .unwrap_or(HTTP_ATTEMPT0_MIRROR_RACE_BUDGET);
+                                if !race_budget.is_zero() {
+                                    if let Some(winner_idx) = racer(
+                                        family_key.to_string(),
+                                        configured_idx,
+                                        failed_idx,
+                                        race_budget,
+                                    )
+                                    .await
+                                    {
+                                        candidates.promote_domain_after(attempt_pos, winner_idx);
+                                        // Sync epoch after the race commits the winner so subsequent
+                                        // commit / prefer_next_mirror calls in this loop are not
+                                        // dropped by `state.epoch != expected_epoch`.
+                                        current_start_epoch = health.epoch_for_family(family_key);
+                                    }
+                                }
                             }
                         }
                         if has_more_candidates && !outer_deadline_passed && replay_safe {
@@ -1806,6 +1952,7 @@ impl RequestForwarder {
                             if matches!(err, ProxyError::ForwardFailed(_)) {
                                 prefer_next_mirror(
                                     failover_ctx,
+                                    current_start_epoch,
                                     candidates.next_domain_index(attempt_pos),
                                 );
                             }
@@ -1993,15 +2140,16 @@ impl RequestForwarder {
 /// request is never duplicated by us.
 fn prefer_next_mirror(
     failover_ctx: Option<(&LuchiKeyDomainHealth, &str, usize, &DomainFailoverPlan<'_>)>,
+    expected_epoch: u64,
     next_domain_index: Option<usize>,
 ) {
-    if let (Some((health, family_key, configured_idx, plan)), Some(next_idx)) =
+    if let (Some((health, family_key, configured_idx, _)), Some(next_idx)) =
         (failover_ctx, next_domain_index)
     {
         health.prefer_next_mirror_at(
             family_key,
             configured_idx,
-            plan.start_epoch,
+            expected_epoch,
             next_idx,
             Instant::now(),
         );
@@ -3905,7 +4053,7 @@ mod tests {
             base_target_for_log: "https://sub2api.luchikey.com/v1/messages".to_string(),
             family_key: family_key.clone(),
             configured_idx,
-            order: &plan.order,
+            order: plan.order.clone(),
         };
         assert_eq!(lazy.len(), plan.order.len());
         assert_eq!(lazy.next_domain_index(0), Some(plan.order[1]));
@@ -4687,5 +4835,71 @@ mod tests {
         );
         drop(plan2);
         assert_eq!(observed.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn http_attempt0_connect_failure_awaits_race_promotes_winner_and_syncs_epoch() {
+        let closed_0 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_0_url = format!("http://{}/v1/responses", closed_0.local_addr().unwrap());
+        drop(closed_0);
+
+        // Mirror 1 is healthy (200), Mirror 2 returns non-gateway 502; the racer picks Mirror 2
+        // AND commits Mirror 2 (advancing health epoch). Attempt 1 jumps directly to Mirror 2,
+        // sees 502, fails over to Mirror 1, and MUST still commit Mirror 1 via synced epoch!
+        let (mirror1_url, hits_m1, _, srv_m1) =
+            spawn_behavior_server(MockBehavior::GatewayStatus(200, r#"{"ok":"mirror1"}"#)).await;
+        let (mirror2_url, hits_m2, _, srv_m2) =
+            spawn_behavior_server(MockBehavior::Status(502, "bad gateway")).await;
+
+        let forwarder = test_forwarder(Duration::from_secs(10), Duration::from_secs(10));
+        let health = Arc::new(LuchiKeyDomainHealth::new());
+        let health_for_race = Arc::clone(&health);
+        let race_calls = Arc::new(Mutex::new(Vec::new()));
+        let race_calls_cb = Arc::clone(&race_calls);
+
+        let resp = forwarder
+            .send_upstream_with_luchikey_targets_and_racer(
+                "luchikeyai.com",
+                [&closed_0_url, &mirror1_url, &mirror2_url],
+                &health,
+                &http::Method::POST,
+                http::HeaderMap::new(),
+                &Extensions::new(),
+                br#"{"input":"hi"}"#.to_vec(),
+                false,
+                false,
+                None,
+                Some(move |family: String, cfg: usize, failed: usize, budget: Duration| {
+                    let health_for_race = Arc::clone(&health_for_race);
+                    let race_calls_cb = Arc::clone(&race_calls_cb);
+                    async move {
+                        race_calls_cb.lock().unwrap().push((family.clone(), cfg, failed, budget));
+                        // Simulate race committing mirror 2 (bumping epoch from 0 -> 1).
+                        let epoch = health_for_race.epoch_for_family(&family);
+                        health_for_race.commit_healthy_at(&family, cfg, epoch, 2, Instant::now());
+                        Some(2)
+                    }
+                }),
+            )
+            .await
+            .expect("failover must succeed on mirror 1 after promoted mirror 2 returns 502");
+
+        assert_eq!(resp.status(), http::StatusCode::OK);
+        let calls = race_calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "sub2api");
+        assert_eq!(calls[0].2, 0);
+        assert!(calls[0].3 <= HTTP_ATTEMPT0_MIRROR_RACE_BUDGET);
+        // Promoted mirror 2 was tried before mirror 1, then mirror 1 succeeded and committed.
+        assert_eq!(hits_m2.load(Ordering::SeqCst), 1);
+        assert_eq!(hits_m1.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            health.active_index_for("sub2api"),
+            Some(1),
+            "synced start_epoch must allow mirror 1 commit after race bumped epoch to mirror 2"
+        );
+
+        srv_m1.abort();
+        srv_m2.abort();
     }
 }

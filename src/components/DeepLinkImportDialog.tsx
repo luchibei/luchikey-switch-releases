@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { listen } from "@tauri-apps/api/event";
 import { useTranslation } from "react-i18next";
-import { Dialog } from "@/components/ui/dialog";
+import { Loader2 } from "lucide-react";
+import { Dialog, DialogContent } from "@/components/ui/dialog";
 import { appHas } from "@/config/appSpecs";
 import {
   DeepLinkImportRequest,
@@ -38,9 +39,33 @@ function initialActivation(request: DeepLinkImportRequest): boolean {
 export function DeepLinkImportDialog() {
   const { t } = useTranslation();
   const [request, setRequest] = useState<DeepLinkImportRequest | null>(null);
+  const [lastRequest, setLastRequest] = useState<DeepLinkImportRequest | null>(
+    null,
+  );
   const [isImporting, setIsImporting] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [activateAfterImport, setActivateAfterImport] = useState(false);
+
+  if (request && request !== lastRequest) {
+    setLastRequest(request);
+  }
+
+  // 退场期间保留 lastRequest 160ms，避免 DialogContent 120ms 退出动画被卸载截断
+  useEffect(() => {
+    if (isOpen && request) return;
+    if (!lastRequest) return;
+    const reduced =
+      typeof window !== "undefined" &&
+      window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduced) {
+      setLastRequest(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      setLastRequest(null);
+    }, 160);
+    return () => window.clearTimeout(timer);
+  }, [isOpen, request, lastRequest]);
   // 当前显示的请求：导入是异步的，期间可能来了新链接把确认框换掉，
   // 导入结束时只在确认框仍显示这条请求时才关闭，否则新链接的确认框会被一起关掉
   const shownRequestRef = useRef<DeepLinkImportRequest | null>(null);
@@ -202,6 +227,8 @@ export function DeepLinkImportDialog() {
     setIsImporting(next);
   };
 
+  const activeRequest = (isOpen ? request : null) ?? lastRequest;
+
   return (
     <Dialog
       open={isOpen && !!request}
@@ -215,10 +242,24 @@ export function DeepLinkImportDialog() {
         setIsOpen(open);
       }}
     >
-      {isOpen && request ? (
-        <Suspense fallback={null}>
+      {activeRequest ? (
+        <Suspense
+          fallback={
+            <DialogContent className="max-w-md" zIndex="top">
+              <div
+                data-testid="deeplink-import-loading"
+                className="flex min-h-[160px] items-center justify-center text-fg-3"
+              >
+                <Loader2
+                  aria-hidden="true"
+                  className="h-5 w-5 motion-safe:animate-spin"
+                />
+              </div>
+            </DialogContent>
+          }
+        >
           <DeepLinkImportModal
-            request={request}
+            request={activeRequest}
             activateAfterImport={activateAfterImport}
             onActivateAfterImportChange={setActivateAfterImport}
             isImporting={isImporting}

@@ -12,9 +12,10 @@ use objc2::{
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationOptions, NSRunningApplication, NSWindow,
     NSWindowDidExitFullScreenNotification, NSWindowWillCloseNotification, NSWorkspace,
+    NSWorkspaceDidWakeNotification,
 };
 use objc2_foundation::{NSNotification, NSNotificationCenter, NSOperationQueue};
-use tauri::{Emitter, Manager, WebviewWindow, Window};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow, Window};
 
 /// Capture the foreground app before the tray takes focus. Never target ourselves.
 pub(crate) fn frontmost_other_app() -> Option<Retained<NSRunningApplication>> {
@@ -188,5 +189,65 @@ pub fn show(window: &WebviewWindow) {
         }
     }) {
         log::warn!("Could not schedule showing the main window: {error}");
+    }
+}
+
+struct WakeObserver {
+    token: Retained<ProtocolObject<dyn NSObjectProtocol>>,
+}
+
+impl Drop for WakeObserver {
+    fn drop(&mut self) {
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        // SAFETY: `self.token` was returned by `NSWorkspace::sharedWorkspace().notificationCenter()`.
+        unsafe {
+            center.removeObserver(self.token.as_ref());
+        }
+    }
+}
+
+thread_local! {
+    static WAKE_OBSERVER: RefCell<Option<WakeObserver>> = const { RefCell::new(None) };
+}
+
+fn install_wake_observer_on_main_thread(app: AppHandle) {
+    let already_registered = WAKE_OBSERVER.with_borrow(|slot| slot.is_some());
+    if already_registered {
+        return;
+    }
+    let app_for_block = app.clone();
+    let wake_block = RcBlock::new(move |_notification: NonNull<NSNotification>| {
+        // Non-blocking: schedules debounced pool/proxy/domain refresh on the async runtime
+        // so the AppKit main queue never blocks or deadlocks.
+        crate::proxy::http_client::trigger_network_change_refresh(Some(app_for_block.clone()));
+    });
+    let center = NSWorkspace::sharedWorkspace().notificationCenter();
+    // SAFETY: `NSWorkspaceDidWakeNotification` is a static AppKit `NSNotificationName`;
+    // `wake_block` only captures a Send + Sync `AppHandle` and dispatches non-blocking work.
+    let token = unsafe {
+        center.addObserverForName_object_queue_usingBlock(
+            Some(NSWorkspaceDidWakeNotification),
+            None,
+            Some(&NSOperationQueue::mainQueue()),
+            &wake_block,
+        )
+    };
+    let previous = WAKE_OBSERVER.with_borrow_mut(|slot| slot.replace(WakeObserver { token }));
+    drop(previous);
+}
+
+/// Register a process-lifetime macOS `NSWorkspaceDidWakeNotification` observer so wake
+/// events immediately trigger debounced network/proxy/domain self-healing.
+#[cfg(target_os = "macos")]
+pub(crate) fn register_macos_wake_observer(app: tauri::AppHandle) {
+    if MainThreadMarker::new().is_some() {
+        install_wake_observer_on_main_thread(app);
+        return;
+    }
+    let handle = app.clone();
+    if let Err(error) = app.run_on_main_thread(move || {
+        install_wake_observer_on_main_thread(handle);
+    }) {
+        log::warn!("Could not schedule macOS wake observer registration on main thread: {error}");
     }
 }

@@ -3162,19 +3162,24 @@ async fn handle_codex_chat_error_response(
     let (mut response_headers, _status, body_bytes) =
         read_decoded_body(response, ctx.tag, body_timeout).await?;
 
-    // 统一经过上游供应商隔离脱敏：JSON 对象剥离非标供应商键并拦截供应商泄露；
-    // 非 JSON（Cloudflare HTML、纯文本等）经 sanitize_upstream_error_body 清洗并截断。
+    // 统一经过上游供应商隔离脱敏：JSON 对象结合来源放行三方自有 Key 欠费报错，
+    // 同时保留 LuchiKey/中转脱敏、剥离非标供应商键并拦截中转面板/非官方 URL 泄露。
+    let from_luchikey_gateway = super::forwarder::is_luchikey_gateway_answer(&response_headers);
     let parsed_value: Value = match serde_json::from_slice::<Value>(&body_bytes) {
-        Ok(value) => super::error::sanitize_upstream_json_error(value),
+        Ok(value) => super::error::sanitize_upstream_json_error_for_origin(
+            value,
+            from_luchikey_gateway,
+        ),
         Err(_) => {
             let lossy = String::from_utf8_lossy(&body_bytes);
             log::warn!(
                 "[Codex] Chat 错误响应不是合法 JSON，脱敏后按文本透传: body_bytes={} (content omitted)",
                 body_bytes.len()
             );
-            Value::String(super::error::sanitize_upstream_error_body(
+            Value::String(super::error::sanitize_upstream_error_body_for_origin(
                 status.as_u16(),
                 &lossy,
+                from_luchikey_gateway,
             ))
         }
     };
@@ -3327,9 +3332,18 @@ fn codex_proxy_error_json(
                 serde_json::from_str::<Value>(raw)
                     .ok()
                     .filter(|v| v.is_object())
-                    .map(super::error::sanitize_upstream_json_error)
+                    .map(|value| {
+                        super::error::sanitize_upstream_json_error_for_origin(
+                            value,
+                            *from_luchikey_gateway,
+                        )
+                    })
                     .unwrap_or_else(|| {
-                        json!(super::error::sanitize_upstream_error_body(*status, raw))
+                        json!(super::error::sanitize_upstream_error_body_for_origin(
+                            *status,
+                            raw,
+                            *from_luchikey_gateway
+                        ))
                     })
             });
             (
@@ -3383,28 +3397,48 @@ fn codex_proxy_error_json(
         let cause = error_obj
             .get("message")
             .and_then(|value| value.as_str())
-            .map(super::error::sanitize_client_error_message)
+            .map(|msg| {
+                if upstream_status.is_some() {
+                    super::error::sanitize_client_error_message_for_origin(
+                        msg,
+                        from_luchikey_gateway,
+                    )
+                } else {
+                    super::error::sanitize_client_error_message(msg)
+                }
+            })
             .filter(|message| !message.trim().is_empty())
             .unwrap_or_else(|| {
-                super::error::sanitize_client_error_message(&get_error_message(error))
+                let fallback = get_error_message(error);
+                if upstream_status.is_some() {
+                    super::error::sanitize_client_error_message_for_origin(
+                        &fallback,
+                        from_luchikey_gateway,
+                    )
+                } else {
+                    super::error::sanitize_client_error_message(&fallback)
+                }
             });
-        let is_clean_upstream_codex_error = upstream_status.is_some_and(|status| {
-            super::error::is_luchikey_gateway_message(&cause)
+        if let Some(status) = upstream_status {
+            let is_clean_upstream_codex_error = super::error::is_luchikey_gateway_message(&cause)
                 || from_luchikey_gateway
                 || (matches!(status, 400..=499)
                     && cause != super::error::UPSTREAM_UNAVAILABLE_FALLBACK
-                    && !cause.starts_with("Upstream error (HTTP "))
-        });
-        if is_clean_upstream_codex_error {
-            // The upstream/gateway already gave a clean customer error. Wrapping it in
-            // "LuchiKey local proxy failed" sends the user looking for a fault in this app.
-            cause
+                    && !cause.starts_with("Upstream error (HTTP "));
+            if is_clean_upstream_codex_error {
+                // The upstream/gateway already gave a clean customer error. Wrapping it in
+                // "LuchiKey local proxy failed" sends the user looking for a fault in this app.
+                cause
+            } else {
+                // Upstream answered with an HTTP status (e.g. 500/502/503/504): attribute to
+                // the upstream HTTP status instead of blaming the local proxy.
+                format!(
+                    "上游服务返回错误（upstream_status: HTTP {status}，非本地代理故障）。Provider: {provider_name}; model: {request_model}; endpoint: {endpoint}; cause: {cause}"
+                )
+            }
         } else {
-            let status_fragment = upstream_status
-                .map(|status| format!("; upstream_status: HTTP {status}"))
-                .unwrap_or_default();
             format!(
-                "LuchiKey local proxy failed while handling Codex endpoint {endpoint}. Provider: {provider_name}; model: {request_model}{status_fragment}; cause: {cause}"
+                "LuchiKey local proxy failed while handling Codex endpoint {endpoint}. Provider: {provider_name}; model: {request_model}; cause: {cause}"
             )
         }
     };
@@ -6279,8 +6313,47 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         let message = body["error"]["message"].as_str().unwrap();
         assert!(message.contains("upstream_status: HTTP 502"));
         assert!(message.contains("upstream gateway failed"));
+        assert!(
+            !message.contains("LuchiKey local proxy failed"),
+            "upstream HTTP 502 must not blame local proxy: {message}"
+        );
         assert_eq!(body["error"]["code"], 2013);
         assert_eq!(body["error"]["upstream_status"], 502);
+    }
+
+    #[test]
+    fn codex_proxy_attributes_upstream_5xx_to_upstream_and_passes_byok_quota_errors() {
+        let upstream_503 = ProxyError::upstream_http(
+            503,
+            Some(r#"{"error":{"message":"Service temporarily overloaded"}}"#.to_string()),
+        );
+        let body_503 = codex_proxy_error_json("OpenAI", "gpt-5.4", "/responses", &upstream_503);
+        let msg_503 = body_503["error"]["message"].as_str().unwrap();
+        assert!(msg_503.contains("upstream_status: HTTP 503"), "{msg_503}");
+        assert!(!msg_503.contains("LuchiKey local proxy failed"), "{msg_503}");
+
+        // Third-party BYOK (from_luchikey_gateway = false) quota/billing error passes through cleanly.
+        let byok_quota_msg =
+            "You exceeded your current quota, please check your plan and billing details.";
+        let byok_429 = ProxyError::UpstreamError {
+            status: 429,
+            body: Some(
+                serde_json::json!({
+                    "error": {
+                        "type": "insufficient_quota",
+                        "code": "insufficient_quota",
+                        "message": byok_quota_msg
+                    }
+                })
+                .to_string(),
+            ),
+            retry_after: None,
+            should_retry: None,
+            from_luchikey_gateway: false,
+        };
+        let body_byok = codex_proxy_error_json("MyOpenAI", "gpt-5.4", "/responses", &byok_429);
+        assert_eq!(body_byok["error"]["message"], byok_quota_msg);
+        assert_eq!(body_byok["error"]["upstream_status"], 429);
     }
 
     #[test]

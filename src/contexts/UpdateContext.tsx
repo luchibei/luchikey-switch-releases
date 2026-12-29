@@ -11,8 +11,14 @@ import React, {
 import i18n from "i18next";
 import { listen } from "@tauri-apps/api/event";
 import { EDITION } from "../config/editionCore";
-import type { DownloadProgress, ReadyUpdate, UpdateInfo } from "../lib/updater";
+import type {
+  DownloadProgress,
+  ReadyUpdate,
+  UpdateConfirmInstallPayload,
+  UpdateInfo,
+} from "../lib/updater";
 import {
+  UPDATE_CONFIRM_INSTALL_EVENT,
   UPDATE_DOWNLOAD_PROGRESS_EVENT,
   UPDATE_READY_EVENT,
   checkForUpdate,
@@ -48,6 +54,12 @@ interface UpdateContextValue {
   selfInstallBlockReason?: string | null;
   /** 有应用在用路由服务（重启会切断进行中的请求），随 refreshAutoUpdate 更新 */
   routingInUse: boolean;
+  /** 当前本地代理及 WS 活跃连接数（含在途对话），随 refreshAutoUpdate 更新 */
+  activeConnections: number;
+  /** 原生托盘检测到活跃连接时请求主窗二次确认的待处理载荷 */
+  pendingConfirmInstall: UpdateConfirmInstallPayload | null;
+  /** 关闭由托盘事件触发的二次确认弹窗 */
+  dismissConfirmInstall: () => void;
   /** 后台正在下载新版本 */
   autoUpdateDownloading: boolean;
   /** 用户触发的安装流程进行中（AutoUpdatePrompt 与关于页共享，避免并发重入） */
@@ -58,8 +70,8 @@ interface UpdateContextValue {
   clearDownloadProgress: () => void;
   /** 重新向后端要一次自动更新状态（开关改动后调用） */
   refreshAutoUpdate: () => Promise<void>;
-  /** 立刻在后台检查并下载（开关打开时调用）；已在下载就不重复发起 */
-  startAutoDownload: () => Promise<void>;
+  /** 立刻在后台检查并下载（开关打开时调用）；默认 silent=true 失败不弹红字 toast */
+  startAutoDownload: (options?: { silent?: boolean }) => Promise<void>;
 }
 
 const DISMISSED_VERSION_KEY = "ccswitch:update:dismissedVersion";
@@ -159,6 +171,9 @@ export function UpdateProvider({
     string | null
   >(null);
   const [routingInUse, setRoutingInUse] = useState(false);
+  const [activeConnections, setActiveConnections] = useState(0);
+  const [pendingConfirmInstall, setPendingConfirmInstall] =
+    useState<UpdateConfirmInstallPayload | null>(null);
   const [autoUpdateEnabled, setAutoUpdateEnabled] = useState(false);
   const [backendDownloading, setBackendDownloading] = useState(false);
   const [downloadRequested, setDownloadRequested] = useState(false);
@@ -194,6 +209,12 @@ export function UpdateProvider({
       setBackendDownloading(status.downloading);
       setReadyUpdate(status.ready);
       setRoutingInUse(status.routingInUse);
+      setActiveConnections(
+        typeof status.activeConnections === "number" &&
+          Number.isFinite(status.activeConnections)
+          ? Math.max(0, status.activeConnections)
+          : 0,
+      );
       if (!status.downloading && !isInstallingRef.current) {
         progressStore.set(null);
       }
@@ -203,27 +224,36 @@ export function UpdateProvider({
   }, [enabled, progressStore]);
 
   const downloadInFlightRef = useRef(false);
-  const startAutoDownload = useCallback(async () => {
-    if (!enabled || downloadInFlightRef.current) return;
-    downloadInFlightRef.current = true;
-    setDownloadRequested(true);
-    try {
-      await settingsApi.downloadAppUpdate();
-    } catch (err) {
-      reportFrontendError("后台下载更新失败:", err);
-      const msg = extractErrorMessage(err) || String(err);
-      setError(msg);
-      toast.error(i18n.t("autoUpdate.downloadFailed"), {
-        description: msg || undefined,
-        closeButton: true,
-      });
-    } finally {
-      downloadInFlightRef.current = false;
-      setDownloadRequested(false);
-      // 后台循环可能正好也在下（这次调用会立即返回），以后端的下载状态为准
-      await refreshAutoUpdate();
-    }
-  }, [enabled, refreshAutoUpdate]);
+  const startAutoDownload = useCallback(
+    async ({ silent = true }: { silent?: boolean } = {}) => {
+      if (!enabled || downloadInFlightRef.current) return;
+      downloadInFlightRef.current = true;
+      setDownloadRequested(true);
+      try {
+        await settingsApi.downloadAppUpdate();
+      } catch (err) {
+        reportFrontendError("后台下载更新失败:", err);
+        const msg = extractErrorMessage(err) || String(err);
+        setError(msg);
+        if (!silent) {
+          toast.error(i18n.t("autoUpdate.downloadFailed"), {
+            description: msg || undefined,
+            closeButton: true,
+          });
+        }
+      } finally {
+        downloadInFlightRef.current = false;
+        setDownloadRequested(false);
+        // 后台循环可能正好也在下（这次调用会立即返回），以后端的下载状态为准
+        await refreshAutoUpdate();
+      }
+    },
+    [enabled, refreshAutoUpdate],
+  );
+
+  const dismissConfirmInstall = useCallback(() => {
+    setPendingConfirmInstall(null);
+  }, []);
 
   // 后台下载在后端进行：挂载时取一次（轻量模式下主窗口会重建），之后听下载完成与进度事件
   useEffect(() => {
@@ -231,6 +261,7 @@ export function UpdateProvider({
     void refreshAutoUpdate();
     let unlistenReady: (() => void) | undefined;
     let unlistenProgress: (() => void) | undefined;
+    let unlistenConfirmInstall: (() => void) | undefined;
     let disposed = false;
     // 载荷为 null：下好的版本被撤回，提示收起并同步清掉旧更新状态
     listen<ReadyUpdate | null>(UPDATE_READY_EVENT, (event) => {
@@ -244,6 +275,7 @@ export function UpdateProvider({
         setHasUpdate(false);
         setUpdateInfo(null);
         setIsDismissed(false);
+        setPendingConfirmInstall(null);
       }
     })
       .then((fn) => {
@@ -264,10 +296,30 @@ export function UpdateProvider({
       })
       .catch((err) => reportFrontendError("监听下载进度事件失败:", err));
 
+    listen<UpdateConfirmInstallPayload>(
+      UPDATE_CONFIRM_INSTALL_EVENT,
+      (event) => {
+        const count =
+          typeof event.payload?.activeConnections === "number" &&
+          Number.isFinite(event.payload.activeConnections)
+            ? Math.max(1, event.payload.activeConnections)
+            : 1;
+        setActiveConnections(count);
+        setPendingConfirmInstall({ activeConnections: count });
+        void refreshAutoUpdate();
+      },
+    )
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenConfirmInstall = fn;
+      })
+      .catch((err) => reportFrontendError("监听托盘更新确认事件失败:", err));
+
     return () => {
       disposed = true;
       unlistenReady?.();
       unlistenProgress?.();
+      unlistenConfirmInstall?.();
     };
   }, [enabled, refreshAutoUpdate, progressStore]);
 
@@ -487,6 +539,9 @@ export function UpdateProvider({
       autoUpdateSupported,
       selfInstallBlockReason,
       routingInUse,
+      activeConnections,
+      pendingConfirmInstall,
+      dismissConfirmInstall,
       autoUpdateDownloading,
       isInstalling,
       setIsInstalling,
@@ -509,6 +564,9 @@ export function UpdateProvider({
       autoUpdateSupported,
       selfInstallBlockReason,
       routingInUse,
+      activeConnections,
+      pendingConfirmInstall,
+      dismissConfirmInstall,
       autoUpdateDownloading,
       isInstalling,
       setIsInstalling,

@@ -15,6 +15,50 @@ export interface LuchiKeyWhatsNewEntry {
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.76": {
+    version: "1.0.76",
+    items: [
+      {
+        title: {
+          zh: "切网、唤醒与换线自愈更快更稳",
+          "zh-TW": "切網、喚醒與換線自癒更快更穩",
+          en: "Faster Network-Switch, Wake & Failover Recovery",
+        },
+        detail: {
+          zh: "修复关闭系统代理后残留旧连接池及固定线路被预热覆盖的问题；休眠唤醒或切换 VPN / Wi-Fi 时自动重建连接并秒断失效 WebSocket，避免长卡顿。",
+          "zh-TW":
+            "修復關閉系統代理後殘留舊連線池及固定線路被預熱覆蓋的問題；休眠喚醒或切換 VPN / Wi-Fi 時自動重建連線並秒斷失效 WebSocket，避免長時間卡頓。",
+          en: "Fixes stale proxy pools after disabling the system proxy and preserves pinned mirrors during prewarm; automatically rebuilds connections and drops dead WebSocket links on wake or VPN/Wi-Fi changes.",
+        },
+      },
+      {
+        title: {
+          zh: "自动更新安全重启与后台降噪",
+          "zh-TW": "自動更新安全重啟與背景降噪",
+          en: "Safe Update Restarts & Quieter Background Updates",
+        },
+        detail: {
+          zh: "有活跃对话时，右下角提示、关于页与系统托盘均会二次确认，支持等待当前对话完成后自动重启；后台静默下载失败不再弹红字打扰，切换镜像或直连重试进度清晰可见，Windows 取消授权后可一键重启恢复。",
+          "zh-TW":
+            "有活躍對話時，右下角提示、關於頁與系統匣皆會二次確認，支援等待目前對話完成後自動重啟；背景靜默下載失敗不再彈紅字打擾，切換鏡像或直連重試進度清晰可見，Windows 取消授權後可一鍵重啟恢復。",
+          en: "Prompts before restarting while chats are active across the update toast, About page, and tray—with an option to wait for active chats to finish; silences background download error toasts, shows mirror-switch and direct-retry status, and adds one-click recovery after canceled Windows elevation.",
+        },
+      },
+      {
+        title: {
+          zh: "首屏聚焦工具卡、更轻后台与中文排障引导",
+          "zh-TW": "首屏聚焦工具卡、更輕背景與中文排障引導",
+          en: "Focused Home Layout, Lighter Background & Clearer Errors",
+        },
+        detail: {
+          zh: "默认窗口首屏优先呈现四张工具卡并收口壳层顶部横幅；首页「本地路由」提示现覆盖全部主力工具并支持一键启用；后台扫盘与数据库读写显著减负，常见本地与代理报错提供清晰中文说明与端口冲突一键换端口。",
+          "zh-TW":
+            "預設視窗首屏優先呈現四張工具卡並收口外框頂部橫幅；首頁「本機路由」提示現涵蓋全部主力工具並支援一鍵啟用；背景掃描與資料庫讀寫顯著減負，常見本機與代理報錯提供清晰中文說明與連接埠衝突一鍵換埠。",
+          en: "Brings all 4 core tool cards above the fold and consolidates top shell banners into a single priority slot; Home's Local Routing tip now covers all primary tools with one-click enablement; reduces background scanning and DB lock contention, and adds clearer localized diagnostics with one-click free-port recovery.",
+        },
+      },
+    ],
+  },
   "1.0.75": {
     version: "1.0.75",
     items: [
@@ -38,10 +82,10 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
           en: "Codex Models Passthrough Reuses Prewarmed Pool",
         },
         detail: {
-          zh: "针对 LuchiKey 官方 5 域的 /v1/models 透传请求改用与竞速预热一致的 Regular fast_connect=true（4 秒建连帽）HTTP/2 连接池，减少冷建连接耗时；第三方与本地地址维持原有行为。",
+          zh: "针对 LuchiKey 官方 5 域的 /v1/models 透传请求改用与竞速预热一致的快速 HTTP/2 连接池（4 秒建连超时），减少冷建连接耗时；第三方与本地地址维持原有行为。",
           "zh-TW":
-            "針對 LuchiKey 官方 5 域的 /v1/models 透傳請求改用與競速預熱一致的 Regular fast_connect=true（4 秒連線逾時）HTTP/2 連線池，減少冷建連線耗時；第三方與本機位址維持原有行為。",
-          en: "Codex /v1/models passthrough requests for LuchiKey's 5 official mirrors now share the prewarmed Regular fast_connect=true (4s connect cap) HTTP/2 pool, cutting cold-dial latency while keeping third-party and loopback targets unchanged.",
+            "針對 LuchiKey 官方 5 域的 /v1/models 透傳請求改用與競速預熱一致的快速 HTTP/2 連線池（4 秒連線逾時），減少冷建連線耗時；第三方與本機位址維持原有行為。",
+          en: "Codex /v1/models passthrough requests for LuchiKey's 5 official mirrors now share the prewarmed fast HTTP/2 connection pool (4s connect cap), cutting cold-dial latency while keeping third-party and loopback targets unchanged.",
         },
       },
     ],
@@ -56,7 +100,7 @@ export const LUCHIKEY_WHATS_NEW: Readonly<
           en: "5-Domain Health Race & 4s Fast Failover",
         },
         detail: {
-          zh: "启动、唤醒与主域建连失败时对 LuchiKey 官方 5 域发起错峰只读 HEAD /health 竞速并直接预热获胜镜像的大小双连接池（zero billing risk）；非末位镜像 TCP+TLS 建连超时收紧至 4 秒（严格保持请求投递后绝不重放 POST）。",
+          zh: "启动、唤醒与主域建连失败时对 LuchiKey 官方 5 域发起错峰只读 HEAD /health 竞速并直接预热获胜镜像的大小双连接池（零额外计费风险）；非末位镜像 TCP+TLS 建连超时收紧至 4 秒（严格保持请求投递后绝不重放 POST）。",
           "zh-TW":
             "啟動、喚醒與主域連線失敗時對 LuchiKey 官方 5 域發起錯峰唯讀 HEAD /health 競速並直接預熱勝出鏡像的大小雙連線池；非末位鏡像 TCP+TLS 連線逾時收緊至 4 秒（嚴格保持請求送出後絕不重放 POST）。",
           en: "Staggered read-only HEAD /health race picks the fastest healthy LuchiKey mirror on startup, wake, and primary connect failure while warming both Regular and Large fast-connect pools; non-final mirror connect timeout drops from 10s to 4s with zero POST replay after delivery.",

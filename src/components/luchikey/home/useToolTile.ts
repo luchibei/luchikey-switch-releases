@@ -18,7 +18,7 @@ import {
 } from "@/lib/luchikey/relay";
 import { relayProviderKey } from "@/lib/luchikey/keyTools";
 import { toast } from "@/lib/toast";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { formatLocalSwitchError } from "@/utils/errorUtils";
 import { useRelaySwitch } from "../useRelayActions";
 
 export type SwitchTarget = "relay" | "official";
@@ -50,6 +50,8 @@ interface ToolRelayState {
   codexWebSocket: CodexWebSocketState | undefined;
   /** 该工具当前的路由模式（直连 / 本地路由 / 聚合） */
   appMode: AppMode | undefined;
+  /** 直连模式下当前指向的供应商 ID（供原地一键切入本地路由复用） */
+  directProviderId: string | null | undefined;
   /** 本地代理（15721）是否正在运行 */
   proxyRunning: boolean | undefined;
 }
@@ -139,6 +141,7 @@ export function useToolRelayState(
       appId === "codex" ? isCodexRelayImageEnabled(keySource) : false,
     codexWebSocket: mode === "relay" ? codexWebSocket : undefined,
     appMode: appModeView?.mode,
+    directProviderId: appModeView?.directProviderId,
     proxyRunning,
   };
 }
@@ -172,7 +175,7 @@ export function useToolSwitch(
       toast.error(
         t("luchikey.switch.failed", {
           app: APP_DISPLAY_NAME[appId],
-          error: extractErrorMessage(error) || String(error),
+          error: formatLocalSwitchError(error, t) || String(error),
         }),
         { duration: SWITCH_ERROR_TOAST_MS, closeButton: true },
       );

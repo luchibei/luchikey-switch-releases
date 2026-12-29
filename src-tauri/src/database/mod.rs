@@ -59,7 +59,7 @@ pub use dao::UnreadableEntry;
 use crate::app_config::AppType;
 use crate::config::get_app_config_dir;
 use crate::error::AppError;
-use rusqlite::{hooks::Action, Connection};
+use rusqlite::{hooks::Action, Connection, OpenFlags};
 use serde::Serialize;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
@@ -204,6 +204,7 @@ impl RecoverPoisoned for Option<crate::services::usage_stats::LogCountCache> {
 #[derive(Clone)]
 pub struct Database {
     pub(crate) conn: Arc<Mutex<Connection>>,
+    pub(crate) read_conn: Option<Arc<Mutex<Connection>>>,
     pub(crate) read_cache: Arc<read_cache::ProxyReadCache>,
     // 不看启用：只是按应用个数定数组长度
     pub(crate) route_revisions: Arc<[AtomicU64; AppType::ALL.len()]>,
@@ -221,6 +222,9 @@ fn register_db_change_hook(conn: &Connection, cache: Arc<read_cache::ProxyReadCa
             rusqlite::hooks::AuthAction::DropTable { table_name }
             | rusqlite::hooks::AuthAction::DropTempTable { table_name } => {
                 ddl_cache.invalidate_table(table_name);
+                if table_name == "proxy_request_logs" {
+                    crate::services::usage_stats::bump_usage_revision();
+                }
                 dropping_table = Some(table_name.to_owned());
                 rusqlite::hooks::Authorization::Allow
             }
@@ -244,11 +248,17 @@ fn register_db_change_hook(conn: &Connection, cache: Arc<read_cache::ProxyReadCa
         },
     ));
     let rollback_cache = cache.clone();
-    conn.rollback_hook(Some(move || rollback_cache.invalidate_all()));
+    conn.rollback_hook(Some(move || {
+        rollback_cache.invalidate_all();
+        crate::services::usage_stats::bump_usage_revision();
+    }));
     conn.update_hook(Some(
         move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
             Action::SQLITE_INSERT | Action::SQLITE_UPDATE | Action::SQLITE_DELETE => {
                 cache.invalidate_table(table);
+                if table == "proxy_request_logs" {
+                    crate::services::usage_stats::bump_usage_revision();
+                }
                 use crate::services::{auto_sync, s3_auto_sync, webdav_auto_sync};
                 auto_sync::notify_db_changed::<webdav_auto_sync::WebDavAutoSync>(table);
                 auto_sync::notify_db_changed::<s3_auto_sync::S3AutoSync>(table);
@@ -259,6 +269,39 @@ fn register_db_change_hook(conn: &Connection, cache: Arc<read_cache::ProxyReadCa
 }
 
 impl Database {
+    /// 获取只读查询连接（文件型 WAL 库走独立 `SQLITE_OPEN_READ_ONLY` 连接，
+    /// `:memory:` 或回退场景走主连接 `&self.conn`），避免统计/托盘读与写事务互相阻塞。
+    pub(crate) fn read_conn(&self) -> &Mutex<Connection> {
+        self.read_conn
+            .as_deref()
+            .unwrap_or_else(|| self.conn.as_ref())
+    }
+
+    fn open_read_connection(db_path: &std::path::Path) -> Option<Arc<Mutex<Connection>>> {
+        if !db_path.exists() {
+            return None;
+        }
+        let conn = match Connection::open_with_flags(
+            db_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        ) {
+            Ok(conn) => conn,
+            Err(e) => {
+                log::warn!("打开 SQLite 只读连接失败，回退主连接: {e}");
+                return None;
+            }
+        };
+        if let Err(e) = conn.execute_batch(
+            "PRAGMA busy_timeout = 5000;
+            PRAGMA query_only = ON;
+            PRAGMA cache_size = -8000;",
+        ) {
+            log::warn!("配置 SQLite 只读连接失败，回退主连接: {e}");
+            return None;
+        }
+        Some(Arc::new(Mutex::new(conn)))
+    }
+
     /// Requests capture this before reading routing policy so an overlapping
     /// policy change cannot stamp an old selection with the new revision.
     pub(crate) fn route_revision(&self, app: &AppType) -> u64 {
@@ -324,6 +367,13 @@ impl Database {
                 log::debug!("PRAGMA shrink_memory 失败: {e}");
             }
         }
+        if let Some(read_conn) = &self.read_conn {
+            if let Ok(conn) = lock_recovering(read_conn) {
+                if let Err(e) = conn.execute_batch("PRAGMA shrink_memory;") {
+                    log::debug!("只读连接 PRAGMA shrink_memory 失败: {e}");
+                }
+            }
+        }
     }
 
     /// 初始化数据库连接并在单次打开连接内完成版本预检（避免冷启动二次打开 SQLite）。
@@ -365,10 +415,6 @@ impl Database {
             });
         }
 
-        // 数据库包含供应商 API Key 与账号凭据，在 Unix 上始终收紧主库、WAL/SHM 与备份文件为仅属主可读写（0600）。
-        #[cfg(unix)]
-        restrict_db_sidecars_and_backups_0600(&db_path);
-
         // 启用外键约束
         conn.execute("PRAGMA foreign_keys = ON;", [])
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -379,9 +425,11 @@ impl Database {
                 .map_err(|e| AppError::Database(e.to_string()))?;
         }
         Self::configure_connection(&conn)?;
-        // WAL 模式下 `-wal`/`-shm` 可能在 configure_connection 之后才创建，再同步收紧一次权限。
+        // 数据库包含供应商 API Key 与账号凭据，在 Unix 上始终在 WAL 初始化后一次性收紧主库、
+        // `-wal`/`-shm`/`-journal` 与备份文件为仅属主可读写（0600）。
         #[cfg(unix)]
         restrict_db_sidecars_and_backups_0600(&db_path);
+        let read_conn = Self::open_read_connection(&db_path);
         let read_cache = Arc::new(read_cache::ProxyReadCache {
             failover_reader: Some(Mutex::new(dao::failover::FailoverReader::open(&db_path)?)),
             ..Default::default()
@@ -397,6 +445,7 @@ impl Database {
 
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            read_conn,
             log_count_cache: Arc::new(Mutex::new(None)),
             read_cache,
             route_revisions: Arc::default(),
@@ -507,6 +556,7 @@ impl Database {
 
         let db = Self {
             conn: Arc::new(Mutex::new(conn)),
+            read_conn: None,
             log_count_cache: Arc::new(Mutex::new(None)),
             read_cache,
             route_revisions: Arc::default(),
@@ -645,6 +695,237 @@ impl Database {
             .map_err(|e| AppError::Database(e.to_string()))?;
         Ok(count == 0)
     }
+
+    /// 扫描 SQLite 中已有实际用户数据的应用集合（用于一次性 DB 感知 `managed_apps` 收口迁移，
+    /// 保证绝不隐藏存量老用户的非默认供应商、MCP、提示词、Skills、路由或用量数据）。
+    pub(crate) fn apps_with_persisted_data(
+        &self,
+    ) -> Result<std::collections::HashSet<AppType>, AppError> {
+        use std::collections::HashSet;
+        use std::str::FromStr;
+
+        let conn = lock_conn!(*self.read_conn());
+        let mut apps = HashSet::new();
+
+        // 1. 非内置官方种子的供应商（保留用户自建、默认导入以及已收录的官方账号卡）
+        {
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT app_type, id FROM providers")
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let mut rows = stmt
+                .query([])
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+                let app_str: String = row.get(0).map_err(|e| AppError::Database(e.to_string()))?;
+                let id: String = row.get(1).map_err(|e| AppError::Database(e.to_string()))?;
+                if !is_official_seed_id(&id) {
+                    if let Ok(app) = AppType::from_str(&app_str) {
+                        apps.insert(app);
+                    }
+                }
+            }
+        }
+
+        // 2. MCP 服务器启用标志
+        {
+            const MCP_APP_COLUMNS: [AppType; 18] = [
+                AppType::Claude,
+                AppType::Codex,
+                AppType::Gemini,
+                AppType::GrokBuild,
+                AppType::OpenCode,
+                AppType::Hermes,
+                AppType::Mcode,
+                AppType::Kimi,
+                AppType::Dsh,
+                AppType::Copilot,
+                AppType::WorkBuddy,
+                AppType::Pi,
+                AppType::Omp,
+                AppType::Agy,
+                AppType::Codebuddy,
+                AppType::ZCode,
+                AppType::Qoder,
+                AppType::StepCode,
+            ];
+            let flags: [i64; 18] = conn
+                .query_row(
+                    "SELECT
+                        COALESCE(MAX(enabled_claude), 0),
+                        COALESCE(MAX(enabled_codex), 0),
+                        COALESCE(MAX(enabled_gemini), 0),
+                        COALESCE(MAX(enabled_grokbuild), 0),
+                        COALESCE(MAX(enabled_opencode), 0),
+                        COALESCE(MAX(enabled_hermes), 0),
+                        COALESCE(MAX(enabled_mcode), 0),
+                        COALESCE(MAX(enabled_kimi), 0),
+                        COALESCE(MAX(enabled_dsh), 0),
+                        COALESCE(MAX(enabled_copilot), 0),
+                        COALESCE(MAX(enabled_workbuddy), 0),
+                        COALESCE(MAX(enabled_pi), 0),
+                        COALESCE(MAX(enabled_omp), 0),
+                        COALESCE(MAX(enabled_agy), 0),
+                        COALESCE(MAX(enabled_codebuddy), 0),
+                        COALESCE(MAX(enabled_zcode), 0),
+                        COALESCE(MAX(enabled_qoder), 0),
+                        COALESCE(MAX(enabled_stepcode), 0)
+                     FROM mcp_servers",
+                    [],
+                    |row| {
+                        Ok([
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                            row.get(7)?,
+                            row.get(8)?,
+                            row.get(9)?,
+                            row.get(10)?,
+                            row.get(11)?,
+                            row.get(12)?,
+                            row.get(13)?,
+                            row.get(14)?,
+                            row.get(15)?,
+                            row.get(16)?,
+                            row.get(17)?,
+                        ])
+                    },
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            for (app, enabled) in MCP_APP_COLUMNS.into_iter().zip(flags) {
+                if enabled != 0 {
+                    apps.insert(app);
+                }
+            }
+        }
+
+        // 3. 提示词表
+        {
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT app_type FROM prompts")
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let mut rows = stmt
+                .query([])
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+                let app_str: String = row.get(0).map_err(|e| AppError::Database(e.to_string()))?;
+                if let Ok(app) = AppType::from_str(&app_str) {
+                    apps.insert(app);
+                }
+            }
+        }
+
+        // 4. 用量记录（明细表 + 按日聚合表）
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT app_type FROM proxy_request_logs
+                     UNION
+                     SELECT DISTINCT app_type FROM usage_daily_rollups",
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let mut rows = stmt
+                .query([])
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+                let app_str: String = row.get(0).map_err(|e| AppError::Database(e.to_string()))?;
+                if let Ok(app) = AppType::from_str(&app_str) {
+                    apps.insert(app);
+                }
+            }
+        }
+
+        // 5. Skills 启用标志
+        {
+            const SKILL_APP_COLUMNS: [AppType; 16] = [
+                AppType::Claude,
+                AppType::Codex,
+                AppType::Gemini,
+                AppType::GrokBuild,
+                AppType::OpenCode,
+                AppType::Mcode,
+                AppType::Agy,
+                AppType::Kimi,
+                AppType::Dsh,
+                AppType::Copilot,
+                AppType::WorkBuddy,
+                AppType::Codebuddy,
+                AppType::ZCode,
+                AppType::Qoder,
+                AppType::StepCode,
+                AppType::Hermes,
+            ];
+            let flags: [i64; 16] = conn
+                .query_row(
+                    "SELECT
+                        COALESCE(MAX(enabled_claude), 0),
+                        COALESCE(MAX(enabled_codex), 0),
+                        COALESCE(MAX(enabled_gemini), 0),
+                        COALESCE(MAX(enabled_grokbuild), 0),
+                        COALESCE(MAX(enabled_opencode), 0),
+                        COALESCE(MAX(enabled_mcode), 0),
+                        COALESCE(MAX(enabled_agy), 0),
+                        COALESCE(MAX(enabled_kimi), 0),
+                        COALESCE(MAX(enabled_dsh), 0),
+                        COALESCE(MAX(enabled_copilot), 0),
+                        COALESCE(MAX(enabled_workbuddy), 0),
+                        COALESCE(MAX(enabled_codebuddy), 0),
+                        COALESCE(MAX(enabled_zcode), 0),
+                        COALESCE(MAX(enabled_qoder), 0),
+                        COALESCE(MAX(enabled_stepcode), 0),
+                        COALESCE(MAX(enabled_hermes), 0)
+                     FROM skills",
+                    [],
+                    |row| {
+                        Ok([
+                            row.get(0)?,
+                            row.get(1)?,
+                            row.get(2)?,
+                            row.get(3)?,
+                            row.get(4)?,
+                            row.get(5)?,
+                            row.get(6)?,
+                            row.get(7)?,
+                            row.get(8)?,
+                            row.get(9)?,
+                            row.get(10)?,
+                            row.get(11)?,
+                            row.get(12)?,
+                            row.get(13)?,
+                            row.get(14)?,
+                            row.get(15)?,
+                        ])
+                    },
+                )
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            for (app, enabled) in SKILL_APP_COLUMNS.into_iter().zip(flags) {
+                if enabled != 0 {
+                    apps.insert(app);
+                }
+            }
+        }
+
+        // 6. 已启用本地路由的应用
+        {
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT app_type FROM proxy_config WHERE enabled = 1")
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            let mut rows = stmt
+                .query([])
+                .map_err(|e| AppError::Database(e.to_string()))?;
+            while let Some(row) = rows.next().map_err(|e| AppError::Database(e.to_string()))? {
+                let app_str: String = row.get(0).map_err(|e| AppError::Database(e.to_string()))?;
+                if let Ok(app) = AppType::from_str(&app_str) {
+                    apps.insert(app);
+                }
+            }
+        }
+
+        Ok(apps)
+    }
 }
 
 #[cfg(test)]
@@ -748,6 +1029,60 @@ mod init_checked_tests {
             Database::has_core_schema_tables(&conn).unwrap(),
             "init_checked must repair missing indexes and secondary tables even at SCHEMA_VERSION"
         );
+    }
+
+    #[test]
+    #[serial]
+    fn read_conn_isolates_concurrent_wal_reads_and_enforces_query_only() {
+        let mem = Database::memory().expect("memory db");
+        assert!(
+            std::ptr::eq(mem.read_conn(), mem.conn.as_ref()),
+            ":memory: DB must fall back read_conn() to &self.conn"
+        );
+
+        let _home = TempUserHome::new();
+        let db = match Database::init_checked().expect("file db init") {
+            DatabaseInitOutcome::Ready(db) => db,
+            DatabaseInitOutcome::VersionTooNew { .. } => panic!("unexpected VersionTooNew"),
+        };
+        assert!(
+            !std::ptr::eq(db.read_conn(), db.conn.as_ref()),
+            "file-backed WAL DB must open a dedicated read_conn"
+        );
+
+        // 只读连接强制 query_only = ON，拒绝任何写入
+        {
+            let ro = db.read_conn().lock().expect("lock read_conn");
+            let query_only: i64 = ro
+                .query_row("PRAGMA query_only;", [], |row| row.get(0))
+                .expect("read query_only");
+            assert_eq!(query_only, 1);
+            assert!(
+                ro.execute(
+                    "INSERT INTO settings (key, value) VALUES ('ro_should_fail', '1')",
+                    []
+                )
+                .is_err(),
+                "read_conn must reject writes"
+            );
+        }
+
+        // 写连接持锁期间，另一线程通过 read_conn() 仍可无阻塞并发读取
+        let _write_guard = db.conn.lock().expect("hold write lock");
+        let db_for_reader = db.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            let ro = db_for_reader.read_conn().lock().expect("lock read_conn");
+            let ok: i64 = ro
+                .query_row("SELECT 1", [], |row| row.get(0))
+                .expect("select 1");
+            let _ = tx.send(ok);
+        });
+        let val = rx
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .expect("concurrent read via read_conn must not block on held write lock");
+        assert_eq!(val, 1);
+        reader.join().expect("reader thread join");
     }
 }
 

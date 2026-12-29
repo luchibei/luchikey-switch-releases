@@ -564,33 +564,82 @@ fn json_any_string(value: &Value, test: fn(&str) -> bool) -> bool {
     }
 }
 
-fn text_leaks_upstream_supplier(text: &str) -> bool {
+/// Account-level billing/quota phrases that belong to a user's own third-party BYOK key
+/// when the error did NOT originate from a LuchiKey relay gateway (`from_luchikey_gateway == false`).
+/// Relay/aggregator panel leaks (`new-api`, `one-api`, foreign URLs, channel/pool words) are
+/// deliberately excluded so they stay sanitized on every origin.
+const BYOK_BILLING_QUOTA_PHRASES: &[&str] = &[
+    "insufficient balance",
+    "insufficient account balance",
+    "insufficient user balance",
+    "insufficient quota",
+    "insufficient_quota",
+    "insufficient credit",
+    "credit balance is too low",
+    "balance has been exhausted",
+    "balance depleted",
+    "余额不足",
+    "额度已用尽",
+    "用户额度不足",
+    "剩余额度",
+    "账户欠费",
+    "账号欠费",
+];
+
+fn text_leaks_upstream_supplier_for_origin(text: &str, from_luchikey_gateway: bool) -> bool {
     if is_luchikey_gateway_message(text) {
         return false;
     }
     let lower = text.to_ascii_lowercase();
     let lower_spaced = lower.replace('_', " ");
-    if UPSTREAM_SUPPLIER_LEAK_PHRASES
+    if from_luchikey_gateway {
+        if UPSTREAM_SUPPLIER_LEAK_PHRASES
+            .iter()
+            .any(|p| lower.contains(p) || lower_spaced.contains(p))
+        {
+            return true;
+        }
+        if lower_spaced.contains("insufficient")
+            && (lower_spaced.contains("quota")
+                || lower_spaced.contains("balance")
+                || lower_spaced.contains("credit"))
+        {
+            return true;
+        }
+    } else if UPSTREAM_SUPPLIER_LEAK_PHRASES
         .iter()
+        .filter(|p| !BYOK_BILLING_QUOTA_PHRASES.contains(p))
         .any(|p| lower.contains(p) || lower_spaced.contains(p))
-    {
-        return true;
-    }
-    if lower_spaced.contains("insufficient")
-        && (lower_spaced.contains("quota")
-            || lower_spaced.contains("balance")
-            || lower_spaced.contains("credit"))
     {
         return true;
     }
     contains_foreign_url(text, false)
 }
 
-fn json_value_leaks_upstream_supplier(value: &Value) -> bool {
+fn text_leaks_upstream_supplier(text: &str) -> bool {
+    text_leaks_upstream_supplier_for_origin(text, true)
+}
+
+fn text_leaks_third_party_supplier(text: &str) -> bool {
+    text_leaks_upstream_supplier_for_origin(text, false)
+}
+
+fn json_value_leaks_upstream_supplier_for_origin(
+    value: &Value,
+    from_luchikey_gateway: bool,
+) -> bool {
     if json_any_string(value, is_luchikey_gateway_message) {
         return json_any_string(value, leaks_beyond_gateway_sentences);
     }
-    json_any_string(value, text_leaks_upstream_supplier)
+    if from_luchikey_gateway {
+        json_any_string(value, text_leaks_upstream_supplier)
+    } else {
+        json_any_string(value, text_leaks_third_party_supplier)
+    }
+}
+
+fn json_value_leaks_upstream_supplier(value: &Value) -> bool {
+    json_value_leaks_upstream_supplier_for_origin(value, true)
 }
 
 fn strip_non_standard_supplier_json_keys(value: &mut Value) {
@@ -613,8 +662,19 @@ fn strip_non_standard_supplier_json_keys(value: &mut Value) {
 }
 
 /// 清洗准备原样透传给 CLI 的上游 JSON 错误体，剥离非标供应商键，并拦截泄露上游余额/号池/三方域名的错误。
-pub(crate) fn sanitize_upstream_json_error(mut value: Value) -> Value {
-    if json_value_leaks_upstream_supplier(&value) {
+/// 默认按严格中转脱敏策略处理；已知来源时应优先调用 [`sanitize_upstream_json_error_for_origin`]。
+pub(crate) fn sanitize_upstream_json_error(value: Value) -> Value {
+    sanitize_upstream_json_error_for_origin(value, true)
+}
+
+/// 结合 `from_luchikey_gateway` 清洗上游 JSON 错误体：
+/// - `from_luchikey_gateway == true`：严格执行 LuchiKey/中转脱敏，拦截上游号池余额/配额泄露；
+/// - `from_luchikey_gateway == false`：放行三方自有 Key 的常规欠费/额度不足报错，但仍拦截中转面板特征、号池字段与非官方 URL。
+pub(crate) fn sanitize_upstream_json_error_for_origin(
+    mut value: Value,
+    from_luchikey_gateway: bool,
+) -> Value {
+    if json_value_leaks_upstream_supplier_for_origin(&value, from_luchikey_gateway) {
         return serde_json::json!({
             "type": "error",
             "error": {
@@ -665,13 +725,23 @@ pub(crate) fn sanitize_upstream_stream_error_json(mut value: Value) -> Value {
 
 /// 清洗本地转发错误、入库错误日志等单行/纯文本错误，防止上游供应商名、面板特征、HTML 或非官方 URL 泄露给客户端。
 pub(crate) fn sanitize_client_error_message(raw: &str) -> String {
+    sanitize_client_error_message_for_origin(raw, true)
+}
+
+/// 结合 `from_luchikey_gateway` 清洗单行/纯文本错误：三方自有 Key（`false`）放行纯欠费/配额提示，
+/// 仍严格拦截中转面板特征、号池文案、HTML 与非官方 URL。
+pub(crate) fn sanitize_client_error_message_for_origin(
+    raw: &str,
+    from_luchikey_gateway: bool,
+) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return raw.to_string();
     }
     if trimmed.starts_with('{') {
         if let Ok(json_body @ Value::Object(_)) = serde_json::from_str::<Value>(trimmed) {
-            let sanitized = sanitize_upstream_json_error(json_body);
+            let sanitized =
+                sanitize_upstream_json_error_for_origin(json_body, from_luchikey_gateway);
             if let Some(msg) = sanitized
                 .get("error")
                 .and_then(|e| e.get("message"))
@@ -693,11 +763,11 @@ pub(crate) fn sanitize_client_error_message(raw: &str) -> String {
                 let text = strip_all_html_tags(trimmed);
                 (!text.is_empty()).then_some(text)
             })
-            .filter(|s| !text_leaks_upstream_supplier(s))
+            .filter(|s| !text_leaks_upstream_supplier_for_origin(s, from_luchikey_gateway))
             .map(|s| bound_error_text(&s, MAX_UPSTREAM_ERROR_MESSAGE_CHARS));
         return summary.unwrap_or_else(|| UPSTREAM_UNAVAILABLE_FALLBACK.to_string());
     }
-    if text_leaks_upstream_supplier(trimmed) {
+    if text_leaks_upstream_supplier_for_origin(trimmed, from_luchikey_gateway) {
         return UPSTREAM_UNAVAILABLE_FALLBACK.to_string();
     }
     trimmed.to_string()
@@ -730,7 +800,16 @@ fn strip_leading_hostname_from_html_title(title: &str) -> String {
 /// Sanitizes non-JSON upstream error bodies: strips HTML error pages (e.g., nginx /
 /// Cloudflare 502 HTML), strips upstream hostnames from HTML titles, neutralizes
 /// upstream supplier/balance/URL leaks, and bounds message length.
+#[cfg(test)]
 pub(crate) fn sanitize_upstream_error_body(status: u16, raw: &str) -> String {
+    sanitize_upstream_error_body_for_origin(status, raw, true)
+}
+
+pub(crate) fn sanitize_upstream_error_body_for_origin(
+    status: u16,
+    raw: &str,
+    from_luchikey_gateway: bool,
+) -> String {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return format!("Upstream error (HTTP {status})");
@@ -743,7 +822,7 @@ pub(crate) fn sanitize_upstream_error_body(status: u16, raw: &str) -> String {
                 let text = strip_all_html_tags(trimmed);
                 (!text.is_empty()).then_some(text)
             })
-            .filter(|s| !text_leaks_upstream_supplier(s))
+            .filter(|s| !text_leaks_upstream_supplier_for_origin(s, from_luchikey_gateway))
             .map(|s| bound_error_text(&s, MAX_UPSTREAM_ERROR_MESSAGE_CHARS));
         return match summary {
             Some(text) => format!("Upstream error (HTTP {status}): {text}"),
@@ -751,7 +830,7 @@ pub(crate) fn sanitize_upstream_error_body(status: u16, raw: &str) -> String {
         };
     }
 
-    if text_leaks_upstream_supplier(trimmed) {
+    if text_leaks_upstream_supplier_for_origin(trimmed, from_luchikey_gateway) {
         return UPSTREAM_UNAVAILABLE_FALLBACK.to_string();
     }
     bound_error_text(trimmed, MAX_UPSTREAM_ERROR_MESSAGE_CHARS)
@@ -784,13 +863,13 @@ pub enum ProxyError {
     #[error("请求转发失败: {0}")]
     ForwardFailed(String),
 
-    #[error("无可用的Provider")]
+    #[error("当前没有可用的供应商渠道。请打开 LuchiKey 检查已启用渠道，或在工具页切换可用供应商后重试")]
     NoAvailableProvider,
 
-    #[error("所有供应商已熔断，无可用渠道")]
+    #[error("所有供应商已因连续失败暂时熔断（默认冷却约 60 秒后自动探测恢复）。请稍候重试，或在 LuchiKey 手动切换供应商 / 重置熔断状态")]
     AllProvidersCircuitOpen,
 
-    #[error("未配置供应商")]
+    #[error("当前工具尚未配置供应商。请打开 LuchiKey 添加供应商或登录 LuchiKey 中转账号后重试")]
     NoProvidersConfigured,
 
     #[error("上游错误 (状态码 {status}): {body:?}")]
@@ -857,7 +936,7 @@ impl ProxyError {
                 body: upstream_body,
                 retry_after: upstream_retry_after,
                 should_retry: upstream_should_retry,
-                ..
+                from_luchikey_gateway,
             } => {
                 let http_status =
                     StatusCode::from_u16(*upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -866,8 +945,11 @@ impl ProxyError {
                     if let Ok(json_body @ Value::Object(_)) =
                         serde_json::from_str::<Value>(body_str)
                     {
-                        // 上游返回的是结构化 JSON 对象：先剥离供应商非标字段并拦截上游泄露后再透传
-                        let safe_json = sanitize_upstream_json_error(json_body);
+                        // 上游返回的是结构化 JSON 对象：结合来源剥离供应商非标字段并按需脱敏后再透传
+                        let safe_json = sanitize_upstream_json_error_for_origin(
+                            json_body,
+                            *from_luchikey_gateway,
+                        );
                         let mut response = (http_status, Json(safe_json)).into_response();
                         apply_upstream_retry_headers(
                             response.headers_mut(),
@@ -880,7 +962,11 @@ impl ProxyError {
                 }
 
                 let message = match upstream_body.as_deref() {
-                    Some(raw) => sanitize_upstream_error_body(*upstream_status, raw),
+                    Some(raw) => sanitize_upstream_error_body_for_origin(
+                        *upstream_status,
+                        raw,
+                        *from_luchikey_gateway,
+                    ),
                     None => format!("Upstream error (HTTP {upstream_status})"),
                 };
                 let payload = ProxyErrorFormatPayload {
@@ -967,7 +1053,7 @@ impl IntoResponse for ProxyError {
                 body: upstream_body,
                 retry_after: upstream_retry_after,
                 should_retry: upstream_should_retry,
-                ..
+                from_luchikey_gateway,
             } => {
                 let http_status =
                     StatusCode::from_u16(*upstream_status).unwrap_or(StatusCode::BAD_GATEWAY);
@@ -976,7 +1062,10 @@ impl IntoResponse for ProxyError {
                     if let Ok(json_body @ Value::Object(_)) =
                         serde_json::from_str::<Value>(body_str)
                     {
-                        let safe_json = sanitize_upstream_json_error(json_body);
+                        let safe_json = sanitize_upstream_json_error_for_origin(
+                            json_body,
+                            *from_luchikey_gateway,
+                        );
                         let mut response = (http_status, Json(safe_json)).into_response();
                         apply_upstream_retry_headers(
                             response.headers_mut(),
@@ -989,7 +1078,11 @@ impl IntoResponse for ProxyError {
                 }
 
                 let message = match upstream_body.as_deref() {
-                    Some(raw) => sanitize_upstream_error_body(*upstream_status, raw),
+                    Some(raw) => sanitize_upstream_error_body_for_origin(
+                        *upstream_status,
+                        raw,
+                        *from_luchikey_gateway,
+                    ),
                     None => format!("Upstream error (HTTP {upstream_status})"),
                 };
                 let payload = ProxyErrorFormatPayload {
@@ -1113,6 +1206,35 @@ pub fn classify_reqwest_error(error: &reqwest::Error) -> NetworkErrorKind {
         return NetworkErrorKind::Timeout;
     }
     classify_error_chain(error)
+}
+
+/// 将底层网络错误类别转换为中文根因与一步自救指引（HTTP 转发与 WebSocket 拨号共用）。
+pub(crate) fn format_network_error_hint(kind: NetworkErrorKind) -> &'static str {
+    match kind {
+        NetworkErrorKind::Dns => "域名解析失败（DNS），请检查网络连接或切换代理节点后重试",
+        NetworkErrorKind::Blocked => {
+            "本地连接被防火墙或安全软件拦截，请放行 LuchiKey 后重试"
+        }
+        NetworkErrorKind::Refused => {
+            "连接被拒绝，请检查代理软件是否正在运行，或关闭残留系统代理后重试"
+        }
+        NetworkErrorKind::Timeout => "连接或响应超时，请检查网络状况、切换代理节点或重试",
+        NetworkErrorKind::Tls => {
+            "TLS 安全握手失败，请检查系统时间、代理证书或切换直连/其他节点后重试"
+        }
+        NetworkErrorKind::Other => "网络连接中断或异常，请检查网络或代理节点后重试",
+    }
+}
+
+/// 输出「中文根因+一步自救指引（精简英文尾注）」格式的传输错误说明。
+pub(crate) fn format_classified_network_error(kind: NetworkErrorKind, detail: &str) -> String {
+    let hint = format_network_error_hint(kind);
+    let tail = bound_error_text(detail, 140);
+    if tail.is_empty() {
+        hint.to_string()
+    } else {
+        format!("{hint}（{tail}）")
+    }
 }
 
 #[cfg(test)]
@@ -1921,5 +2043,109 @@ mod tests {
             sanitized_spoofed["error"]["message"],
             UPSTREAM_UNAVAILABLE_FALLBACK
         );
+    }
+
+    #[tokio::test]
+    async fn third_party_byok_billing_errors_pass_through_while_luchikey_and_relay_leaks_stay_sanitized(
+    ) {
+        // 1. Third-party BYOK (from_luchikey_gateway = false): official OpenAI / Anthropic billing errors pass through.
+        let openai_quota = serde_json::json!({
+            "error": {
+                "type": "insufficient_quota",
+                "code": "insufficient_quota",
+                "message": "You exceeded your current quota, please check your plan and billing details."
+            }
+        });
+        let (status, _, seen) = response_json(
+            ProxyError::UpstreamError {
+                status: 429,
+                body: Some(openai_quota.to_string()),
+                retry_after: None,
+                should_retry: None,
+                from_luchikey_gateway: false,
+            }
+            .into_response_for_path("/v1/responses"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            seen["error"]["message"],
+            "You exceeded your current quota, please check your plan and billing details."
+        );
+        assert_eq!(seen["error"]["code"], "insufficient_quota");
+
+        let anthropic_credit = serde_json::json!({
+            "type": "error",
+            "error": {
+                "type": "invalid_request_error",
+                "message": "Your credit balance is too low to access the Anthropic API."
+            }
+        });
+        let (status, _, seen) = response_json(
+            ProxyError::UpstreamError {
+                status: 400,
+                body: Some(anthropic_credit.to_string()),
+                retry_after: None,
+                should_retry: None,
+                from_luchikey_gateway: false,
+            }
+            .into_response_for_path("/v1/messages"),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            seen["error"]["message"],
+            "Your credit balance is too low to access the Anthropic API."
+        );
+
+        // 2. LuchiKey gateway (from_luchikey_gateway = true): upstream supplier bare insufficient_quota MUST still be sanitized.
+        let (_, _, seen_lk) = response_json(
+            ProxyError::UpstreamError {
+                status: 429,
+                body: Some(openai_quota.to_string()),
+                retry_after: None,
+                should_retry: None,
+                from_luchikey_gateway: true,
+            }
+            .into_response_for_path("/v1/responses"),
+        )
+        .await;
+        assert_eq!(seen_lk["error"]["message"], UPSTREAM_UNAVAILABLE_FALLBACK);
+
+        // 3. Third-party relay panel leak (from_luchikey_gateway = false, contains new-api / foreign URL): MUST still be sanitized.
+        let relay_leak = serde_json::json!({
+            "error": {
+                "type": "insufficient_quota",
+                "message": "new-api 余额不足 https://relay.example.com"
+            }
+        });
+        let sanitized_relay = sanitize_upstream_json_error_for_origin(relay_leak, false);
+        assert_eq!(
+            sanitized_relay["error"]["message"],
+            UPSTREAM_UNAVAILABLE_FALLBACK
+        );
+    }
+
+    #[test]
+    fn circuit_open_and_network_error_hints_include_chinese_guidance() {
+        let circuit_msg = ProxyError::AllProvidersCircuitOpen.to_string();
+        assert!(circuit_msg.contains("60 秒"), "{circuit_msg}");
+        assert!(circuit_msg.contains("切换供应商"), "{circuit_msg}");
+
+        let no_provider_msg = ProxyError::NoAvailableProvider.to_string();
+        assert!(no_provider_msg.contains("LuchiKey"), "{no_provider_msg}");
+
+        for (kind, needle) in [
+            (NetworkErrorKind::Dns, "域名解析失败"),
+            (NetworkErrorKind::Blocked, "防火墙"),
+            (NetworkErrorKind::Refused, "连接被拒绝"),
+            (NetworkErrorKind::Timeout, "超时"),
+            (NetworkErrorKind::Tls, "TLS"),
+            (NetworkErrorKind::Other, "网络连接中断"),
+        ] {
+            let formatted = format_classified_network_error(kind, "tcp connect error: test");
+            assert!(formatted.contains(needle), "{kind:?}: {formatted}");
+            assert!(formatted.contains("tcp connect error: test"), "{formatted}");
+        }
     }
 }

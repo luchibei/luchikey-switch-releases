@@ -360,12 +360,111 @@ impl Drop for ReleaseSlotOnPanic {
     }
 }
 
-/// 多久看一次 Codex 退出没有。
-const CODEX_POLL_INTERVAL: Duration = Duration::from_secs(10);
+/// 后台等 Codex 退出时的指数退避阶梯：10s → 30s → 60s → 5min（之后稳定每 5min 探测一次）。
+const CODEX_POLL_BACKOFF: [Duration; 4] = [
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(5 * 60),
+];
+/// 睡眠期间检查应用退出标志的切片粒度，确保应用退出时后台线程在 1 秒内收尾。
+const SHUTDOWN_CHECK_SLICE: Duration = Duration::from_secs(1);
 /// Codex 明确在运行时最多等多久；等不到就留给下次启动或下次切换。
 const CODEX_WAIT_LIMIT: Duration = Duration::from_secs(12 * 60 * 60);
 /// 进程列表持续不可读（`Unknown`）时的短等待上限，避免静默空转 12 小时且明确输出告警。
 const CODEX_UNKNOWN_WAIT_LIMIT: Duration = Duration::from_secs(60);
+
+fn backoff_for_attempt(schedule: &[Duration], attempt: usize) -> Duration {
+    if schedule.is_empty() {
+        return Duration::from_secs(10);
+    }
+    schedule[attempt.min(schedule.len() - 1)]
+}
+
+fn dir_has_rollout_file(dir: &Path, depth: u8, max_depth: u8) -> bool {
+    if depth > max_depth || !dir.is_dir() {
+        return false;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            if dir_has_rollout_file(&path, depth + 1, max_depth) {
+                return true;
+            }
+        } else if crate::codex_rollout_file::is_rollout_file(&path) {
+            return true;
+        }
+    }
+    false
+}
+
+fn has_any_codex_session_files(codex_dir: &Path) -> bool {
+    dir_has_rollout_file(&codex_dir.join("sessions"), 0, 8)
+        || dir_has_rollout_file(&codex_dir.join("archived_sessions"), 0, 4)
+}
+
+/// 进轮询等待 Codex 退出之前的只读预检：检查 live `config.toml` 与 state DB 是否确实存在
+/// 待迁入 `custom` 组的非 `custom` 线程（中转站旧 id 或开启「统一会话历史」时的 `openai`）。
+/// 无待迁时直接返回 `false`，避免空跑 12 小时 `ps`/`Toolhelp32` 进程轮询。
+pub(crate) fn has_pending_codex_history_migration() -> bool {
+    let codex_dir = get_codex_config_dir();
+    let config_text = read_codex_config_text().unwrap_or_default();
+    if !codex_config_text_routes_custom(&config_text) {
+        return false;
+    }
+
+    let codex_dir_key = canonical_dir_string(&codex_dir);
+    let candidates: Vec<&str> = RELAY_CODEX_HISTORY_PROVIDER_IDS
+        .iter()
+        .copied()
+        .filter(|id| !codex_config_selects_provider(&config_text, id))
+        .collect();
+    if !candidates.is_empty() {
+        let mut state_db_readable = true;
+        for id in &candidates {
+            match count_threads_with_model_provider(&codex_dir, &config_text, id) {
+                Some(0) => {}
+                Some(_) => return true,
+                None => {
+                    state_db_readable = false;
+                    break;
+                }
+            }
+        }
+        if !state_db_readable
+            && !scanned_dirs().contains(&codex_dir_key)
+            && has_any_codex_session_files(&codex_dir)
+        {
+            return true;
+        }
+    }
+
+    if crate::settings::unify_codex_session_history()
+        && crate::settings::unify_codex_migrate_existing_requested()
+    {
+        match count_threads_with_model_provider(
+            &codex_dir,
+            &config_text,
+            super::OFFICIAL_OPENAI_CODEX_MODEL_PROVIDER_ID,
+        ) {
+            Some(0) => {}
+            Some(_) => return true,
+            None => {
+                if !crate::settings::is_codex_official_history_unify_migrated_for_dir(
+                    &codex_dir_key,
+                ) && has_any_codex_session_files(&codex_dir)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+
+    false
+}
 
 /// 把还留在别的组里的旧会话迁进当前组（[`migrate_stranded_codex_history`]），迁了东西就通知
 /// 前端。启动时、每次切换 Codex 以后、打开「统一会话历史」开关时调用。
@@ -379,6 +478,9 @@ const CODEX_UNKNOWN_WAIT_LIMIT: Duration = Duration::from_secs(60);
 /// 开的，新装之后第一次切换才让 live 选上 `custom`，那时候迁才有意义。会话目录大时要读几秒，
 /// 所以放在后台线程里。
 pub fn schedule_codex_history_migration(app: tauri::AppHandle) {
+    if crate::is_app_exiting() {
+        return;
+    }
     if !with_migration_slot(MigrationSlot::request) {
         return;
     }
@@ -387,11 +489,26 @@ pub fn schedule_codex_history_migration(app: tauri::AppHandle) {
         .spawn(move || {
             let _release_on_panic = ReleaseSlotOnPanic;
             loop {
-                let outcome = run_when_codex_is_closed(
+                if crate::is_app_exiting() {
+                    with_migration_slot(MigrationSlot::release);
+                    return;
+                }
+                with_migration_slot(MigrationSlot::begin_pass);
+                if !has_pending_codex_history_migration() {
+                    log::debug!(
+                        "○ Codex history migration precheck found nothing to migrate; skipping process poll"
+                    );
+                    if !with_migration_slot(MigrationSlot::finish_pass) {
+                        return;
+                    }
+                    continue;
+                }
+                let outcome = run_when_codex_is_closed_with_backoff(
                     running::codex_process_state,
-                    CODEX_POLL_INTERVAL,
+                    &CODEX_POLL_BACKOFF,
                     CODEX_WAIT_LIMIT,
                     CODEX_UNKNOWN_WAIT_LIMIT,
+                    crate::is_app_exiting,
                     || {
                         with_migration_slot(MigrationSlot::begin_pass);
                         migrate_stranded_codex_history()
@@ -413,21 +530,50 @@ pub fn schedule_codex_history_migration(app: tauri::AppHandle) {
     }
 }
 
+fn sleep_until_or_stop(duration: Duration, should_stop: &impl Fn() -> bool) -> bool {
+    if should_stop() {
+        return true;
+    }
+    if duration <= SHUTDOWN_CHECK_SLICE {
+        std::thread::sleep(duration);
+        return should_stop();
+    }
+    let deadline = Instant::now() + duration;
+    loop {
+        if should_stop() {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return false;
+        }
+        let step = deadline.saturating_duration_since(now).min(SHUTDOWN_CHECK_SLICE);
+        std::thread::sleep(step);
+    }
+}
+
 /// 等到明确探测到 Codex 未运行（`NotRunning`）再跑 `migrate`；
-/// - `Running`：最多等到 `limit` 后放弃；
-/// - `Unknown`（进程列表不可读）：保守不盲迁，单独按更短的 `unknown_limit` 超时告警并放弃。
-fn run_when_codex_is_closed<T>(
+/// - `Running`：按 `backoff_schedule` 指数退避，最多等到 `limit` 后放弃；
+/// - `Unknown`（进程列表不可读）：保守不盲迁，单独按更短的 `unknown_limit` 超时告警并放弃；
+/// - `should_stop()` 返回 `true`（应用退出）：立即中止等待并返回 `None`。
+fn run_when_codex_is_closed_with_backoff<T>(
     codex_state: impl Fn() -> running::CodexProcessState,
-    interval: Duration,
+    backoff_schedule: &[Duration],
     limit: Duration,
     unknown_limit: Duration,
+    should_stop: impl Fn() -> bool,
     migrate: impl FnOnce() -> T,
 ) -> Option<T> {
     let started = Instant::now();
     let mut unknown_since: Option<Instant> = None;
     let mut announced_running = false;
     let mut announced_unknown = false;
+    let mut attempt = 0usize;
     loop {
+        if should_stop() {
+            log::debug!("应用正在退出，中止等待 Codex 关闭并结束会话迁移线程");
+            return None;
+        }
         match codex_state() {
             running::CodexProcessState::NotRunning => return Some(migrate()),
             running::CodexProcessState::Running => {
@@ -457,8 +603,31 @@ fn run_when_codex_is_closed<T>(
                 }
             }
         }
-        std::thread::sleep(interval);
+        let wait = backoff_for_attempt(backoff_schedule, attempt);
+        attempt = attempt.saturating_add(1);
+        if sleep_until_or_stop(wait, &should_stop) {
+            log::debug!("应用正在退出，中止等待 Codex 关闭并结束会话迁移线程");
+            return None;
+        }
     }
+}
+
+#[cfg(test)]
+fn run_when_codex_is_closed<T>(
+    codex_state: impl Fn() -> running::CodexProcessState,
+    interval: Duration,
+    limit: Duration,
+    unknown_limit: Duration,
+    migrate: impl FnOnce() -> T,
+) -> Option<T> {
+    run_when_codex_is_closed_with_backoff(
+        codex_state,
+        &[interval],
+        limit,
+        unknown_limit,
+        || false,
+        migrate,
+    )
 }
 
 fn report_migration(app: &tauri::AppHandle, outcome: FollowUpOutcome) {
@@ -1001,5 +1170,90 @@ mod tests {
         let dir = home.path().join("tmp-backup");
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    #[serial]
+    fn precheck_exits_immediately_when_nothing_to_migrate() {
+        if crate::config::sqlite_unsupported_in_temp_dir() {
+            return;
+        }
+        let home = TestHome::new();
+        disable_unify_toggle();
+        let codex_dir = home.path().join(".codex");
+        fs::create_dir_all(&codex_dir).expect("create codex dir");
+
+        // 1. live config.toml 不存在或未路由到 custom -> 无需轮询，直接返回 false
+        assert!(!has_pending_codex_history_migration());
+        fs::write(
+            codex_dir.join("config.toml"),
+            "model_provider = \"OpenAI\"\n",
+        )
+        .expect("write non-custom config");
+        assert!(!has_pending_codex_history_migration());
+
+        // 2. live 选 custom 且 state DB 全部已是 custom 线程 -> 无需轮询
+        fs::write(codex_dir.join("config.toml"), RELAY_LIVE_CONFIG).expect("write custom config");
+        let state_db = codex_dir.join(CODEX_STATE_DB_FILENAME);
+        seed_threads(&state_db, &[("s1", "custom"), ("s2", "openai")]);
+        assert!(
+            !has_pending_codex_history_migration(),
+            "only custom threads (with unify toggle off) must skip polling"
+        );
+
+        // 3. state DB 出现待迁旧 relay provider 线程 -> 预检返回 true
+        Connection::open(&state_db)
+            .expect("open state db")
+            .execute(
+                "INSERT INTO threads (id, model_provider) VALUES ('s3', 'sub2api')",
+                [],
+            )
+            .expect("insert sub2api thread");
+        assert!(has_pending_codex_history_migration());
+    }
+
+    #[test]
+    fn backoff_schedule_progresses_and_exits_early_on_stop_flag() {
+        assert_eq!(
+            backoff_for_attempt(&CODEX_POLL_BACKOFF, 0),
+            Duration::from_secs(10)
+        );
+        assert_eq!(
+            backoff_for_attempt(&CODEX_POLL_BACKOFF, 1),
+            Duration::from_secs(30)
+        );
+        assert_eq!(
+            backoff_for_attempt(&CODEX_POLL_BACKOFF, 2),
+            Duration::from_secs(60)
+        );
+        assert_eq!(
+            backoff_for_attempt(&CODEX_POLL_BACKOFF, 3),
+            Duration::from_secs(300)
+        );
+        assert_eq!(
+            backoff_for_attempt(&CODEX_POLL_BACKOFF, 99),
+            Duration::from_secs(300)
+        );
+
+        // 应用退出标志置位后无需等到 limit 立即退出
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let polls = std::cell::Cell::new(0usize);
+        let outcome = run_when_codex_is_closed_with_backoff(
+            || {
+                let count = polls.get() + 1;
+                polls.set(count);
+                if count >= 2 {
+                    stop.store(true, std::sync::atomic::Ordering::Release);
+                }
+                running::CodexProcessState::Running
+            },
+            &[Duration::from_millis(1), Duration::from_secs(60)],
+            Duration::from_secs(3600),
+            Duration::from_secs(60),
+            || stop.load(std::sync::atomic::Ordering::Acquire),
+            || 42,
+        );
+        assert!(outcome.is_none());
+        assert_eq!(polls.get(), 2);
     }
 }

@@ -26,6 +26,7 @@ const { proxyApiMock } = vi.hoisted(() => ({
     getProxyStatus: vi.fn(),
     getGlobalProxyConfig: vi.fn(),
     updateGlobalProxyConfig: vi.fn(),
+    startProxyServer: vi.fn(),
     getProxyClientHost: vi.fn(),
     setProxyClientHost: vi.fn(),
     getAppMode: vi.fn(),
@@ -81,6 +82,7 @@ describe("RoutingSection", () => {
     proxyApiMock.getProxyStatus.mockReset();
     proxyApiMock.getGlobalProxyConfig.mockReset();
     proxyApiMock.updateGlobalProxyConfig.mockReset();
+    proxyApiMock.startProxyServer.mockReset();
     proxyApiMock.getProxyClientHost.mockReset();
     proxyApiMock.setProxyClientHost.mockReset();
     proxyApiMock.getAppMode.mockReset();
@@ -212,5 +214,47 @@ describe("RoutingSection", () => {
       expect(saveButton.querySelector("svg")).toBeNull();
       expect(saveButton).toBeDisabled();
     });
+  });
+
+  it("displays translated status.last_error and offers one-click free-port switch on port bind errors", async () => {
+    proxyApiMock.getProxyStatus.mockResolvedValue({
+      running: false,
+      address: "127.0.0.1",
+      port: 15721,
+      active_connections: 0,
+      total_requests: 0,
+      success_requests: 0,
+      failed_requests: 0,
+      success_rate: 0,
+      uptime_seconds: 0,
+      current_provider: null,
+      current_provider_id: null,
+      last_request_at: null,
+      last_error: "BindFailed: 127.0.0.1:15721 (os error 10048)",
+      failover_count: 0,
+      active_targets: [],
+    });
+    currentConfig.listenPort = 15721;
+    proxyApiMock.updateGlobalProxyConfig.mockResolvedValue(undefined);
+    proxyApiMock.startProxyServer.mockResolvedValue({
+      address: "127.0.0.1",
+      port: 15722,
+      started_at: "2026-12-29T00:00:00Z",
+    });
+
+    renderRoutingSection();
+    const errorBox = await screen.findByTestId("routing-last-error");
+    expect(errorBox).toHaveTextContent("15721");
+    expect(errorBox).toHaveTextContent("占用");
+
+    const switchBtn = screen.getByTestId("routing-switch-free-port");
+    fireEvent.click(switchBtn);
+
+    await waitFor(() =>
+      expect(proxyApiMock.updateGlobalProxyConfig).toHaveBeenCalledWith(
+        expect.objectContaining({ listenPort: 15722 }),
+      ),
+    );
+    expect(proxyApiMock.startProxyServer).toHaveBeenCalledTimes(1);
   });
 });

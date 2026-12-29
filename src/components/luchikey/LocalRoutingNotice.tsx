@@ -18,7 +18,7 @@ import { providersQueryOptions, useSettingsQuery } from "@/lib/query";
 import { proxyKeys, useAppMode } from "@/lib/query/proxy";
 import { toast } from "@/lib/toast";
 import { reportFrontendError } from "@/lib/frontendLogger";
-import { extractErrorMessage } from "@/utils/errorUtils";
+import { formatLocalSwitchError } from "@/utils/errorUtils";
 import { deferPopupsThisSession } from "./notices/noticeSession";
 import {
   decideLocalRoutingOffer,
@@ -289,7 +289,7 @@ export function LocalRoutingNotice({
     } catch (error) {
       // 没开成就不记已处理，并保留弹窗显示原因（端口冲突时支持一键改用空闲端口）
       const detail =
-        extractErrorMessage(error) ||
+        formatLocalSwitchError(error, tRef.current) ||
         tRef.current("common.unknown", { defaultValue: "未知错误" });
       if (mountedRef.current) {
         toast.error(
@@ -325,7 +325,7 @@ export function LocalRoutingNotice({
       }
     } catch (error) {
       const detail =
-        extractErrorMessage(error) ||
+        formatLocalSwitchError(error, tRef.current) ||
         tRef.current("common.unknown", { defaultValue: "未知错误" });
       if (mountedRef.current) {
         toast.error(
