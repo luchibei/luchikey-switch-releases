@@ -354,6 +354,28 @@ enum RelayModelsAttempt {
     },
 }
 
+fn should_use_fast_connect_models_pool(url: &str) -> bool {
+    reqwest::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(is_luchikey_gateway_host))
+        .unwrap_or(false)
+}
+
+async fn resolve_relay_models_client(url: &str) -> Result<reqwest::Client, String> {
+    if should_use_fast_connect_models_pool(url) {
+        let (_, client) = super::http_client::forwarder_route_for_url_with_connect_async(
+            url,
+            super::http_client::UploadPool::Regular,
+            true,
+            |_| true,
+        )
+        .await?;
+        client.ok_or_else(|| "missing fast-connect pooled client for LuchiKey models".to_string())
+    } else {
+        super::http_client::no_redirect_for_url(url)
+    }
+}
+
 async fn send_relay_models_once(
     url: &str,
     inbound_headers: &HeaderMap,
@@ -373,7 +395,7 @@ async fn send_relay_models_once(
             sticky_healthy: false,
         };
     };
-    let client = match super::http_client::no_redirect_for_url(url) {
+    let client = match resolve_relay_models_client(url).await {
         Ok(client) => client,
         Err(error) => {
             log::warn!("[Codex] 代理模型列表构建 HTTP 客户端失败，降级返回空目录: {error}");
@@ -947,6 +969,32 @@ mod tests {
             body["headers"].get("chatgpt-account-id").is_none(),
             "ChatGPT account header must be stripped on relay passthrough"
         );
+    }
+
+    #[test]
+    fn relay_models_selects_fast_connect_pool_for_luchikey_only() {
+        for lk in [
+            "https://luchikeyai.com/v1/models?format=codex",
+            "https://SUB2API.LUCHI.CC./v1/models",
+            "https://app.luchikey.org/v1/models",
+            "https://sub2api.luchikey.cn/v1/models",
+            "https://sub2api.luchikey.com/v1/models",
+        ] {
+            assert!(
+                should_use_fast_connect_models_pool(lk),
+                "expected fast_connect Regular pool for {lk}"
+            );
+        }
+        for other in [
+            "https://api.openai.com/v1/models",
+            "https://chatgpt.com/backend-api/codex/models",
+            "http://127.0.0.1:8080/v1/models",
+        ] {
+            assert!(
+                !should_use_fast_connect_models_pool(other),
+                "expected standard no_redirect pool for {other}"
+            );
+        }
     }
 
     #[tokio::test]

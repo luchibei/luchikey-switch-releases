@@ -90,13 +90,15 @@ pub(crate) fn spawn_wake_refresh_watchdog(app_handle: tauri::AppHandle) {
     });
 }
 
-/// Runs a staggered read-only `HEAD /health` Happy-Eyeballs race across all 5 LuchiKey
-/// mirror domains and commits the fastest healthy winner to `health`. Cancels remaining
-/// in-flight probes immediately once a winner responds. Strictly read-only (zero billing).
-pub(crate) async fn race_luchikey_mirrors_health_with<F, Fut>(
+/// Runs a staggered read-only `HEAD /health` Happy-Eyeballs race across LuchiKey
+/// mirror domains (optionally excluding `exclude_domain`) and commits the fastest
+/// healthy winner to `health`. Cancels remaining in-flight probes immediately once a
+/// winner responds. Strictly read-only (zero billing).
+pub(crate) async fn race_luchikey_mirrors_health_excluding_with<F, Fut>(
     health: &super::forwarder::LuchiKeyDomainHealth,
     family_key: &str,
     configured_idx: usize,
+    exclude_domain: Option<usize>,
     stagger: Duration,
     attempt_timeout: Duration,
     probe: F,
@@ -106,11 +108,20 @@ where
     Fut: std::future::Future<Output = bool> + Send + 'static,
 {
     let plan = health.plan_order_at(family_key, configured_idx, Instant::now());
-    if plan.order.len() < 2 {
-        return plan.order.first().copied();
+    let targets: Vec<usize> = plan
+        .order
+        .iter()
+        .copied()
+        .filter(|idx| Some(*idx) != exclude_domain)
+        .collect();
+    if targets.is_empty() {
+        return None;
+    }
+    if targets.len() == 1 && exclude_domain.is_none() {
+        return targets.first().copied();
     }
     let mut set = tokio::task::JoinSet::new();
-    for (pos, &domain_idx) in plan.order.iter().enumerate() {
+    for (pos, domain_idx) in targets.into_iter().enumerate() {
         let host =
             super::request_compression::luchikey_gateway_host_for_domain(family_key, domain_idx);
         let delay = stagger.saturating_mul(pos as u32);
@@ -142,6 +153,121 @@ where
     None
 }
 
+/// Runs a staggered read-only `HEAD /health` Happy-Eyeballs race across all 5 LuchiKey
+/// mirror domains and commits the fastest healthy winner to `health`. Cancels remaining
+/// in-flight probes immediately once a winner responds. Strictly read-only (zero billing).
+pub(crate) async fn race_luchikey_mirrors_health_with<F, Fut>(
+    health: &super::forwarder::LuchiKeyDomainHealth,
+    family_key: &str,
+    configured_idx: usize,
+    stagger: Duration,
+    attempt_timeout: Duration,
+    probe: F,
+) -> Option<usize>
+where
+    F: Fn(String, usize, Duration) -> Fut + Send + Sync + Clone + 'static,
+    Fut: std::future::Future<Output = bool> + Send + 'static,
+{
+    race_luchikey_mirrors_health_excluding_with(
+        health,
+        family_key,
+        configured_idx,
+        None,
+        stagger,
+        attempt_timeout,
+        probe,
+    )
+    .await
+}
+
+fn try_claim_mirror_race_slot(family_key: &str, force: bool) -> bool {
+    let now = Instant::now();
+    let mut guard = mirror_race_state()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if !force {
+        if let Some(last) = guard.get(family_key) {
+            if now.saturating_duration_since(*last) < MIRROR_RACE_COOLDOWN {
+                return false;
+            }
+        }
+    }
+    if !guard.contains_key(family_key) && guard.len() >= PREWARM_MAX_ORIGINS {
+        guard.clear();
+    }
+    guard.insert(family_key.to_string(), now);
+    true
+}
+
+async fn run_mirror_head_race(
+    family: &str,
+    configured_idx: usize,
+    exclude_domain: Option<usize>,
+    max_timeout: Duration,
+) -> Option<usize> {
+    let attempt_timeout = MIRROR_RACE_TIMEOUT.min(max_timeout);
+    if attempt_timeout.is_zero() {
+        return None;
+    }
+    let winner = race_luchikey_mirrors_health_excluding_with(
+        super::forwarder::global_luchikey_domain_health(),
+        family,
+        configured_idx,
+        exclude_domain,
+        MIRROR_RACE_STAGGER,
+        attempt_timeout,
+        |host, _idx, timeout| async move {
+            let target = format!("https://{host}/health");
+            let Ok((_, Some(client))) = forwarder_route_for_url_with_connect_async(
+                &target,
+                UploadPool::Regular,
+                true,
+                |_| true,
+            )
+            .await
+            else {
+                return false;
+            };
+            match client.head(&target).timeout(timeout).send().await {
+                Ok(resp) => super::forwarder::is_luchikey_sticky_healthy_response(
+                    resp.status(),
+                    resp.headers(),
+                ),
+                Err(_) => false,
+            }
+        },
+    )
+    .await;
+    if let Some(domain_idx) = winner {
+        let winner_host =
+            super::request_compression::luchikey_gateway_host_for_domain(family, domain_idx);
+        log::debug!("[HttpClient] Mirror health race winner: {winner_host}");
+        // Keep `forwarder_fast_large_upload` warm on the winning mirror (matches `send.rs` `use_fast_connect = true`).
+        let winner_url = format!("https://{winner_host}/health");
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            handle.spawn(async move {
+                prewarm_pool(&winner_url, UploadPool::Large, true).await;
+            });
+        }
+    }
+    winner
+}
+
+/// Awaited read-only `HEAD /health` race excluding a just-failed mirror domain (used by
+/// cold WebSocket handshakes so they jump directly to a healthy mirror instead of stepping
+/// serially). Respects the shared 15s [`MIRROR_RACE_COOLDOWN`].
+pub(crate) async fn race_luchikey_mirrors_health_excluding_await(
+    family_key: &str,
+    configured_idx: usize,
+    exclude_domain: usize,
+    max_timeout: Duration,
+) -> Option<usize> {
+    if max_timeout.is_zero() || !try_claim_mirror_race_slot(family_key, false) {
+        return None;
+    }
+    run_mirror_head_race(family_key, configured_idx, Some(exclude_domain), max_timeout).await
+}
+
 /// Fire-and-forget staggered `HEAD /health` race across all 5 LuchiKey domains to pick the
 /// fastest healthy mirror without waiting on serial connect timeouts. Immediately warms the
 /// winner's `UploadPool::Large` (`fast_connect = true`) pool to match `send.rs`.
@@ -157,61 +283,12 @@ fn race_luchikey_mirrors_health_inner(
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return false;
     };
-    let now = Instant::now();
-    {
-        let mut guard = mirror_race_state()
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !force {
-            if let Some(last) = guard.get(family_key) {
-                if now.saturating_duration_since(*last) < MIRROR_RACE_COOLDOWN {
-                    return false;
-                }
-            }
-        }
-        if !guard.contains_key(family_key) && guard.len() >= PREWARM_MAX_ORIGINS {
-            guard.clear();
-        }
-        guard.insert(family_key.to_string(), now);
+    if !try_claim_mirror_race_slot(family_key, force) {
+        return false;
     }
     let family = family_key.to_string();
     handle.spawn(async move {
-        let winner = race_luchikey_mirrors_health_with(
-            super::forwarder::global_luchikey_domain_health(),
-            &family,
-            configured_idx,
-            MIRROR_RACE_STAGGER,
-            MIRROR_RACE_TIMEOUT,
-            |host, _idx, timeout| async move {
-                let target = format!("https://{host}/health");
-                let Ok((_, Some(client))) = forwarder_route_for_url_with_connect_async(
-                    &target,
-                    UploadPool::Regular,
-                    true,
-                    |_| true,
-                )
-                .await
-                else {
-                    return false;
-                };
-                match client.head(&target).timeout(timeout).send().await {
-                    Ok(resp) => super::forwarder::is_luchikey_sticky_healthy_response(
-                        resp.status(),
-                        resp.headers(),
-                    ),
-                    Err(_) => false,
-                }
-            },
-        )
-        .await;
-        if let Some(domain_idx) = winner {
-            let winner_host =
-                super::request_compression::luchikey_gateway_host_for_domain(&family, domain_idx);
-            log::debug!("[HttpClient] Mirror health race winner: {winner_host}");
-            // Keep `forwarder_fast_large_upload` warm on the winning mirror (matches `send.rs` `use_fast_connect = true`).
-            let winner_url = format!("https://{winner_host}/health");
-            prewarm_pool(&winner_url, UploadPool::Large, true).await;
-        }
+        let _ = run_mirror_head_race(&family, configured_idx, None, MIRROR_RACE_TIMEOUT).await;
     });
     true
 }
@@ -4025,6 +4102,38 @@ mod tests {
         )
         .await;
         assert_eq!(winner, None);
+    }
+
+    #[tokio::test]
+    async fn race_luchikey_mirrors_health_excluding_skips_failed_domain() {
+        let health = super::super::forwarder::LuchiKeyDomainHealth::new();
+        let probed = Arc::new(Mutex::new(Vec::new()));
+        let probed_clone = Arc::clone(&probed);
+        let winner = race_luchikey_mirrors_health_excluding_with(
+            &health,
+            "sub2api",
+            0,
+            Some(0),
+            Duration::from_millis(5),
+            Duration::from_millis(100),
+            move |_host, idx, _timeout| {
+                let probed = Arc::clone(&probed_clone);
+                async move {
+                    probed.lock().unwrap().push(idx);
+                    idx == 3
+                }
+            },
+        )
+        .await;
+        assert_eq!(winner, Some(3));
+        assert!(
+            !probed.lock().unwrap().contains(&0),
+            "excluded failed domain must not be probed"
+        );
+        assert_eq!(
+            health.preferred_host_for_host("luchikeyai.com").as_deref(),
+            Some("sub2api.luchikey.cn")
+        );
     }
 
     #[test]

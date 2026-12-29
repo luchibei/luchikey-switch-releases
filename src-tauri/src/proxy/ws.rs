@@ -58,6 +58,8 @@ use futures::{stream::SplitSink, SinkExt, StreamExt};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use std::borrow::Cow;
+use std::collections::VecDeque;
+use std::future::Future;
 use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::{
@@ -2167,12 +2169,22 @@ async fn dial_upstream_ws_with_failover(
             }
         }
         if candidates.len() > 1 {
-            let dialed = dial_candidates(
+            let dialed = dial_candidates_with_race(
                 &candidates,
                 Some((health, &family_key, configured_idx, &plan)),
                 outbound_headers,
                 handshake_timeout,
+                WS_MULTI_DOMAIN_TOTAL_BUDGET,
                 WsEgress::App,
+                Some(|family: String, cfg_idx: usize, failed_idx: usize, left: Duration| async move {
+                    super::http_client::race_luchikey_mirrors_health_excluding_await(
+                        &family,
+                        cfg_idx,
+                        failed_idx,
+                        left,
+                    )
+                    .await
+                }),
             )
             .await;
             if matches!(dialed, Err(WsDialError::Filtered(_))) {
@@ -2292,13 +2304,131 @@ async fn dial_candidates_with_total_budget(
     total_budget: Duration,
     egress: WsEgress<'_>,
 ) -> Result<DialedUpstreamWs, WsDialError> {
+    dial_candidates_with_race(
+        candidates,
+        domain_failover,
+        outbound_headers,
+        handshake_timeout,
+        total_budget,
+        egress,
+        None::<
+            fn(String, usize, usize, Duration) -> std::future::Ready<Option<usize>>,
+        >,
+    )
+    .await
+}
+
+/// Promotes `winner_idx` to the front of `queue` without re-inserting already popped candidates.
+fn promote_winner_in_queue(queue: &mut VecDeque<WsDialCandidate>, winner_idx: usize) -> bool {
+    if let Some(pos) = queue
+        .iter()
+        .position(|c| c.domain_index == Some(winner_idx))
+    {
+        if pos > 0 {
+            if let Some(winner) = queue.remove(pos) {
+                queue.push_front(winner);
+            }
+        }
+        return true;
+    }
+    false
+}
+
+/// After a pre-upgrade failure on the first LuchiKey mirror, runs the read-only health race
+/// (excluding `failed_candidate`) and promotes the healthy winner in `queue` so cold WS jumps
+/// directly to a working mirror instead of stepping serially.
+async fn race_and_reorder_remaining_ws_mirrors<F, Fut>(
+    race_fn: Option<&F>,
+    domain_failover: Option<(
+        &WsLuchiKeyDomainHealth,
+        &str,
+        usize,
+        &DomainFailoverPlan<'_>,
+    )>,
+    failed_domain_index: Option<usize>,
+    queue: &mut VecDeque<WsDialCandidate>,
+    remaining_budget: Duration,
+) where
+    F: Fn(String, usize, usize, Duration) -> Fut,
+    Fut: Future<Output = Option<usize>>,
+{
+    let (Some(racer), Some((health, family_key, configured_idx, plan)), Some(failed_idx)) =
+        (race_fn, domain_failover, failed_domain_index)
+    else {
+        return;
+    };
+    if remaining_budget <= Duration::from_millis(200) {
+        if let Some(next_idx) = queue.front().and_then(|c| c.domain_index) {
+            health.prefer_next_mirror_at(
+                family_key,
+                configured_idx,
+                plan.start_epoch,
+                next_idx,
+                Instant::now(),
+            );
+        }
+        return;
+    }
+    if let Some(winner_idx) = racer(
+        family_key.to_string(),
+        configured_idx,
+        failed_idx,
+        remaining_budget,
+    )
+    .await
+    {
+        if !promote_winner_in_queue(queue, winner_idx) {
+            if let Some(next_idx) = queue.front().and_then(|c| c.domain_index) {
+                health.prefer_next_mirror_at(
+                    family_key,
+                    configured_idx,
+                    plan.start_epoch,
+                    next_idx,
+                    Instant::now(),
+                );
+            }
+        }
+    } else if let Some(next_idx) = queue.front().and_then(|c| c.domain_index) {
+        health.prefer_next_mirror_at(
+            family_key,
+            configured_idx,
+            plan.start_epoch,
+            next_idx,
+            Instant::now(),
+        );
+    }
+}
+
+async fn dial_candidates_with_race<F, Fut>(
+    candidates: &[WsDialCandidate],
+    domain_failover: Option<(
+        &WsLuchiKeyDomainHealth,
+        &str,
+        usize,
+        &DomainFailoverPlan<'_>,
+    )>,
+    outbound_headers: &HeaderMap,
+    handshake_timeout: Duration,
+    total_budget: Duration,
+    egress: WsEgress<'_>,
+    race_fn: Option<F>,
+) -> Result<DialedUpstreamWs, WsDialError>
+where
+    F: Fn(String, usize, usize, Duration) -> Fut,
+    Fut: Future<Output = Option<usize>>,
+{
     let mut last_error: Option<WsDialError> = None;
     let mut unanswered_count = 0;
     let deadline = domain_failover.map(|_| Instant::now() + total_budget);
     let min_unanswered_budget = handshake_timeout.min(WS_MULTI_DOMAIN_HANDSHAKE_BUDGET);
+    let mut queue: VecDeque<WsDialCandidate> = candidates.iter().cloned().collect();
+    let mut attempt_pos = 0usize;
+    let mut raced_after_first_failure = false;
 
-    for (idx, candidate) in candidates.iter().enumerate() {
-        let has_next = idx + 1 < candidates.len();
+    while let Some(candidate) = queue.pop_front() {
+        let idx = attempt_pos;
+        attempt_pos += 1;
+        let has_next = !queue.is_empty();
         let mut attempt_timeout = if has_next {
             min_unanswered_budget
         } else {
@@ -2312,7 +2442,7 @@ async fn dial_candidates_with_total_budget(
             attempt_timeout = attempt_timeout.min(left);
         }
         let budget_shrunk_below_threshold = attempt_timeout < min_unanswered_budget;
-        match dial_single_candidate(candidate, outbound_headers, attempt_timeout, egress).await {
+        match dial_single_candidate(&candidate, outbound_headers, attempt_timeout, egress).await {
             Ok(dialed) => {
                 if let (Some((health, family_key, configured_idx, plan)), Some(domain_idx)) =
                     (domain_failover, candidate.domain_index)
@@ -2370,6 +2500,20 @@ async fn dial_candidates_with_total_budget(
                         }
                     }
                     if has_next {
+                        if idx == 0 && !raced_after_first_failure {
+                            raced_after_first_failure = true;
+                            let left = deadline
+                                .map(|d| d.saturating_duration_since(Instant::now()))
+                                .unwrap_or(total_budget);
+                            race_and_reorder_remaining_ws_mirrors(
+                                race_fn.as_ref(),
+                                domain_failover,
+                                candidate.domain_index,
+                                &mut queue,
+                                left,
+                            )
+                            .await;
+                        }
                         log::warn!(
                             "[Codex WS] LuchiKey mirror {} returned non-gateway HTTP {} (is_html={is_html}), rotating to next domain",
                             candidate.log_display,
@@ -2441,6 +2585,20 @@ async fn dial_candidates_with_total_budget(
                     return Err(WsDialError::Filtered(message));
                 }
                 if has_next {
+                    if idx == 0 && !raced_after_first_failure {
+                        raced_after_first_failure = true;
+                        let left = deadline
+                            .map(|d| d.saturating_duration_since(Instant::now()))
+                            .unwrap_or(total_budget);
+                        race_and_reorder_remaining_ws_mirrors(
+                            race_fn.as_ref(),
+                            domain_failover,
+                            candidate.domain_index,
+                            &mut queue,
+                            left,
+                        )
+                        .await;
+                    }
                     log::warn!(
                         "[Codex WS] LuchiKey mirror {} failed ({message}), rotating to next domain",
                         candidate.log_display
@@ -7906,5 +8064,142 @@ mod tests {
             .as_deref()
             .is_some_and(|h| h.ends_with(&format!(":{b_port}"))));
         proxy2.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn ws_first_candidate_transport_failure_races_and_promotes_winner_without_retrying_failed()
+    {
+        let closed_0 = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_0_port = closed_0.local_addr().unwrap().port();
+        drop(closed_0);
+
+        let middle_hits = Arc::new(AtomicUsize::new(0));
+        let middle_hits_srv = Arc::clone(&middle_hits);
+        let middle_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let middle_port = middle_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            while let Ok((mut stream, _)) = middle_listener.accept().await {
+                middle_hits_srv.fetch_add(1, Ordering::SeqCst);
+                let _ = stream.shutdown().await;
+            }
+        });
+
+        let winner_app = Router::new().route(
+            "/v1/responses",
+            get(|ws: WebSocketUpgrade| async move {
+                ws.on_upgrade(|socket| async move {
+                    let _ = socket.close().await;
+                })
+            }),
+        );
+        let winner_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let winner_port = winner_listener.local_addr().unwrap().port();
+        tokio::spawn(async move {
+            let _ = axum::serve(winner_listener, winner_app).await;
+        });
+
+        let candidates = vec![
+            WsDialCandidate {
+                uri: format!("ws://127.0.0.1:{closed_0_port}/v1/responses")
+                    .parse()
+                    .unwrap(),
+                host_header: format!("127.0.0.1:{closed_0_port}"),
+                log_display: "mirror-0".into(),
+                domain_index: Some(0),
+                offer_deflate: false,
+            },
+            WsDialCandidate {
+                uri: format!("ws://127.0.0.1:{middle_port}/v1/responses")
+                    .parse()
+                    .unwrap(),
+                host_header: format!("127.0.0.1:{middle_port}"),
+                log_display: "mirror-1".into(),
+                domain_index: Some(1),
+                offer_deflate: false,
+            },
+            WsDialCandidate {
+                uri: format!("ws://127.0.0.1:{winner_port}/v1/responses")
+                    .parse()
+                    .unwrap(),
+                host_header: format!("127.0.0.1:{winner_port}"),
+                log_display: "mirror-2".into(),
+                domain_index: Some(2),
+                offer_deflate: false,
+            },
+        ];
+
+        let health = WsLuchiKeyDomainHealth::new();
+        let plan = health.plan_order_at("sub2api", 0, Instant::now());
+        let race_calls = Arc::new(Mutex::new(Vec::new()));
+        let race_calls_cb = Arc::clone(&race_calls);
+        let dialed = dial_candidates_with_race(
+            &candidates,
+            Some((&health, "sub2api", 0, &plan)),
+            &HeaderMap::new(),
+            Duration::from_secs(2),
+            Duration::from_secs(10),
+            WsEgress::App,
+            Some(move |family: String, cfg: usize, failed: usize, _left: Duration| {
+                let race_calls_cb = Arc::clone(&race_calls_cb);
+                async move {
+                    race_calls_cb.lock().unwrap().push((family, cfg, failed));
+                    // Attempt to return winner 2 (must skip middle mirror 1 and never retry 0).
+                    Some(2)
+                }
+            }),
+        )
+        .await
+        .expect("should jump directly to promoted winner mirror 2");
+        assert_eq!(dialed.response.status(), StatusCode::SWITCHING_PROTOCOLS);
+        assert_eq!(
+            *race_calls.lock().unwrap(),
+            vec![("sub2api".to_string(), 0, 0)],
+            "health race must fire exactly once on first-candidate failure excluding failed domain 0"
+        );
+        assert_eq!(
+            middle_hits.load(Ordering::SeqCst),
+            0,
+            "promoted winner must bypass unattempted middle mirror"
+        );
+        assert_eq!(
+            health.preferred_host_for_host("luchikeyai.com").as_deref(),
+            Some("app.luchikey.org")
+        );
+    }
+
+    #[tokio::test]
+    async fn ws_non_luchikey_host_never_invokes_mirror_racer() {
+        let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let closed_port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let single = WsDialCandidate {
+            uri: format!("ws://127.0.0.1:{closed_port}/v1/responses")
+                .parse()
+                .unwrap(),
+            host_header: format!("127.0.0.1:{closed_port}"),
+            log_display: "non-lk".into(),
+            domain_index: None,
+            offer_deflate: false,
+        };
+        let race_hits = Arc::new(AtomicUsize::new(0));
+        let race_hits_cb = Arc::clone(&race_hits);
+        let res = dial_candidates_with_race(
+            &[single],
+            None,
+            &HeaderMap::new(),
+            Duration::from_secs(1),
+            Duration::from_secs(3),
+            WsEgress::App,
+            Some(move |_family: String, _cfg: usize, _failed: usize, _left: Duration| {
+                let race_hits_cb = Arc::clone(&race_hits_cb);
+                async move {
+                    race_hits_cb.fetch_add(1, Ordering::SeqCst);
+                    Some(1)
+                }
+            }),
+        )
+        .await;
+        assert!(res.is_err());
+        assert_eq!(race_hits.load(Ordering::SeqCst), 0);
     }
 }
