@@ -278,6 +278,11 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
   useEffect(() => {
     if (!selection.selecting) {
       setBulkFailures((prev) => (prev.length === 0 ? prev : []));
+    }
+  }, [selection.selecting]);
+
+  useEffect(() => {
+    if (!selection.selecting && bulkFailures.length === 0) {
       return;
     }
     const onKeyDown = (event: KeyboardEvent) => {
@@ -296,11 +301,21 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       ) {
         return;
       }
-      selection.exitSelectMode();
+      if (bulkFailures.length > 0) {
+        setBulkFailures([]);
+      }
+      if (selection.selecting) {
+        selection.exitSelectMode();
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [selection.selecting, selection.exitSelectMode, bulkBusy]);
+  }, [
+    selection.selecting,
+    selection.exitSelectMode,
+    bulkBusy,
+    bulkFailures.length,
+  ]);
 
   const selectedKeys = useMemo(
     () =>
@@ -735,8 +750,29 @@ export function KeysPage({ onOpenUsage, onOpenPrices }: KeysPageProps = {}) {
       />
       <div
         id="main-content"
+        role="region"
+        aria-label={t("luchikey.keys.title", { defaultValue: "API Key" })}
         className="lk-page-scroll min-h-0 flex-1 overflow-y-auto scroll-stable"
       >
+        {(listView.filtering || selection.selecting) && (
+          <span
+            role="status"
+            aria-live="polite"
+            aria-atomic="true"
+            className="sr-only"
+          >
+            {selection.selecting
+              ? t("luchikey.keyTools.bulk.selectedCount", {
+                  count: selectedKeys.length,
+                  defaultValue: `已选 ${selectedKeys.length} 张 Key`,
+                })
+              : t("luchikey.keys.filteredCount", {
+                  shown: listView.visible.length,
+                  total: keys.length,
+                  defaultValue: `筛选显示 ${listView.visible.length} / ${keys.length} 张 Key`,
+                })}
+          </span>
+        )}
         {/* 右边少留 8px：常显的滚动条槽占着（scroll-stable），看起来左右一样宽 */}
         <div
           ref={listRef}

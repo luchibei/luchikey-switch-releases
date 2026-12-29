@@ -117,6 +117,7 @@ import {
 } from "@/components/providers/forms/helpers/opencodeFormUtils";
 import { AppTooltipProvider } from "@/components/ui/hover-tip";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { DelayedRouteSkeleton } from "@/components/DelayedRouteSkeleton";
 import { PageErrorBoundary } from "@/components/FrontendErrorBoundary";
 import { discardUnsavedChanges, hasUnsavedChanges } from "@/lib/unsavedChanges";
 import { useToolUpdatesAvailable } from "@/components/apps/toolUpdatesStore";
@@ -1958,7 +1959,7 @@ function App() {
             activeApp !== "workbuddy" &&
             !isQoder &&
             (settingsData?.showProfileSwitcher ?? false) && (
-              <Suspense fallback={null}>
+              <Suspense fallback={<DelayedRouteSkeleton variant="inline" />}>
                 <ProfileSwitcher activeApp={activeApp} />
               </Suspense>
             )}
@@ -2003,7 +2004,7 @@ function App() {
             </Button>
           )}
           {currentView === "hermesMemory" && (
-            <Suspense fallback={null}>
+            <Suspense fallback={<DelayedRouteSkeleton variant="inline" />}>
               <HermesMemorySaveButton />
             </Suspense>
           )}
@@ -2220,7 +2221,7 @@ function App() {
         {renderAppPageHeader()}
         {renderAppSegments()}
         {isOpenClawView && openclawHealthWarnings.length > 0 && (
-          <Suspense fallback={null}>
+          <Suspense fallback={<DelayedRouteSkeleton variant="banner" />}>
             <OpenClawHealthBanner warnings={openclawHealthWarnings} />
           </Suspense>
         )}
@@ -2272,7 +2273,7 @@ function App() {
                 </>
               }
               actions={
-                <Suspense fallback={null}>
+                <Suspense fallback={<DelayedRouteSkeleton variant="inline" />}>
                   <AuthHeaderActions
                     onHideSection={(target) => {
                       setAuthScrollTarget((prev) =>
@@ -2547,7 +2548,7 @@ function App() {
         ) : (
           <div className="flex h-screen overflow-hidden bg-app text-fg-1 selection:bg-[color-mix(in_srgb,var(--action-bg)_25%,transparent)]">
             {Sidebar && (
-              <Suspense fallback={null}>
+              <Suspense fallback={<DelayedRouteSkeleton variant="sidebar" />}>
                 <Sidebar
                   activeApp={activeApp}
                   view={currentView}
@@ -2572,7 +2573,7 @@ function App() {
           </div>
         )}
 
-        <Suspense fallback={null}>
+        <Suspense fallback={<DelayedRouteSkeleton variant="dialog" />}>
           {(isAddOpen || hasOpenedAdd) && (
             <AddProviderDialog
               open={isAddOpen}
@@ -2608,7 +2609,7 @@ function App() {
         </Suspense>
 
         {(terminalProvider !== null || terminalEverOpened) && (
-          <Suspense fallback={null}>
+          <Suspense fallback={<DelayedRouteSkeleton variant="dialog" />}>
             <OpenTerminalDialog
               provider={terminalProvider}
               appId={activeApp}
@@ -2729,7 +2730,7 @@ function App() {
         )}
         {/* LuchiKey 版：这两个弹窗讲的是上游的界面改版和各版本更新摘要，不显示 */}
         {EDITION.showUpstreamNotices && (
-          <Suspense fallback={null}>
+          <Suspense fallback={<DelayedRouteSkeleton variant="dialog" />}>
             {NewLayoutDialog && <NewLayoutDialog />}
             {WhatsNewNotice && <WhatsNewNotice />}
           </Suspense>

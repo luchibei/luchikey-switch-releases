@@ -98,8 +98,12 @@ export function pickInitialKeyId(
 /** 已登录状态点击首页「配置中转站」后弹出：选一把可用 Key 或当场新建并切到中转站，1 步闭环。 */
 export function HomeQuickSetupDialog(props: HomeQuickSetupDialogProps) {
   const { appId, onOpenChange } = props;
+  const { t } = useTranslation();
   const [busy, setBusy] = useState(false);
   const [createView, setCreateView] = useState(false);
+  const dialogLabel = appId
+    ? t("luchikey.tools.quickSetupTitle", { app: APP_DISPLAY_NAME[appId] })
+    : undefined;
 
   return (
     <Dialog
@@ -110,8 +114,15 @@ export function HomeQuickSetupDialog(props: HomeQuickSetupDialogProps) {
       }}
     >
       <DialogContent
+        role="dialog"
+        aria-label={dialogLabel}
         className={createView ? "max-w-[560px]" : NARROW_DIALOG_CLASS}
         data-testid="lk-home-quick-setup-dialog"
+        onEscapeKeyDown={(event) => {
+          if (event.isComposing || event.keyCode === 229 || busy) {
+            event.preventDefault();
+          }
+        }}
       >
         {appId && (
           <QuickSetupBody
@@ -566,7 +577,11 @@ function QuickSetupBody({
       />
       <div className="flex min-h-0 flex-auto flex-col gap-3.5 overflow-y-auto px-7 py-3">
         {showAnyLoading ? (
-          <p className="m-0 py-4 text-center text-[13px] text-[var(--lk-ink-3)]">
+          <p
+            role="status"
+            aria-live="polite"
+            className="m-0 py-4 text-center text-[13px] text-[var(--lk-ink-3)]"
+          >
             {t("common.loading")}
           </p>
         ) : showLoadProblem ? (

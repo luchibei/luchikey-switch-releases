@@ -37,7 +37,16 @@ export function KeysHeader({
       subtitle={
         signedIn ? (
           <span className="inline-flex max-w-full items-center gap-1">
-            {summary && <span className="truncate">{summary}</span>}
+            {summary && (
+              <span
+                role="status"
+                aria-live="polite"
+                aria-atomic="true"
+                className="truncate"
+              >
+                {summary}
+              </span>
+            )}
             <HelpTip title={t("luchikey.keyTools.noticeTitle")} side="bottom">
               {t("luchikey.keys.subtitle")}
             </HelpTip>

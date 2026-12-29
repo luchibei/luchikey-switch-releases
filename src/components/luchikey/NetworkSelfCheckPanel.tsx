@@ -175,6 +175,10 @@ interface NetworkSelfCheckPanelProps {
   variant?: "inline" | "card";
   /** 外层弹窗已渲染独立标题和说明时隐藏重复页头 */
   hideHeader?: boolean;
+  /** 作为独立对话框渲染时开启 role="dialog" 与 Escape 关闭 */
+  asDialog?: boolean;
+  /** 关闭回调（支持 Escape 键盘关闭，对齐 CommandPalette 规范） */
+  onClose?: () => void;
 }
 
 /**
@@ -184,6 +188,8 @@ interface NetworkSelfCheckPanelProps {
 export function NetworkSelfCheckPanel({
   variant = "inline",
   hideHeader = false,
+  asDialog = false,
+  onClose,
 }: NetworkSelfCheckPanelProps) {
   const { t, i18n } = useTranslation();
   const queryClient = useContext(QueryClientContext);
@@ -437,8 +443,53 @@ export function NetworkSelfCheckPanel({
         ? "space-y-3 px-3 pb-2 pt-1"
         : "space-y-3 px-5 py-4";
 
+  const panelLabel = t("luchikey.networkSelfCheck.title", {
+    defaultValue: "网络与代理自检",
+  });
+  const liveStatusText = running
+    ? t("luchikey.networkSelfCheck.running", { defaultValue: "正在自检…" })
+    : error
+      ? t("luchikey.networkSelfCheck.failed", {
+          error,
+          defaultValue: "网络自检失败：{{error}}",
+        })
+      : report
+        ? buildLocalizedSelfCheckSummary(report, t)
+        : "";
+
   return (
-    <div className={containerClass} data-testid="network-self-check-panel">
+    <div
+      role={asDialog ? "dialog" : "region"}
+      aria-modal={asDialog ? true : undefined}
+      aria-label={panelLabel}
+      aria-busy={running}
+      className={containerClass}
+      data-testid="network-self-check-panel"
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing ||
+          event.keyCode === 229
+        ) {
+          return;
+        }
+        if (onClose) {
+          event.preventDefault();
+          onClose();
+        } else if (
+          !running &&
+          error &&
+          !event.currentTarget.closest('[role="dialog"]')
+        ) {
+          event.preventDefault();
+          setError(null);
+        }
+      }}
+    >
+      <span role="status" aria-live="polite" aria-atomic="true" className="sr-only">
+        {liveStatusText}
+      </span>
       <div
         className={
           hideHeader
@@ -466,6 +517,15 @@ export function NetworkSelfCheckPanel({
           variant="neutral"
           size="compact"
           disabled={running || repairBusy !== null}
+          aria-label={
+            running
+              ? t("luchikey.networkSelfCheck.running", {
+                  defaultValue: "正在自检…",
+                })
+              : t("luchikey.networkSelfCheck.run", {
+                  defaultValue: "一键网络自检",
+                })
+          }
           data-testid="network-self-check-run"
           onClick={() => void handleRun()}
         >
@@ -501,6 +561,7 @@ export function NetworkSelfCheckPanel({
 
       {report && (
         <div
+          aria-live="polite"
           className="space-y-2.5 rounded-lg border border-border bg-subtle p-3.5 text-caption"
           data-testid="network-self-check-result"
         >
