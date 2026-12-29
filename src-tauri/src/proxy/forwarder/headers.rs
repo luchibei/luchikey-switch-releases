@@ -394,23 +394,31 @@ pub(super) fn is_models_list_endpoint(endpoint: &str) -> bool {
     path == "/models" || path.ends_with("/models")
 }
 
-/// Returns true when a forwarded non-streaming `GET .../models` request targeting
-/// a LuchiKey gateway host should default to `Accept-Encoding: gzip` because the
-/// caller omitted `Accept-Encoding` (the pooled reqwest client sets `.no_gzip()`).
+/// Returns true when a forwarded non-streaming request targeting a LuchiKey
+/// gateway host should default to `Accept-Encoding: gzip` because the caller
+/// omitted `Accept-Encoding` (the pooled reqwest client sets `.no_gzip()`).
+/// Covers `GET .../models` and non-streaming `POST` responses (both decoded
+/// transparently by `response_processor::read_decoded_body`).
 /// Any client- or provider-supplied `Accept-Encoding` header (including `identity`
 /// or `gzip, br`) is preserved untouched.
-pub(super) fn should_default_models_gzip(
+pub(super) fn should_default_luchikey_response_gzip(
     method: &http::Method,
     endpoint: &str,
     upstream_host: Option<&str>,
     force_identity_encoding: bool,
+    request_is_streaming: bool,
     headers: &axum::http::HeaderMap,
 ) -> bool {
-    if *method != http::Method::GET
+    if request_is_streaming
         || force_identity_encoding
         || headers.contains_key(http::header::ACCEPT_ENCODING)
-        || !is_models_list_endpoint(endpoint)
     {
+        return false;
+    }
+    let eligible_route =
+        (*method == http::Method::GET && is_models_list_endpoint(endpoint))
+            || *method == http::Method::POST;
+    if !eligible_route {
         return false;
     }
     let Some(raw_host) = upstream_host else {
@@ -418,6 +426,27 @@ pub(super) fn should_default_models_gzip(
     };
     let host = normalized_host_name(raw_host);
     crate::proxy::request_compression::is_luchikey_gateway_host(&host)
+}
+
+/// Returns true when a forwarded non-streaming `GET .../models` request targeting
+/// a LuchiKey gateway host should default to `Accept-Encoding: gzip`.
+#[cfg(test)]
+pub(super) fn should_default_models_gzip(
+    method: &http::Method,
+    endpoint: &str,
+    upstream_host: Option<&str>,
+    force_identity_encoding: bool,
+    headers: &axum::http::HeaderMap,
+) -> bool {
+    *method == http::Method::GET
+        && should_default_luchikey_response_gzip(
+            method,
+            endpoint,
+            upstream_host,
+            force_identity_encoding,
+            false,
+            headers,
+        )
 }
 
 #[cfg(test)]
@@ -1260,6 +1289,70 @@ mod tests {
             Some("luchikeyai.com"),
             false,
             &plan_no_host,
+        ));
+    }
+
+    #[test]
+    fn should_default_luchikey_response_gzip_covers_non_stream_post_only_on_luchikey() {
+        let empty = http::HeaderMap::new();
+        for host in [
+            "luchikeyai.com",
+            "sub2api.luchi.cc",
+            "app.luchikey.org",
+            "sub2api.luchikey.cn",
+            "sub2api.luchikey.com",
+        ] {
+            assert!(should_default_luchikey_response_gzip(
+                &http::Method::POST,
+                "/v1/responses",
+                Some(host),
+                false,
+                false,
+                &empty,
+            ));
+            // Streaming POST is governed by `should_request_streaming_gzip`, not this helper
+            assert!(!should_default_luchikey_response_gzip(
+                &http::Method::POST,
+                "/v1/responses",
+                Some(host),
+                false,
+                true,
+                &empty,
+            ));
+            // force_identity_encoding wins
+            assert!(!should_default_luchikey_response_gzip(
+                &http::Method::POST,
+                "/v1/messages",
+                Some(host),
+                true,
+                false,
+                &empty,
+            ));
+        }
+
+        // Non-LuchiKey hosts stay untouched
+        assert!(!should_default_luchikey_response_gzip(
+            &http::Method::POST,
+            "/v1/responses",
+            Some("api.openai.com"),
+            false,
+            false,
+            &empty,
+        ));
+
+        // Explicit client Accept-Encoding (identity, br, etc.) is preserved untouched
+        let mut h = http::HeaderMap::new();
+        h.insert(
+            http::header::ACCEPT_ENCODING,
+            http::HeaderValue::from_static("identity"),
+        );
+        assert!(!should_default_luchikey_response_gzip(
+            &http::Method::POST,
+            "/v1/responses",
+            Some("luchikeyai.com"),
+            false,
+            false,
+            &h,
         ));
     }
 }

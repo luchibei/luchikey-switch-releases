@@ -265,6 +265,11 @@ const zh: Messages = {
       "长会话不用每次重传全部历史，回复来得更快。会先试连一次，连不通就保持原样。",
     codexWsReminderTitle: "Codex 还在用较慢的连接方式",
     codexWsReminderDismiss: "不再提醒",
+    localRoutingTipTitle: "开启本地路由，上传更省时、换域更稳",
+    localRoutingTipDesc:
+      "自动启用 zstd 请求压缩、WebSocket 压缩与 5 域故障转移，直连模式下这些加速不会生效。",
+    localRoutingTipAction: "去开启",
+    localRoutingTipDismiss: "不再提醒",
     codexWsUpgraded: "Codex 已升级到 WebSocket",
     codexWsKept: "WebSocket 没有试通，Codex 配置没有改动",
     codexWsUnneeded: "Codex 配置刚刚变了，这次没有改动",
@@ -1188,6 +1193,11 @@ const zhTW: Messages = {
       "長對話不用每次重傳全部歷史，回覆來得更快。會先試連一次，連不通就保持原樣。",
     codexWsReminderTitle: "Codex 還在用較慢的連線方式",
     codexWsReminderDismiss: "不再提醒",
+    localRoutingTipTitle: "開啟本機路由，上傳更省時、換域更穩",
+    localRoutingTipDesc:
+      "自動啟用 zstd 請求壓縮、WebSocket 壓縮與 5 域故障轉移，直連模式下這些加速不會生效。",
+    localRoutingTipAction: "前往開啟",
+    localRoutingTipDismiss: "不再提醒",
     codexWsUpgraded: "Codex 已升級到 WebSocket",
     codexWsKept: "WebSocket 沒有試通，Codex 設定沒有改動",
     codexWsUnneeded: "Codex 設定剛剛變了，這次沒有改動",
@@ -2131,6 +2141,11 @@ const en: Messages = {
       "Long sessions stop re-uploading their whole history, so replies start sooner. The connection is tested first; if it fails, nothing changes.",
     codexWsReminderTitle: "Codex is on the slower connection",
     codexWsReminderDismiss: "Don't remind me again",
+    localRoutingTipTitle: "Enable Local Routing for faster uploads & failover",
+    localRoutingTipDesc:
+      "Unlocks automatic zstd upload compression, WebSocket deflate, and 5-domain failover (bypassed in Direct Mode).",
+    localRoutingTipAction: "Configure",
+    localRoutingTipDismiss: "Don't remind me again",
     codexWsUpgraded: "Codex now uses WebSocket",
     codexWsKept:
       "The WebSocket test failed, so the Codex config was left unchanged",

@@ -15,7 +15,19 @@ use crate::proxy::ProxyError;
 /// Its window is 2 MB, the gateway accepts up to 8 MB.
 pub(crate) const UPLOAD_ENCODING: &str = "zstd";
 const UPLOAD_ZSTD_LEVEL: i32 = 3;
-pub(crate) const MIN_COMPRESS_BYTES: usize = 64 * 1024;
+pub(crate) const MIN_COMPRESS_BYTES: usize = 24 * 1024;
+/// Above this uncompressed size, drop zstd level from 3 to 1 to avoid CPU spikes on huge prompts.
+pub(crate) const FAST_UPLOAD_ZSTD_THRESHOLD_BYTES: usize = 4 * 1024 * 1024;
+const FAST_UPLOAD_ZSTD_LEVEL: i32 = 1;
+
+/// Chooses zstd compression level by uncompressed payload size (3 up to 4 MiB, 1 above 4 MiB).
+pub(crate) fn zstd_level_for_len(len: usize) -> i32 {
+    if len > FAST_UPLOAD_ZSTD_THRESHOLD_BYTES {
+        FAST_UPLOAD_ZSTD_LEVEL
+    } else {
+        UPLOAD_ZSTD_LEVEL
+    }
+}
 const ASYNC_COMPRESS_THRESHOLD_BYTES: usize = 1024 * 1024;
 const MAX_COMPRESS_INPUT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_CONCURRENT_ASYNC_COMPRESSIONS: usize = 8;
@@ -259,8 +271,11 @@ fn should_attempt_compression(
 /// Compresses an upload as [`UPLOAD_ENCODING`], or `None` when that does not make it smaller.
 pub(crate) fn compress_upload(body: &[u8]) -> Option<Vec<u8>> {
     let init_cap = (body.len() / 4).clamp(4096, 1024 * 1024);
-    let mut encoder =
-        zstd::stream::write::Encoder::new(Vec::with_capacity(init_cap), UPLOAD_ZSTD_LEVEL).ok()?;
+    let mut encoder = zstd::stream::write::Encoder::new(
+        Vec::with_capacity(init_cap),
+        zstd_level_for_len(body.len()),
+    )
+    .ok()?;
     encoder.set_pledged_src_size(Some(body.len() as u64)).ok()?;
     encoder.write_all(body).ok()?;
     let compressed = encoder.finish().ok()?;
@@ -695,9 +710,14 @@ mod tests {
 
     #[test]
     fn enforces_exact_64kib_threshold_boundary() {
+        assert_eq!(MIN_COMPRESS_BYTES, 24 * 1024);
+        assert_eq!(zstd_level_for_len(24 * 1024), 3);
+        assert_eq!(zstd_level_for_len(FAST_UPLOAD_ZSTD_THRESHOLD_BYTES), 3);
+        assert_eq!(zstd_level_for_len(FAST_UPLOAD_ZSTD_THRESHOLD_BYTES + 1), 1);
+
         let uri: http::Uri = "https://sub2api.luchi.cc/v1/responses".parse().unwrap();
 
-        // 64 KiB - 1 byte must be bypassed
+        // 24 KiB - 1 byte must be bypassed
         let below = vec![b'a'; MIN_COMPRESS_BYTES - 1];
         let mut h_below = json_headers(below.len());
         let mut b_below = below.clone();
@@ -711,7 +731,7 @@ mod tests {
         assert!(h_below.get(http::header::CONTENT_ENCODING).is_none());
         assert_eq!(b_below, below);
 
-        // Exactly 64 KiB must be compressed
+        // Exactly 24 KiB must be compressed
         let exact = vec![b'a'; MIN_COMPRESS_BYTES];
         let mut h_exact = json_headers(exact.len());
         let mut b_exact = exact.clone();
@@ -726,6 +746,13 @@ mod tests {
         assert!(b_exact.len() < exact.len());
         let decoded = zstd::decode_all(&b_exact[..]).unwrap();
         assert_eq!(decoded, exact);
+
+        // >4 MiB payload compresses cleanly with level-1 and round-trips identically
+        let huge = large_json_payload(FAST_UPLOAD_ZSTD_THRESHOLD_BYTES + 64 * 1024);
+        let compressed_huge = compress_upload(&huge).expect("huge payload must compress");
+        assert!(compressed_huge.len() < huge.len());
+        let decoded_huge = zstd::decode_all(&compressed_huge[..]).unwrap();
+        assert_eq!(decoded_huge, huge);
     }
 
     #[test]
@@ -735,8 +762,8 @@ mod tests {
             .parse()
             .unwrap();
 
-        // < 64 KiB skipped (including 32 KiB which exceeds old 16 KiB limit)
-        let small = large_json_payload(32 * 1024);
+        // < 24 KiB skipped (16 KiB stays plain)
+        let small = large_json_payload(16 * 1024);
         let mut h_small = json_headers(small.len());
         let mut b_small = small.clone();
         assert!(!maybe_compress_request_body_with_disabled(

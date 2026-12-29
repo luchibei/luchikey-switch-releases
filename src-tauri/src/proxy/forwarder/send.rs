@@ -1586,6 +1586,7 @@ impl RequestForwarder {
                 }
             };
 
+            let use_fast_connect = multi_candidate && has_more_candidates;
             let send_result = self
                 .send_once(
                     &candidate.uri,
@@ -1599,6 +1600,7 @@ impl RequestForwarder {
                     preserve_exact_header_case,
                     effective_deadline,
                     send_timeout,
+                    use_fast_connect,
                 )
                 .await;
 
@@ -1685,6 +1687,7 @@ impl RequestForwarder {
                                         preserve_exact_header_case,
                                         effective_deadline,
                                         retry_timeout,
+                                        false,
                                     )
                                     .await
                                 }
@@ -1778,6 +1781,14 @@ impl RequestForwarder {
                         let outer_deadline_passed =
                             deadline.is_some_and(|at| at <= tokio::time::Instant::now());
                         let replay_safe = repeatable || !may_have_reached_upstream;
+                        if !may_have_reached_upstream && attempt_pos == 0 {
+                            if let Some((_, family_key, configured_idx, _)) = failover_ctx {
+                                crate::proxy::http_client::race_luchikey_mirrors_health(
+                                    family_key,
+                                    configured_idx,
+                                );
+                            }
+                        }
                         if has_more_candidates && !outer_deadline_passed && replay_safe {
                             log::warn!(
                                 "[Forwarder] LuchiKey upstream {} failed before response headers ({err}); failing over to next domain",
@@ -1824,19 +1835,25 @@ impl RequestForwarder {
         preserve_exact_header_case: bool,
         effective_deadline: Option<tokio::time::Instant>,
         send_timeout: std::time::Duration,
+        use_fast_connect: bool,
     ) -> Result<ProxyResponse, SendFailure> {
         let luchikey_h2_exempt = uri.host().is_some_and(is_luchikey_gateway_host);
         let pool = crate::proxy::http_client::UploadPool::for_body_len(body.len());
         let uri_host = uri.host().map(str::to_string);
         let (effective_proxy_url, pooled_client) =
-            crate::proxy::http_client::forwarder_route_for_url_async(url, pool, move |proxy_url| {
-                let is_socks = proxy_url.map(is_socks_proxy_url).unwrap_or(false);
-                should_use_pooled_reqwest_client(
-                    is_socks,
-                    preserve_exact_header_case,
-                    uri_host.as_deref(),
-                )
-            })
+            crate::proxy::http_client::forwarder_route_for_url_with_connect_async(
+                url,
+                pool,
+                use_fast_connect,
+                move |proxy_url| {
+                    let is_socks = proxy_url.map(is_socks_proxy_url).unwrap_or(false);
+                    should_use_pooled_reqwest_client(
+                        is_socks,
+                        preserve_exact_header_case,
+                        uri_host.as_deref(),
+                    )
+                },
+            )
             .await
             .map_err(ProxyError::ConfigError)?;
         let is_socks_proxy = effective_proxy_url
@@ -1848,7 +1865,7 @@ impl RequestForwarder {
         Ok(if let Some(mut client) = pooled_client {
             // OpenAI / Copilot / Codex 类后端及自家 LuchiKey 5 域网关（Nginx + Sub2API，
             // RFC 7540/9113 HTTP/2 header 全小写无关）均走 reqwest HTTP/2 连接池，享受
-            // H2 多路复用、http2_adaptive_window 与 idle keep-alive；SOCKS5 也只能走 reqwest。
+            // H2 多路复用、2 MiB / 4 MiB 静态初始流控窗口与 idle keep-alive；SOCKS5 也只能走 reqwest。
             log::debug!(
                 "[Forwarder] Using pooled reqwest client (preserve_exact_header_case={preserve_exact_header_case}, luchikey_h2_exempt={luchikey_h2_exempt}, socks_proxy={is_socks_proxy})"
             );
@@ -3846,6 +3863,7 @@ mod tests {
                 false,
                 effective_deadline,
                 budget,
+                false,
             )
             .await;
         let elapsed = started.elapsed();

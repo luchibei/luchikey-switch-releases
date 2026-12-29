@@ -44,6 +44,7 @@ import { requestRedeemFocus } from "../wallet/redeemIntent";
 import { requestRenewSubscription } from "../wallet/subscriptions/SubscriptionSection";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { CodexWsReminder } from "./CodexWsReminder";
+import { LocalRoutingTipBanner } from "./LocalRoutingTipBanner";
 import { useHomeGreeting } from "./greeting";
 import {
   collectSubscriptionNotices,
@@ -478,6 +479,7 @@ export function HomePage({
           >
             {signedIn && <SecurityTotpNudgeBanner onNavigate={onNavigate} />}
             <CodexWsReminder />
+            <LocalRoutingTipBanner onOpenApp={onOpenApp} />
           </div>
 
           <HomeStudioSection />

@@ -1770,6 +1770,8 @@ pub fn run() {
             macos_tray_menu::install(&_tray);
             #[cfg(target_os = "windows")]
             tray_compat::install(app.handle());
+            #[cfg(not(windows))]
+            proxy::http_client::spawn_wake_refresh_watchdog(app.handle().clone());
             crate::services::auto_sync::start_worker::<
                 crate::services::webdav_auto_sync::WebDavAutoSync,
             >(app_state.db.clone(), app.handle().clone());

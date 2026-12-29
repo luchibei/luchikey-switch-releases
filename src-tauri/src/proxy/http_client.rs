@@ -17,6 +17,186 @@ const NO_REDIRECT_BY_PROXY_MAX_ENTRIES: usize = 8;
 const PREWARM_TIMEOUT: Duration = Duration::from_secs(3);
 const PREWARM_COOLDOWN: Duration = Duration::from_secs(15);
 const PREWARM_MAX_ORIGINS: usize = 16;
+const MIRROR_RACE_STAGGER: Duration = Duration::from_millis(100);
+const MIRROR_RACE_TIMEOUT: Duration = Duration::from_secs(3);
+const MIRROR_RACE_COOLDOWN: Duration = Duration::from_secs(15);
+const TLS_SESSION_CACHE_CAPACITY: usize = 512;
+
+static MIRROR_RACE_STATE: OnceLock<Mutex<HashMap<String, Instant>>> = OnceLock::new();
+
+fn mirror_race_state() -> &'static Mutex<HashMap<String, Instant>> {
+    MIRROR_RACE_STATE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// Process-wide TLS 1.3 session-resumption cache shared across HTTP/2 pooled clients,
+/// hyper raw clients, and WebSocket connectors so cold WS dials resume H2 TLS tickets.
+pub(crate) fn shared_tls_session_store() -> Arc<rustls::client::ClientSessionMemoryCache> {
+    static STORE: OnceLock<Arc<rustls::client::ClientSessionMemoryCache>> = OnceLock::new();
+    Arc::clone(
+        STORE.get_or_init(|| {
+            Arc::new(rustls::client::ClientSessionMemoryCache::new(
+                TLS_SESSION_CACHE_CAPACITY,
+            ))
+        }),
+    )
+}
+
+/// Pure wake-from-sleep detector comparing wall-clock elapsed time against monotonic
+/// elapsed time. Returns `true` when the system clock jumped ahead of monotonic time
+/// by at least `threshold` (indicating suspend/resume on macOS/Linux).
+#[allow(dead_code)]
+pub(crate) fn detect_wake_jump(
+    wall_elapsed: Option<Duration>,
+    mono_elapsed: Duration,
+    threshold: Duration,
+) -> bool {
+    let Some(wall) = wall_elapsed else {
+        return false;
+    };
+    wall.saturating_sub(mono_elapsed) >= threshold
+}
+
+/// Lightweight cross-platform wake/resume watchdog for macOS & Linux (Windows uses
+/// `WM_POWERBROADCAST` directly in `tray_compat.rs`). Rebuilds stale proxy pools,
+/// resets LuchiKey domain health, and re-prewarms active origins after sleep.
+#[cfg(not(windows))]
+pub(crate) fn spawn_wake_refresh_watchdog(app_handle: tauri::AppHandle) {
+    use tauri::Emitter;
+    const POLL_INTERVAL: Duration = Duration::from_secs(10);
+    const WAKE_JUMP_THRESHOLD: Duration = Duration::from_secs(15);
+
+    tauri::async_runtime::spawn(async move {
+        let mut last_wall = std::time::SystemTime::now();
+        let mut last_mono = Instant::now();
+        loop {
+            tokio::time::sleep(POLL_INTERVAL).await;
+            let now_wall = std::time::SystemTime::now();
+            let now_mono = Instant::now();
+            let wall_elapsed = now_wall.duration_since(last_wall).ok();
+            let mono_elapsed = now_mono.saturating_duration_since(last_mono);
+            last_wall = now_wall;
+            last_mono = now_mono;
+            if detect_wake_jump(wall_elapsed, mono_elapsed, WAKE_JUMP_THRESHOLD) {
+                log::info!(
+                    "[HttpClient] Detected system resume (wall={}ms mono={}ms); refreshing pools",
+                    wall_elapsed.map(|d| d.as_millis()).unwrap_or(0),
+                    mono_elapsed.as_millis()
+                );
+                let _ = tokio::task::spawn_blocking(refresh_system_proxy).await;
+                super::forwarder::reset_luchikey_domain_health();
+                let _ = app_handle.emit("luchikey://system-resumed", ());
+            }
+        }
+    });
+}
+
+/// Runs a staggered read-only `HEAD /health` Happy-Eyeballs race across all 5 LuchiKey
+/// mirror domains and commits the fastest healthy winner to `health`. Cancels remaining
+/// in-flight probes immediately once a winner responds. Strictly read-only (zero billing).
+pub(crate) async fn race_luchikey_mirrors_health_with<F, Fut>(
+    health: &super::forwarder::LuchiKeyDomainHealth,
+    family_key: &str,
+    configured_idx: usize,
+    stagger: Duration,
+    attempt_timeout: Duration,
+    probe: F,
+) -> Option<usize>
+where
+    F: Fn(String, usize, Duration) -> Fut + Send + Sync + Clone + 'static,
+    Fut: std::future::Future<Output = bool> + Send + 'static,
+{
+    let plan = health.plan_order_at(family_key, configured_idx, Instant::now());
+    if plan.order.len() < 2 {
+        return plan.order.first().copied();
+    }
+    let mut set = tokio::task::JoinSet::new();
+    for (pos, &domain_idx) in plan.order.iter().enumerate() {
+        let host =
+            super::request_compression::luchikey_gateway_host_for_domain(family_key, domain_idx);
+        let delay = stagger.saturating_mul(pos as u32);
+        let probe = probe.clone();
+        set.spawn(async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            let ok = tokio::time::timeout(attempt_timeout, probe(host, domain_idx, attempt_timeout))
+                .await
+                .unwrap_or(false);
+            (domain_idx, ok)
+        });
+    }
+
+    while let Some(res) = set.join_next().await {
+        if let Ok((winner_idx, true)) = res {
+            set.abort_all();
+            health.commit_healthy_at(
+                family_key,
+                configured_idx,
+                plan.start_epoch,
+                winner_idx,
+                Instant::now(),
+            );
+            return Some(winner_idx);
+        }
+    }
+    None
+}
+
+/// Fire-and-forget staggered `HEAD /health` race across all 5 LuchiKey domains to pick the
+/// fastest healthy mirror without waiting on serial connect timeouts. Cooldown-gated.
+pub(crate) fn race_luchikey_mirrors_health(family_key: &str, configured_idx: usize) -> bool {
+    let Ok(handle) = tokio::runtime::Handle::try_current() else {
+        return false;
+    };
+    let now = Instant::now();
+    {
+        let mut guard = mirror_race_state()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(last) = guard.get(family_key) {
+            if now.saturating_duration_since(*last) < MIRROR_RACE_COOLDOWN {
+                return false;
+            }
+        }
+        if !guard.contains_key(family_key) && guard.len() >= PREWARM_MAX_ORIGINS {
+            guard.clear();
+        }
+        guard.insert(family_key.to_string(), now);
+    }
+    let family = family_key.to_string();
+    handle.spawn(async move {
+        let winner = race_luchikey_mirrors_health_with(
+            super::forwarder::global_luchikey_domain_health(),
+            &family,
+            configured_idx,
+            MIRROR_RACE_STAGGER,
+            MIRROR_RACE_TIMEOUT,
+            |host, _idx, timeout| async move {
+                let target = format!("https://{host}/health");
+                let Ok((_, Some(client))) =
+                    forwarder_route_for_url_with_connect_async(&target, UploadPool::Regular, true, |_| true)
+                        .await
+                else {
+                    return false;
+                };
+                match client.head(&target).timeout(timeout).send().await {
+                    Ok(resp) => super::forwarder::is_luchikey_sticky_healthy_response(
+                        resp.status(),
+                        resp.headers(),
+                    ),
+                    Err(_) => false,
+                }
+            },
+        )
+        .await;
+        if let Some(domain_idx) = winner {
+            let winner_host =
+                super::request_compression::luchikey_gateway_host_for_domain(&family, domain_idx);
+            log::debug!("[HttpClient] Mirror health race winner: {winner_host}");
+        }
+    });
+    true
+}
 
 struct PrewarmState {
     origins: HashMap<String, Option<Instant>>,
@@ -145,6 +325,15 @@ fn prewarm_health_url(health_url: &str, force: bool) -> bool {
             .map(|pool| prewarm_pool(&target, pool));
         futures::future::join_all(warm_ups).await;
     });
+    if let Some((family_key, configured_idx)) = url::Url::parse(&health_url)
+        .ok()
+        .and_then(|u| {
+            u.host_str()
+                .and_then(super::request_compression::luchikey_gateway_family_and_domain)
+        })
+    {
+        race_luchikey_mirrors_health(&family_key, configured_idx);
+    }
     true
 }
 
@@ -213,6 +402,8 @@ struct ProxyHttpState {
     client: Option<Client>,
     forwarder_no_redirect: Option<Client>,
     forwarder_large_upload: Option<Client>,
+    forwarder_fast_no_redirect: Option<Client>,
+    forwarder_fast_large_upload: Option<Client>,
     generation: u64,
     no_redirect: Option<Client>,
     no_redirect_by_proxy: Option<HashMap<Option<String>, Client>>,
@@ -379,6 +570,8 @@ static PROXY_STATE: RwLock<ProxyHttpState> = RwLock::new(ProxyHttpState {
     client: None,
     forwarder_no_redirect: None,
     forwarder_large_upload: None,
+    forwarder_fast_no_redirect: None,
+    forwarder_fast_large_upload: None,
     generation: 0,
     no_redirect: None,
     no_redirect_by_proxy: None,
@@ -553,6 +746,8 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
         client: Some(client),
         forwarder_no_redirect: Some(forwarder_no_redirect),
         forwarder_large_upload: None,
+        forwarder_fast_no_redirect: None,
+        forwarder_fast_large_upload: None,
         generation: state.generation.wrapping_add(1),
         no_redirect: None,
         no_redirect_by_proxy: None,
@@ -614,6 +809,8 @@ pub fn refresh_if_system_proxy_changed() -> bool {
         client: Some(client),
         forwarder_no_redirect,
         forwarder_large_upload: None,
+        forwarder_fast_no_redirect: None,
+        forwarder_fast_large_upload: None,
         generation: state.generation.wrapping_add(1),
         no_redirect: None,
         no_redirect_by_proxy: None,
@@ -654,6 +851,14 @@ pub fn refresh_system_proxy() {
 ///
 /// `pool` 决定用哪个连接池，见 [`UploadPool`]。
 pub(crate) fn forwarder_no_redirect_for_url(url: &str, pool: UploadPool) -> Result<Client, String> {
+    forwarder_no_redirect_for_url_with_connect(url, pool, false)
+}
+
+fn forwarder_no_redirect_for_url_with_connect(
+    url: &str,
+    pool: UploadPool,
+    fast_connect: bool,
+) -> Result<Client, String> {
     if is_loopback_url(url) {
         return direct_no_redirect_client();
     }
@@ -663,9 +868,11 @@ pub(crate) fn forwarder_no_redirect_for_url(url: &str, pool: UploadPool) -> Resu
             let state = PROXY_STATE
                 .read()
                 .map_err(|_| "Failed to read HTTP client state: lock poisoned".to_string())?;
-            let cached = match pool {
-                UploadPool::Regular => state.forwarder_no_redirect.as_ref(),
-                UploadPool::Large => state.forwarder_large_upload.as_ref(),
+            let cached = match (pool, fast_connect) {
+                (UploadPool::Regular, false) => state.forwarder_no_redirect.as_ref(),
+                (UploadPool::Large, false) => state.forwarder_large_upload.as_ref(),
+                (UploadPool::Regular, true) => state.forwarder_fast_no_redirect.as_ref(),
+                (UploadPool::Large, true) => state.forwarder_fast_large_upload.as_ref(),
             };
             if let Some(client) = cached {
                 return Ok(client.clone());
@@ -673,16 +880,23 @@ pub(crate) fn forwarder_no_redirect_for_url(url: &str, pool: UploadPool) -> Resu
             (state.generation, state.proxy_url.clone())
         };
 
-        let client = build_client_from(forwarder_builder(pool), proxy_url.as_deref())?;
+        let builder = if fast_connect {
+            forwarder_fast_builder(pool)
+        } else {
+            forwarder_builder(pool)
+        };
+        let client = build_client_from(builder, proxy_url.as_deref())?;
         let mut state = PROXY_STATE
             .write()
             .map_err(|_| "Failed to update HTTP client state: lock poisoned".to_string())?;
         if state.generation != generation {
             continue;
         }
-        let slot = match pool {
-            UploadPool::Regular => &mut state.forwarder_no_redirect,
-            UploadPool::Large => &mut state.forwarder_large_upload,
+        let slot = match (pool, fast_connect) {
+            (UploadPool::Regular, false) => &mut state.forwarder_no_redirect,
+            (UploadPool::Large, false) => &mut state.forwarder_large_upload,
+            (UploadPool::Regular, true) => &mut state.forwarder_fast_no_redirect,
+            (UploadPool::Large, true) => &mut state.forwarder_fast_large_upload,
         };
         return Ok(slot.get_or_insert(client).clone());
     }
@@ -695,6 +909,17 @@ pub(crate) fn forwarder_no_redirect_for_url(url: &str, pool: UploadPool) -> Resu
 pub(crate) async fn forwarder_route_for_url_async(
     url: &str,
     pool: UploadPool,
+    wants_pooled_client: impl FnOnce(Option<&str>) -> bool + Send + 'static,
+) -> Result<(Option<String>, Option<Client>), String> {
+    forwarder_route_for_url_with_connect_async(url, pool, false, wants_pooled_client).await
+}
+
+/// Same as [`forwarder_route_for_url_async`], optionally capping TCP+TLS connect timeout at
+/// [`NO_REDIRECT_FAST_CONNECT_TIMEOUT`] (4s) for non-final LuchiKey mirror attempts.
+pub(crate) async fn forwarder_route_for_url_with_connect_async(
+    url: &str,
+    pool: UploadPool,
+    fast_connect: bool,
     wants_pooled_client: impl FnOnce(Option<&str>) -> bool + Send + 'static,
 ) -> Result<(Option<String>, Option<Client>), String> {
     if is_loopback_url(url) {
@@ -715,9 +940,11 @@ pub(crate) async fn forwarder_route_for_url_async(
         let state = PROXY_STATE
             .read()
             .map_err(|_| "Failed to read HTTP client state: lock poisoned".to_string())?;
-        let cached_client = match pool {
-            UploadPool::Regular => state.forwarder_no_redirect.clone(),
-            UploadPool::Large => state.forwarder_large_upload.clone(),
+        let cached_client = match (pool, fast_connect) {
+            (UploadPool::Regular, false) => state.forwarder_no_redirect.clone(),
+            (UploadPool::Large, false) => state.forwarder_large_upload.clone(),
+            (UploadPool::Regular, true) => state.forwarder_fast_no_redirect.clone(),
+            (UploadPool::Large, true) => state.forwarder_fast_large_upload.clone(),
         };
         if let Some(ref explicit) = state.proxy_url {
             let effective = (!proxy_points_to_loopback(explicit)).then(|| explicit.clone());
@@ -753,12 +980,13 @@ pub(crate) async fn forwarder_route_for_url_async(
         if let Some(client) = cached_client {
             return Ok((effective_proxy, Some(client)));
         }
-        // Proxy state is warm, only the requested pool slot (e.g. UploadPool::Large) needs building.
+        // Proxy state is warm, only the requested pool slot (e.g. UploadPool::Large / fast) needs building.
         let url_owned = url.to_string();
-        let client =
-            tokio::task::spawn_blocking(move || forwarder_no_redirect_for_url(&url_owned, pool))
-                .await
-                .map_err(|e| format!("Failed to build forwarder HTTP client: {e}"))??;
+        let client = tokio::task::spawn_blocking(move || {
+            forwarder_no_redirect_for_url_with_connect(&url_owned, pool, fast_connect)
+        })
+        .await
+        .map_err(|e| format!("Failed to build forwarder HTTP client: {e}"))??;
         return Ok((effective_proxy, Some(client)));
     }
 
@@ -770,7 +998,7 @@ pub(crate) async fn forwarder_route_for_url_async(
         if !wants_pooled_client(effective_proxy.as_deref()) {
             return Ok((effective_proxy, None));
         }
-        let client = forwarder_no_redirect_for_url(&url_owned, pool)?;
+        let client = forwarder_no_redirect_for_url_with_connect(&url_owned, pool, fast_connect)?;
         Ok((effective_proxy, Some(client)))
     })
     .await
@@ -1671,11 +1899,13 @@ pub(crate) fn rustls_client_config_with_shared_roots() -> rustls::ClientConfig {
     let provider = rustls::crypto::CryptoProvider::get_default()
         .cloned()
         .unwrap_or_else(|| Arc::new(rustls::crypto::ring::default_provider()));
-    rustls::ClientConfig::builder_with_provider(provider)
+    let mut tls = rustls::ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .expect("default rustls protocol versions must be valid")
         .with_root_certificates(shared_native_root_certs())
-        .with_no_client_auth()
+        .with_no_client_auth();
+    tls.resumption = rustls::client::Resumption::store(shared_tls_session_store());
+    tls
 }
 
 fn build_rustls_client_config(http1_only: bool) -> rustls::ClientConfig {
@@ -1732,10 +1962,22 @@ enum SecondarySlot {
 }
 
 const NO_REDIRECT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Tight connect-phase timeout (TCP+TLS only) for non-final LuchiKey mirror attempts,
+/// matching `WS_MULTI_DOMAIN_HANDSHAKE_BUDGET` (4s) so blackholed mirrors fail over fast
+/// without aborting slow response headers after POST bytes have been sent.
+const NO_REDIRECT_FAST_CONNECT_TIMEOUT: Duration = Duration::from_secs(4);
 
 fn forwarder_builder(pool: UploadPool) -> reqwest::ClientBuilder {
+    forwarder_builder_with_connect(pool, NO_REDIRECT_CONNECT_TIMEOUT)
+}
+
+fn forwarder_fast_builder(pool: UploadPool) -> reqwest::ClientBuilder {
+    forwarder_builder_with_connect(pool, NO_REDIRECT_FAST_CONNECT_TIMEOUT)
+}
+
+fn forwarder_builder_with_connect(pool: UploadPool, connect_timeout: Duration) -> reqwest::ClientBuilder {
     let builder = base_builder()
-        .connect_timeout(NO_REDIRECT_CONNECT_TIMEOUT)
+        .connect_timeout(connect_timeout)
         .redirect(reqwest::redirect::Policy::none());
     match pool {
         UploadPool::Regular => builder,
@@ -3665,5 +3907,98 @@ mod tests {
         );
 
         health.clear_preferred_origin();
+    }
+
+    #[test]
+    fn shared_tls_session_store_is_singleton_and_connect_timeouts_match_policy() {
+        let a = shared_tls_session_store();
+        let b = shared_tls_session_store();
+        assert!(Arc::ptr_eq(&a, &b));
+        let _cfg = rustls_client_config_with_shared_roots();
+        assert_eq!(NO_REDIRECT_FAST_CONNECT_TIMEOUT, Duration::from_secs(4));
+        assert_eq!(NO_REDIRECT_CONNECT_TIMEOUT, Duration::from_secs(10));
+    }
+
+    #[test]
+    fn detect_wake_jump_matches_suspend_resume_only() {
+        let thresh = Duration::from_secs(15);
+        assert!(!detect_wake_jump(None, Duration::from_secs(10), thresh));
+        assert!(!detect_wake_jump(
+            Some(Duration::from_secs(10)),
+            Duration::from_secs(10),
+            thresh
+        ));
+        assert!(!detect_wake_jump(
+            Some(Duration::from_secs(24)),
+            Duration::from_secs(10),
+            thresh
+        ));
+        assert!(detect_wake_jump(
+            Some(Duration::from_secs(25)),
+            Duration::from_secs(10),
+            thresh
+        ));
+        assert!(detect_wake_jump(
+            Some(Duration::from_secs(600)),
+            Duration::from_secs(10),
+            thresh
+        ));
+    }
+
+    #[tokio::test]
+    async fn race_luchikey_mirrors_health_picks_fastest_healthy_and_commits() {
+        let health = super::super::forwarder::LuchiKeyDomainHealth::new();
+        let started = Instant::now();
+        let winner = race_luchikey_mirrors_health_with(
+            &health,
+            "sub2api",
+            0,
+            Duration::from_millis(20),
+            Duration::from_millis(400),
+            |_host, idx, _timeout| async move {
+                match idx {
+                    // Mirror 0 (primary) hangs past timeout; mirror 2 fails fast; mirror 3 responds fast & healthy.
+                    0 => {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        true
+                    }
+                    2 => false,
+                    3 => {
+                        tokio::time::sleep(Duration::from_millis(15)).await;
+                        true
+                    }
+                    _ => {
+                        tokio::time::sleep(Duration::from_millis(300)).await;
+                        true
+                    }
+                }
+            },
+        )
+        .await;
+        assert_eq!(winner, Some(3));
+        assert!(
+            started.elapsed() < Duration::from_millis(350),
+            "race must return immediately on first healthy winner, got {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            health.preferred_host_for_host("luchikeyai.com").as_deref(),
+            Some("sub2api.luchikey.cn")
+        );
+    }
+
+    #[tokio::test]
+    async fn race_luchikey_mirrors_health_returns_none_when_all_fail() {
+        let health = super::super::forwarder::LuchiKeyDomainHealth::new();
+        let winner = race_luchikey_mirrors_health_with(
+            &health,
+            "sub2api",
+            0,
+            Duration::from_millis(5),
+            Duration::from_millis(50),
+            |_host, _idx, _timeout| async move { false },
+        )
+        .await;
+        assert_eq!(winner, None);
     }
 }

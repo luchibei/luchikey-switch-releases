@@ -2823,16 +2823,17 @@ impl RequestForwarder {
             );
         }
 
-        // Default to Accept-Encoding: gzip on non-streaming GET .../models requests
-        // to LuchiKey gateways when neither the client nor provider overrides specified it.
-        // Uses the target URL's authority rather than `ordered_headers[HOST]` so HTTP/2
-        // inbound requests (`:authority` with no `Host` header) are covered too.
+        // Default to Accept-Encoding: gzip on non-streaming GET .../models and POST
+        // requests to LuchiKey gateways when neither the client nor provider overrides
+        // specified it. Uses the target URL's authority rather than `ordered_headers[HOST]`
+        // so HTTP/2 inbound requests (`:authority` with no `Host` header) are covered too.
         // `response_processor::read_decoded_body` transparently decompresses the response.
-        if should_default_models_gzip(
+        if should_default_luchikey_response_gzip(
             method,
             endpoint,
             target_host_for_models_gzip.as_deref(),
             force_identity_encoding,
+            request_is_streaming,
             &ordered_headers,
         ) {
             ordered_headers.insert(
