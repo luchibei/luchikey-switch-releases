@@ -34,6 +34,24 @@ export function resolveWhatsNewLang(
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.72": {
+    version: "1.0.72",
+    items: [
+      {
+        title: {
+          zh: "非 Codex 模型列表默认启用 gzip 压缩",
+          "zh-TW": "非 Codex 模型清單預設啟用 gzip 壓縮",
+          en: "Default gzip Compression for Non-Codex Model Lists",
+        },
+        detail: {
+          zh: "经本地路由转发至 LuchiKey 官方 5 域网关的 Gemini / Antigravity 等 GET .../models 请求在客户端未指定 Accept-Encoding 时默认补齐 gzip 并透明解压（兼容 HTTP/2 :authority 入站），保留客户端及供应商显式请求头，避免回落慢速明文列表拉取；同时补齐 5 域 × 6 条对话路径的 zstd 上传压缩回归验证。",
+          "zh-TW":
+            "經本地路由轉發至 LuchiKey 官方 5 域閘道的 Gemini / Antigravity 等 GET .../models 請求在用戶端未指定 Accept-Encoding 時預設補齊 gzip 並透明解壓（相容 HTTP/2 :authority 入站），保留用戶端及供應商顯式標頭，避免回落慢速明文清單；同時補齊 5 域 × 6 條對話路徑的 zstd 上傳壓縮回歸驗證。",
+          en: "Forwarded non-Codex GET .../models requests (Gemini / Antigravity) to LuchiKey's 5 gateway domains now default to Accept-Encoding: gzip when unspecified and decompress transparently (including HTTP/2 :authority requests without a Host header), preserving explicit client/provider headers and avoiding slow uncompressed catalog fetches; adds 5-domain × 6-conversation-path zstd upload regression tests.",
+        },
+      },
+    ],
+  },
   "1.0.71": {
     version: "1.0.71",
     items: [
