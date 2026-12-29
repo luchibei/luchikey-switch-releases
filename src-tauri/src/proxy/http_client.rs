@@ -143,8 +143,17 @@ where
 }
 
 /// Fire-and-forget staggered `HEAD /health` race across all 5 LuchiKey domains to pick the
-/// fastest healthy mirror without waiting on serial connect timeouts. Cooldown-gated.
+/// fastest healthy mirror without waiting on serial connect timeouts. Immediately warms the
+/// winner's `UploadPool::Large` (`fast_connect = true`) pool to match `send.rs`.
 pub(crate) fn race_luchikey_mirrors_health(family_key: &str, configured_idx: usize) -> bool {
+    race_luchikey_mirrors_health_inner(family_key, configured_idx, false)
+}
+
+fn race_luchikey_mirrors_health_inner(
+    family_key: &str,
+    configured_idx: usize,
+    force: bool,
+) -> bool {
     let Ok(handle) = tokio::runtime::Handle::try_current() else {
         return false;
     };
@@ -153,9 +162,11 @@ pub(crate) fn race_luchikey_mirrors_health(family_key: &str, configured_idx: usi
         let mut guard = mirror_race_state()
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(last) = guard.get(family_key) {
-            if now.saturating_duration_since(*last) < MIRROR_RACE_COOLDOWN {
-                return false;
+        if !force {
+            if let Some(last) = guard.get(family_key) {
+                if now.saturating_duration_since(*last) < MIRROR_RACE_COOLDOWN {
+                    return false;
+                }
             }
         }
         if !guard.contains_key(family_key) && guard.len() >= PREWARM_MAX_ORIGINS {
@@ -173,9 +184,13 @@ pub(crate) fn race_luchikey_mirrors_health(family_key: &str, configured_idx: usi
             MIRROR_RACE_TIMEOUT,
             |host, _idx, timeout| async move {
                 let target = format!("https://{host}/health");
-                let Ok((_, Some(client))) =
-                    forwarder_route_for_url_with_connect_async(&target, UploadPool::Regular, true, |_| true)
-                        .await
+                let Ok((_, Some(client))) = forwarder_route_for_url_with_connect_async(
+                    &target,
+                    UploadPool::Regular,
+                    true,
+                    |_| true,
+                )
+                .await
                 else {
                     return false;
                 };
@@ -193,9 +208,19 @@ pub(crate) fn race_luchikey_mirrors_health(family_key: &str, configured_idx: usi
             let winner_host =
                 super::request_compression::luchikey_gateway_host_for_domain(&family, domain_idx);
             log::debug!("[HttpClient] Mirror health race winner: {winner_host}");
+            // Keep `forwarder_fast_large_upload` warm on the winning mirror (matches `send.rs` `use_fast_connect = true`).
+            let winner_url = format!("https://{winner_host}/health");
+            prewarm_pool(&winner_url, UploadPool::Large, true).await;
         }
     });
     true
+}
+
+fn should_use_fast_connect_for_prewarm(url: &str) -> bool {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+        .is_some_and(|host| super::request_compression::is_luchikey_gateway_host(&host))
 }
 
 struct PrewarmState {
@@ -316,29 +341,37 @@ fn prewarm_health_url(health_url: &str, force: bool) -> bool {
         guard.origins.insert(health_url.to_string(), Some(now));
     }
 
+    // For standard LuchiKey gateway origins, let the staggered HEAD /health race pick the
+    // fastest healthy mirror and warm both `Regular` and `Large` `fast_connect = true` pools
+    // (matching `send.rs` `use_fast_connect = true`), avoiding unused 10s-pool connections.
+    if let Some((family_key, configured_idx)) = url::Url::parse(health_url)
+        .ok()
+        .filter(|u| u.port().is_none_or(|p| p == 443))
+        .and_then(|u| {
+            u.host_str()
+                .and_then(super::request_compression::luchikey_gateway_family_and_domain)
+        })
+    {
+        return race_luchikey_mirrors_health_inner(&family_key, configured_idx, force);
+    }
+
+    let fast_connect = should_use_fast_connect_for_prewarm(health_url);
     let target = health_url.to_string();
     handle.spawn(async move {
         // Loopback upstreams share one direct client, so there is only one pool to warm.
         let large = (!is_loopback_url(&target)).then_some(UploadPool::Large);
         let warm_ups = std::iter::once(UploadPool::Regular)
             .chain(large)
-            .map(|pool| prewarm_pool(&target, pool));
+            .map(|pool| prewarm_pool(&target, pool, fast_connect));
         futures::future::join_all(warm_ups).await;
     });
-    if let Some((family_key, configured_idx)) = url::Url::parse(&health_url)
-        .ok()
-        .and_then(|u| {
-            u.host_str()
-                .and_then(super::request_compression::luchikey_gateway_family_and_domain)
-        })
-    {
-        race_luchikey_mirrors_health(&family_key, configured_idx);
-    }
     true
 }
 
-async fn prewarm_pool(target: &str, pool: UploadPool) {
-    let Ok((_, Some(client))) = forwarder_route_for_url_async(target, pool, |_| true).await else {
+async fn prewarm_pool(target: &str, pool: UploadPool, fast_connect: bool) {
+    let Ok((_, Some(client))) =
+        forwarder_route_for_url_with_connect_async(target, pool, fast_connect, |_| true).await
+    else {
         return;
     };
     match client.head(target).timeout(PREWARM_TIMEOUT).send().await {
@@ -4000,5 +4033,31 @@ mod tests {
         )
         .await;
         assert_eq!(winner, None);
+    }
+
+    #[test]
+    fn prewarm_pool_selects_fast_connect_for_luchikey_only() {
+        for lk in [
+            "https://luchikeyai.com/health",
+            "https://sub2api.luchi.cc/health",
+            "https://app.luchikey.org/health",
+            "https://sub2api.luchikey.cn/health",
+            "https://sub2api.luchikey.com/health",
+        ] {
+            assert!(
+                should_use_fast_connect_for_prewarm(lk),
+                "expected fast_connect prewarm for {lk}"
+            );
+        }
+        for other in [
+            "https://api.openai.com/health",
+            "https://api.anthropic.com/health",
+            "http://127.0.0.1:8080/health",
+        ] {
+            assert!(
+                !should_use_fast_connect_for_prewarm(other),
+                "expected regular prewarm for {other}"
+            );
+        }
     }
 }
