@@ -184,15 +184,19 @@ function renderForm(
   );
 }
 
-function clickRow(rowName: string) {
-  const matches = screen
-    .getAllByRole("button")
-    .filter(
-      (button) =>
-        button.querySelector("span.truncate")?.textContent === rowName,
-    );
-  expect(matches, `预设按钮「${rowName}」应唯一`).toHaveLength(1);
-  fireEvent.click(matches[0]);
+async function clickRow(rowName: string) {
+  let target: HTMLElement | undefined;
+  await waitFor(() => {
+    const matches = screen
+      .getAllByRole("button")
+      .filter(
+        (button) =>
+          button.querySelector("span.truncate")?.textContent === rowName,
+      );
+    expect(matches, `预设按钮「${rowName}」应唯一`).toHaveLength(1);
+    target = matches[0];
+  });
+  fireEvent.click(target!);
 }
 
 function clickButtonIn(group: HTMLElement, label: string) {
@@ -207,16 +211,16 @@ function clickButtonIn(group: HTMLElement, label: string) {
  * 同一家的多个版本合成一行：先点那一行，再选版本。套餐、地区都在变（完整网格）时
  * 分别点套餐和地区；只有一维在变时「版本」里的按钮只写那一维。
  */
-function clickPreset(appId: GoldenAppId, presetName: string) {
+async function clickPreset(appId: GoldenAppId, presetName: string) {
   const preset = (
     appId === "claude" ? providerPresets : codexProviderPresets
   ).find((item) => item.name === presetName);
   if (!preset?.family) {
-    clickRow(presetName);
+    await clickRow(presetName);
     return;
   }
   const family: PresetFamilyInfo = PRESET_FAMILIES[preset.family];
-  clickRow(family.nameKey ?? family.name);
+  await clickRow(family.nameKey ?? family.name);
   const planLabel = `providerPreset.plan.${preset.planKey}`;
   const regionLabel = `providerPreset.region.${preset.regionKey}`;
   const plans = screen.queryByRole("group", {
@@ -289,7 +293,7 @@ async function submitPresetRow(appId: GoldenAppId, testCase: GoldenCase) {
   const onSubmit = vi.fn();
   const { container } = renderForm(appId, onSubmit);
 
-  clickPreset(appId, testCase.preset);
+  await clickPreset(appId, testCase.preset);
 
   for (const [key, value] of Object.entries(testCase.templateValues ?? {})) {
     fillInputById(container, `template-${key}`, value);
@@ -370,7 +374,7 @@ describe("ProviderForm 预设新增行金标", () => {
         onManageAuthAccounts,
       });
 
-      clickPreset(appId, presetName);
+      await clickPreset(appId, presetName);
 
       await waitFor(() =>
         expect(onAccountLoginChange).toHaveBeenCalledWith(true),

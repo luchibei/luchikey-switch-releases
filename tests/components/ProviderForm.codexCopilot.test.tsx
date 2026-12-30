@@ -16,6 +16,7 @@ import {
   type ProviderFormValues,
 } from "@/components/providers/forms/ProviderForm";
 import { codexProviderPresets } from "@/config/codexProviderPresets";
+import { loadCodexPresets } from "@/config/presetLoaders";
 import type { CodexCopilotApiFormat, ProviderMeta } from "@/types";
 import { server } from "../msw/server";
 import { createTestQueryClient } from "../utils/testQueryClient";
@@ -213,7 +214,8 @@ describe("Codex Copilot provider form", () => {
     HTMLElement.prototype,
     "scrollIntoView",
   );
-  beforeAll(() => {
+  beforeAll(async () => {
+    await loadCodexPresets();
     Object.defineProperty(HTMLElement.prototype, "scrollIntoView", {
       configurable: true,
       value: vi.fn(),

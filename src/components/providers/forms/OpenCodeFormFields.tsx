@@ -36,10 +36,7 @@ import {
   showFetchModelsError,
   type FetchedModel,
 } from "@/lib/api/model-fetch";
-import {
-  opencodeNpmPackages,
-  opencodeProviderPresets,
-} from "@/config/opencodeProviderPresets";
+import { opencodeNpmPackages } from "@/config/presetLoaders";
 import { cn } from "@/lib/utils";
 import { isPlainObject } from "@/lib/requestOverrides";
 import {
@@ -70,22 +67,11 @@ import { useCommittableRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
 import type { PresetModelSource } from "@/lib/modelMetadata";
 import {
-  buildPresetModelSources,
-  memoizePresetSources,
-  openCodeModelMetadata,
-} from "./helpers/presetModelSources";
+  getOpencodePresetModelSources,
+  preloadOpencodePresetModelSources,
+} from "@/config/presetModelMetadata";
 import { fillOpenCodeModel, metadataFilledAnything } from "./modelMetadataFill";
 import { reportFrontendError } from "@/lib/frontendLogger";
-
-const opencodePresetModelSources = memoizePresetSources(() =>
-  opencodeProviderPresets.flatMap((preset) =>
-    buildPresetModelSources(
-      [preset.settingsConfig.options?.baseURL],
-      Object.entries(preset.settingsConfig.models ?? {}),
-      openCodeModelMetadata,
-    ),
-  ),
-);
 
 // 拉模型列表时按接口格式选认证头，和客户端自己发请求时一致：Anthropic 用 x-api-key，
 // Gemini 用 x-goog-api-key。npm 包名（OpenCode）和 api 名（MiniMax Code、DSH）都认。
@@ -332,7 +318,7 @@ export const OPENCODE_FIELD_IDS = {
 export function OpenCodeFormFields({
   allowBuiltinDefaults = false,
   modelDialect = "opencode",
-  presetModelSources = opencodePresetModelSources,
+  presetModelSources = getOpencodePresetModelSources,
   apiFormats = opencodeNpmPackages,
   npm,
   onNpmChange,
@@ -362,6 +348,12 @@ export function OpenCodeFormFields({
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
   const [isFetchingModels, setIsFetchingModels] = useState(false);
   const modelFetchGeneration = useRef(0);
+
+  useEffect(() => {
+    if (presetModelSources === getOpencodePresetModelSources) {
+      preloadOpencodePresetModelSources();
+    }
+  }, [presetModelSources]);
 
   // Callers without custom headers may pass a fresh {} on every render; compare by content.
   const headersKey = JSON.stringify(headers);

@@ -183,7 +183,9 @@ describe("ProviderForm Codex Official managed account", () => {
       onManageAuthAccounts,
     });
 
-    fireEvent.click(screen.getByRole("button", { name: /OpenAI Official/ }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: /OpenAI Official/ }),
+    );
     expect(onAccountLoginChange).not.toHaveBeenCalledWith(true);
     expect(
       screen.getByRole("button", { name: "save-provider" }),

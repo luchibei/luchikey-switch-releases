@@ -104,34 +104,14 @@ import { PeakPricingField } from "./PeakPricingField";
 import { cn } from "@/lib/utils";
 import { useCommittableRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
-import { positiveInteger, stringList } from "@/lib/modelMetadata";
-import { codexProviderPresets } from "@/config/codexProviderPresets";
-import { extractCodexBaseUrl } from "@/utils/codexConfigUtils";
 import {
-  buildPresetModelSources,
-  memoizePresetSources,
-} from "./helpers/presetModelSources";
+  getCodexPresetModelSources,
+  preloadCodexPresetModelSources,
+} from "@/config/presetModelMetadata";
 import {
   fillCodexCatalogModel,
   metadataFilledAnything,
 } from "./modelMetadataFill";
-
-const codexPresetModelSources = memoizePresetSources(() =>
-  codexProviderPresets.flatMap((preset) =>
-    buildPresetModelSources(
-      [
-        extractCodexBaseUrl(preset.config),
-        ...(preset.endpointCandidates ?? []),
-      ],
-      (preset.modelCatalog ?? []).map((row) => [row.model, row] as const),
-      (row) => ({
-        contextWindow: positiveInteger(row.contextWindow),
-        reasoningEfforts: stringList(row.reasoningLevels),
-        inputModalities: stringList(row.inputModalities),
-      }),
-    ),
-  ),
-);
 import { normalizeEnabledCodexChatEffortParam } from "./helpers/codexChatReasoning";
 import { stripClaudeOneMMarker } from "./hooks/useModelState";
 import type {
@@ -951,9 +931,13 @@ export function CodexFormFields({
     t,
   ]);
 
+  useEffect(() => {
+    preloadCodexPresetModelSources();
+  }, []);
+
   const fillModelMetadata = useModelMetadataFill({
     baseUrl: codexBaseUrl,
-    presets: codexPresetModelSources,
+    presets: getCodexPresetModelSources,
     prefetch: fetchedModels.length > 0,
   });
   // 补全要在「改模型名」提交后立刻读到那一行，所以这两处经 ref 同步提交。
@@ -1305,7 +1289,7 @@ export function CodexFormFields({
         isFetching={isFetchingModels}
         metadataSource={{
           baseUrl: codexBaseUrl,
-          presets: codexPresetModelSources,
+          presets: getCodexPresetModelSources,
         }}
       />
       <Button

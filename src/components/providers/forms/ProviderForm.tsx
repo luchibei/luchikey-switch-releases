@@ -52,24 +52,28 @@ import type {
   PromptCacheRoutingMode,
   ClaudeApiKeyField,
 } from "@/types";
-import {
-  providerPresets,
-  type ProviderPreset,
-} from "@/config/claudeProviderPresets";
-import {
-  codexProviderPresets,
-  type CodexProviderPreset,
-} from "@/config/codexProviderPresets";
+import type { ProviderPreset } from "@/config/claudeProviderPresets";
+import type { CodexProviderPreset } from "@/config/codexProviderPresets";
 import { agyPresetSettings } from "@/config/agyPresetModels";
-import {
-  geminiProviderPresets,
-  type GeminiProviderPreset,
-} from "@/config/geminiProviderPresets";
+import type { GeminiProviderPreset } from "@/config/geminiProviderPresets";
 import { usesGeminiStyleForm } from "@/config/appConfig";
+import type { OpenCodeProviderPreset } from "@/config/opencodeProviderPresets";
 import {
-  opencodeProviderPresets,
-  type OpenCodeProviderPreset,
-} from "@/config/opencodeProviderPresets";
+  getCachedClaudePresets,
+  getCachedCodexPresets,
+  getCachedGeminiPresets,
+  getCachedHermesPresets,
+  getCachedOpenclawPresets,
+  getCachedOpencodePresets,
+  getCachedZcodePresets,
+  loadClaudePresets,
+  loadCodexPresets,
+  loadGeminiPresets,
+  loadHermesPresets,
+  loadOpenclawPresets,
+  loadOpencodePresets,
+  loadZcodePresets,
+} from "@/config/presetLoaders";
 import type {
   OpenClawProviderPreset,
   OpenClawSuggestedDefaults,
@@ -477,10 +481,6 @@ const OmoFormFields = lazy(() =>
   import("./OmoFormFields").then((m) => ({ default: m.OmoFormFields })),
 );
 
-let cachedOpenclawPresets: OpenClawProviderPreset[] | null = null;
-let cachedHermesPresets: HermesProviderPreset[] | null = null;
-let cachedZcodePresets: ZCodeProviderPreset[] | null = null;
-
 function MountedSignal({ onMounted }: { onMounted: () => void }) {
   useEffect(() => {
     onMounted();
@@ -595,32 +595,69 @@ function ProviderFormFull({
     return initialData?.meta?.isFullUrl ?? false;
   });
 
+  const [loadedClaudePresets, setLoadedClaudePresets] = useState<
+    ProviderPreset[] | null
+  >(getCachedClaudePresets);
+  const [loadedCodexPresets, setLoadedCodexPresets] = useState<
+    CodexProviderPreset[] | null
+  >(getCachedCodexPresets);
+  const [loadedGeminiPresets, setLoadedGeminiPresets] = useState<
+    GeminiProviderPreset[] | null
+  >(getCachedGeminiPresets);
+  const [loadedOpencodePresets, setLoadedOpencodePresets] = useState<
+    OpenCodeProviderPreset[] | null
+  >(getCachedOpencodePresets);
   const [loadedOpenclawPresets, setLoadedOpenclawPresets] = useState<
     OpenClawProviderPreset[] | null
-  >(cachedOpenclawPresets);
+  >(getCachedOpenclawPresets);
   const [loadedHermesPresets, setLoadedHermesPresets] = useState<
     HermesProviderPreset[] | null
-  >(cachedHermesPresets);
+  >(getCachedHermesPresets);
   const [loadedZcodePresets, setLoadedZcodePresets] = useState<
     ZCodeProviderPreset[] | null
-  >(cachedZcodePresets);
+  >(getCachedZcodePresets);
 
   useEffect(() => {
     let cancelled = false;
-    if (appId === "openclaw" && !cachedOpenclawPresets) {
-      void import("@/config/openclawProviderPresets").then((mod) => {
-        cachedOpenclawPresets = mod.openclawProviderPresets;
-        if (!cancelled) setLoadedOpenclawPresets(mod.openclawProviderPresets);
-      });
-    } else if (appId === "hermes" && !cachedHermesPresets) {
-      void import("@/config/hermesProviderPresets").then((mod) => {
-        cachedHermesPresets = mod.hermesProviderPresets;
-        if (!cancelled) setLoadedHermesPresets(mod.hermesProviderPresets);
-      });
-    } else if (appId === "zcode" && !cachedZcodePresets) {
-      void import("@/config/zcodeProviderPresets").then((mod) => {
-        cachedZcodePresets = mod.zcodeProviderPresets;
-        if (!cancelled) setLoadedZcodePresets(mod.zcodeProviderPresets);
+    if (appId === "codex") {
+      if (!getCachedCodexPresets()) {
+        void loadCodexPresets().then((presets) => {
+          if (!cancelled) setLoadedCodexPresets(presets);
+        });
+      }
+    } else if (usesGeminiStyleForm(appId)) {
+      if (!getCachedGeminiPresets()) {
+        void loadGeminiPresets().then((presets) => {
+          if (!cancelled) setLoadedGeminiPresets(presets);
+        });
+      }
+    } else if (appId === "opencode") {
+      if (!getCachedOpencodePresets()) {
+        void loadOpencodePresets().then((presets) => {
+          if (!cancelled) setLoadedOpencodePresets(presets);
+        });
+      }
+    } else if (appId === "openclaw") {
+      if (!getCachedOpenclawPresets()) {
+        void loadOpenclawPresets().then((presets) => {
+          if (!cancelled) setLoadedOpenclawPresets(presets);
+        });
+      }
+    } else if (appId === "hermes") {
+      if (!getCachedHermesPresets()) {
+        void loadHermesPresets().then((presets) => {
+          if (!cancelled) setLoadedHermesPresets(presets);
+        });
+      }
+    } else if (appId === "zcode") {
+      if (!getCachedZcodePresets()) {
+        void loadZcodePresets().then((presets) => {
+          if (!cancelled) setLoadedZcodePresets(presets);
+        });
+      }
+    } else if (!getCachedClaudePresets()) {
+      void loadClaudePresets().then((presets) => {
+        if (!cancelled) setLoadedClaudePresets(presets);
       });
     }
     return () => {
@@ -632,14 +669,14 @@ function ProviderFormFull({
     // 先编号再过滤 hidden：id 里的序号是原数组下标，AddProviderDialog /
     // useProviderCategory 按它回查预设，先过滤会让隐藏项之后的预设全部错位
     if (appId === "codex") {
-      return codexProviderPresets
+      return (loadedCodexPresets ?? [])
         .map<PresetEntry>((preset, index) => ({
           id: `codex-${index}`,
           preset,
         }))
         .filter((entry) => !(entry.preset as CodexProviderPreset).hidden);
     } else if (usesGeminiStyleForm(appId)) {
-      return geminiProviderPresets
+      return (loadedGeminiPresets ?? [])
         .map<PresetEntry>((preset, index) => ({
           id: `gemini-${index}`,
           preset,
@@ -651,7 +688,7 @@ function ProviderFormFull({
             !(entry.preset as GeminiProviderPreset).apiFormat,
         );
     } else if (appId === "opencode") {
-      return opencodeProviderPresets.map<PresetEntry>((preset, index) => ({
+      return (loadedOpencodePresets ?? []).map<PresetEntry>((preset, index) => ({
         id: `opencode-${index}`,
         preset,
       }));
@@ -673,13 +710,22 @@ function ProviderFormFull({
         preset,
       }));
     }
-    return providerPresets
+    return (loadedClaudePresets ?? [])
       .map<PresetEntry>((preset, index) => ({
         id: `claude-${index}`,
         preset,
       }))
       .filter((entry) => !(entry.preset as ProviderPreset).hidden);
-  }, [appId, loadedOpenclawPresets, loadedHermesPresets, loadedZcodePresets]);
+  }, [
+    appId,
+    loadedClaudePresets,
+    loadedCodexPresets,
+    loadedGeminiPresets,
+    loadedOpencodePresets,
+    loadedOpenclawPresets,
+    loadedHermesPresets,
+    loadedZcodePresets,
+  ]);
 
   const { category } = useProviderCategory({
     appId,

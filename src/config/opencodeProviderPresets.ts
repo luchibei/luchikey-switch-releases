@@ -21,13 +21,7 @@ export interface OpenCodeProviderPreset extends PresetFamilyFields {
   isCustomTemplate?: boolean;
 }
 
-export const opencodeNpmPackages = [
-  { value: "@ai-sdk/openai", label: "OpenAI Responses" },
-  { value: "@ai-sdk/openai-compatible", label: "OpenAI Compatible" },
-  { value: "@ai-sdk/anthropic", label: "Anthropic" },
-  { value: "@ai-sdk/amazon-bedrock", label: "Amazon Bedrock" },
-  { value: "@ai-sdk/google", label: "Google (Gemini)" },
-] as const;
+export { opencodeNpmPackages } from "./presetLoaders";
 
 export interface PresetModelVariant {
   id: string;

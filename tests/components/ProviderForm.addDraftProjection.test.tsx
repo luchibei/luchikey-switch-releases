@@ -106,14 +106,18 @@ function renderForm(appId: AppId, bases: Base[], onSubmit = vi.fn()) {
   );
 }
 
-function clickPreset(name: string) {
-  const matches = screen
-    .getAllByRole("button")
-    .filter(
-      (button) => button.querySelector("span.truncate")?.textContent === name,
-    );
-  expect(matches, `预设按钮「${name}」应唯一`).toHaveLength(1);
-  fireEvent.click(matches[0]);
+async function clickPreset(name: string) {
+  let target: HTMLElement | undefined;
+  await waitFor(() => {
+    const matches = screen
+      .getAllByRole("button")
+      .filter(
+        (button) => button.querySelector("span.truncate")?.textContent === name,
+      );
+    expect(matches, `预设按钮「${name}」应唯一`).toHaveLength(1);
+    target = matches[0];
+  });
+  fireEvent.click(target!);
 }
 
 function editorTexts(): string[] {
@@ -147,13 +151,13 @@ describe("新增对话框的草稿投影", () => {
       (item) => item.category !== "official" && item.name === "Nvidia",
     )!;
     let seen = bases.length;
-    clickPreset(preset.name);
+    await clickPreset(preset.name);
     base = await nextBase(bases, seen);
     expect(String(base!.config)).toContain(LIVE_TOML.trim());
     await waitFor(() => expect(editorTexts()).toContain(String(base!.config)));
 
     seen = bases.length;
-    clickPreset("providerPreset.custom");
+    await clickPreset("providerPreset.custom");
     base = await nextBase(bases, seen);
     expect(String(base!.config)).not.toContain("nvidia");
     await waitFor(() => expect(editorTexts()).toContain(String(base!.config)));
@@ -168,14 +172,14 @@ describe("新增对话框的草稿投影", () => {
       (item) => item.category !== "official",
     )!;
     let seen = bases.length;
-    clickPreset(preset.name);
+    await clickPreset(preset.name);
     let base = await nextBase(bases, seen);
     expect((base!.env as Record<string, unknown>).GEMINI_SANDBOX).toBe(
       "docker",
     );
 
     seen = bases.length;
-    clickPreset("providerPreset.custom");
+    await clickPreset("providerPreset.custom");
     base = await nextBase(bases, seen);
     expect((base!.env as Record<string, unknown>).GEMINI_SANDBOX).toBe(
       "docker",
@@ -195,7 +199,7 @@ describe("新增对话框的草稿投影", () => {
       renderForm(app, bases, onSubmit);
       await nextBase(bases, 0);
       const seen = bases.length;
-      clickPreset("Gemini API");
+      await clickPreset("Gemini API");
       await nextBase(bases, seen);
       if (app === "gemini") {
         expect(document.getElementById("gemini-model")).toHaveValue(
@@ -243,7 +247,7 @@ describe("新增对话框的草稿投影", () => {
     await nextBase(bases, 0);
 
     const seen = bases.length;
-    clickPreset("PackyCode");
+    await clickPreset("PackyCode");
     await nextBase(bases, seen);
     fireEvent.change(document.getElementById("apiKey")!, {
       target: { value: "fixture-key" },
@@ -266,7 +270,7 @@ describe("新增对话框的草稿投影", () => {
     await nextBase(bases, 0);
 
     const seen = bases.length;
-    clickPreset("ModelGo");
+    await clickPreset("ModelGo");
     await nextBase(bases, seen);
     fireEvent.change(document.getElementById("apiKey")!, {
       target: { value: "fixture-key" },
@@ -294,7 +298,7 @@ describe("新增对话框的草稿投影", () => {
 
     const preset = grokBuildProviderPresets[0];
     const seen = bases.length;
-    clickPreset(preset.nameKey ?? preset.name);
+    await clickPreset(preset.nameKey ?? preset.name);
     const base = await nextBase(bases, seen);
     await waitFor(() => expect(editorTexts()).toContain(String(base!.config)));
 

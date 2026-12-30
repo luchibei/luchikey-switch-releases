@@ -1,5 +1,7 @@
 // 把各应用预设里手工核实过的模型参数整理成 `PresetModelSource`，作为表单补全
-// 模型参数时的第一优先级（见 `resolveModelMetadata`）。每个应用首次用到时才整理。
+// 模型参数时的第一优先级（见 `resolveModelMetadata`）。
+// 全量通过 `presetLoaders.ts` 动态 `import()` 加载并缓存，避免把 500+ KB 预设数组
+// 静态拉进共享对话框或首屏 chunk。
 
 import {
   positiveInteger,
@@ -9,12 +11,14 @@ import {
 } from "@/lib/modelMetadata";
 import { extractCodexBaseUrl } from "@/utils/codexConfigUtils";
 import type { OpenCodeModel } from "@/types";
-import { codexProviderPresets } from "./codexProviderPresets";
-import { hermesProviderPresets } from "./hermesProviderPresets";
-import { mcodeProviderPresets } from "./mcodeProviderPresets";
-import { openclawProviderPresets } from "./openclawProviderPresets";
-import { opencodeProviderPresets } from "./opencodeProviderPresets";
-import { piProviderPresets } from "./piProviderPresets";
+import {
+  loadCodexPresets,
+  loadHermesPresets,
+  loadMcodePresets,
+  loadOpenclawPresets,
+  loadOpencodePresets,
+  loadPiPresets,
+} from "./presetLoaders";
 
 function compact(metadata: KnownModelMetadata): KnownModelMetadata | null {
   const entries = Object.entries(metadata).filter(
@@ -41,57 +45,34 @@ function buildSources<M>(
   );
 }
 
-function lazy<T>(build: () => T): () => T {
-  let value: T | undefined;
-  return () => (value ??= build());
+function createAsyncCachedSources(load: () => Promise<PresetModelSource[]>) {
+  let cached: PresetModelSource[] | null = null;
+  let pending: Promise<PresetModelSource[]> | null = null;
+
+  const loadSources = (): Promise<PresetModelSource[]> => {
+    if (cached !== null) return Promise.resolve(cached);
+    pending ??= load()
+      .then((value) => {
+        cached = value;
+        return value;
+      })
+      .catch((error) => {
+        pending = null;
+        throw error;
+      });
+    return pending;
+  };
+
+  return {
+    load: loadSources,
+    preload: () => {
+      if (cached === null) {
+        void loadSources();
+      }
+    },
+    getCached: (): readonly PresetModelSource[] => cached ?? [],
+  };
 }
-
-export const codexPresetModelSources = lazy(() =>
-  codexProviderPresets.flatMap((preset) =>
-    buildSources(
-      [
-        extractCodexBaseUrl(preset.config),
-        ...(preset.endpointCandidates ?? []),
-      ],
-      (preset.modelCatalog ?? []).map((row) => [row.model, row] as const),
-      (row) => ({
-        contextWindow: positiveInteger(row.contextWindow),
-        reasoningEfforts: stringList(row.reasoningLevels),
-        inputModalities: stringList(row.inputModalities),
-      }),
-    ),
-  ),
-);
-
-export const openclawPresetModelSources = lazy(() =>
-  openclawProviderPresets.flatMap((preset) =>
-    buildSources(
-      [preset.settingsConfig.baseUrl],
-      (preset.settingsConfig.models ?? []).map(
-        (model) => [model.id, model] as const,
-      ),
-      (model) => ({
-        contextWindow: positiveInteger(model.contextWindow),
-        maxOutputTokens: positiveInteger(model.maxTokens),
-        reasoning: model.reasoning,
-        inputModalities: stringList(model.input),
-        cost: model.cost,
-      }),
-    ),
-  ),
-);
-
-export const hermesPresetModelSources = lazy(() =>
-  hermesProviderPresets.flatMap((preset) =>
-    buildSources(
-      [preset.settingsConfig.base_url],
-      (preset.settingsConfig.models ?? []).map(
-        (model) => [model.id, model] as const,
-      ),
-      (model) => ({ contextWindow: positiveInteger(model.context_length) }),
-    ),
-  ),
-);
 
 function openCodeModelMetadata(model: OpenCodeModel): KnownModelMetadata {
   const modalities =
@@ -108,28 +89,81 @@ function openCodeModelMetadata(model: OpenCodeModel): KnownModelMetadata {
   };
 }
 
-export const opencodePresetModelSources = lazy(() =>
-  opencodeProviderPresets.flatMap((preset) =>
+const codexSources = createAsyncCachedSources(async () => {
+  const presets = await loadCodexPresets();
+  return presets.flatMap((preset) =>
+    buildSources(
+      [
+        extractCodexBaseUrl(preset.config),
+        ...(preset.endpointCandidates ?? []),
+      ],
+      (preset.modelCatalog ?? []).map((row) => [row.model, row] as const),
+      (row) => ({
+        contextWindow: positiveInteger(row.contextWindow),
+        reasoningEfforts: stringList(row.reasoningLevels),
+        inputModalities: stringList(row.inputModalities),
+      }),
+    ),
+  );
+});
+
+const openclawSources = createAsyncCachedSources(async () => {
+  const presets = await loadOpenclawPresets();
+  return presets.flatMap((preset) =>
+    buildSources(
+      [preset.settingsConfig.baseUrl],
+      (preset.settingsConfig.models ?? []).map(
+        (model) => [model.id, model] as const,
+      ),
+      (model) => ({
+        contextWindow: positiveInteger(model.contextWindow),
+        maxOutputTokens: positiveInteger(model.maxTokens),
+        reasoning: model.reasoning,
+        inputModalities: stringList(model.input),
+        cost: model.cost,
+      }),
+    ),
+  );
+});
+
+const hermesSources = createAsyncCachedSources(async () => {
+  const presets = await loadHermesPresets();
+  return presets.flatMap((preset) =>
+    buildSources(
+      [preset.settingsConfig.base_url],
+      (preset.settingsConfig.models ?? []).map(
+        (model) => [model.id, model] as const,
+      ),
+      (model) => ({ contextWindow: positiveInteger(model.context_length) }),
+    ),
+  );
+});
+
+const opencodeSources = createAsyncCachedSources(async () => {
+  const presets = await loadOpencodePresets();
+  return presets.flatMap((preset) =>
     buildSources(
       [preset.settingsConfig.options?.baseURL],
       Object.entries(preset.settingsConfig.models ?? {}),
       openCodeModelMetadata,
     ),
-  ),
-);
+  );
+});
 
-export const mcodePresetModelSources = lazy(() =>
-  mcodeProviderPresets.flatMap((preset) =>
+const mcodeSources = createAsyncCachedSources(async () => {
+  const presets = await loadMcodePresets();
+  return presets.flatMap((preset) =>
     buildSources(
       [preset.settingsConfig.options.baseURL],
       Object.entries(preset.settingsConfig.models ?? {}),
       openCodeModelMetadata,
     ),
-  ),
-);
+  );
+});
 
-export const piPresetModelSources = lazy(() =>
-  piProviderPresets.flatMap((preset) =>
+const piSources = createAsyncCachedSources(async () => {
+  const presets = await loadPiPresets();
+  return presets.flatMap((preset) =>
     buildSources(
       [preset.settingsConfig.baseUrl],
       preset.settingsConfig.models.map((model) => [model.id, model] as const),
@@ -146,5 +180,24 @@ export const piPresetModelSources = lazy(() =>
         },
       }),
     ),
-  ),
-);
+  );
+});
+
+export const codexPresetModelSources = codexSources.load;
+export const preloadCodexPresetModelSources = codexSources.preload;
+export const getCodexPresetModelSources = codexSources.getCached;
+
+export const openclawPresetModelSources = openclawSources.load;
+export const preloadOpenclawPresetModelSources = openclawSources.preload;
+export const getOpenclawPresetModelSources = openclawSources.getCached;
+
+export const hermesPresetModelSources = hermesSources.load;
+export const preloadHermesPresetModelSources = hermesSources.preload;
+export const getHermesPresetModelSources = hermesSources.getCached;
+
+export const opencodePresetModelSources = opencodeSources.load;
+export const preloadOpencodePresetModelSources = opencodeSources.preload;
+export const getOpencodePresetModelSources = opencodeSources.getCached;
+
+export const mcodePresetModelSources = mcodeSources.load;
+export const piPresetModelSources = piSources.load;
