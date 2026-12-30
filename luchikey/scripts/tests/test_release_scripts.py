@@ -862,8 +862,26 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
             self.assertEqual(rc, 0)
             rendered = html_out.read_text(encoding="utf-8")
             self.assertIn('rel="canonical" href="https://static.luchikey.com/luchikey-switch/"', rendered)
+            self.assertIn('rel="manifest" href="./manifest.webmanifest"', rendered)
+            self.assertIn('content="https://static.luchikey.com/luchikey-switch/og-switch-1200x630.png"', rendered)
+            self.assertIn('name="twitter:card" content="summary_large_image"', rendered)
+            self.assertIn('"@type": "SoftwareApplication"', rendered)
+            self.assertIn('https://luchikey-hub-qf2nozuurq-uc.a.run.app', rendered)
+            self.assertIn('id="lk-mirror-bar"', rendered)
+            self.assertIn('id="lk-alt-downloads"', rendered)
+            self.assertNotIn("sub2api.luchikey.com", rendered)
             self.assertIn("更新来源：static.luchikey.com/luchikey-switch", rendered)
             self.assertIn("应用内直连 static.luchikey.com 自动检测更新", rendered)
+
+            manifest_data = json.loads(render_mod.build_manifest_webmanifest())
+            self.assertEqual(
+                [(i["src"], i["sizes"], i["purpose"]) for i in manifest_data["icons"]],
+                [
+                    ("./icon-192.png", "192x192", "any"),
+                    ("./icon-512.png", "512x512", "any"),
+                    ("./icon-maskable-512.png", "512x512", "maskable"),
+                ],
+            )
 
             m = re.search(r"<script>(.*?)</script>", rendered, flags=re.DOTALL)
             assert m is not None
@@ -873,11 +891,11 @@ class GenerateManifestAndRenderTests(unittest.TestCase):
                 harness = r"""
 const script = process.env.LK_SCRIPT;
 const cases = [
-  { host: "luchikeyai.com", origin: "https://luchikeyai.com", expectRelay: "https://luchikeyai.com", expectMirror: "https://static.luchikey.cn/luchikey-switch/", expectShown: true },
-  { host: "app.luchikey.org", origin: "https://app.luchikey.org", expectRelay: "https://app.luchikey.org", expectMirror: "https://luchikeyai.com/luchikey-switch/", expectShown: true },
-  { host: "static.luchikey.cn", origin: "https://static.luchikey.cn", expectRelay: "https://sub2api.luchikey.cn", expectMirror: "https://luchikeyai.com/luchikey-switch/", expectShown: true },
-  { host: "static.luchikey.com", origin: "https://static.luchikey.com", expectRelay: "https://sub2api.luchikey.com", expectMirror: "https://static.luchikey.cn/luchikey-switch/", expectShown: true },
-  { host: "static.luchi.cc", origin: "https://static.luchi.cc", expectRelay: "https://sub2api.luchi.cc", expectMirror: "https://luchikeyai.com/luchikey-switch/", expectShown: true },
+  { host: "luchikeyai.com", origin: "https://luchikeyai.com", expectRelay: "https://luchikeyai.com", expectMirror: "https://app.luchikey.org/luchikey-switch/", expectShown: true },
+  { host: "app.luchikey.org", origin: "https://app.luchikey.org", expectRelay: "https://app.luchikey.org", expectMirror: "https://static.luchikey.com/luchikey-switch/", expectShown: true },
+  { host: "static.luchikey.cn", origin: "https://static.luchikey.cn", expectRelay: "https://sub2api.luchikey.cn", expectMirror: "https://static.luchikey.com/luchikey-switch/", expectShown: true },
+  { host: "static.luchikey.com", origin: "https://static.luchikey.com", expectRelay: "https://luchikeyai.com", expectMirror: "https://app.luchikey.org/luchikey-switch/", expectShown: true },
+  { host: "static.luchi.cc", origin: "https://static.luchi.cc", expectRelay: "https://sub2api.luchi.cc", expectMirror: "https://static.luchikey.com/luchikey-switch/", expectShown: true },
   { host: "static.luchikey.org", origin: "https://static.luchikey.org", expectRelay: "", expectMirror: "", expectShown: false },
 ];
 const initialCurl = 'curl -fSL "https://static.luchikey.com/luchikey-switch/v1.0.40/LuchiKey-Switch_1.0.40_aarch64.app.tar.gz" -o "$f" && expected=$(curl -fsSL "https://static.luchikey.com/luchikey-switch/v1.0.40/SHA256SUMS.txt" | awk -v t="LuchiKey-Switch_1.0.40_aarch64.app.tar.gz" \'{sub(/\\r$/,"")} $2 == t\')';
@@ -1178,6 +1196,30 @@ class PublishStaticReleaseScriptTests(unittest.TestCase):
         self.assertTrue(gz_path.is_file(), f"Missing gzip sidecar: {gz_path}")
         self.assertEqual(gzip.decompress(gz_path.read_bytes()), expected)
 
+    def _assert_br_matches_if_present(self, path: pathlib.Path, expected: bytes) -> None:
+        import shutil
+        import subprocess
+
+        br_path = path.with_name(path.name + ".br")
+        if not br_path.exists():
+            return
+        node_bin = shutil.which("node")
+        if node_bin:
+            proc = subprocess.run(
+                [
+                    node_bin,
+                    "-e",
+                    "const fs=require('fs'),z=require('zlib');"
+                    "process.stdout.write(z.brotliDecompressSync(fs.readFileSync(process.argv[1])));",
+                    str(br_path),
+                ],
+                capture_output=True,
+                check=True,
+            )
+            self.assertEqual(proc.stdout, expected, f"Brotli mismatch for {br_path}")
+        else:
+            self.assertGreater(br_path.stat().st_size, 0)
+
     def test_publish_script_contracts_for_downloads_gzip_br_and_portable_symlink(self) -> None:
         ps1 = (SCRIPTS_DIR / "publish-static-release.ps1").read_text(encoding="utf-8")
         # Staging copies versioned downloads.json to root after notes injection.
@@ -1185,11 +1227,13 @@ class PublishStaticReleaseScriptTests(unittest.TestCase):
             'Copy-Item -LiteralPath $stageDownloadsPath -Destination (Join-Path $stageDir "downloads.json") -Force',
             ps1,
         )
-        # remote-deploy.sh checks, compresses 7 files, cleans 7 .br files, and swaps symlink atomically.
+        # remote-deploy.sh checks, compresses 7 files (+ optional manifest.webmanifest), generates .br via emit_br (or removes stale .br if unavailable), and swaps symlink atomically.
         deploy_sh = self._extract_here_string(ps1, "remoteScript")
         self.assertIn('test -f "$STAGE/downloads.json"', deploy_sh)
         self.assertIn('cmp -s "$STAGE/downloads.json" "$STAGE/v${VERSION}/downloads.json"', deploy_sh)
         self.assertIn('gzip -k -9 -f "$gz_src"', deploy_sh)
+        self.assertIn('emit_br "$gz_src"', deploy_sh)
+        self.assertIn("brotli -q 11 -f -k -o", deploy_sh)
         for rel in (
             "$STAGE/index.html",
             "$STAGE/latest.json",
@@ -1200,29 +1244,15 @@ class PublishStaticReleaseScriptTests(unittest.TestCase):
             "$STAGE/v${VERSION}/SHA256SUMS.txt",
         ):
             self.assertIn(rel, deploy_sh)
-        for br_rel in (
-            "$TARGET_ROOT/index.html.br",
-            "$TARGET_ROOT/latest.json.br",
-            "$TARGET_ROOT/downloads.json.br",
-            "$STAGE/v${VERSION}/index.html.br",
-            "$STAGE/v${VERSION}/latest.json.br",
-            "$STAGE/v${VERSION}/downloads.json.br",
-            "$STAGE/v${VERSION}/SHA256SUMS.txt.br",
-        ):
-            self.assertIn(br_rel, deploy_sh)
         self.assertIn('mv -Tf "$TMP_PORTABLE_LINK" "$TARGET_ROOT/LuchiKey-Switch-portable.zip"', deploy_sh)
 
-        # remote-rollback.sh restores downloads.json, rebuilds gzip sidecars atomically, clears .br, swaps symlink.
+        # remote-rollback.sh restores downloads.json, rebuilds gzip + optional brotli sidecars atomically, swaps symlink.
         rollback_sh = self._extract_here_string(ps1, "rollbackScript")
         self.assertIn('gzip -k -9 -f "$TARGET_ROOT/${f}.next.$$"', rollback_sh)
-        self.assertIn('gzip -k -9 -f "$TARGET_ROOT/downloads.json.next.$$"', rollback_sh)
+        self.assertIn('emit_br "$TARGET_ROOT/${f}.next.$$"', rollback_sh)
         self.assertIn('mv -Tf "$TMP_PORTABLE_LINK" "$TARGET_ROOT/LuchiKey-Switch-portable.zip"', rollback_sh)
-        for br_rel in (
-            "$TARGET_ROOT/index.html.br",
-            "$TARGET_ROOT/latest.json.br",
-            "$TARGET_ROOT/downloads.json.br",
-        ):
-            self.assertIn(br_rel, rollback_sh)
+        self.assertIn("manifest.webmanifest", rollback_sh)
+        self.assertIn("(no-cache|no-store)", ps1)
 
         # Public verification checks root downloads.json (identity + gzip), root portable ZIP, and CN mirror downloads.json.
         self.assertIn('$rootDlJsonUrl = "${baseTrimmed}/downloads.json"', ps1)
@@ -1280,15 +1310,15 @@ class PublishStaticReleaseScriptTests(unittest.TestCase):
             self.assertEqual(res_66.returncode, 0, f"deploy 1.0.66 failed:\n{res_66.stdout}\n{res_66.stderr}")
             self.assertIn("PUBLISH_REMOTE_OK version=1.0.66", res_66.stdout)
 
-            # Verify root files, 7 gzip sidecars, removed .br files, and portable symlink.
+            # Verify root files, 7 gzip sidecars, refreshed .br sidecars, and portable symlink.
             self.assertEqual((target_root / "downloads.json").read_bytes(), files_66["downloads.json"])
             self.assertEqual((target_root / "downloads.json").read_bytes(), (target_root / "v1.0.66" / "downloads.json").read_bytes())
             for name in ("index.html", "latest.json", "downloads.json"):
                 self._assert_gz_matches(target_root / name, files_66[name])
-                self.assertFalse((target_root / f"{name}.br").exists())
+                self._assert_br_matches_if_present(target_root / name, files_66[name])
             for name in ("index.html", "latest.json", "downloads.json", "SHA256SUMS.txt"):
                 self._assert_gz_matches(target_root / "v1.0.66" / name, files_66[name])
-                self.assertFalse((target_root / "v1.0.66" / f"{name}.br").exists())
+                self._assert_br_matches_if_present(target_root / "v1.0.66" / name, files_66[name])
             self.assertEqual(
                 self._readlink(bash_bin, target_root, "LuchiKey-Switch-portable.zip", env),
                 "v1.0.66/LuchiKey-Switch_1.0.66_x64-portable.zip",
@@ -1318,7 +1348,7 @@ class PublishStaticReleaseScriptTests(unittest.TestCase):
             self.assertEqual((target_root / "downloads.json").read_bytes(), files_67["downloads.json"])
             for name in ("index.html", "latest.json", "downloads.json"):
                 self._assert_gz_matches(target_root / name, files_67[name])
-                self.assertFalse((target_root / f"{name}.br").exists())
+                self._assert_br_matches_if_present(target_root / name, files_67[name])
             self.assertEqual(
                 self._readlink(bash_bin, target_root, "LuchiKey-Switch-portable.zip", env),
                 "v1.0.67/LuchiKey-Switch_1.0.67_x64-portable.zip",
@@ -1342,7 +1372,7 @@ class PublishStaticReleaseScriptTests(unittest.TestCase):
                 self.assertEqual((target_root / name).read_bytes(), files_66[name])
             for name in ("index.html", "latest.json", "downloads.json"):
                 self._assert_gz_matches(target_root / name, files_66[name])
-                self.assertFalse((target_root / f"{name}.br").exists())
+                self._assert_br_matches_if_present(target_root / name, files_66[name])
             self.assertEqual(
                 self._readlink(bash_bin, target_root, "LuchiKey-Switch-portable.zip", env),
                 "v1.0.66/LuchiKey-Switch_1.0.66_x64-portable.zip",

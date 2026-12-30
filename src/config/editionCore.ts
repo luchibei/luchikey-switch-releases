@@ -35,7 +35,7 @@ export const EDITION = {
   /** 会员代充的商店（另一个系统；控制台里也是写死的这个地址） */
   shopUrl: "https://shop.luchi.cc/",
   /** 新版本的获取入口（客户端独立静态下载页；和后端 `DOWNLOAD_URL` 一致） */
-  downloadUrl: "https://luchikeyai.com/luchikey-switch/",
+  downloadUrl: "https://static.luchikey.com/luchikey-switch/",
   /** 应用数据目录（展示用） */
   dataDir: "~/.luchikey-switch",
   /**
@@ -115,17 +115,19 @@ function hostForRole(
   if (targetDomain === "luchikeyai.com") {
     switch (role) {
       case "sub2api":
-        return "luchikeyai.com";
+        return pathname.startsWith("/luchikey-switch")
+          ? "static.luchikey.com"
+          : "luchikeyai.com";
       case "shop":
         return "home.luchikey.org";
       case "static":
-        return "luchikeyai.com";
+        return "static.luchikey.com";
       case "pay":
         return "go.luchikey.org";
       case "image":
-        return "image.luchikey.cn";
+        return "image.luchi.cc";
       case "chat":
-        return "chat.luchikey.cn";
+        return "chat.luchi.cc";
       case "apex":
         return "my.luchikey.org";
     }
@@ -141,9 +143,9 @@ function hostForRole(
       case "pay":
         return "go.luchikey.org";
       case "image":
-        return "image.luchikey.cn";
+        return "image.luchi.cc";
       case "chat":
-        return "chat.luchikey.cn";
+        return "chat.luchi.cc";
       case "apex":
         return "my.luchikey.org";
     }

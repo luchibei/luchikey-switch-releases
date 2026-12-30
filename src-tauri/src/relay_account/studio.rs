@@ -897,7 +897,7 @@ mod unit_tests {
         .unwrap();
         assert_eq!(
             img,
-            "https://image.luchikey.cn/?handoff=handoff_token_012345"
+            "https://image.luchi.cc/?handoff=handoff_token_012345"
         );
         let chat = build_handoff_url(
             StudioTarget::Chat,
@@ -907,7 +907,7 @@ mod unit_tests {
         .unwrap();
         assert_eq!(
             chat,
-            "https://chat.luchikey.cn/?handoff=handoff_token_012345"
+            "https://chat.luchi.cc/?handoff=handoff_token_012345"
         );
         let img_cn = build_handoff_url(
             StudioTarget::Image,

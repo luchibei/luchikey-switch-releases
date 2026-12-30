@@ -78,7 +78,7 @@ const RULES = [
   [/CC Switch/g, "LuchiKey"],
   [/CC-Switch/g, "LuchiKey-Switch"],
   [/\[cc-switch\]/g, "[luchikey]"],
-  [/\bdl\.ccswitch\.io\b/g, "luchikeyai.com/luchikey-switch"],
+  [/\bdl\.ccswitch\.io\b/g, "static.luchikey.com/luchikey-switch"],
   // Written by this script before the display name was shortened.
   [/LuchiKey Switch/g, "LuchiKey"],
 ];
@@ -93,7 +93,7 @@ const LEGACY_RULES = [
   [/CC Switch/g, "LuchiKey Switch"],
   [/CC-Switch/g, "LuchiKey-Switch"],
   [/\[cc-switch\]/g, "[luchikey]"],
-  [/\bdl\.ccswitch\.io\b/g, "luchikeyai.com/luchikey-switch"],
+  [/\bdl\.ccswitch\.io\b/g, "static.luchikey.com/luchikey-switch"],
 ];
 
 function rewriteLine(line, rules) {

@@ -38,9 +38,9 @@ pub const IMAGE_STUDIO_URL: &str = "https://image.luchi.cc";
 pub const CHAT_STUDIO_URL: &str = "https://chat.luchi.cc";
 
 /// 新版本的获取入口（应用无法自更新或便携版手动升级时的静态下载页，与前端 `EDITION.downloadUrl` 一致）。
-pub const DOWNLOAD_URL: &str = "https://luchikeyai.com/luchikey-switch/";
+pub const DOWNLOAD_URL: &str = "https://static.luchikey.com/luchikey-switch/";
 
-/// 应用内自动更新。已指向 LuchiKey 自建静态更新源 `https://luchikeyai.com/luchikey-switch/latest.json`（优先 `luchikeyai.com`，备用 `static.luchi.cc` 等）
+/// 应用内自动更新。已指向 LuchiKey 自建静态更新源 `https://static.luchikey.com/luchikey-switch/latest.json`（优先 `static.luchikey.com`，备用 `static.luchi.cc` 等）
 /// 并配置专属 Ed25519 公钥，因此启用应用内检查与更新安装，不走上游发布通道。
 pub const SELF_UPDATE_ENABLED: bool = true;
 
@@ -156,11 +156,13 @@ pub(crate) fn classify_luchikey_role(host: &str) -> Option<&'static str> {
 fn host_for_role(role: &str, target_domain: &str, path: &str) -> String {
     if target_domain == "luchikeyai.com" {
         return match role {
-            "sub2api" | "static" => "luchikeyai.com".to_string(),
+            "sub2api" if path.starts_with("/luchikey-switch") => "static.luchikey.com".to_string(),
+            "sub2api" => "luchikeyai.com".to_string(),
+            "static" => "static.luchikey.com".to_string(),
             "shop" => "home.luchikey.org".to_string(),
             "pay" => "go.luchikey.org".to_string(),
-            "image" => "image.luchikey.cn".to_string(),
-            "chat" => "chat.luchikey.cn".to_string(),
+            "image" => "image.luchi.cc".to_string(),
+            "chat" => "chat.luchi.cc".to_string(),
             _ => "my.luchikey.org".to_string(),
         };
     }
@@ -170,8 +172,8 @@ fn host_for_role(role: &str, target_domain: &str, path: &str) -> String {
             "shop" => "home.luchikey.org".to_string(),
             "static" => "app.luchikey.org".to_string(),
             "pay" => "go.luchikey.org".to_string(),
-            "image" => "image.luchikey.cn".to_string(),
-            "chat" => "chat.luchikey.cn".to_string(),
+            "image" => "image.luchi.cc".to_string(),
+            "chat" => "chat.luchi.cc".to_string(),
             _ => "my.luchikey.org".to_string(),
         };
     }
@@ -370,7 +372,7 @@ mod tests {
     #[test]
     fn self_update_points_to_luchikey_static_endpoint_with_configured_pubkey() {
         const { assert!(SELF_UPDATE_ENABLED) };
-        assert_eq!(DOWNLOAD_URL, "https://luchikeyai.com/luchikey-switch/");
+        assert_eq!(DOWNLOAD_URL, "https://static.luchikey.com/luchikey-switch/");
         let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
             .expect("valid tauri.conf.json");
         assert_eq!(
@@ -390,7 +392,7 @@ mod tests {
             .expect("updater endpoints array");
         assert_eq!(
             endpoints.first().and_then(serde_json::Value::as_str),
-            Some("https://luchikeyai.com/luchikey-switch/latest.json")
+            Some("https://static.luchikey.com/luchikey-switch/latest.json")
         );
         assert!(endpoints
             .iter()
@@ -464,6 +466,22 @@ mod tests {
         assert_eq!(
             studio_url_for_host(false, Some("sub2api.luchikey.cn")),
             "https://chat.luchikey.cn"
+        );
+        assert_eq!(
+            studio_url_for_host(true, Some("luchikeyai.com")),
+            "https://image.luchi.cc"
+        );
+        assert_eq!(
+            studio_url_for_host(false, Some("luchikeyai.com")),
+            "https://chat.luchi.cc"
+        );
+        assert_eq!(
+            studio_url_for_host(true, Some("app.luchikey.org")),
+            "https://image.luchi.cc"
+        );
+        assert_eq!(
+            studio_url_for_host(false, Some("app.luchikey.org")),
+            "https://chat.luchi.cc"
         );
     }
 

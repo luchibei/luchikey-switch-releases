@@ -115,7 +115,7 @@ const zh: Messages = {
   backgroundTask: {
     updateCheckFailed: {
       description:
-        "本应用启动时会访问 luchikeyai.com/luchikey-switch 查询有没有新版本，这次没有成功：{{detail}}。不影响其他功能；如果是网络或防火墙拦截了，可以忽略。",
+        "本应用启动时会访问 static.luchikey.com/luchikey-switch 查询有没有新版本，这次没有成功：{{detail}}。不影响其他功能；如果是网络或防火墙拦截了，可以忽略。",
     },
     modelsDevSyncDisabled:
       "已关闭模型定价自动同步，可以在「用量 → 本机统计」里重新开启。",
@@ -476,7 +476,7 @@ const zhTW: Messages = {
   backgroundTask: {
     updateCheckFailed: {
       description:
-        "本應用程式啟動時會存取 luchikeyai.com/luchikey-switch 查詢有沒有新版本，這次沒有成功：{{detail}}。不影響其他功能；如果是網路或防火牆攔截了，可以忽略。",
+        "本應用程式啟動時會存取 static.luchikey.com/luchikey-switch 查詢有沒有新版本，這次沒有成功：{{detail}}。不影響其他功能；如果是網路或防火牆攔截了，可以忽略。",
     },
     modelsDevSyncDisabled:
       "已關閉模型定價自動同步，可以在「用量 → 本機統計」裡重新開啟。",
@@ -904,7 +904,7 @@ const en: Messages = {
   backgroundTask: {
     updateCheckFailed: {
       description:
-        "At startup LuchiKey contacts luchikeyai.com/luchikey-switch to look for a new version, and this time it failed: {{detail}}. Nothing else is affected; if your network or firewall blocks it, you can ignore this.",
+        "At startup LuchiKey contacts static.luchikey.com/luchikey-switch to look for a new version, and this time it failed: {{detail}}. Nothing else is affected; if your network or firewall blocks it, you can ignore this.",
     },
     modelsDevSyncDisabled:
       "Model pricing auto sync is off. You can turn it back on under Usage → This computer.",

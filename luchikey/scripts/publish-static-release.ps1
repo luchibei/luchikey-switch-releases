@@ -143,12 +143,28 @@ BACKUP="$TARGET_ROOT/.backup-rollback-${VERSION}-$$"
 VER_DIR="$TARGET_ROOT/v${VERSION}"
 ROOT_MANAGED_FILES=(
   logo.png
+  icon-192.png
+  icon-512.png
+  icon-maskable-512.png
+  og-switch-1200x630.png
+  manifest.webmanifest
+  manifest.webmanifest.gz
+  manifest.webmanifest.br
   index.html
   index.html.gz
+  index.html.br
   latest.json
   latest.json.gz
+  latest.json.br
   downloads.json
   downloads.json.gz
+  downloads.json.br
+)
+WEB_BRAND_ASSETS=(
+  icon-192.png
+  icon-512.png
+  icon-maskable-512.png
+  og-switch-1200x630.png
 )
 PREV_PORTABLE_LINK=""
 HAD_PORTABLE_LINK=0
@@ -180,12 +196,18 @@ rollback_ptr() {
 cleanup() {
   rm -rf "$BACKUP" "$SELF_SCRIPT" \
     "$TARGET_ROOT/logo.png.next.$$" \
+    "$TARGET_ROOT/manifest.webmanifest.next.$$" \
+    "$TARGET_ROOT/manifest.webmanifest.next.$$.gz" \
+    "$TARGET_ROOT/manifest.webmanifest.next.$$.br" \
     "$TARGET_ROOT/index.html.next.$$" \
     "$TARGET_ROOT/index.html.next.$$.gz" \
+    "$TARGET_ROOT/index.html.next.$$.br" \
     "$TARGET_ROOT/latest.json.next.$$" \
     "$TARGET_ROOT/latest.json.next.$$.gz" \
+    "$TARGET_ROOT/latest.json.next.$$.br" \
     "$TARGET_ROOT/downloads.json.next.$$" \
     "$TARGET_ROOT/downloads.json.next.$$.gz" \
+    "$TARGET_ROOT/downloads.json.next.$$.br" \
     "$TARGET_ROOT/.LuchiKey-Switch-portable.zip.next.$$" \
     "$TARGET_ROOT/.LuchiKey-Switch-portable.zip.rollback.$$"
 }
@@ -221,37 +243,77 @@ if [ -L "$TARGET_ROOT/LuchiKey-Switch-portable.zip" ]; then
   HAD_PORTABLE_LINK=1
 fi
 
+emit_br() {
+  local src="$1"
+  local dst="${src}.br"
+  if command -v brotli >/dev/null 2>&1; then
+    brotli -q 11 -f -k -o "$dst" "$src"
+    chmod 0644 "$dst"
+  elif command -v python3 >/dev/null 2>&1 && python3 -c "import brotli" >/dev/null 2>&1; then
+    python3 - "$src" "$dst" <<'PY'
+import brotli, pathlib, sys
+pathlib.Path(sys.argv[2]).write_bytes(brotli.compress(pathlib.Path(sys.argv[1]).read_bytes(), quality=11))
+PY
+    chmod 0644 "$dst"
+  else
+    rm -f "$dst"
+  fi
+}
+
 cp -f "$VER_DIR/logo.png" "$TARGET_ROOT/logo.png.next.$$"
 chmod 0644 "$TARGET_ROOT/logo.png.next.$$"
+for asset in "${WEB_BRAND_ASSETS[@]}"; do
+  if [ -f "$VER_DIR/$asset" ]; then
+    cp -f "$VER_DIR/$asset" "$TARGET_ROOT/${asset}.next.$$"
+    chmod 0644 "$TARGET_ROOT/${asset}.next.$$"
+  fi
+done
 for f in index.html latest.json; do
   cp -f "$VER_DIR/$f" "$TARGET_ROOT/${f}.next.$$"
   chmod 0644 "$TARGET_ROOT/${f}.next.$$"
   gzip -k -9 -f "$TARGET_ROOT/${f}.next.$$"
   chmod 0644 "$TARGET_ROOT/${f}.next.$$.gz"
+  emit_br "$TARGET_ROOT/${f}.next.$$"
 done
-if [ -f "$VER_DIR/downloads.json" ]; then
-  cp -f "$VER_DIR/downloads.json" "$TARGET_ROOT/downloads.json.next.$$"
-  chmod 0644 "$TARGET_ROOT/downloads.json.next.$$"
-  gzip -k -9 -f "$TARGET_ROOT/downloads.json.next.$$"
-  chmod 0644 "$TARGET_ROOT/downloads.json.next.$$.gz"
-fi
+for opt_f in manifest.webmanifest downloads.json; do
+  if [ -f "$VER_DIR/$opt_f" ]; then
+    cp -f "$VER_DIR/$opt_f" "$TARGET_ROOT/${opt_f}.next.$$"
+    chmod 0644 "$TARGET_ROOT/${opt_f}.next.$$"
+    gzip -k -9 -f "$TARGET_ROOT/${opt_f}.next.$$"
+    chmod 0644 "$TARGET_ROOT/${opt_f}.next.$$.gz"
+    emit_br "$TARGET_ROOT/${opt_f}.next.$$"
+  fi
+done
 
 SWAPPED=1
-rm -f \
-  "$TARGET_ROOT/index.html.br" \
-  "$TARGET_ROOT/latest.json.br" \
-  "$TARGET_ROOT/downloads.json.br"
 mv -f "$TARGET_ROOT/logo.png.next.$$" "$TARGET_ROOT/logo.png"
-mv -f "$TARGET_ROOT/index.html.next.$$" "$TARGET_ROOT/index.html"
-mv -f "$TARGET_ROOT/index.html.next.$$.gz" "$TARGET_ROOT/index.html.gz"
-mv -f "$TARGET_ROOT/latest.json.next.$$" "$TARGET_ROOT/latest.json"
-mv -f "$TARGET_ROOT/latest.json.next.$$.gz" "$TARGET_ROOT/latest.json.gz"
-if [ -f "$TARGET_ROOT/downloads.json.next.$$" ]; then
-  mv -f "$TARGET_ROOT/downloads.json.next.$$" "$TARGET_ROOT/downloads.json"
-  mv -f "$TARGET_ROOT/downloads.json.next.$$.gz" "$TARGET_ROOT/downloads.json.gz"
-else
-  rm -f "$TARGET_ROOT/downloads.json" "$TARGET_ROOT/downloads.json.gz"
-fi
+for asset in "${WEB_BRAND_ASSETS[@]}"; do
+  if [ -f "$TARGET_ROOT/${asset}.next.$$" ]; then
+    mv -f "$TARGET_ROOT/${asset}.next.$$" "$TARGET_ROOT/$asset"
+  fi
+done
+for f in index.html latest.json; do
+  mv -f "$TARGET_ROOT/${f}.next.$$" "$TARGET_ROOT/$f"
+  mv -f "$TARGET_ROOT/${f}.next.$$.gz" "$TARGET_ROOT/${f}.gz"
+  if [ -f "$TARGET_ROOT/${f}.next.$$.br" ]; then
+    mv -f "$TARGET_ROOT/${f}.next.$$.br" "$TARGET_ROOT/${f}.br"
+  else
+    rm -f "$TARGET_ROOT/${f}.br"
+  fi
+done
+for opt_f in manifest.webmanifest downloads.json; do
+  if [ -f "$TARGET_ROOT/${opt_f}.next.$$" ]; then
+    mv -f "$TARGET_ROOT/${opt_f}.next.$$" "$TARGET_ROOT/$opt_f"
+    mv -f "$TARGET_ROOT/${opt_f}.next.$$.gz" "$TARGET_ROOT/${opt_f}.gz"
+    if [ -f "$TARGET_ROOT/${opt_f}.next.$$.br" ]; then
+      mv -f "$TARGET_ROOT/${opt_f}.next.$$.br" "$TARGET_ROOT/${opt_f}.br"
+    else
+      rm -f "$TARGET_ROOT/${opt_f}.br"
+    fi
+  else
+    rm -f "$TARGET_ROOT/$opt_f" "$TARGET_ROOT/${opt_f}.gz" "$TARGET_ROOT/${opt_f}.br"
+  fi
+done
 PORTABLE_REL="v${VERSION}/LuchiKey-Switch_${VERSION}_x64-portable.zip"
 if [ -f "$TARGET_ROOT/$PORTABLE_REL" ]; then
   TMP_PORTABLE_LINK="$TARGET_ROOT/.LuchiKey-Switch-portable.zip.next.$$"
@@ -427,6 +489,14 @@ if notes_text and downloads_path.is_file():
     Copy-Item -LiteralPath $stageManifestPath -Destination (Join-Path $stageVerDir "latest.json") -Force
     Copy-Item -LiteralPath $logoResolved -Destination (Join-Path $stageDir "logo.png") -Force
     Copy-Item -LiteralPath $logoResolved -Destination (Join-Path $stageVerDir "logo.png") -Force
+    $webAssetsDir = Join-Path $PSScriptRoot "..\brand\web"
+    foreach ($assetName in @("icon-192.png", "icon-512.png", "icon-maskable-512.png", "og-switch-1200x630.png")) {
+      $assetPath = Join-Path $webAssetsDir $assetName
+      if (Test-Path -LiteralPath $assetPath -PathType Leaf) {
+        Copy-Item -LiteralPath $assetPath -Destination (Join-Path $stageDir $assetName) -Force
+        Copy-Item -LiteralPath $assetPath -Destination (Join-Path $stageVerDir $assetName) -Force
+      }
+    }
 
     $renderArgs = @(
       $renderPy,
@@ -434,7 +504,8 @@ if notes_text and downloads_path.is_file():
       "--version-dir", $versionDir,
       "--logo-path", $logoResolved,
       "--base-url", "${baseTrimmed}/",
-      "--out", (Join-Path $stageDir "index.html")
+      "--out", (Join-Path $stageDir "index.html"),
+      "--manifest-out", (Join-Path $stageDir "manifest.webmanifest")
     )
     if (-not [string]::IsNullOrWhiteSpace($NotesFile)) {
       $renderArgs += @("--notes-file", (Resolve-ExistingFile $NotesFile "Release notes file"))
@@ -442,6 +513,7 @@ if notes_text and downloads_path.is_file():
     & python @renderArgs
     if ($LASTEXITCODE -ne 0) { throw "render-download-page.py failed with exit $LASTEXITCODE" }
     Copy-Item -LiteralPath (Join-Path $stageDir "index.html") -Destination (Join-Path $stageVerDir "index.html") -Force
+    Copy-Item -LiteralPath (Join-Path $stageDir "manifest.webmanifest") -Destination (Join-Path $stageVerDir "manifest.webmanifest") -Force
 
     $renderedBytes = (Get-Item -LiteralPath (Join-Path $stageDir "index.html")).Length
     if ($DryRun) {
@@ -480,12 +552,28 @@ STAGE="$TARGET_ROOT/.staging-${VERSION}-$$"
 BACKUP="$TARGET_ROOT/.backup-${VERSION}-$$"
 ROOT_MANAGED_FILES=(
   logo.png
+  icon-192.png
+  icon-512.png
+  icon-maskable-512.png
+  og-switch-1200x630.png
+  manifest.webmanifest
+  manifest.webmanifest.gz
+  manifest.webmanifest.br
   index.html
   index.html.gz
+  index.html.br
   latest.json
   latest.json.gz
+  latest.json.br
   downloads.json
   downloads.json.gz
+  downloads.json.br
+)
+WEB_BRAND_ASSETS=(
+  icon-192.png
+  icon-512.png
+  icon-maskable-512.png
+  og-switch-1200x630.png
 )
 PREV_PORTABLE_LINK=""
 HAD_PORTABLE_LINK=0
@@ -554,14 +642,24 @@ cmp -s "$STAGE/downloads.json" "$STAGE/v${VERSION}/downloads.json" || {
   exit 18
 }
 
-# Remove stale brotli sidecars for managed text files before promoting gzip sidecars.
-rm -f \
-  "$STAGE/v${VERSION}/index.html.br" \
-  "$STAGE/v${VERSION}/latest.json.br" \
-  "$STAGE/v${VERSION}/downloads.json.br" \
-  "$STAGE/v${VERSION}/SHA256SUMS.txt.br"
+# Generate gzip_static and brotli_static sidecars without adding them to SHA256SUMS.txt.
+emit_br() {
+  local src="$1"
+  local dst="${src}.br"
+  if command -v brotli >/dev/null 2>&1; then
+    brotli -q 11 -f -k -o "$dst" "$src"
+    chmod 0644 "$dst"
+  elif command -v python3 >/dev/null 2>&1 && python3 -c "import brotli" >/dev/null 2>&1; then
+    python3 - "$src" "$dst" <<'PY'
+import brotli, pathlib, sys
+pathlib.Path(sys.argv[2]).write_bytes(brotli.compress(pathlib.Path(sys.argv[1]).read_bytes(), quality=11))
+PY
+    chmod 0644 "$dst"
+  else
+    rm -f "$dst"
+  fi
+}
 
-# Generate gzip_static sidecars without adding them to SHA256SUMS.txt.
 GZ_TARGETS=(
   "$STAGE/index.html"
   "$STAGE/latest.json"
@@ -571,9 +669,16 @@ GZ_TARGETS=(
   "$STAGE/v${VERSION}/downloads.json"
   "$STAGE/v${VERSION}/SHA256SUMS.txt"
 )
+if [ -f "$STAGE/manifest.webmanifest" ]; then
+  GZ_TARGETS+=("$STAGE/manifest.webmanifest")
+fi
+if [ -f "$STAGE/v${VERSION}/manifest.webmanifest" ]; then
+  GZ_TARGETS+=("$STAGE/v${VERSION}/manifest.webmanifest")
+fi
 for gz_src in "${GZ_TARGETS[@]}"; do
   gzip -k -9 -f "$gz_src"
   chmod 0644 "${gz_src}.gz"
+  emit_br "$gz_src"
 done
 
 chmod 0755 "$STAGE" "$STAGE/v${VERSION}"
@@ -594,12 +699,12 @@ if [ -d "$TARGET_ROOT/v${VERSION}" ]; then
 fi
 
 mv "$STAGE/v${VERSION}" "$TARGET_ROOT/v${VERSION}"
-rm -f \
-  "$TARGET_ROOT/index.html.br" \
-  "$TARGET_ROOT/latest.json.br" \
-  "$TARGET_ROOT/downloads.json.br"
 for f in "${ROOT_MANAGED_FILES[@]}"; do
-  mv -f "$STAGE/$f" "$TARGET_ROOT/$f"
+  if [ -f "$STAGE/$f" ]; then
+    mv -f "$STAGE/$f" "$TARGET_ROOT/$f"
+  elif [[ "$f" == *.br || "$f" == manifest.webmanifest* ]]; then
+    rm -f "$TARGET_ROOT/$f"
+  fi
 done
 PORTABLE_REL="v${VERSION}/LuchiKey-Switch_${VERSION}_x64-portable.zip"
 if [ -f "$TARGET_ROOT/$PORTABLE_REL" ]; then
@@ -689,8 +794,8 @@ echo "PUBLISH_REMOTE_OK version=${VERSION}"
 
   $publicManifestPath = Join-Path $verifyTmp "public-latest.json"
   $manifestHeaders = Invoke-CurlHead "${baseTrimmed}/latest.json"
-  if ($manifestHeaders -notmatch '(?im)^cache-control:.*no-store') {
-    throw "Expected Cache-Control: no-store for latest.json`n$manifestHeaders"
+  if ($manifestHeaders -notmatch '(?im)^cache-control:.*(no-cache|no-store)') {
+    throw "Expected Cache-Control: no-cache or no-store for latest.json`n$manifestHeaders"
   }
   & curl.exe -fsSL --max-time 30 "${baseTrimmed}/latest.json" -o $publicManifestPath
   if ($LASTEXITCODE -ne 0) { throw "Failed to download public latest.json" }

@@ -224,7 +224,7 @@ describe("EditionAboutSection", () => {
     await user.click(screen.getByRole("button", { name: "获取新版本" }));
     await waitFor(() =>
       expect(settingsApi.openExternal).toHaveBeenCalledWith(
-        "https://luchikeyai.com/luchikey-switch/",
+        "https://static.luchikey.com/luchikey-switch/",
       ),
     );
   });
@@ -575,7 +575,7 @@ describe("EditionAboutSection", () => {
       }),
     );
     expect(settingsApi.openExternal).toHaveBeenCalledWith(
-      "https://luchikeyai.com/luchikey-switch/",
+      "https://static.luchikey.com/luchikey-switch/",
     );
     await user.click(screen.getByRole("button", { name: "common.retry" }));
     expect(checkUpdate).toHaveBeenCalledTimes(1);

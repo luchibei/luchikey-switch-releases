@@ -653,9 +653,15 @@ fn prioritize_updater_endpoints(
     mut urls: Vec<url::Url>,
     effective_origin: Option<&str>,
 ) -> Vec<url::Url> {
-    // 无登录态时默认优先 `luchikeyai.com`，避免首跳打 `.com` 在国内超时。
-    let target_domain =
-        crate::edition::resolve_luchikey_domain(effective_origin).unwrap_or("luchikeyai.com");
+    // 无登录态时保持 tauri.conf.json 顺序（首位即为 static.luchikey.com），避免回切核心域。
+    let Some(target_domain) = effective_origin
+        .and_then(|o| crate::edition::resolve_luchikey_domain(Some(o)))
+    else {
+        return urls;
+    };
+    if target_domain == "luchikeyai.com" {
+        return urls;
+    }
     let suffix = format!(".{target_domain}");
     urls.sort_by_key(|u| {
         let matches = u
@@ -1169,13 +1175,16 @@ fn fallback_mirror_download_urls(url: &url::Url) -> Vec<url::Url> {
     } else {
         return Vec::new();
     };
-    targets
-        .iter()
-        .filter_map(|target_relay| {
-            let mapped = crate::edition::map_url_for_host(url.as_str(), Some(target_relay));
-            url::Url::parse(&mapped).ok().filter(|u| u != url)
-        })
-        .collect()
+    let mut out = Vec::new();
+    for target_relay in targets {
+        let mapped = crate::edition::map_url_for_host(url.as_str(), Some(target_relay));
+        if let Ok(u) = url::Url::parse(&mapped) {
+            if u != *url && !out.contains(&u) {
+                out.push(u);
+            }
+        }
+    }
+    out
 }
 
 /// 下载更新安装包（带 10s 建连 / 25s 无字节停滞看门狗 / 600s 总超时、`.cc`/`luchikeyai.com`/`.org`/`.cn`/`.com`
@@ -1675,10 +1684,9 @@ mod tests {
         assert_eq!(
             cc_fallbacks,
             vec![
-                "https://luchikeyai.com/luchikey-switch/v1.0.24/setup.exe",
+                "https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe",
                 "https://app.luchikey.org/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe",
-                "https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe",
             ]
         );
 
@@ -1707,10 +1715,9 @@ mod tests {
         assert_eq!(
             org_fallbacks,
             vec![
-                "https://luchikeyai.com/luchikey-switch/v1.0.24/setup.exe",
+                "https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe",
-                "https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe",
             ]
         );
 
@@ -1723,10 +1730,9 @@ mod tests {
         assert_eq!(
             cn_fallbacks,
             vec![
-                "https://luchikeyai.com/luchikey-switch/v1.0.24/setup.exe",
+                "https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe",
                 "https://app.luchikey.org/luchikey-switch/v1.0.24/setup.exe",
-                "https://static.luchikey.com/luchikey-switch/v1.0.24/setup.exe",
             ]
         );
 
@@ -1739,7 +1745,6 @@ mod tests {
         assert_eq!(
             com_fallbacks,
             vec![
-                "https://luchikeyai.com/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchi.cc/luchikey-switch/v1.0.24/setup.exe",
                 "https://app.luchikey.org/luchikey-switch/v1.0.24/setup.exe",
                 "https://static.luchikey.cn/luchikey-switch/v1.0.24/setup.exe",
@@ -1805,26 +1810,26 @@ mod tests {
             url::Url::parse("https://static.luchi.cc/luchikey-switch/latest.json").unwrap(),
             url::Url::parse("https://luchikeyai.com/luchikey-switch/latest.json").unwrap(),
         ];
-        let unauthed_ai_first: Vec<String> = prioritize_updater_endpoints(com_first, None)
+        let unauthed_static_first: Vec<String> = prioritize_updater_endpoints(com_first, None)
             .into_iter()
             .map(String::from)
             .collect();
         assert_eq!(
-            unauthed_ai_first[0],
-            "https://luchikeyai.com/luchikey-switch/latest.json"
+            unauthed_static_first[0],
+            "https://static.luchikey.com/luchikey-switch/latest.json"
         );
     }
 
     #[test]
-    fn resolve_initial_download_url_prefers_hit_then_relay_then_ai() {
+    fn resolve_initial_download_url_prefers_hit_then_relay_then_static_com() {
         let com_dl =
             url::Url::parse("https://static.luchikey.com/luchikey-switch/v1.0.38/setup.exe")
                 .unwrap();
 
-        // 无登录态且无检查命中记录时，默认切到 luchikeyai.com 避免首跳打 .com
+        // 无登录态且无检查命中记录时，保持在 static.luchikey.com 避免二进制回打核心域
         assert_eq!(
             resolve_initial_download_url(&com_dl, None, None).as_str(),
-            "https://luchikeyai.com/luchikey-switch/v1.0.38/setup.exe"
+            "https://static.luchikey.com/luchikey-switch/v1.0.38/setup.exe"
         );
         // 有检查命中记录时优先使用检查命中域
         assert_eq!(
@@ -1857,7 +1862,7 @@ mod tests {
             assert!(validate_update_download_url(&url).is_ok(), "{allowed}");
             let candidates = resolve_validated_download_candidates(&url, None, None)
                 .expect("official https url produces validated candidates");
-            assert!(candidates.len() >= 5, "{candidates:?}");
+            assert!(candidates.len() >= 4, "{candidates:?}");
             assert!(candidates
                 .iter()
                 .all(|c| validate_update_download_url(c).is_ok()));

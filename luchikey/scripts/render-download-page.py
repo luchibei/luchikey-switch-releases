@@ -5,10 +5,13 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import gzip
 import hashlib
 import html
 import json
 import pathlib
+import shutil
+import subprocess
 import sys
 
 
@@ -212,6 +215,100 @@ def resolve_linux_hash_entries(
     return entries
 
 
+def build_manifest_webmanifest(logo_src: str | None = None) -> str:
+    """Return a valid Web App Manifest for the Switch download page with real-sized PNG icons."""
+    _ = logo_src
+    manifest = {
+        "name": "LuchiKey Switch 桌面客户端下载",
+        "short_name": "LuchiKey Switch",
+        "description": "LuchiKey 官方静态分发站：下载桌面客户端并核验 SHA-256 与 Ed25519 签名。",
+        "lang": "zh-CN",
+        "start_url": "./",
+        "scope": "./",
+        "display": "standalone",
+        "background_color": "#f3f5fb",
+        "theme_color": "#16224a",
+        "icons": [
+            {
+                "src": "./icon-192.png",
+                "sizes": "192x192",
+                "type": "image/png",
+                "purpose": "any",
+            },
+            {
+                "src": "./icon-512.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "any",
+            },
+            {
+                "src": "./icon-maskable-512.png",
+                "sizes": "512x512",
+                "type": "image/png",
+                "purpose": "maskable",
+            },
+        ],
+    }
+    return json.dumps(manifest, ensure_ascii=False, indent=2) + "\n"
+
+
+def compress_brotli(raw: bytes) -> bytes:
+    """Compress bytes with Brotli using python brotli, brotli CLI, or Node zlib."""
+    try:
+        import brotli as _brotli  # type: ignore[import-not-found]
+
+        return _brotli.compress(raw, quality=11)
+    except ImportError:
+        pass
+    brotli_bin = shutil.which("brotli")
+    if brotli_bin:
+        proc = subprocess.run(
+            [brotli_bin, "-q", "11", "-c"],
+            input=raw,
+            capture_output=True,
+            check=True,
+        )
+        return proc.stdout
+    node_bin = shutil.which("node")
+    if node_bin:
+        js = (
+            "const fs=require('fs'),z=require('zlib');"
+            "const buf=fs.readFileSync(0);"
+            "const out=z.brotliCompressSync(buf,{params:{[z.constants.BROTLI_PARAM_QUALITY]:11}});"
+            "fs.writeFileSync(1,out);"
+        )
+        proc = subprocess.run(
+            [node_bin, "-e", js],
+            input=raw,
+            capture_output=True,
+            check=True,
+        )
+        return proc.stdout
+    raise RuntimeError(
+        "No Brotli compressor found (install Python 'brotli', 'brotli' CLI, or Node.js)."
+    )
+
+
+def write_compressed_sidecars(
+    path: pathlib.Path,
+    *,
+    emit_gz: bool = False,
+    emit_br: bool = False,
+) -> list[pathlib.Path]:
+    """Write deterministic .gz / .br sidecars alongside path."""
+    raw = path.read_bytes()
+    written: list[pathlib.Path] = []
+    if emit_gz:
+        gz_path = path.with_name(path.name + ".gz")
+        gz_path.write_bytes(gzip.compress(raw, compresslevel=9, mtime=0))
+        written.append(gz_path)
+    if emit_br:
+        br_path = path.with_name(path.name + ".br")
+        br_path.write_bytes(compress_brotli(raw))
+        written.append(br_path)
+    return written
+
+
 def build_html(
     *,
     version: str,
@@ -247,9 +344,8 @@ def build_html(
     logo_src_esc = html.escape(logo_src)
     canonical_url = base_url.rstrip("/") + "/"
     canonical_esc = html.escape(canonical_url)
-    og_logo_esc = html.escape(
-        base_url.rstrip("/") + "/" + logo_src.lstrip("./")
-    )
+    og_image_url = base_url.rstrip("/") + "/og-switch-1200x630.png"
+    og_image_esc = html.escape(og_image_url)
     ps_setup_cmd = html.escape(f"Get-FileHash .\\{setup_name} -Algorithm SHA256")
     ps_portable_cmd = html.escape(f"Get-FileHash .\\{portable_name} -Algorithm SHA256")
 
@@ -418,6 +514,36 @@ def build_html(
         for arch_title, dmg_name, _ in mac_hash_entries
     )
 
+    json_ld_payload = {
+        "@context": "https://schema.org",
+        "@type": "SoftwareApplication",
+        "name": "LuchiKey Switch",
+        "alternateName": "LuchiKey 桌面客户端",
+        "description": "在一个轻量桌面应用中查看中转站余额、创建与管理 API Key，并一键切换 Claude Code、Codex 与 Gemini CLI 配置。",
+        "applicationCategory": "DeveloperApplication",
+        "operatingSystem": ", ".join(os_parts),
+        "softwareVersion": version,
+        "datePublished": pub_date or None,
+        "url": canonical_url,
+        "downloadUrl": f"{base_url.rstrip('/')}/v{version}/{setup_name}",
+        "image": og_image_url,
+        "offers": {
+            "@type": "Offer",
+            "price": "0",
+            "priceCurrency": "CNY",
+        },
+        "publisher": {
+            "@type": "Organization",
+            "name": "LuchiKey",
+            "url": "https://luchikeyai.com/",
+        },
+    }
+    if not pub_date:
+        json_ld_payload.pop("datePublished", None)
+    json_ld_script = json.dumps(json_ld_payload, ensure_ascii=False, indent=2).replace(
+        "</", "<\\/"
+    )
+
     return f"""<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -430,10 +556,23 @@ def build_html(
   <link rel="canonical" href="{canonical_esc}">
   <meta property="og:type" content="website">
   <meta property="og:title" content="下载 LuchiKey v{ver_esc} — 桌面客户端">
-  <meta property="og:description" content="LuchiKey 官方静态分发站：提供 Windows 安装版、便携版下载及 Ed25519 / SHA-256 完整性校验。">
+  <meta property="og:description" content="LuchiKey 官方静态分发站：提供 Windows / macOS / Linux 安装包下载及 Ed25519 / SHA-256 完整性校验。">
   <meta property="og:url" content="{canonical_esc}">
-  <meta property="og:image" content="{og_logo_esc}">
+  <meta property="og:image" content="{og_image_esc}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="LuchiKey Switch 桌面客户端下载">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="下载 LuchiKey v{ver_esc} — 桌面客户端">
+  <meta name="twitter:description" content="查余额、管 API Key，一键切换 Claude Code、Codex 与 Gemini CLI。">
+  <meta name="twitter:image" content="{og_image_esc}">
+  <link rel="dns-prefetch" href="https://luchikeyai.com">
+  <link rel="manifest" href="./manifest.webmanifest">
+  <link rel="apple-touch-icon" href="./icon-192.png">
   <link rel="icon" type="image/png" href="{logo_src_esc}">
+  <script type="application/ld+json">
+{json_ld_script}
+  </script>
   <style>
     :root {{
       --lk-window: #f3f5fb;
@@ -813,6 +952,94 @@ def build_html(
       font-weight: 500;
     }}
 
+    .mirror-bar {{
+      margin-top: 14px;
+      padding: 10px 12px;
+      border-radius: 16px;
+      border: 1px solid var(--lk-line);
+      background: var(--lk-panel-2);
+      display: grid;
+      gap: 8px;
+      max-width: 480px;
+    }}
+
+    .mirror-head {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 12.5px;
+      color: var(--lk-ink-3);
+      font-weight: 600;
+    }}
+
+    .mirror-pills {{
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }}
+
+    .mirror-pill {{
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-height: 36px;
+      padding: 0 12px;
+      border-radius: 999px;
+      border: 1px solid var(--lk-line-strong);
+      background: var(--lk-page);
+      color: var(--lk-ink-2);
+      font-size: 12.5px;
+      font-weight: 500;
+      transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+    }}
+
+    .mirror-pill:hover {{
+      background: var(--lk-panel);
+      color: var(--lk-ink-1);
+    }}
+
+    .mirror-pill[aria-pressed="true"] {{
+      background: var(--lk-navy);
+      color: var(--lk-navy-fg);
+      border-color: transparent;
+    }}
+
+    .mirror-rtt {{
+      font-family: var(--lk-font-mono);
+      font-size: 11px;
+      opacity: 0.85;
+      font-variant-numeric: tabular-nums;
+    }}
+
+    .alt-dl-row {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-top: 8px;
+      font-size: 12.5px;
+      color: var(--lk-ink-3);
+    }}
+
+    .alt-dl-link {{
+      display: inline-flex;
+      align-items: center;
+      min-height: 32px;
+      padding: 0 10px;
+      border-radius: 999px;
+      border: 1px solid var(--lk-line-strong);
+      background: var(--lk-page);
+      color: var(--lk-accent);
+      font-size: 12px;
+      font-weight: 500;
+    }}
+
+    .alt-dl-link:hover {{
+      text-decoration: none;
+      background: var(--lk-panel);
+    }}
+
     .mode-notes {{
       margin: 18px 0 0;
       padding: 0;
@@ -1190,6 +1417,22 @@ def build_html(
               </span>
               <span class="btn-badge">免安装 ZIP</span>
             </a>
+          </div>
+          <div class="alt-dl-row" id="lk-alt-downloads" aria-label="Windows 安装包备用下载">
+            <span>备用下载：</span>
+            <a class="alt-dl-link" data-mirror-host="app.luchikey.org" data-rel="{setup_href}" href="https://app.luchikey.org/luchikey-switch/v{ver_esc}/{setup_name_esc}" download="{setup_name_esc}">.org 备用源</a>
+            <a class="alt-dl-link" data-mirror-host="static.luchi.cc" data-rel="{setup_href}" href="https://static.luchi.cc/luchikey-switch/v{ver_esc}/{setup_name_esc}" download="{setup_name_esc}">.cc 备用源</a>
+          </div>
+          <div class="mirror-bar" id="lk-mirror-bar" aria-label="下载线路切换">
+            <div class="mirror-head">
+              <span>下载线路</span>
+              <span id="lk-mirror-hint">点击可切换全部安装包下载源</span>
+            </div>
+            <div class="mirror-pills" role="group" aria-label="选择下载镜像">
+              <button type="button" class="mirror-pill" data-select-mirror="static.luchikey.com" aria-pressed="true">主源 (static.luchikey.com) <span class="mirror-rtt" data-rtt-for="static.luchikey.com"></span></button>
+              <button type="button" class="mirror-pill" data-select-mirror="app.luchikey.org" aria-pressed="false">备用 (.org) <span class="mirror-rtt" data-rtt-for="app.luchikey.org"></span></button>
+              <button type="button" class="mirror-pill" data-select-mirror="static.luchi.cc" aria-pressed="false">备用 (.cc) <span class="mirror-rtt" data-rtt-for="static.luchi.cc"></span></button>
+            </div>
           </div>{msi_cta_block}{mac_cta_block}{mac_guide_html}{linux_cta_block}
 
           <ul class="mode-notes">
@@ -1279,7 +1522,7 @@ def build_html(
     </section>
 
     <footer class="footer">
-      <span>基于开源项目 <a href="https://github.com/farion1231/cc-switch" target="_blank" rel="noopener noreferrer">CC Switch</a>（MIT License）构建。</span>
+      <span>基于开源项目 <a href="https://github.com/farion1231/cc-switch" target="_blank" rel="noopener noreferrer">CC Switch</a>（MIT License）构建 · <a href="https://luchikey-hub-qf2nozuurq-uc.a.run.app" target="_blank" rel="noopener noreferrer">异地状态与容灾中心</a>。</span>
       <span id="lk-footer-source">更新来源：static.luchikey.com/luchikey-switch</span>
     </footer>
   </main>
@@ -1425,24 +1668,24 @@ def build_html(
         var label = "";
         if (host === aiHost) {{
           relayOrigin = "https://" + aiHost;
-          targetHost = cnHost;
-          label = "国内备用 (.cn)";
+          targetHost = orgHost;
+          label = "备用下载 (app.luchikey.org)";
         }} else if (host === orgHost) {{
           relayOrigin = "https://" + orgHost;
-          targetHost = aiHost;
-          label = "主下载站 (luchikeyai.com)";
+          targetHost = comHost;
+          label = "主下载站 (static.luchikey.com)";
         }} else if (host === ccHost) {{
           relayOrigin = "https://" + ["sub2api", "luchi", "cc"].join(".");
-          targetHost = aiHost;
-          label = "主下载站 (luchikeyai.com)";
+          targetHost = comHost;
+          label = "主下载站 (static.luchikey.com)";
         }} else if (host === comHost) {{
-          relayOrigin = "https://" + ["sub2api", "luchikey", "com"].join(".");
-          targetHost = cnHost;
-          label = "国内线路 (.cn)";
+          relayOrigin = "https://" + aiHost;
+          targetHost = orgHost;
+          label = "备用下载 (app.luchikey.org)";
         }} else if (host === cnHost) {{
           relayOrigin = "https://" + ["sub2api", "luchikey", "cn"].join(".");
-          targetHost = aiHost;
-          label = "主下载站 (luchikeyai.com)";
+          targetHost = comHost;
+          label = "主下载站 (static.luchikey.com)";
         }} else {{
           return;
         }}
@@ -1476,6 +1719,106 @@ def build_html(
         mirrorEl.hidden = false;
         mirrorEl.removeAttribute("style");
       }})();
+      (function () {{
+        var mirrorBar = document.getElementById("lk-mirror-bar");
+        if (!mirrorBar) return;
+        var currentHost = String((window.location && window.location.hostname) || "").toLowerCase();
+        var comHost = ["static", "luchikey", "com"].join(".");
+        var orgHost = ["app", "luchikey", "org"].join(".");
+        var ccHost = ["static", "luchi", "cc"].join(".");
+        var mirrors = [comHost, orgHost, ccHost];
+        var mirrorLabels = {{}};
+        mirrorLabels[comHost] = "static.luchikey.com";
+        mirrorLabels[orgHost] = ".org";
+        mirrorLabels[ccHost] = ".cc";
+        var activeMirror = mirrors.indexOf(currentHost) !== -1 ? currentHost : comHost;
+        var relLinks = [];
+        document.querySelectorAll('a[href^="./v"]').forEach(function (a) {{
+          var rawHref = a.getAttribute("href");
+          if (rawHref) relLinks.push({{ el: a, rel: rawHref }});
+        }});
+        var hintEl = document.getElementById("lk-mirror-hint");
+        var altLinks = document.querySelectorAll("#lk-alt-downloads a[data-mirror-host]");
+
+        function applyMirror(targetHost) {{
+          activeMirror = targetHost;
+          var sameHost = targetHost === currentHost;
+          relLinks.forEach(function (item) {{
+            item.el.setAttribute(
+              "href",
+              sameHost ? item.rel : "https://" + targetHost + "/luchikey-switch/" + item.rel.slice(2)
+            );
+          }});
+          mirrorBar.querySelectorAll("[data-select-mirror]").forEach(function (btn) {{
+            btn.setAttribute(
+              "aria-pressed",
+              btn.getAttribute("data-select-mirror") === targetHost ? "true" : "false"
+            );
+          }});
+          var alts = mirrors.filter(function (m) {{ return m !== targetHost; }});
+          altLinks.forEach(function (a, idx) {{
+            var altHost = alts[idx];
+            if (!altHost) return;
+            var rel = a.getAttribute("data-rel") || "";
+            a.setAttribute("data-mirror-host", altHost);
+            a.setAttribute("href", "https://" + altHost + "/luchikey-switch/" + rel.slice(2));
+            a.textContent = mirrorLabels[altHost] + " 备用源";
+          }});
+        }}
+
+        mirrorBar.querySelectorAll("[data-select-mirror]").forEach(function (btn) {{
+          btn.addEventListener("click", function () {{
+            var m = btn.getAttribute("data-select-mirror");
+            if (!m) return;
+            applyMirror(m);
+            if (hintEl) hintEl.textContent = "已切换至 " + m;
+          }});
+        }});
+
+        applyMirror(activeMirror);
+
+        function probeMirrors() {{
+          if (typeof fetch !== "function" || typeof AbortController !== "function") return;
+          var best = null;
+          var done = 0;
+          mirrors.forEach(function (mHost) {{
+            var badge = mirrorBar.querySelector('[data-rtt-for="' + mHost + '"]');
+            var ctrl = new AbortController();
+            var timer = setTimeout(function () {{ ctrl.abort(); }}, 2500);
+            var start = (window.performance && performance.now) ? performance.now() : Date.now();
+            fetch("https://" + mHost + "/luchikey-switch/latest.json?probe=1", {{
+              method: "GET",
+              cache: "no-store",
+              mode: "cors",
+              signal: ctrl.signal
+            }})
+              .then(function (resp) {{
+                clearTimeout(timer);
+                if (!resp || !resp.ok) return;
+                var end = (window.performance && performance.now) ? performance.now() : Date.now();
+                var rtt = Math.max(1, Math.round(end - start));
+                if (badge) badge.textContent = rtt + "ms";
+                if (!best || rtt < best.rtt) best = {{ host: mHost, rtt: rtt }};
+              }})
+              .catch(function () {{
+                clearTimeout(timer);
+                if (badge) badge.textContent = "";
+              }})
+              .finally(function () {{
+                done += 1;
+                if (done === mirrors.length && best && hintEl) {{
+                  hintEl.textContent = "推荐最快：" + mirrorLabels[best.host] + " (" + best.rtt + "ms)";
+                }}
+              }});
+          }});
+        }}
+
+        if (typeof window.requestIdleCallback === "function") {{
+          window.requestIdleCallback(probeMirrors, {{ timeout: 1500 }});
+        }} else {{
+          setTimeout(probeMirrors, 200);
+        }}
+      }})();
     }})();
   </script>
 </body>
@@ -1483,10 +1826,125 @@ def build_html(
 """
 
 
+def _resolve_from_downloads_json(
+    downloads: dict,
+    version: str,
+    base_url: str,
+) -> dict:
+    """Extract installer/platform metadata directly from a live downloads.json."""
+    artifacts = downloads.get("artifacts") or []
+    by_id = {
+        str(a.get("id")): a for a in artifacts if isinstance(a, dict) and a.get("id")
+    }
+    setup = by_id.get("windows-x64-nsis")
+    portable = by_id.get("windows-x64-portable")
+    if not setup or not portable:
+        raise SystemExit("downloads.json missing windows-x64-nsis or windows-x64-portable")
+
+    mac_downloads: list[tuple[str, str]] = []
+    mac_hash_entries: list[tuple[str, str, str]] = []
+    mac_platforms: dict[str, dict[str, str]] = {}
+    for arch, plat_key, arch_title, dmg_id, app_id in [
+        ("aarch64", "darwin-aarch64", "Apple Silicon", "macos-aarch64-dmg", "macos-aarch64-app"),
+        ("x86_64", "darwin-x86_64", "Intel", "macos-x64-dmg", "macos-x64-app"),
+    ]:
+        dmg = by_id.get(dmg_id)
+        app = by_id.get(app_id)
+        if app and app.get("filename"):
+            mac_platforms[plat_key] = {
+                "url": f"{base_url.rstrip('/')}/v{version}/{app['filename']}"
+            }
+        if dmg and dmg.get("filename"):
+            mac_downloads.append((f"macOS {arch_title} · .dmg", f"./v{version}/{dmg['filename']}"))
+            if dmg.get("sha256"):
+                mac_hash_entries.append((f"macOS {arch_title}", str(dmg["filename"]), str(dmg["sha256"]).lower()))
+        elif app and app.get("filename"):
+            mac_downloads.append((f"macOS {arch_title} (dmg / tar.gz)", f"./v{version}/{app['filename']}"))
+
+    windows_msi = None
+    msi = by_id.get("windows-x64-msi")
+    if msi and msi.get("filename") and msi.get("sha256"):
+        windows_msi = (str(msi["filename"]), int(msi["size"]), str(msi["sha256"]).lower())
+
+    linux_downloads: list[tuple[str, str]] = []
+    linux_hash_entries: list[tuple[str, str, str]] = []
+    for art_id, label, hash_title in [
+        ("linux-x64-deb", "Linux Debian/Ubuntu · .deb", "Linux .deb"),
+        ("linux-x64-appimage", "Linux 通用 · .AppImage", "Linux .AppImage"),
+        ("linux-x64-rpm", "Linux Fedora/RHEL · .rpm", "Linux .rpm"),
+        ("linux-x64-tar", "Linux 便携包 · .tar.gz", "Linux .tar.gz"),
+    ]:
+        art = by_id.get(art_id)
+        if art and art.get("filename"):
+            linux_downloads.append((label, f"./v{version}/{art['filename']}"))
+            if art.get("sha256"):
+                linux_hash_entries.append((hash_title, str(art["filename"]), str(art["sha256"]).lower()))
+
+    has_arm = "darwin-aarch64" in mac_platforms
+    has_x64 = "darwin-x86_64" in mac_platforms
+    mac_curl_cmd = None
+    if has_arm or has_x64:
+        base = base_url.rstrip("/")
+        if has_arm and has_x64:
+            arch_prefix = 'a=$(uname -m); [ "$a" = arm64 ] && a=aarch64; '
+            tar_name = f"LuchiKey-Switch_{version}_${{a}}.app.tar.gz"
+        elif has_arm:
+            arch_prefix = ""
+            tar_name = f"LuchiKey-Switch_{version}_aarch64.app.tar.gz"
+        else:
+            arch_prefix = ""
+            tar_name = f"LuchiKey-Switch_{version}_x86_64.app.tar.gz"
+        tar_url = f"{base}/v{version}/{tar_name}"
+        sums_url = f"{base}/v{version}/SHA256SUMS.txt"
+        mac_curl_cmd = (
+            '( '
+            f'{arch_prefix}'
+            'd=/Applications; [ -w "$d" ] || { d="$HOME/Applications"; mkdir -p "$d"; }; '
+            'f=""; s=""; '
+            'trap \'[ -n "$f" ] && rm -f "$f"; [ -n "$s" ] && rm -rf "$s"\' EXIT; '
+            'f=$(mktemp /tmp/luchikey.XXXXXX) && '
+            's=$(mktemp -d "$d/.luchikey-stage.XXXXXX") && '
+            f'curl -fSL "{tar_url}" -o "$f" && '
+            f'expected=$(curl -fsSL "{sums_url}" | awk -v t="{tar_name}" \'{{sub(/\\r$/,"")}} $2 == t || $2 == "*" t || $2 == "./" t {{print tolower($1); exit}}\') && '
+            '[ -n "$expected" ] && '
+            'actual=$(shasum -a 256 "$f" | awk \'{print tolower($1)}\') && '
+            '[ "$actual" = "$expected" ] && '
+            'tar -tzf "$f" >/dev/null && '
+            'tar -xzf "$f" -C "$s" && '
+            '[ -d "$s/LuchiKey Switch.app" ] && '
+            '{ if pgrep -f \'LuchiKey Switch\\.app/Contents/MacOS/\' >/dev/null 2>&1; then '
+            'osascript -e \'quit app "LuchiKey Switch"\' 2>/dev/null || true; '
+            'i=0; while pgrep -f \'LuchiKey Switch\\.app/Contents/MacOS/\' >/dev/null 2>&1 && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i+1)); done; '
+            'fi; } && '
+            'rm -rf "$d/LuchiKey Switch.app.old" && '
+            '{ [ ! -e "$d/LuchiKey Switch.app" ] || mv "$d/LuchiKey Switch.app" "$d/LuchiKey Switch.app.old"; } && '
+            'mv "$s/LuchiKey Switch.app" "$d/LuchiKey Switch.app" && '
+            'rm -rf "$d/LuchiKey Switch.app.old" && '
+            '{ xattr -cr "$d/LuchiKey Switch.app" 2>/dev/null || true; } && '
+            'open "$d/LuchiKey Switch.app" )'
+        )
+
+    return {
+        "setup_name": str(setup["filename"]),
+        "setup_size": int(setup["size"]),
+        "setup_sha": str(setup["sha256"]).lower(),
+        "portable_name": str(portable["filename"]),
+        "portable_size": int(portable["size"]),
+        "portable_sha": str(portable["sha256"]).lower(),
+        "mac_downloads": mac_downloads,
+        "mac_hash_entries": mac_hash_entries,
+        "mac_curl_install_cmd": mac_curl_cmd,
+        "windows_msi": windows_msi,
+        "linux_downloads": linux_downloads,
+        "linux_hash_entries": linux_hash_entries,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--manifest", required=True, type=pathlib.Path)
-    parser.add_argument("--version-dir", required=True, type=pathlib.Path)
+    parser.add_argument("--manifest", required=False, type=pathlib.Path, default=None)
+    parser.add_argument("--downloads-json", required=False, type=pathlib.Path, default=None)
+    parser.add_argument("--version-dir", required=False, type=pathlib.Path, default=None)
     parser.add_argument("--out", required=True, type=pathlib.Path)
     parser.add_argument("--logo-path", type=pathlib.Path, default=None)
     parser.add_argument(
@@ -1496,29 +1954,70 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--notes", default="")
     parser.add_argument("--notes-file", type=pathlib.Path)
+    parser.add_argument("--manifest-out", type=pathlib.Path, default=None)
+    parser.add_argument("--emit-gz", action="store_true")
+    parser.add_argument("--emit-br", action="store_true")
     args = parser.parse_args(argv)
 
-    manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
-    version = str(manifest.get("version") or "").strip()
-    if not version:
-        raise SystemExit(f"Missing version in {args.manifest}")
+    if args.downloads_json is not None:
+        downloads = json.loads(args.downloads_json.read_text(encoding="utf-8"))
+        version = str(downloads.get("version") or "").strip()
+        if not version:
+            raise SystemExit(f"Missing version in {args.downloads_json}")
+        pub_date = str(downloads.get("pub_date") or "")
+        raw_notes = args.notes
+        if args.notes_file is not None:
+            raw_notes = args.notes_file.read_text(encoding="utf-8")
+        elif not raw_notes:
+            raw_notes = str(downloads.get("notes") or "")
+        meta = _resolve_from_downloads_json(downloads, version, args.base_url)
+    else:
+        if args.manifest is None or args.version_dir is None:
+            raise SystemExit("Either --downloads-json or both --manifest and --version-dir are required.")
+        manifest = json.loads(args.manifest.read_text(encoding="utf-8"))
+        version = str(manifest.get("version") or "").strip()
+        if not version:
+            raise SystemExit(f"Missing version in {args.manifest}")
+        pub_date = str(manifest.get("pub_date") or "")
 
-    setup_name = f"LuchiKey-Switch_{version}_x64-setup.exe"
-    portable_name = f"LuchiKey-Switch_{version}_x64-portable.zip"
-    setup_path = args.version_dir / setup_name
-    portable_path = args.version_dir / portable_name
-    if not setup_path.is_file():
-        raise SystemExit(f"Missing installer: {setup_path}")
-    if not portable_path.is_file():
-        raise SystemExit(f"Missing portable archive: {portable_path}")
+        setup_name = f"LuchiKey-Switch_{version}_x64-setup.exe"
+        portable_name = f"LuchiKey-Switch_{version}_x64-portable.zip"
+        setup_path = args.version_dir / setup_name
+        portable_path = args.version_dir / portable_name
+        if not setup_path.is_file():
+            raise SystemExit(f"Missing installer: {setup_path}")
+        if not portable_path.is_file():
+            raise SystemExit(f"Missing portable archive: {portable_path}")
 
-    sums = parse_sha256sums(args.version_dir / "SHA256SUMS.txt")
-    setup_sha = sums.get(setup_name)
-    portable_sha = sums.get(portable_name)
-    if not setup_sha or not portable_sha:
-        raise SystemExit(
-            f"Missing SHA-256 entries in {args.version_dir / 'SHA256SUMS.txt'}"
-        )
+        sums = parse_sha256sums(args.version_dir / "SHA256SUMS.txt")
+        setup_sha = sums.get(setup_name)
+        portable_sha = sums.get(portable_name)
+        if not setup_sha or not portable_sha:
+            raise SystemExit(
+                f"Missing SHA-256 entries in {args.version_dir / 'SHA256SUMS.txt'}"
+            )
+        raw_notes = args.notes
+        if args.notes_file is not None:
+            raw_notes = args.notes_file.read_text(encoding="utf-8")
+        elif not raw_notes:
+            raw_notes = str(manifest.get("notes") or "")
+        platforms = manifest.get("platforms") or {}
+        meta = {
+            "setup_name": setup_name,
+            "setup_size": setup_path.stat().st_size,
+            "setup_sha": setup_sha,
+            "portable_name": portable_name,
+            "portable_size": portable_path.stat().st_size,
+            "portable_sha": portable_sha,
+            "mac_downloads": resolve_mac_downloads(version, args.version_dir, platforms),
+            "mac_hash_entries": resolve_mac_hash_entries(version, args.version_dir, sums),
+            "mac_curl_install_cmd": resolve_mac_curl_install_cmd(
+                version, args.version_dir, platforms, args.base_url
+            ),
+            "windows_msi": resolve_windows_msi(version, args.version_dir, sums),
+            "linux_downloads": resolve_linux_downloads(version, args.version_dir),
+            "linux_hash_entries": resolve_linux_hash_entries(version, args.version_dir, sums),
+        }
 
     logo_src = "./logo.png"
     if args.logo_path is not None:
@@ -1527,36 +2026,38 @@ def main(argv: list[str] | None = None) -> int:
         logo_sha8 = hashlib.sha256(args.logo_path.read_bytes()).hexdigest()[:8]
         logo_src = f"./v{version}/logo.png?v={logo_sha8}"
 
-    raw_notes = args.notes
-    if args.notes_file is not None:
-        raw_notes = args.notes_file.read_text(encoding="utf-8")
-    elif not raw_notes:
-        raw_notes = str(manifest.get("notes") or "")
-
-    platforms = manifest.get("platforms") or {}
     rendered = build_html(
         version=version,
-        pub_date=str(manifest.get("pub_date") or ""),
-        setup_name=setup_name,
-        setup_size=setup_path.stat().st_size,
-        setup_sha=setup_sha,
-        portable_name=portable_name,
-        portable_size=portable_path.stat().st_size,
-        portable_sha=portable_sha,
+        pub_date=pub_date,
+        setup_name=meta["setup_name"],
+        setup_size=meta["setup_size"],
+        setup_sha=meta["setup_sha"],
+        portable_name=meta["portable_name"],
+        portable_size=meta["portable_size"],
+        portable_sha=meta["portable_sha"],
         notes=normalize_notes(raw_notes, version),
-        mac_downloads=resolve_mac_downloads(version, args.version_dir, platforms),
-        mac_hash_entries=resolve_mac_hash_entries(version, args.version_dir, sums),
-        mac_curl_install_cmd=resolve_mac_curl_install_cmd(
-            version, args.version_dir, platforms, args.base_url
-        ),
-        windows_msi=resolve_windows_msi(version, args.version_dir, sums),
-        linux_downloads=resolve_linux_downloads(version, args.version_dir),
-        linux_hash_entries=resolve_linux_hash_entries(version, args.version_dir, sums),
+        mac_downloads=meta["mac_downloads"],
+        mac_hash_entries=meta["mac_hash_entries"],
+        mac_curl_install_cmd=meta["mac_curl_install_cmd"],
+        windows_msi=meta["windows_msi"],
+        linux_downloads=meta["linux_downloads"],
+        linux_hash_entries=meta["linux_hash_entries"],
         logo_src=logo_src,
         base_url=args.base_url,
     )
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(rendered, encoding="utf-8", newline="\n")
+    if args.emit_gz or args.emit_br:
+        write_compressed_sidecars(args.out, emit_gz=args.emit_gz, emit_br=args.emit_br)
+    if args.manifest_out is not None:
+        args.manifest_out.parent.mkdir(parents=True, exist_ok=True)
+        args.manifest_out.write_text(
+            build_manifest_webmanifest(logo_src), encoding="utf-8", newline="\n"
+        )
+        if args.emit_gz or args.emit_br:
+            write_compressed_sidecars(
+                args.manifest_out, emit_gz=args.emit_gz, emit_br=args.emit_br
+            )
     print(f"RENDERED_DOWNLOAD_PAGE={args.out} version={version}")
     return 0
 
