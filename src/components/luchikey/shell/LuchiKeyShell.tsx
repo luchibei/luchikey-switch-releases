@@ -1,6 +1,7 @@
 import {
   Suspense,
   lazy,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -30,13 +31,27 @@ import {
   formatSessionExpiredMessage,
   useOptionalRelayAccount,
 } from "../account/RelayAccountProvider";
+import { EDITION, mapEditionUrlForHost } from "@/config/editionCore";
+import { settingsApi } from "@/lib/api/settings";
 import type { SettingsSection } from "@/lib/navigation";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
+import {
+  openDesktopGuide,
+  useDesktopGuideRequest,
+  type DesktopGuideChapterId,
+} from "../guide";
 import { useCommandPalette } from "../hub/useCommandPalette";
 import { useContactSupport } from "../support/contact/ContactCenter";
+import { useOpenRelayConsole } from "../useOpenRelayConsole";
 
 const CommandPalette = lazy(() =>
   import("../hub/CommandPalette").then((m) => ({ default: m.CommandPalette })),
+);
+const DesktopGuideDialog = lazy(() =>
+  import("../guide/DesktopGuideDialog").then((m) => ({
+    default: m.DesktopGuideDialog,
+  })),
 );
 const AnnouncementTicker = lazy(() =>
   import("../notices/AnnouncementTicker").then((m) => ({
@@ -187,6 +202,34 @@ export function LuchiKeyShell({
   if (palette.open && !paletteEverOpened) {
     setPaletteEverOpened(true);
   }
+  const [guide, setGuide] = useState<{
+    open: boolean;
+    everOpened: boolean;
+    chapterId: DesktopGuideChapterId;
+    seq: number;
+  }>({
+    open: false,
+    everOpened: false,
+    chapterId: "overview",
+    seq: 0,
+  });
+  useDesktopGuideRequest((chapterId) => {
+    setGuide((prev) => ({
+      open: true,
+      everOpened: true,
+      chapterId: chapterId ?? "overview",
+      seq: prev.seq + 1,
+    }));
+  });
+  const openConsole = useOpenRelayConsole();
+  const relayOrigin =
+    relayAccount?.status?.effectiveOrigin ?? relayAccount?.status?.host;
+  const openVideoTutorial = useCallback(() => {
+    const url = mapEditionUrlForHost(EDITION.videoTutorialUrl, relayOrigin);
+    settingsApi.openExternal(url).catch(() => {
+      toast.error(t("luchikey.hub.videoOpenFailed", { url }));
+    });
+  }, [relayOrigin, t]);
   const contact = useContactSupport();
   usePageScrollEdge();
 
@@ -353,6 +396,7 @@ export function LuchiKeyShell({
             onOpenInvoices={() => pane.onSelectPage("lkInvoices")}
             onOpenStatus={() => pane.onSelectPage("lkStatus")}
             onOpenSearch={palette.show}
+            onOpenGuide={() => openDesktopGuide()}
             gatewayOffline={Boolean(gatewayBanner)}
             walletToggle={
               narrow
@@ -563,6 +607,25 @@ export function LuchiKeyShell({
                 onSelectApp={pane.onSelectApp}
                 onSelectSettingsSection={onSelectSettingsSection}
                 visibleApps={pane.visibleApps}
+              />
+            </Suspense>
+          )}
+          {(guide.open || guide.everOpened) && (
+            <Suspense fallback={null}>
+              <DesktopGuideDialog
+                open={guide.open}
+                onOpenChange={(nextOpen) =>
+                  setGuide((prev) => ({ ...prev, open: nextOpen }))
+                }
+                chapterId={guide.chapterId}
+                requestSeq={guide.seq}
+                onNavigatePage={(page) => pane.onSelectPage(page)}
+                onOpenSettingsSection={(section) =>
+                  onSelectSettingsSection(section)
+                }
+                onOpenSearch={() => palette.setOpen(true)}
+                onOpenWebTutorial={() => void openConsole("tutorial")}
+                onOpenVideoTutorial={openVideoTutorial}
               />
             </Suspense>
           )}

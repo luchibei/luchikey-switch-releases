@@ -5,6 +5,7 @@
     "src/components/ui/**",
     "luchikey/scripts/check-bundle-chunks.mjs",
     "luchikey/scripts/generate-brand-assets.mjs",
+    "luchikey/scripts/generate-download-assets.mjs",
     "src-tauri/src/relay_console/page_fixes.js"
   ],
   "ignoreDependencies": ["@vitest/coverage-v8", "@tauri-apps/plugin-updater"]

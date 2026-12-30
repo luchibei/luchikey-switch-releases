@@ -18,6 +18,7 @@ const openers = vi.hoisted(() => ({
   openTopUp: vi.fn(),
   openContact: vi.fn(),
   openInvoices: vi.fn(),
+  openGuide: vi.fn(),
 }));
 const clipboard = vi.hoisted(() => ({ copyText: vi.fn(async () => {}) }));
 const toast = vi.hoisted(() => ({
@@ -67,6 +68,9 @@ vi.mock("@/components/luchikey/wallet/payment/PaymentCenter", () => ({
 }));
 vi.mock("@/components/luchikey/invoices/invoiceIntent", () => ({
   openInvoicesPage: openers.openInvoices,
+}));
+vi.mock("@/components/luchikey/guide", () => ({
+  openDesktopGuide: openers.openGuide,
 }));
 vi.mock("@/lib/clipboard", () => clipboard);
 vi.mock("@/lib/toast", () => ({ toast }));
@@ -143,6 +147,10 @@ describe("AccountMenu", () => {
   it.each([
     ["我的订单", () => expect(openers.openOrders).toHaveBeenCalledTimes(1)],
     ["自助开票", () => expect(openers.openInvoices).toHaveBeenCalledTimes(1)],
+    [
+      "桌面端使用教程",
+      () => expect(openers.openGuide).toHaveBeenCalledTimes(1),
+    ],
     ["联系客服", () => expect(openers.openContact).toHaveBeenCalledTimes(1)],
   ] as const)("opens %s from the menu", async (name, check) => {
     const user = userEvent.setup();
@@ -192,5 +200,21 @@ describe("TitleStrip search button", () => {
   it("has no search button without a handler", () => {
     render(<TitleStrip inSettings={false} onOpenSettings={vi.fn()} />);
     expect(screen.queryByRole("button", { name: /^搜索功能/ })).toBeNull();
+  });
+
+  it("opens the desktop guide from the title strip button when wired", async () => {
+    const user = userEvent.setup();
+    const onOpenGuide = vi.fn();
+    render(
+      <TitleStrip
+        inSettings={false}
+        onOpenSettings={vi.fn()}
+        onOpenGuide={onOpenGuide}
+      />,
+    );
+    const guideBtn = screen.getByTestId("lk-title-guide-button");
+    expect(guideBtn).toHaveAccessibleName("使用教程");
+    await user.click(guideBtn);
+    expect(onOpenGuide).toHaveBeenCalledTimes(1);
   });
 });

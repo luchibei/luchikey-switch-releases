@@ -15,6 +15,37 @@ export interface LuchiKeyWhatsNewEntry {
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.78": {
+    version: "1.0.78",
+    items: [
+      {
+        title: {
+          zh: "新增应用内《桌面端使用教程》",
+          "zh-TW": "新增應用程式內《桌面端使用教學》",
+          en: "Built-in Desktop User Guide",
+        },
+        detail: {
+          zh: "内置 5 章图文指南，手把手讲清界面布局、30 秒一键接入主力工具、本地路由多线路容灾、系统托盘与高频技巧以及常见排障。每章自带一键直达操作按钮，离线也能随时查阅。",
+          "zh-TW":
+            "內建 5 章圖文指南，手把手說明介面配置、30 秒一鍵接入主力工具、本機路由多線路容錯、系統匣與高頻技巧以及常見排障。每章內建一鍵直達操作按鈕，離線也能隨時查閱。",
+          en: "Adds a 5-chapter interactive guide covering the workspace layout, 30-second setup for your core tools, local routing failover, tray and workflow shortcuts, and troubleshooting—each with one-click jump actions and full offline access.",
+        },
+      },
+      {
+        title: {
+          zh: "4 处全局快捷入口随时呼出",
+          "zh-TW": "4 處全域快捷入口隨時開啟",
+          en: "Four Global Quick-Access Entry Points",
+        },
+        detail: {
+          zh: "顶栏新增常驻「使用教程」按钮，同时在账号下拉菜单、设置「关于」页与「全部功能 / 快捷搜索」中均可一键打开，遇到问题无需离开当前窗口即可快速查找指引。",
+          "zh-TW":
+            "頂列新增常駐「使用教學」按鈕，同時在帳號下拉選單、設定「關於」頁與「全部功能 / 快捷搜尋」中皆可一鍵開啟，遇到問題無需離開目前視窗即可快速查找指引。",
+          en: "Access the guide anytime from the persistent User Guide button in the top bar, the account menu, Settings → About, or All Features and Quick Search without leaving your current window.",
+        },
+      },
+    ],
+  },
   "1.0.77": {
     version: "1.0.77",
     items: [

@@ -1,6 +1,12 @@
 import { useContext, type CSSProperties } from "react";
 import { useTranslation } from "react-i18next";
-import { PanelLeftClose, PanelLeftOpen, Search, Settings } from "lucide-react";
+import {
+  CircleHelp,
+  PanelLeftClose,
+  PanelLeftOpen,
+  Search,
+  Settings,
+} from "lucide-react";
 import luchikeyLogo from "@/assets/icons/luchikey-logo.png";
 import { IconCircleButton } from "@/components/luchikey/kit";
 import {
@@ -53,6 +59,8 @@ interface TitleStripProps {
   onOpenStatus?: () => void;
   /** 打开快捷搜索（Ctrl K）；不给时没有搜索钮 */
   onOpenSearch?: () => void;
+  /** 打开应用内《桌面端使用教程》；不给时没有教程钮 */
+  onOpenGuide?: () => void;
   /** 「收起 / 展开钱包栏」（窗口窄、钱包栏已经自动收起时不给，按钮不出现） */
   walletToggle?: { collapsed: boolean; onToggle: () => void };
   /** 网关离线时在窄窗 (<980px) 也保留顶栏镜像切换入口，方便随时自救 */
@@ -71,6 +79,7 @@ export function TitleStrip({
   onOpenInvoices,
   onOpenStatus,
   onOpenSearch,
+  onOpenGuide,
   walletToggle,
   gatewayOffline = false,
 }: TitleStripProps) {
@@ -162,6 +171,7 @@ export function TitleStrip({
         />
         <StudioMenu />
         {onOpenSearch && <SearchButton onOpenSearch={onOpenSearch} />}
+        {onOpenGuide && <GuideButton onOpenGuide={onOpenGuide} />}
         {/* 公告：未读的显示数字，点开看全部公告 */}
         <NoticeBell />
         <LanguageMenu className="hidden min-[1080px]:inline-flex" />
@@ -221,6 +231,27 @@ function SearchButton({ onOpenSearch }: { onOpenSearch: () => void }) {
           icon={Search}
           variant="white"
           onClick={onOpenSearch}
+        />
+      </HoverTip>
+    </span>
+  );
+}
+
+/** 标题条的使用教程钮（搜索钮旁）：打开应用内《桌面端使用教程》 */
+function GuideButton({ onOpenGuide }: { onOpenGuide: () => void }) {
+  const { t } = useTranslation();
+  const label = t("luchikey.nav.guide");
+  return (
+    <span className="inline-flex">
+      <HoverTip content={label} disableHoverableContent>
+        <IconCircleButton
+          data-testid="lk-title-guide-button"
+          aria-label={label}
+          aria-haspopup="dialog"
+          title=""
+          icon={CircleHelp}
+          variant="white"
+          onClick={onOpenGuide}
         />
       </HoverTip>
     </span>

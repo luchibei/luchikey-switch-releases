@@ -80,6 +80,7 @@ const DIALOG_OPENING_ACTIONS: ReadonlySet<HubAction> = new Set([
   "affiliate",
   "tickets",
   "contact",
+  "desktopGuide",
   "notices",
   "networkSelfCheck",
 ]);

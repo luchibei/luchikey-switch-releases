@@ -34,6 +34,7 @@ const openers = vi.hoisted(() => ({
   openContact: vi.fn(),
   openStudio: vi.fn(async () => undefined),
   openStudioPlain: vi.fn(async () => undefined),
+  openDesktopGuide: vi.fn(),
 }));
 
 vi.mock("@/components/luchikey/account/RelayAccountProvider", () => ({
@@ -85,6 +86,9 @@ vi.mock("@/components/luchikey/wallet/AffiliateDialog", () => ({
 vi.mock("@/components/luchikey/notices/NoticeCenterDialog", () => ({
   NoticeCenterDialog: ({ open }: { open: boolean }) =>
     open ? <div role="dialog" aria-label="notices-dialog" /> : null,
+}));
+vi.mock("@/components/luchikey/guide", () => ({
+  openDesktopGuide: openers.openDesktopGuide,
 }));
 vi.mock("@/lib/toast", () => ({
   toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
@@ -196,6 +200,8 @@ describe("AllFeaturesPage", () => {
     expect(
       screen.getByRole("dialog", { name: "checkin-dialog" }),
     ).toBeInTheDocument();
+    await user.click(tile("桌面端使用教程"));
+    expect(openers.openDesktopGuide).toHaveBeenCalledTimes(1);
   });
 
   it("filters tiles while typing and says when nothing matches", async () => {
@@ -206,6 +212,10 @@ describe("AllFeaturesPage", () => {
     await user.type(search, "cz");
     expect(tile("充值")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /^钱包/ })).toBeNull();
+
+    await user.clear(search);
+    await user.type(search, "怎么用");
+    expect(tile("桌面端使用教程")).toBeInTheDocument();
 
     await user.clear(search);
     await user.type(search, "不存在的功能");

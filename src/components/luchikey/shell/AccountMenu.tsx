@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { QueryClientContext } from "@tanstack/react-query";
 import {
   Activity,
+  BookOpen,
   Check,
   ChevronDown,
   Copy,
@@ -45,6 +46,7 @@ import { useTicketSummary } from "../account/supportQueries";
 import { initialOf, isInlineImage } from "../accountPage/profile/avatar";
 import { useContactSupport } from "../support/contact/ContactCenter";
 import { useSupportCenter } from "../support/SupportCenter";
+import { openDesktopGuide } from "../guide";
 import { openInvoicesPage } from "../invoices/invoiceIntent";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { AppearanceRadioItems } from "./AppearanceMenu";
@@ -276,6 +278,10 @@ function AccountPill({
               )}
             </DropdownMenuItem>
           )}
+          <DropdownMenuItem onSelect={() => openDesktopGuide()}>
+            <BookOpen className="me-2 h-4 w-4" aria-hidden />
+            {t("luchikey.hub.menu.desktopGuide")}
+          </DropdownMenuItem>
           <DropdownMenuItem onSelect={() => contact.open()}>
             <Headset className="me-2 h-4 w-4" aria-hidden />
             {t("luchikey.hub.menu.contact")}

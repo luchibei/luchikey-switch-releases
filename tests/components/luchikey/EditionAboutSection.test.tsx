@@ -53,6 +53,9 @@ const relayConsoleApi = vi.hoisted(() => ({
   open: vi.fn(),
   clearData: vi.fn(),
 }));
+const guideOpener = vi.hoisted(() => ({
+  openDesktopGuide: vi.fn(),
+}));
 const publicSettingsState = vi.hoisted(() => ({
   docUrl: null as string | null,
 }));
@@ -95,6 +98,9 @@ vi.mock("@/contexts/UpdateContext", async (importOriginal) => {
   };
 });
 vi.mock("@/lib/toast", () => ({ toast }));
+vi.mock("@/components/luchikey/guide", () => ({
+  openDesktopGuide: guideOpener.openDesktopGuide,
+}));
 vi.mock("@tauri-apps/api/app", () => ({
   getVersion: async () => versionState.value,
 }));
@@ -162,6 +168,7 @@ beforeEach(() => {
   settingsApi.checkUpdates.mockReset().mockResolvedValue(undefined);
   providersApi.updateTrayMenu.mockReset().mockResolvedValue(undefined);
   relayConsoleApi.open.mockReset().mockResolvedValue(undefined);
+  guideOpener.openDesktopGuide.mockReset();
   toast.success.mockReset();
   toast.error.mockReset();
 });
@@ -240,6 +247,17 @@ describe("EditionAboutSection", () => {
     await user.click(screen.getByRole("button", { name }));
 
     expect(relayConsoleApi.open).toHaveBeenCalledWith(path, "LuchiKey 控制台");
+    expect(settingsApi.openExternal).not.toHaveBeenCalled();
+  });
+
+  it("opens the in-app desktop guide from 桌面端使用教程 button", async () => {
+    const user = userEvent.setup();
+    render(<EditionAboutSection isPortable={false} />);
+
+    await user.click(screen.getByRole("button", { name: "桌面端使用教程" }));
+
+    expect(guideOpener.openDesktopGuide).toHaveBeenCalledTimes(1);
+    expect(relayConsoleApi.open).not.toHaveBeenCalled();
     expect(settingsApi.openExternal).not.toHaveBeenCalled();
   });
 

@@ -363,4 +363,25 @@ describe("TitleStrip", () => {
       window.matchMedia = originalMatchMedia;
     }
   });
+
+  it("shows the desktop guide button only when onOpenGuide is provided", async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(
+      <TitleStrip inSettings={false} onOpenSettings={vi.fn()} />,
+    );
+    expect(screen.queryByTestId("lk-title-guide-button")).toBeNull();
+
+    const onOpenGuide = vi.fn();
+    rerender(
+      <TitleStrip
+        inSettings={false}
+        onOpenSettings={vi.fn()}
+        onOpenGuide={onOpenGuide}
+      />,
+    );
+    const guideBtn = screen.getByTestId("lk-title-guide-button");
+    expect(guideBtn).toHaveAccessibleName("使用教程");
+    await user.click(guideBtn);
+    expect(onOpenGuide).toHaveBeenCalledTimes(1);
+  });
 });

@@ -46,6 +46,7 @@ import { extractErrorMessage } from "@/utils/errorUtils";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { relayQueryKeys } from "../account/queries";
 import { requestAccountSection } from "../accountPage/accountSections";
+import { openDesktopGuide } from "../guide";
 import { requestCreateKey } from "../keys/createKeyIntent";
 import { NoticeCenterDialog } from "../notices/NoticeCenterDialog";
 import {
@@ -350,6 +351,7 @@ export function useHubRunner(
         affiliate: () => setDialog("affiliate"),
         tickets: () => support.openTickets(),
         contact: () => contact.open(),
+        desktopGuide: () => openDesktopGuide(),
         notices: () => setDialog("notices"),
         imageStudio: () => openStudio("image"),
         chatStudio: () => openStudio("chat"),

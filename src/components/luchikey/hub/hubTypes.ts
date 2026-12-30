@@ -46,6 +46,7 @@ export type HubAction =
   | "affiliate"
   | "tickets"
   | "contact"
+  | "desktopGuide"
   | "notices"
   | "imageStudio"
   | "chatStudio"

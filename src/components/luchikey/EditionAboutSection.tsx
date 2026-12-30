@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   BookOpen,
   CheckCircle2,
+  CircleHelp,
   Compass,
   Download,
   FileText,
@@ -44,6 +45,7 @@ import { reportFrontendError } from "@/lib/frontendLogger";
 import { extractErrorMessage } from "@/utils/errorUtils";
 import { useOptionalRelayAccount } from "./account/RelayAccountProvider";
 import { useGatewaySettings } from "./account/queries";
+import { openDesktopGuide } from "./guide";
 import { AgreementDocumentsDialog } from "./login/AgreementDocumentsDialog";
 import { NetworkSelfCheckPanel } from "./NetworkSelfCheckPanel";
 import { useOpenRelayConsole } from "./useOpenRelayConsole";
@@ -846,6 +848,15 @@ export function EditionAboutSection({
         >
           <Compass aria-hidden="true" className="h-3.5 w-3.5" />
           {t("luchikey.aboutExtra.tutorial")}
+        </Button>
+        <Button
+          type="button"
+          variant="neutral"
+          size="compact"
+          onClick={() => openDesktopGuide()}
+        >
+          <CircleHelp aria-hidden="true" className="h-3.5 w-3.5" />
+          {t("luchikey.nav.desktopGuide")}
         </Button>
         <LegalDocumentsButton />
         {selfUpdateActive && (

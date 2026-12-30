@@ -104,6 +104,10 @@ vi.mock("@tauri-apps/api/app", () => ({ getVersion: async () => "1.0.0" }));
 
 import { LuchiKeyShell } from "@/components/luchikey/shell/LuchiKeyShell";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
+import {
+  clearDesktopGuideIntent,
+  openDesktopGuide,
+} from "@/components/luchikey/guide";
 
 const RELAY_TOOLS = {
   claude: true,
@@ -170,6 +174,7 @@ beforeAll(() => {
 
 beforeEach(() => {
   localStorage.clear();
+  clearDesktopGuideIntent();
   account.signedIn = false;
   account.loading = false;
   account.loginOpen = false;
@@ -859,5 +864,32 @@ describe("LuchiKeyShell", () => {
       name: "settings.sections.about",
     });
     expect(aboutBtnDismissed).not.toHaveAccessibleDescription();
+  });
+
+  it("lazy-loads DesktopGuideDialog from title strip and openDesktopGuide intent and wires chapter CTAs", async () => {
+    const user = userEvent.setup();
+    const { onSelectPage, onSelectSettingsSection } = renderShell();
+
+    expect(screen.queryByTestId("lk-desktop-guide-dialog")).toBeNull();
+    await user.click(screen.getByTestId("lk-title-guide-button"));
+    expect(
+      await screen.findByTestId("lk-desktop-guide-dialog"),
+    ).toBeInTheDocument();
+    expect(screen.getByTestId("lk-guide-panel-overview")).toBeInTheDocument();
+
+    await user.click(screen.getByTestId("lk-guide-cta-goHome"));
+    expect(onSelectPage).toHaveBeenCalledWith("lkHome");
+    await waitFor(() =>
+      expect(screen.queryByTestId("lk-desktop-guide-dialog")).toBeNull(),
+    );
+
+    act(() => {
+      openDesktopGuide("troubleshoot");
+    });
+    expect(
+      await screen.findByTestId("lk-guide-panel-troubleshoot"),
+    ).toBeInTheDocument();
+    await user.click(screen.getByTestId("lk-guide-cta-openAboutSelfCheck"));
+    expect(onSelectSettingsSection).toHaveBeenCalledWith("about");
   });
 });
