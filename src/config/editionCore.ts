@@ -26,7 +26,7 @@ export const EDITION = {
   purchaseUrl: `${RELAY_ORIGIN}/purchase`,
   docsUrl: `${RELAY_ORIGIN}/api-docs`,
   tutorialUrl: `${RELAY_ORIGIN}/tutorial`,
-  videoTutorialUrl: `${RELAY_ORIGIN}/assets/video-tutorial-8c8ad48c17a4.mp4`,
+  videoTutorialUrl: `${RELAY_ORIGIN}/assets/video-tutorial-6ab6d20480c0.mp4`,
   /** 生图工作台与对话工作台地址（带一次性 ?handoff= 跳转） */
   imageStudioUrl: "https://image.luchi.cc/",
   chatStudioUrl: "https://chat.luchi.cc/",
