@@ -326,6 +326,7 @@ const zh: Messages = {
       "新建一把 Key，就能用于 Claude Desktop、Claude Code、Codex、Gemini CLI。",
     loadFailed: "Key 列表没加载出来：{{error}}",
     groupsLoadFailed: "分组没加载出来，暂时不能新建 Key：{{error}}",
+    filteredCount: "筛选显示 {{shown}} / {{total}} 张 Key",
     group: "分组",
     noGroup: "未分组",
     rate: "{{rate}}×",
@@ -1292,6 +1293,7 @@ const zhTW: Messages = {
       "建立一把 Key，就能用於 Claude Desktop、Claude Code、Codex、Gemini CLI。",
     loadFailed: "Key 清單沒有載入：{{error}}",
     groupsLoadFailed: "分組沒有載入，暫時無法建立 Key：{{error}}",
+    filteredCount: "篩選顯示 {{shown}} / {{total}} 張 Key",
     group: "分組",
     noGroup: "未分組",
     rate: "{{rate}}×",
@@ -2283,6 +2285,7 @@ const en: Messages = {
     loadFailed: "The key list did not load: {{error}}",
     groupsLoadFailed:
       "The groups did not load, so a new key cannot be created yet: {{error}}",
+    filteredCount: "Showing {{shown}} of {{total}} keys",
     group: "Group",
     noGroup: "No group",
     rate: "{{rate}}×",

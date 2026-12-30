@@ -50,7 +50,7 @@ export function DelayedRouteSkeleton({
 
   const ariaLabel = label ?? t("common.loading");
   const barClass =
-    "rounded-md bg-fg-1/[0.07] dark:bg-white/[0.09] motion-safe:animate-pulse motion-reduce:animate-none";
+    "rounded-md bg-foreground/[0.07] dark:bg-white/[0.09] motion-safe:animate-pulse motion-reduce:animate-none";
   const fadeClass =
     "motion-safe:animate-in motion-safe:fade-in-0 motion-safe:duration-150 motion-reduce:animate-none motion-reduce:transition-none";
 
@@ -63,7 +63,7 @@ export function DelayedRouteSkeleton({
         data-testid="delayed-route-skeleton"
         data-variant="inline"
         className={cn(
-          "inline-flex h-8 w-20 shrink-0 items-center justify-center rounded-full border border-border/50 bg-fg-1/[0.04] px-2.5",
+          "inline-flex h-8 w-20 shrink-0 items-center justify-center rounded-full border border-border/50 bg-foreground/[0.04] px-2.5",
           fadeClass,
           className,
         )}
@@ -83,7 +83,7 @@ export function DelayedRouteSkeleton({
         data-testid="delayed-route-skeleton"
         data-variant="banner"
         className={cn(
-          "flex h-10 shrink-0 items-center gap-3 border-b border-border/60 bg-subtle/60 px-6",
+          "flex h-10 shrink-0 items-center gap-3 border-b border-border/60 bg-muted/60 px-6",
           fadeClass,
           className,
         )}
@@ -104,7 +104,7 @@ export function DelayedRouteSkeleton({
         data-testid="delayed-route-skeleton"
         data-variant="sidebar"
         className={cn(
-          "flex h-full w-[220px] shrink-0 flex-col gap-3 border-r border-border bg-subtle/40 px-3 py-4",
+          "flex h-full w-[220px] shrink-0 flex-col gap-3 border-r border-border bg-muted/40 px-3 py-4",
           fadeClass,
           className,
         )}
@@ -133,7 +133,7 @@ export function DelayedRouteSkeleton({
           className,
         )}
       >
-        <div className="flex items-center gap-2.5 rounded-full border border-border/70 bg-surface/95 px-4 py-2 text-caption text-fg-2 shadow-sm backdrop-blur-md">
+        <div className="flex items-center gap-2.5 rounded-full border border-border/70 bg-card/95 px-4 py-2 text-caption text-fg-2 shadow-sm backdrop-blur-md">
           <span
             aria-hidden="true"
             className="h-2 w-2 rounded-full bg-primary/70 motion-safe:animate-pulse motion-reduce:animate-none"
@@ -161,12 +161,12 @@ export function DelayedRouteSkeleton({
         <div className={cn("h-6 w-40 rounded-lg", barClass)} />
         <div className={cn("h-8 w-24 rounded-full", barClass)} />
       </div>
-      <div className="space-y-3 rounded-panel border border-border/60 bg-surface/60 p-5">
+      <div className="space-y-3 rounded-panel border border-border/60 bg-card/60 p-5">
         <div className={cn("h-4 w-2/5", barClass)} />
         <div className={cn("h-3 w-4/5", barClass)} />
         <div className={cn("h-3 w-3/5", barClass)} />
       </div>
-      <div className="space-y-3 rounded-panel border border-border/60 bg-surface/60 p-5">
+      <div className="space-y-3 rounded-panel border border-border/60 bg-card/60 p-5">
         <div className={cn("h-4 w-1/3", barClass)} />
         <div className={cn("h-3 w-5/6", barClass)} />
       </div>

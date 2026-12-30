@@ -147,6 +147,7 @@ ROOT_MANAGED_FILES=(
   icon-512.png
   icon-maskable-512.png
   og-switch-1200x630.png
+  switch-showcase.webp
   manifest.webmanifest
   manifest.webmanifest.gz
   manifest.webmanifest.br
@@ -165,6 +166,7 @@ WEB_BRAND_ASSETS=(
   icon-512.png
   icon-maskable-512.png
   og-switch-1200x630.png
+  switch-showcase.webp
 )
 PREV_PORTABLE_LINK=""
 HAD_PORTABLE_LINK=0
@@ -490,7 +492,7 @@ if notes_text and downloads_path.is_file():
     Copy-Item -LiteralPath $logoResolved -Destination (Join-Path $stageDir "logo.png") -Force
     Copy-Item -LiteralPath $logoResolved -Destination (Join-Path $stageVerDir "logo.png") -Force
     $webAssetsDir = Join-Path $PSScriptRoot "..\brand\web"
-    foreach ($assetName in @("icon-192.png", "icon-512.png", "icon-maskable-512.png", "og-switch-1200x630.png")) {
+    foreach ($assetName in @("icon-192.png", "icon-512.png", "icon-maskable-512.png", "og-switch-1200x630.png", "switch-showcase.webp")) {
       $assetPath = Join-Path $webAssetsDir $assetName
       if (Test-Path -LiteralPath $assetPath -PathType Leaf) {
         Copy-Item -LiteralPath $assetPath -Destination (Join-Path $stageDir $assetName) -Force
@@ -556,6 +558,7 @@ ROOT_MANAGED_FILES=(
   icon-512.png
   icon-maskable-512.png
   og-switch-1200x630.png
+  switch-showcase.webp
   manifest.webmanifest
   manifest.webmanifest.gz
   manifest.webmanifest.br
@@ -574,6 +577,7 @@ WEB_BRAND_ASSETS=(
   icon-512.png
   icon-maskable-512.png
   og-switch-1200x630.png
+  switch-showcase.webp
 )
 PREV_PORTABLE_LINK=""
 HAD_PORTABLE_LINK=0

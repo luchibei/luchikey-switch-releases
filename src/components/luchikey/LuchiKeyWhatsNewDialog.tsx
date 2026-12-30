@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { getVersion } from "@tauri-apps/api/app";
 import { Sparkles } from "lucide-react";
 import { useTranslation } from "react-i18next";
+import heroSwitchMonolith from "@/assets/visuals/hero-switch-monolith.webp";
 import {
   DialogActions,
   DialogHeading,
@@ -179,7 +180,22 @@ export function LuchiKeyWhatsNewDialog({
         if (!nextOpen) handleClose();
       }}
     >
-      <DialogContent className={NARROW_DIALOG_CLASS}>
+      <DialogContent
+        className={`${NARROW_DIALOG_CLASS} overflow-hidden`}
+        onInteractOutside={() => handleClose()}
+      >
+        <div
+          data-testid="lk-whats-new-hero"
+          className="relative aspect-[16/5] w-full shrink-0 overflow-hidden bg-[#09152f]"
+        >
+          <img
+            src={heroSwitchMonolith}
+            alt=""
+            draggable={false}
+            className="h-full w-full object-cover"
+          />
+        </div>
+
         <DialogHeading
           icon={Sparkles}
           tone="blue"
@@ -190,6 +206,8 @@ export function LuchiKeyWhatsNewDialog({
           description={t("luchikey.whatsNew.subtitle", {
             defaultValue: "已为你完成升级，以下是本次主要改进：",
           })}
+          onClose={handleClose}
+          closeLabel={t("common.close", { defaultValue: "关闭" })}
         />
 
         <ul className="m-0 min-h-0 flex-auto list-none space-y-2.5 overflow-y-auto px-7 py-4">

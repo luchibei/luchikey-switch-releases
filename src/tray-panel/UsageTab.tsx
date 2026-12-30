@@ -159,9 +159,13 @@ function Segmented<T extends string>({
   label: string;
   size?: "sm" | "md";
 }) {
+  const activeIdx = Math.max(
+    0,
+    options.findIndex((o) => o.value === value),
+  );
   return (
     <div
-      role="tablist"
+      role="group"
       aria-label={label}
       onKeyDown={(event) => {
         if (options.length <= 1) return;
@@ -181,25 +185,36 @@ function Segmented<T extends string>({
         const nextOption = options[nextIdx];
         if (!nextOption) return;
         onChange(nextOption.value);
-        const tabs =
-          event.currentTarget.querySelectorAll<HTMLElement>('[role="tab"]');
-        tabs[nextIdx]?.focus();
+        const buttons =
+          event.currentTarget.querySelectorAll<HTMLElement>("button");
+        buttons[nextIdx]?.focus();
       }}
-      className="flex rounded-lg bg-black/[0.06] p-0.5 dark:bg-white/[0.08]"
+      className="relative grid rounded-lg bg-black/[0.06] p-0.5 dark:bg-white/[0.08]"
+      style={{
+        gridTemplateColumns: `repeat(${Math.max(1, options.length)}, minmax(0, 1fr))`,
+      }}
     >
+      {options.length > 0 && (
+        <span
+          aria-hidden="true"
+          className="tp-seg-thumb pointer-events-none absolute bottom-0.5 left-0.5 top-0.5 rounded-md bg-white shadow-sm ring-1 ring-black/[0.08] motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-out dark:bg-white/[0.16] dark:ring-white/[0.14]"
+          style={{
+            width: `calc((100% - 4px) / ${options.length})`,
+            transform: `translate3d(${activeIdx * 100}%, 0, 0)`,
+          }}
+        />
+      )}
       {options.map((option) => (
         <button
           key={option.value}
           type="button"
-          role="tab"
-          aria-selected={option.value === value}
-          tabIndex={option.value === value ? 0 : -1}
+          aria-pressed={option.value === value}
           onClick={() => onChange(option.value)}
           className={cn(
-            "flex-1 whitespace-nowrap rounded-md font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+            "relative z-[1] whitespace-nowrap rounded-md font-medium motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
             size === "sm" ? "px-2 py-0.5 text-[11px]" : "px-2 py-1 text-xs",
             option.value === value
-              ? "bg-white text-foreground shadow-sm ring-1 ring-black/[0.08] dark:bg-white/[0.16] dark:ring-white/[0.14]"
+              ? "text-foreground"
               : "text-foreground/75 hover:text-foreground",
           )}
         >
@@ -513,7 +528,7 @@ export function UsageTab({
                 title={t("luchikey.shell.tray.refreshRelay")}
                 disabled={relayFetching}
                 onClick={handleManualRelayRefresh}
-                className="flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-black/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 dark:hover:bg-white/[0.1]"
+                className="flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground motion-safe:transition-colors hover:bg-black/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 dark:hover:bg-white/[0.1]"
               >
                 <RefreshCw
                   className={cn(
@@ -582,7 +597,7 @@ export function UsageTab({
                           ? "bg-red-600 dark:bg-red-400"
                           : relaySubMeter.remainingPercent <= 20
                             ? "bg-amber-700 dark:bg-amber-500"
-                            : "bg-blue-600 dark:bg-blue-400",
+                            : "bg-blue-600 dark:bg-[#6f95ff]",
                       )}
                       style={{
                         width: relaySubExhausted
@@ -677,7 +692,7 @@ export function UsageTab({
           <button
             type="button"
             onClick={() => void refetch()}
-            className="rounded-md bg-white px-2.5 py-1 text-xs font-medium text-foreground shadow-sm transition-colors hover:bg-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-white/[0.16] dark:hover:bg-white/[0.24]"
+            className="rounded-md bg-white px-2.5 py-1 text-xs font-medium text-foreground shadow-sm motion-safe:transition-colors hover:bg-white/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-white/[0.16] dark:hover:bg-white/[0.24]"
           >
             {t("common.retry")}
           </button>

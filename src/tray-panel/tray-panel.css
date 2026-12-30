@@ -3,14 +3,15 @@
   --background: 225 50% 96.9%;
   --popover: 0 0% 100%;
   --ring: 224.2 66.5% 47.1%;
-  --tp-chart-accent: #0284c7;
+  /* 浅色用量图表强调色：在 Stat 卡片底 #e9ebf1 上 >= 4.90:1（原 #0284c7 为 3.44:1） */
+  --tp-chart-accent: #0369a1;
 }
 
 html.dark {
   --background: 226.2 31.7% 16.1%;
   --popover: 226.5 30.7% 19.8%;
   --ring: 226.6 100% 78%;
-  --tp-chart-accent: #38bdf8;
+  --tp-chart-accent: #60a5fa;
 }
 
 /* 系统模糊和 Windows 使用透明画布，Linux 回退模式在内层画布铺实色。 */
@@ -55,8 +56,8 @@ body.tray-panel {
 }
 
 /* macOS：每块卡片下面一块系统玻璃，网页再叠一层主题底色。
-   玻璃会随身后的桌面变深变浅，文字颜色却跟着主题走：反极性下须保证 muted-foreground >= 4.5:1
-   （浅 #f3f5fb@0.94 on black = 4.79:1；深 #1c2236@0.9 on white = 5.37:1） */
+   玻璃会随身后的桌面变深变浅，文字颜色却跟着主题走：反极性下须保证 muted-foreground >= 5.1:1
+   （浅 #f3f5fb@0.94 on black + #4f5873 = 5.45:1；深 #1c2236@0.92 on white + #b3bdd6 = 5.38:1） */
 html[data-glass="native"][data-layout="floating"] .tp-card {
   background: rgba(243, 245, 251, 0.94);
   box-shadow:
@@ -65,7 +66,7 @@ html[data-glass="native"][data-layout="floating"] .tp-card {
     0 1px 3px rgba(14, 22, 48, 0.1);
 }
 html.dark[data-glass="native"][data-layout="floating"] .tp-card {
-  background: rgba(28, 34, 54, 0.9);
+  background: rgba(28, 34, 54, 0.92);
   box-shadow:
     inset 0 0 0 0.5px rgba(233, 237, 250, 0.14),
     0 6px 16px rgba(0, 0, 0, 0.34),
@@ -101,12 +102,12 @@ html.dark[data-glass="frosted"] .tp-card {
     inset 0 1px 0 rgba(233, 237, 250, 0.1);
 }
 
-/* Wayland 由合成器模糊窗口后方的内容，卡片叠高不透明度 LuchiKey 底色以保反极性 muted-foreground >= 4.5:1。 */
+/* Wayland 由合成器模糊窗口后方的内容，卡片叠高不透明度 LuchiKey 底色以保反极性 muted-foreground >= 5.1:1。 */
 html[data-glass="wayland-blur"] .tp-card {
   background: rgba(243, 245, 251, 0.94);
 }
 html.dark[data-glass="wayland-blur"] .tp-card {
-  background: rgba(28, 34, 54, 0.9);
+  background: rgba(28, 34, 54, 0.92);
 }
 
 /* Windows / Linux 回退：卡片自己提供完整底色，避免桌面内容透进菜单。
@@ -189,6 +190,10 @@ html[data-layout="floating"] .tp-sub[data-side="left"] {
   html[data-layout="floating"] .tp-sub,
   .tp-sub[data-swap] > * {
     animation: none;
+  }
+
+  .tp-seg-thumb {
+    transition: none !important;
   }
 }
 

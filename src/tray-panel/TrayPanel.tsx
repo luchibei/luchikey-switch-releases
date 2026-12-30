@@ -463,7 +463,7 @@ function QuotaBlock({
                     ? "bg-red-600 dark:bg-red-400"
                     : line.warn
                       ? "bg-amber-700 dark:bg-amber-500"
-                      : "bg-blue-600 dark:bg-blue-400"
+                      : "bg-blue-600 dark:bg-[#6f95ff]"
                 }
                 trackClassName="bg-black/10 dark:bg-white/10"
                 pace={line.pace}
@@ -656,7 +656,7 @@ function AppRow({
       onClick={onOpen}
       className={cn(
         // 图标 | 名称 | 右侧（余额 + 箭头，纵向居中）；多档额度另起一行铺到箭头下方
-        "grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-[10px] px-2.5 py-2 text-left",
+        "grid w-full grid-cols-[auto_minmax(0,1fr)_auto] items-center gap-x-3 rounded-[10px] px-2.5 py-2 text-left motion-safe:transition-[background-color,transform] motion-safe:duration-100 motion-safe:enabled:active:scale-[0.985]",
         FOCUS_RING,
         active ? "bg-blue-500/[0.10]" : ROW_HOVER,
       )}
@@ -839,7 +839,7 @@ function SubRow({
       onClick={() => onAction(row.id)}
       className={cn(
         // 图标 | 名称 | 右侧（余额 / 使用中，纵向居中）；多档额度另起一行铺到右边缘
-        "grid w-full gap-x-2.5 rounded-lg px-2.5 py-1.5 text-left",
+        "grid w-full gap-x-2.5 rounded-lg px-2.5 py-1.5 text-left motion-safe:transition-[background-color,transform] motion-safe:duration-100 motion-safe:enabled:active:scale-[0.985]",
         hasRightCol
           ? "grid-cols-[auto_minmax(0,1fr)_auto]"
           : "grid-cols-[auto_minmax(0,1fr)]",
@@ -1068,7 +1068,7 @@ function FooterButton({
       aria-busy={loading || undefined}
       onClick={onClick}
       className={cn(
-        "flex min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px]",
+        "flex min-w-0 items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13px] motion-safe:transition-[background-color,transform] motion-safe:duration-100 motion-safe:enabled:active:scale-[0.985]",
         FOCUS_RING,
         disabled || loading ? "cursor-default opacity-55" : ROW_HOVER,
         className,
@@ -2050,21 +2050,33 @@ export function TrayPanel() {
                 );
               tabs[nextTab === "config" ? 0 : 1]?.focus();
             }}
-            className="flex rounded-lg bg-black/[0.06] p-0.5 dark:bg-white/[0.08]"
+            className="relative grid grid-cols-2 rounded-lg bg-black/[0.06] p-0.5 dark:bg-white/[0.08]"
           >
+            <span
+              aria-hidden="true"
+              className="tp-seg-thumb pointer-events-none absolute bottom-0.5 left-0.5 top-0.5 w-[calc(50%-2px)] rounded-md bg-white shadow-sm ring-1 ring-black/[0.08] motion-safe:transition-transform motion-safe:duration-150 motion-safe:ease-out dark:bg-white/[0.16] dark:ring-white/[0.14]"
+              style={{
+                transform:
+                  tab === "usage"
+                    ? "translate3d(100%, 0, 0)"
+                    : "translate3d(0, 0, 0)",
+              }}
+            />
             {(["config", "usage"] as const).map((value) => (
               <button
                 key={value}
+                id={`tray-tab-${value}`}
                 type="button"
                 role="tab"
                 aria-selected={tab === value}
+                aria-controls={`tray-panel-${value}`}
                 tabIndex={tab === value ? 0 : -1}
                 onClick={() => changeTab(value)}
                 className={cn(
-                  "flex-1 rounded-md py-1 text-xs font-medium transition-colors",
+                  "relative z-[1] rounded-md py-1 text-xs font-medium motion-safe:transition-colors",
                   FOCUS_RING,
                   tab === value
-                    ? "bg-white text-foreground shadow-sm ring-1 ring-black/[0.08] dark:bg-white/[0.16] dark:ring-white/[0.14]"
+                    ? "text-foreground"
                     : "text-foreground/75 hover:text-foreground",
                 )}
               >
@@ -2074,7 +2086,13 @@ export function TrayPanel() {
           </div>
         </div>
 
-        <div className="tp-scroll min-h-0 flex-1" onScroll={handleScroll}>
+        <div
+          id={`tray-panel-${tab}`}
+          role={usageTabOn ? "tabpanel" : undefined}
+          aria-labelledby={usageTabOn ? `tray-tab-${tab}` : undefined}
+          className="tp-scroll min-h-0 flex-1"
+          onScroll={handleScroll}
+        >
           {panelError && (
             <div
               role="alert"
@@ -2489,7 +2507,7 @@ function quickLinkIcon(id: string) {
 function subscriptionBarColor(remainingPercent: number): string {
   if (remainingPercent <= 0) return "bg-red-600 dark:bg-red-400";
   if (remainingPercent <= 20) return "bg-amber-700 dark:bg-amber-500";
-  return "bg-blue-600 dark:bg-blue-400";
+  return "bg-blue-600 dark:bg-[#6f95ff]";
 }
 
 function trayFallbackTexts(locale: string) {
@@ -2694,7 +2712,7 @@ function LuchikeyTrayCard({
   return (
     <div
       data-testid="tray-luchikey-card"
-      className="mx-1 mb-1 rounded-xl bg-black/[0.035] p-2 dark:bg-white/[0.055]"
+      className="mx-1 mb-1 rounded-xl bg-black/[0.035] p-2 ring-1 ring-inset ring-black/[0.06] dark:bg-white/[0.055] dark:ring-white/[0.08]"
     >
       <div className="flex items-center justify-between gap-2 px-0.5">
         <div className="flex min-w-0 items-center gap-1.5">
@@ -2851,7 +2869,7 @@ function LuchikeyTrayCard({
                 data-other-item
                 onClick={() => onAction(link.id)}
                 className={cn(
-                  "flex items-center gap-1.5 rounded-lg bg-white/75 px-2 py-1 text-left text-[11.5px] font-medium text-foreground/90 shadow-[0_0.5px_1px_rgba(0,0,0,0.06)] transition-colors hover:bg-white dark:bg-white/[0.08] dark:hover:bg-white/[0.14]",
+                  "flex items-center gap-1.5 rounded-lg bg-white/75 px-2 py-1 text-left text-[11.5px] font-medium text-foreground/90 shadow-[0_0.5px_1px_rgba(0,0,0,0.06)] motion-safe:transition-[background-color,transform] motion-safe:duration-100 hover:bg-white motion-safe:active:scale-[0.98] dark:bg-white/[0.08] dark:hover:bg-white/[0.14]",
                   FOCUS_RING,
                 )}
               >

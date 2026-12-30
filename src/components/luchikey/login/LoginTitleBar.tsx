@@ -44,7 +44,7 @@ export function LoginTitleBar() {
   return (
     <header
       {...dragAttr}
-      className="lk-on-window flex shrink-0 items-center gap-2"
+      className="lk-on-window flex shrink-0 items-center"
       style={{
         height: TITLE_STRIP.height,
         paddingInlineStart: startPadding,
@@ -54,7 +54,7 @@ export function LoginTitleBar() {
         ...(DRAG_REGION_STYLE as CSSProperties),
       }}
     >
-      <span className="pointer-events-none me-auto flex min-w-0 items-center gap-2.5">
+      <span className="pointer-events-none me-auto flex min-w-0 shrink-0 items-center gap-2.5 pe-4">
         <img
           src={luchikeyLogo}
           alt=""
@@ -66,7 +66,7 @@ export function LoginTitleBar() {
         </span>
       </span>
       <div
-        className="flex min-w-0 shrink-0 items-center gap-1"
+        className="flex min-w-0 shrink items-center gap-1"
         style={NO_DRAG_STYLE}
       >
         <MirrorOriginButton alwaysVisible testId="lk-login-mirror-badge" />
@@ -74,8 +74,8 @@ export function LoginTitleBar() {
         <AppearanceMenu />
         {windowControls && (
           <span
-            aria-hidden
-            className="ms-2 h-5 w-px bg-[var(--lk-line-strong)]"
+            aria-hidden="true"
+            className="me-3 ms-2 h-5 w-px shrink-0 bg-[var(--lk-line-strong)]"
           />
         )}
       </div>

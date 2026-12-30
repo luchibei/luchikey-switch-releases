@@ -24,7 +24,7 @@
 
   <!-- Subtle top brand strip -->
   <text x="660" y="130" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', sans-serif" font-size="38" font-weight="700" fill="#141b34" letter-spacing="-0.5">LuchiKey Switch</text>
-  <text x="660" y="172" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif" font-size="20" font-weight="500" fill="#5a6380">Claude Code · Codex · Gemini CLI 桌面客户端</text>
+  <text x="660" y="172" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Segoe UI', sans-serif" font-size="20" font-weight="500" fill="#5a6380">Claude Desktop · Claude Code · Codex · Gemini CLI 桌面客户端</text>
 
   <!-- Target drop rings matching create-dmg coordinates (180,220 -> 360,440 & 480,220 -> 960,440) -->
   <rect x="240" y="320" width="240" height="240" rx="52" fill="#ffffff" fill-opacity="0.65" stroke="#d5dceb" stroke-width="2"/>

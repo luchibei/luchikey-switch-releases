@@ -96,6 +96,10 @@ describe("DesktopGuideDialog", () => {
     expect(screen.getByTestId("lk-guide-panel-overview")).toHaveTextContent(
       "认识界面（30 秒速览）",
     );
+    expect(screen.getByTestId("lk-guide-chapter-hero")).toBeInTheDocument();
+    expect(screen.getByTestId("lk-guide-chapter-counter")).toHaveTextContent(
+      "1 / 5",
+    );
 
     const prevBtn = screen.getByTestId("lk-guide-prev-chapter");
     const nextBtn = screen.getByTestId("lk-guide-next-chapter");
@@ -109,12 +113,18 @@ describe("DesktopGuideDialog", () => {
     expect(screen.getByTestId("lk-guide-panel-setup")).toHaveTextContent(
       "30 秒一键接入工具",
     );
+    expect(screen.getByTestId("lk-guide-chapter-counter")).toHaveTextContent(
+      "2 / 5",
+    );
     expect(prevBtn).toBeEnabled();
 
     await user.click(tabs[4]);
     expect(tabs[4]).toHaveAttribute("aria-selected", "true");
     expect(screen.getByTestId("lk-guide-panel-troubleshoot")).toHaveTextContent(
       "常见问题与排障",
+    );
+    expect(screen.getByTestId("lk-guide-chapter-counter")).toHaveTextContent(
+      "5 / 5",
     );
     expect(nextBtn).toBeDisabled();
 
@@ -315,5 +325,27 @@ describe("DesktopGuideDialog", () => {
     await waitFor(() =>
       expect(screen.getByTestId("lk-guide-panel-overview")).toBeInTheDocument(),
     );
+  });
+
+  it("switches tablist aria-orientation to horizontal on narrow viewports (<640px)", () => {
+    const origMatchMedia = window.matchMedia;
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches: query === "(max-width: 639px)",
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    try {
+      const handlers = makeHandlers();
+      render(<DesktopGuideDialog open {...handlers} />);
+      const tablist = screen.getByRole("tablist", { name: "教程章节" });
+      expect(tablist).toHaveAttribute("aria-orientation", "horizontal");
+    } finally {
+      window.matchMedia = origMatchMedia;
+    }
   });
 });

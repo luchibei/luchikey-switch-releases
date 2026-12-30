@@ -55,6 +55,7 @@ describe("HomeStudioSection", () => {
     expect(
       screen.getByText("画布创作、AI 生图与 Agent 协作"),
     ).toBeInTheDocument();
+    expect(screen.getByTestId("lk-studio-image-visual")).toBeInTheDocument();
 
     const buttons = screen.getAllByRole("button", { name: /打开|Open/ });
     expect(buttons).toHaveLength(2);
@@ -188,7 +189,10 @@ describe("StudioMenu", () => {
   });
 
   it("shows aria-busy and opening feedback while a studio launch is in flight", async () => {
-    let resolveLaunch!: (value: { outcome: string; fallbackKind: null }) => void;
+    let resolveLaunch!: (value: {
+      outcome: string;
+      fallbackKind: null;
+    }) => void;
     mockInvoke.mockImplementationOnce(
       () =>
         new Promise((resolve) => {

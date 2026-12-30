@@ -543,7 +543,14 @@ async function main() {
   );
 
   const ogOut = join(outDir, "og-switch-1200x630.png");
-  await renderOgCard(browserPath, masterSvg, ogOut);
+  const regenOg = process.argv.includes("--regen-og");
+  if (regenOg || !existsSync(ogOut)) {
+    await renderOgCard(browserPath, masterSvg, ogOut);
+  } else {
+    console.log(
+      "[skip] preserving curated og-switch-1200x630.png (pass --regen-og to overwrite with SVG fallback)",
+    );
+  }
 
   for (const name of ["icon-192.png", "icon-512.png", "icon-maskable-512.png", "og-switch-1200x630.png"]) {
     const info = readPngSize(join(outDir, name));

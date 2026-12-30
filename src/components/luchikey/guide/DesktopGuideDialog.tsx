@@ -33,6 +33,11 @@ import {
   DialogDescription,
   DialogTitle,
 } from "@/components/ui/dialog";
+import heroSwitchMonolith from "@/assets/visuals/hero-switch-monolith.webp";
+import guideSetupProtocol from "@/assets/visuals/guide-setup-protocol.webp";
+import guideRoutingBridge from "@/assets/visuals/guide-routing-bridge.webp";
+import guideTipsMigration from "@/assets/visuals/guide-tips-migration.webp";
+import guideFailoverShield from "@/assets/visuals/guide-failover-shield.webp";
 import { cn } from "@/lib/utils";
 import { getDesktopGuideCopy, type GuideActionId } from "./desktopGuideContent";
 import type { DesktopGuideChapterId } from "./guideIntent";
@@ -44,6 +49,36 @@ const CHAPTER_ICONS: Record<DesktopGuideChapterId, KitIcon> = {
   tips: Lightbulb,
   troubleshoot: Wrench,
 };
+
+const CHAPTER_HEROES: Record<DesktopGuideChapterId, string> = {
+  overview: heroSwitchMonolith,
+  setup: guideSetupProtocol,
+  routing: guideRoutingBridge,
+  tips: guideTipsMigration,
+  troubleshoot: guideFailoverShield,
+};
+
+function useNarrowGuideTabs(): boolean {
+  const [narrow, setNarrow] = useState(() =>
+    typeof window !== "undefined" && typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 639px)").matches
+      : false,
+  );
+  useEffect(() => {
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const mq = window.matchMedia("(max-width: 639px)");
+    const update = () => setNarrow(mq.matches);
+    update();
+    mq.addEventListener?.("change", update);
+    return () => mq.removeEventListener?.("change", update);
+  }, []);
+  return narrow;
+}
 
 export interface DesktopGuideDialogProps {
   open: boolean;
@@ -81,6 +116,7 @@ export function DesktopGuideDialog({
     [i18n.language, i18n.resolvedLanguage],
   );
   const [activeId, setActiveId] = useState<DesktopGuideChapterId>(chapterId);
+  const narrowTabs = useNarrowGuideTabs();
   const tabRefs = useRef<
     Partial<Record<DesktopGuideChapterId, HTMLButtonElement | null>>
   >({});
@@ -207,7 +243,7 @@ export function DesktopGuideDialog({
           <div
             role="tablist"
             aria-label={copy.ui.chapterListAria}
-            aria-orientation="vertical"
+            aria-orientation={narrowTabs ? "horizontal" : "vertical"}
             className="flex shrink-0 flex-row gap-1.5 overflow-x-auto border-b border-[var(--lk-line)] bg-[var(--lk-panel-2)] px-3 py-2.5 sm:w-[228px] sm:flex-col sm:overflow-x-hidden sm:overflow-y-auto sm:border-b-0 sm:border-e sm:p-3"
           >
             {copy.chapters.map((chapter, index) => {
@@ -278,6 +314,17 @@ export function DesktopGuideDialog({
               data-testid={`lk-guide-panel-${current.id}`}
               className="min-h-0 flex-auto overflow-y-auto px-6 py-5 focus:outline-none"
             >
+              <figure
+                data-testid="lk-guide-chapter-hero"
+                className="m-0 mb-4 aspect-[16/5] w-full overflow-hidden rounded-[16px] border border-[var(--lk-line-soft)] bg-[#09152f]"
+              >
+                <img
+                  src={CHAPTER_HEROES[current.id]}
+                  alt=""
+                  draggable={false}
+                  className="h-full w-full object-cover"
+                />
+              </figure>
               <p className="m-0 text-[11.5px] font-bold tracking-[0.02em] text-[var(--lk-link)]">
                 {current.eyebrow}
               </p>
@@ -391,6 +438,12 @@ export function DesktopGuideDialog({
                 >
                   {copy.ui.prevChapter}
                 </PillButton>
+                <span
+                  data-testid="lk-guide-chapter-counter"
+                  className="lk-num min-w-[38px] text-center text-[12px] font-semibold text-[var(--lk-ink-3)]"
+                >
+                  {activeIndex + 1} / {copy.chapters.length}
+                </span>
                 <PillButton
                   variant="outline"
                   size="sm"

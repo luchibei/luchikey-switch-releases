@@ -820,6 +820,22 @@ describe("TrayPanel window layout", () => {
     expect(screen.getByRole("tablist").parentElement).toHaveClass("hidden");
   });
 
+  it("links Config/Usage tabs to a matching role=tabpanel via aria-controls and aria-labelledby", async () => {
+    vi.mocked(trayPanelApi.state).mockResolvedValue(state);
+    vi.mocked(trayPanelApi.placement).mockResolvedValue(windows);
+    renderPanel();
+    await screen.findByRole("button", { name: /^Claude Code default/ });
+
+    const configTab = screen.getByRole("tab", {
+      name: windows.texts.configTab,
+    });
+    expect(configTab).toHaveAttribute("id", "tray-tab-config");
+    expect(configTab).toHaveAttribute("aria-controls", "tray-panel-config");
+    const panel = screen.getByRole("tabpanel");
+    expect(panel).toHaveAttribute("id", "tray-panel-config");
+    expect(panel).toHaveAttribute("aria-labelledby", "tray-tab-config");
+  });
+
   it("labels the checked row of an additive app as added, not in use", async () => {
     vi.mocked(trayPanelApi.state).mockResolvedValue({
       ...state,

@@ -34,13 +34,13 @@ export function Toaster() {
           warning: "[&_[data-icon]]:text-warning",
           info: "[&_[data-icon]]:text-fg-2",
           loading: "[&_[data-icon]]:text-fg-2",
-          // 关闭按钮在右上角，压在角上（RTL 时到左上角）
+          // 关闭按钮在右上角，压在角上（RTL 时到左上角）；扩至 24px 并以伪元素补足点击热区
           closeButton:
-            "absolute -end-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full border border-border bg-surface text-fg-2 shadow-v7-sm transition-colors hover:text-fg-1 [&>svg]:h-3 [&>svg]:w-3",
+            "absolute -end-2 -top-2 flex h-6 w-6 items-center justify-center rounded-full border border-border bg-surface text-fg-2 shadow-v7-sm before:absolute before:-inset-1.5 before:content-[''] motion-safe:transition-colors hover:text-fg-1 [&>svg]:h-3.5 [&>svg]:w-3.5",
           actionButton:
-            "h-6 shrink-0 rounded-control px-2 text-caption font-medium text-action-text transition-colors hover:bg-subtle",
+            "h-7 shrink-0 rounded-full px-2.5 text-caption font-medium text-action-text motion-safe:transition-colors hover:bg-subtle",
           cancelButton:
-            "h-6 shrink-0 rounded-control px-2 text-caption text-fg-2 transition-colors hover:bg-subtle",
+            "h-7 shrink-0 rounded-full px-2.5 text-caption text-fg-2 motion-safe:transition-colors hover:bg-subtle",
         },
       }}
     />

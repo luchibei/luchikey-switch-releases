@@ -243,11 +243,31 @@ describe("LuchiKeyWhatsNewDialog", () => {
 
     const dialog = await screen.findByRole("dialog");
     expect(dialog).toHaveTextContent(/1\.0\.73/);
+    expect(screen.getByTestId("lk-whats-new-hero")).toBeInTheDocument();
     const cards = dialog.querySelectorAll("li");
     expect(cards.length).toBeGreaterThan(0);
     for (const card of cards) {
       expect(card.className).toContain("lk-panel");
       expect(card.className).not.toContain("bg-muted/40");
     }
+  });
+
+  it("renders a top-right close button that dismisses the dialog and records the version", async () => {
+    window.localStorage.setItem(LUCHIKEY_WHATS_NEW_STORAGE_KEY, "1.0.77");
+    getVersionMock.mockResolvedValue("1.0.78");
+    const user = userEvent.setup();
+
+    render(<LuchiKeyWhatsNewDialog />);
+
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    const closeBtn = screen.getByRole("button", { name: /关闭|Close/i });
+    await user.click(closeBtn);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    });
+    expect(window.localStorage.getItem(LUCHIKEY_WHATS_NEW_STORAGE_KEY)).toBe(
+      "1.0.78",
+    );
   });
 });

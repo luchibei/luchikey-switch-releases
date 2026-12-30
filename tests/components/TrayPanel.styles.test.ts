@@ -68,7 +68,7 @@ describe("TrayPanel backgrounds stay scoped to each platform", () => {
     (dark) => {
       const style = cardFor("linux", dark, "wayland-blur");
       expect(style.backgroundColor).toBe(
-        dark ? "rgba(28, 34, 54, 0.9)" : "rgba(243, 245, 251, 0.94)",
+        dark ? "rgba(28, 34, 54, 0.92)" : "rgba(243, 245, 251, 0.94)",
       );
       expect(style.getPropertyValue("backdrop-filter")).not.toContain("blur(");
       expect(getComputedStyle(canvas).backgroundColor).toBe("rgba(0, 0, 0, 0)");
@@ -76,11 +76,11 @@ describe("TrayPanel backgrounds stay scoped to each platform", () => {
   );
 
   it.each([false, true])(
-    "preserves the macOS overlay on native glass with >=4.5:1 reverse-polarity opacity (dark=%s)",
+    "preserves the macOS overlay on native glass with >=5.1:1 reverse-polarity opacity (dark=%s)",
     (dark) => {
       const style = cardFor("macos", dark);
       expect(style.backgroundColor).toBe(
-        dark ? "rgba(28, 34, 54, 0.9)" : "rgba(243, 245, 251, 0.94)",
+        dark ? "rgba(28, 34, 54, 0.92)" : "rgba(243, 245, 251, 0.94)",
       );
       expect(style.boxShadow).toContain("0 6px 16px");
       expect(getComputedStyle(root).backgroundColor).toBe("rgba(0, 0, 0, 0)");
@@ -142,10 +142,23 @@ describe("TrayPanel & UsageTab translucent glass WCAG AA / 1.4.11 contracts (A-8
       '"text-foreground/75 hover:text-foreground"',
     );
 
-    // 1e: QuotaMeter dark fills use red-400/blue-400 (>= 3.0:1 on dark glass track), never opaque red-500/blue-500
+    // 1e: QuotaMeter dark fills use red-400/#6f95ff (>= 4.2:1 on dark glass track), never opaque red-500/blue-500
     expect(trayPanelTsx).not.toMatch(/dark:bg-red-500(?![/\w-])/);
     expect(trayPanelTsx).not.toMatch(/dark:bg-blue-500(?![/\w-])/);
     expect(trayPanelTsx).toContain("bg-red-600 dark:bg-red-400");
-    expect(trayPanelTsx).toContain("bg-blue-600 dark:bg-blue-400");
+    expect(trayPanelTsx).toContain("bg-blue-600 dark:bg-[#6f95ff]");
+    expect(usageTabTsx).toContain("bg-blue-600 dark:bg-[#6f95ff]");
+
+    // 1f: Tray panel imports shared bundled @font-face and keeps >=5.1:1 muted-foreground contrast tokens
+    const trayEntryCss = readFileSync(
+      resolve(__dirname, "../../src/tray-panel/tray-entry.css"),
+      "utf8",
+    );
+    expect(trayEntryCss).toContain('@import "../styles/lk-fonts.css"');
+    expect(trayEntryCss).toContain("--muted-foreground: 225.8 19% 38%;");
+    expect(trayEntryCss).toContain("--muted-foreground: 223.3 28% 76%;");
+    expect(stylesheet.textContent ?? "").toContain(
+      "--tp-chart-accent: #0369a1;",
+    );
   });
 });

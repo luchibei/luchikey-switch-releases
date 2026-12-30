@@ -281,13 +281,18 @@ describe("tray panel UsageTab", () => {
     expect(container.textContent).not.toContain("NaN%");
     expect(screen.getByText("--")).toBeInTheDocument();
 
-    // 未选中的分段按钮使用 text-foreground/75 确保浅色与深色对比度均 >= 4.5:1
-    const unselectedTabs = screen
-      .getAllByRole("tab")
-      .filter((tab) => tab.getAttribute("aria-selected") === "false");
-    expect(unselectedTabs.length).toBeGreaterThan(0);
-    for (const tab of unselectedTabs) {
-      expect(tab.className).toContain("text-foreground/75");
+    // Segmented controls use role="group" + aria-pressed (no orphaned tablist) with >=4.5:1 inactive contrast
+    expect(screen.queryByRole("tablist")).toBeNull();
+    const groups = screen.getAllByRole("group");
+    expect(groups.length).toBeGreaterThanOrEqual(2);
+    const unselectedButtons = groups
+      .flatMap((group) =>
+        Array.from(group.querySelectorAll<HTMLButtonElement>("button")),
+      )
+      .filter((btn) => btn.getAttribute("aria-pressed") === "false");
+    expect(unselectedButtons.length).toBeGreaterThan(0);
+    for (const btn of unselectedButtons) {
+      expect(btn.className).toContain("text-foreground/75");
     }
   });
 

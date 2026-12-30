@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
-import { ArrowUpRight, MessagesSquare, Sparkles } from "lucide-react";
+import { ArrowUpRight, MessagesSquare } from "lucide-react";
+import studioLosslessLens from "@/assets/visuals/studio-lossless-lens.webp";
 import { PillButton, RoundBadge } from "@/components/luchikey/kit";
 import { HomeSection } from "../home/HomeSection";
 import { useOpenStudio } from "./useOpenStudio";
@@ -26,10 +27,21 @@ export function HomeStudioSection() {
       <div className="grid gap-3.5 sm:grid-cols-2">
         <div
           data-testid="lk-studio-card-image"
-          className="lk-row flex items-center justify-between gap-3 rounded-[20px] p-4"
+          className="lk-row flex items-center justify-between gap-3 rounded-[20px] p-4 motion-safe:transition-[box-shadow,border-color,transform] motion-safe:duration-150 hover:shadow-[var(--lk-shadow-raised)]"
         >
           <div className="flex min-w-0 items-center gap-3">
-            <RoundBadge tone="purple" size={40} icon={Sparkles} />
+            <span
+              data-testid="lk-studio-image-visual"
+              aria-hidden="true"
+              className="relative h-11 w-11 shrink-0 overflow-hidden rounded-[13px] bg-[#09152f] ring-1 ring-inset ring-black/10 dark:ring-white/15"
+            >
+              <img
+                src={studioLosslessLens}
+                alt=""
+                draggable={false}
+                className="h-full w-full object-cover"
+              />
+            </span>
             <div className="min-w-0">
               <div
                 title={t("luchikey.studio.imageTitle")}
@@ -59,10 +71,10 @@ export function HomeStudioSection() {
 
         <div
           data-testid="lk-studio-card-chat"
-          className="lk-row flex items-center justify-between gap-3 rounded-[20px] p-4"
+          className="lk-row flex items-center justify-between gap-3 rounded-[20px] p-4 motion-safe:transition-[box-shadow,border-color,transform] motion-safe:duration-150 hover:shadow-[var(--lk-shadow-raised)]"
         >
           <div className="flex min-w-0 items-center gap-3">
-            <RoundBadge tone="cyan" size={40} icon={MessagesSquare} />
+            <RoundBadge tone="cyan" size={44} icon={MessagesSquare} />
             <div className="min-w-0">
               <div
                 title={t("luchikey.studio.chatTitle")}

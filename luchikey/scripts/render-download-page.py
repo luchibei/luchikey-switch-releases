@@ -550,7 +550,7 @@ def build_html(
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>下载 LuchiKey v{ver_esc} — 桌面客户端</title>
-  <meta name="description" content="下载 LuchiKey 桌面客户端 v{ver_esc}：查看余额、管理 API Key，一键切换 Claude Code、Codex 与 Gemini CLI 配置。">
+  <meta name="description" content="下载 LuchiKey 桌面客户端 v{ver_esc}：查看余额、管理 API Key，一键切换 Claude Desktop、Claude Code、Codex 与 Gemini CLI 配置。">
   <meta name="theme-color" content="#f3f5fb" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#0f1424" media="(prefers-color-scheme: dark)">
   <link rel="canonical" href="{canonical_esc}">
@@ -564,7 +564,7 @@ def build_html(
   <meta property="og:image:alt" content="LuchiKey Switch 桌面客户端下载">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="下载 LuchiKey v{ver_esc} — 桌面客户端">
-  <meta name="twitter:description" content="查余额、管 API Key，一键切换 Claude Code、Codex 与 Gemini CLI。">
+  <meta name="twitter:description" content="查余额、管 API Key，一键切换 Claude Desktop、Claude Code、Codex 与 Gemini CLI。">
   <meta name="twitter:image" content="{og_image_esc}">
   <link rel="dns-prefetch" href="https://luchikeyai.com">
   <link rel="manifest" href="./manifest.webmanifest">
@@ -1310,6 +1310,52 @@ def build_html(
       color: var(--lk-ink-3);
     }}
 
+    .showcase-panel {{
+      margin-top: 26px;
+      padding: 18px;
+      border-radius: 22px;
+      background: var(--lk-panel-2);
+      border: 1px solid var(--lk-line);
+    }}
+
+    .showcase-head {{
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      flex-wrap: wrap;
+      gap: 8px 16px;
+      margin-bottom: 14px;
+    }}
+
+    .showcase-head h2 {{
+      margin: 0;
+      font-size: 16px;
+      font-weight: 800;
+      color: var(--lk-ink-1);
+    }}
+
+    .showcase-head p {{
+      margin: 0;
+      font-size: 13px;
+      color: var(--lk-ink-3);
+    }}
+
+    .showcase-frame {{
+      margin: 0;
+      border-radius: 16px;
+      overflow: hidden;
+      background: #09152f;
+      border: 1px solid var(--lk-line);
+      aspect-ratio: 1200 / 680;
+    }}
+
+    .showcase-frame img {{
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+    }}
+
     @media (max-width: 820px) {{
       .shell {{
         padding: 14px 12px 32px;
@@ -1384,7 +1430,7 @@ def build_html(
           </span>
           <h1>下载 LuchiKey 桌面客户端</h1>
           <p class="lead">
-            在一个轻量桌面应用中查看中转站余额、创建与管理 API Key，并一键切换 Claude Code、Codex 与 Gemini CLI 配置。所有安装包均托管于 LuchiKey 自建静态加速源。
+            在一个轻量桌面应用中查看中转站余额、创建与管理 API Key，并一键切换 Claude Desktop、Claude Code、Codex 与 Gemini CLI 配置。所有安装包均托管于 LuchiKey 自建静态加速源。
           </p>
 
           <div class="cta-group">
@@ -1479,6 +1525,24 @@ def build_html(
           </div>
         </aside>
       </div>
+
+      <section class="showcase-panel" id="lk-showcase-panel" aria-label="客户端界面预览">
+        <div class="showcase-head">
+          <h2>客户端界面预览</h2>
+          <p>一屏掌控余额、API Key 与四款主力工具的中转 / 官方无感切换</p>
+        </div>
+        <figure class="showcase-frame">
+          <img
+            src="./switch-showcase.webp"
+            alt="LuchiKey Switch 桌面客户端界面预览：左侧会员卡包与导航，右侧 Claude Desktop、Claude Code、Codex、Gemini CLI 工具切换卡"
+            width="1200"
+            height="680"
+            loading="lazy"
+            decoding="async"
+            onerror="var p=document.getElementById('lk-showcase-panel');if(p)p.hidden=true;"
+          >
+        </figure>
+      </section>
 
       <section class="verify-section" aria-label="完整性校验">
         <div class="verify-head">

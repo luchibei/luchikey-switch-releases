@@ -553,7 +553,7 @@ export const ProviderCard = memo(function ProviderCard({
     <div
       data-tour="provider-card"
       className={cn(
-        "group relative rounded-panel border transition-[border-color,box-shadow,background-color] duration-150",
+        "group relative rounded-panel border motion-safe:transition-[border-color,box-shadow,background-color] motion-safe:duration-150",
         presentation.tone
           ? TONE_CLASS[presentation.tone]
           : "border-border bg-surface hover:border-border-strong hover:shadow-v7-sm",
@@ -565,7 +565,7 @@ export const ProviderCard = memo(function ProviderCard({
           <button
             type="button"
             className={cn(
-              "flex h-6 w-4 shrink-0 cursor-grab items-center justify-center text-fg-3 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing",
+              "flex h-7 w-5 shrink-0 cursor-grab items-center justify-center rounded text-fg-3 opacity-35 motion-safe:transition-opacity group-hover:opacity-100 focus-visible:opacity-100 active:cursor-grabbing",
               dragHandleProps.isDragging && "cursor-grabbing opacity-100",
             )}
             aria-label={t("provider.dragHandle")}

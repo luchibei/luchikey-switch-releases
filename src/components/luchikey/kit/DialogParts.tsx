@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
-import { CircleAlert } from "lucide-react";
+import { CircleAlert, X } from "lucide-react";
+import { IconCircleButton } from "./IconCircleButton";
 import { RoundBadge } from "./RoundBadge";
 import type { BadgeTone, KitIcon } from "./types";
 import {
@@ -17,22 +18,26 @@ import {
 /** 表单不长的对话框比上游默认的窄一点 */
 export const NARROW_DIALOG_CLASS = "max-w-[460px]";
 
-/** 对话框顶部：44px 圆形图标 + 标题 + 一行说明 */
+/** 对话框顶部：44px 圆形图标 + 标题 + 一行说明；可选右上角关闭按钮 */
 export function DialogHeading({
   icon,
   tone = "blue",
   title,
   description,
+  onClose,
+  closeLabel = "Close",
 }: {
   icon: KitIcon;
   tone?: BadgeTone;
   title: ReactNode;
   description: ReactNode;
+  onClose?: () => void;
+  closeLabel?: string;
 }) {
   return (
     <DialogHeader className="flex-row items-center gap-3.5 border-b border-[var(--lk-line)] px-7 pb-3.5 pt-6">
       <RoundBadge icon={icon} tone={tone} size={44} />
-      <div className="min-w-0">
+      <div className="min-w-0 flex-1">
         <DialogTitle className="break-words text-page font-extrabold leading-6 tracking-[-0.01em] text-[var(--lk-ink-1)] [overflow-wrap:anywhere]">
           {title}
         </DialogTitle>
@@ -40,6 +45,17 @@ export function DialogHeading({
           {description}
         </DialogDescription>
       </div>
+      {onClose && (
+        <IconCircleButton
+          aria-label={closeLabel}
+          title=""
+          icon={X}
+          variant="ghost"
+          size={32}
+          className="-me-2 self-start"
+          onClick={onClose}
+        />
+      )}
     </DialogHeader>
   );
 }
