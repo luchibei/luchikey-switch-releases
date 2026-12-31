@@ -299,6 +299,12 @@ mod tests {
             .map_err(|error| error.as_str().unwrap_or_default().to_string())
     }
 
+    const LOCAL_APP_URL: &str = if cfg!(windows) {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    };
+
     #[test]
     fn app_page_can_call_commands() {
         let app = mock_app();
@@ -306,35 +312,39 @@ mod tests {
             .build()
             .unwrap();
         assert_eq!(
-            call(&main, Some("tauri://localhost"), "tauri://localhost"),
+            call(&main, Some(LOCAL_APP_URL), LOCAL_APP_URL),
             Ok("pong".to_string())
         );
-        let expected_windows_origin = if cfg!(windows) {
-            Ok("pong".to_string())
-        } else {
-            Err(DENIED_MESSAGE.to_string())
-        };
-        assert_eq!(
-            call(
+        // postMessage 通道没有 Origin 头：看 webview 当前的地址
+        assert_eq!(call(&main, None, LOCAL_APP_URL), Ok("pong".to_string()));
+        #[cfg(windows)]
+        {
+            assert_eq!(
+                call(
+                    &main,
+                    Some("https://tauri.localhost"),
+                    "https://tauri.localhost"
+                ),
+                Ok("pong".to_string())
+            );
+            // Tauri 2.11+（CVE-2026-42184 修复）在 Windows 下仅视 http(s)://tauri.localhost 为本地源
+            assert!(call(&main, Some("tauri://localhost"), "tauri://localhost").is_err());
+        }
+        #[cfg(not(windows))]
+        {
+            assert!(call(
                 &main,
                 Some("http://tauri.localhost"),
                 "http://tauri.localhost"
-            ),
-            expected_windows_origin
-        );
-        assert_eq!(
-            call(
+            )
+            .is_err());
+            assert!(call(
                 &main,
                 Some("https://tauri.localhost"),
                 "https://tauri.localhost"
-            ),
-            expected_windows_origin
-        );
-        // postMessage 通道没有 Origin 头：看 webview 当前的地址
-        assert_eq!(
-            call(&main, None, "tauri://localhost"),
-            Ok("pong".to_string())
-        );
+            )
+            .is_err());
+        }
     }
 
     #[test]
@@ -343,16 +353,15 @@ mod tests {
         let main = WebviewWindowBuilder::new(&app, "main", WebviewUrl::App("index.html".into()))
             .build()
             .unwrap();
+        // Tauri 2.11+ 框架层 ACL 会先拦截非本地 request.url
+        assert!(call(
+            &main,
+            Some("https://sub2api.luchikey.com"),
+            "https://sub2api.luchikey.com"
+        )
+        .is_err());
         assert_eq!(
-            call(
-                &main,
-                Some("https://sub2api.luchikey.com"),
-                "https://sub2api.luchikey.com"
-            ),
-            Err(DENIED_MESSAGE.to_string())
-        );
-        assert_eq!(
-            call(&main, Some("not a url"), "tauri://localhost"),
+            call(&main, Some("not a url"), LOCAL_APP_URL),
             Err(DENIED_MESSAGE.to_string())
         );
     }
@@ -370,12 +379,16 @@ mod tests {
         .build()
         .unwrap();
         for forged in ["tauri://localhost", "http://tauri.localhost"] {
-            assert_eq!(
-                call(&remote, Some(forged), "https://sub2api.luchikey.com/keys"),
-                Err(DENIED_MESSAGE.to_string()),
+            assert!(
+                call(&remote, Some(forged), "https://sub2api.luchikey.com/keys").is_err(),
                 "forged Origin {forged} must not be trusted"
             );
         }
+        // 纵深防御：即使 request.url 与 Origin 均伪造为 LOCAL_APP_URL，ipc_guard 仍按 webview 实际地址拒绝
+        assert_eq!(
+            call(&remote, Some(LOCAL_APP_URL), LOCAL_APP_URL),
+            Err(DENIED_MESSAGE.to_string())
+        );
     }
 
     #[test]
@@ -388,8 +401,9 @@ mod tests {
         )
         .build()
         .unwrap();
+        assert!(call(&remote, None, "https://sub2api.luchikey.com/keys").is_err());
         assert_eq!(
-            call(&remote, None, "https://sub2api.luchikey.com/keys"),
+            call(&remote, None, LOCAL_APP_URL),
             Err(DENIED_MESSAGE.to_string())
         );
     }
@@ -405,7 +419,7 @@ mod tests {
         .build()
         .unwrap();
         assert_eq!(
-            call(&console, Some("tauri://localhost"), "tauri://localhost"),
+            call(&console, Some(LOCAL_APP_URL), LOCAL_APP_URL),
             Err(DENIED_MESSAGE.to_string())
         );
     }
@@ -420,6 +434,7 @@ mod tests {
         )
         .build()
         .unwrap();
+        let tray_page = format!("{LOCAL_APP_URL}/tray-panel.html");
         for (cmd, expected) in [
             ("tray_panel_state", "ok"),
             ("tray_panel_retry_quota", "retry-ok"),
@@ -428,24 +443,14 @@ mod tests {
             ("relay_tray_subscriptions_summary", "subs-ok"),
         ] {
             assert_eq!(
-                call_cmd(
-                    &tray_panel,
-                    cmd,
-                    Some("tauri://localhost"),
-                    "tauri://localhost/tray-panel.html",
-                ),
+                call_cmd(&tray_panel, cmd, Some(LOCAL_APP_URL), &tray_page),
                 Ok(expected.to_string()),
                 "allowlisted read-only command `{cmd}` must succeed from tray-panel"
             );
         }
         for rejected in ["ping", "relay_call"] {
             assert_eq!(
-                call_cmd(
-                    &tray_panel,
-                    rejected,
-                    Some("tauri://localhost"),
-                    "tauri://localhost/tray-panel.html",
-                ),
+                call_cmd(&tray_panel, rejected, Some(LOCAL_APP_URL), &tray_page),
                 Err(DENIED_MESSAGE.to_string()),
                 "`{rejected}` must be rejected from tray-panel"
             );

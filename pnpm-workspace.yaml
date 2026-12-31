@@ -1,5 +1,9 @@
 packages: []
 
+overrides:
+  # 2026-12-31 OSV-Scanner P0 安全补丁（recharts 传递依赖）
+  es-toolkit: '>=1.53.1'
+
 onlyBuiltDependencies:
   - '@tailwindcss/oxide'
   - esbuild
