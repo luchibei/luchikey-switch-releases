@@ -949,7 +949,7 @@ mod diagnostic_bundle_tests {
         let mut names = Vec::new();
         for idx in 0..archive.len() {
             let mut entry = archive.by_index(idx).unwrap();
-            let name = entry.name().to_string();
+            let name = entry.name().unwrap().to_string();
             let mut content = String::new();
             std::io::Read::read_to_string(&mut entry, &mut content).unwrap();
             assert!(!content.contains("secret-bearer-xyz"), "{name}: {content}");
@@ -1003,7 +1003,7 @@ mod diagnostic_bundle_tests {
         let mut names = Vec::new();
         for idx in 0..archive.len() {
             let mut entry = archive.by_index(idx).unwrap();
-            let name = entry.name().to_string();
+            let name = entry.name().unwrap().to_string();
             let mut content = String::new();
             std::io::Read::read_to_string(&mut entry, &mut content).unwrap();
             assert!(!content.contains("SHOULD-NOT-LEAK-VIA-SYMLINK"), "{name}");

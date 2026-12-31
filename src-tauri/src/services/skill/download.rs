@@ -687,7 +687,7 @@ impl SkillService {
     ) -> Result<()> {
         let root_name = if !archive.is_empty() {
             let first_file = archive.by_index(0)?;
-            let name = first_file.name();
+            let name = first_file.name()?;
             name.split('/').next().unwrap_or("").to_string()
         } else {
             return Err(anyhow::anyhow!(format_skill_error(
@@ -716,11 +716,24 @@ impl SkillService {
 
         for i in 0..archive.len() {
             let mut file = archive.by_index(i)?;
+            let raw_name = match file.name() {
+                Ok(name) => name.into_owned(),
+                Err(_) => {
+                    log::warn!("跳过名称非法的压缩包条目: #{i}");
+                    continue;
+                }
+            };
+            // zip v9 的 `enclosed_name()` 会在解析时用 `out_path.pop()` 消解 `..`，
+            // 因此必须在调用前检查原始条目名，防止含 `..` 的条目被静默重定位。
+            if raw_name.split(['/', '\\']).any(|seg| seg == "..") {
+                log::warn!("跳过越界的压缩包条目: {raw_name}");
+                continue;
+            }
             // 第一道：enclosed_name() 拒绝绝对路径、盘符前缀，以及净深度为负
             // （即逃出归档自身根目录）的条目。skill 仓库可由 deeplink 添加，
             // 压缩包内容属第三方可控输入。
             let Some(safe_path) = file.enclosed_name() else {
-                log::warn!("跳过不安全的压缩包条目: {}", file.name());
+                log::warn!("跳过不安全的压缩包条目: {raw_name}");
                 continue;
             };
 
@@ -729,16 +742,12 @@ impl SkillService {
                 continue;
             };
 
-            // 第二道：enclosed_name() 的保证是相对**归档根**的，且它不规范化路径
-            // ——`..` 会原样留在返回值里。上面剥掉 root_name 等于花掉一级深度预算，
-            // 于是 `repo-main/../evil` 这类条目仍能落到 dest 之外（Unix 逃一层；
-            // Windows 上 root_name 可含反斜杠而被当作多段，逃逸深度随之放大）。
-            // 因此 join 之前必须对**实际使用的相对路径**再验一次。
+            // 第二道：join 之前对实际使用的相对路径再验一次 ParentDir。
             if relative_path
                 .components()
                 .any(|c| matches!(c, Component::ParentDir))
             {
-                log::warn!("跳过越界的压缩包条目: {}", file.name());
+                log::warn!("跳过越界的压缩包条目: {raw_name}");
                 continue;
             }
 
@@ -750,7 +759,10 @@ impl SkillService {
 
             if file.is_symlink() {
                 let Some(target) = Self::read_symlink_target(&mut file, &mut total_bytes)? else {
-                    log::warn!("跳过目标不合法的 symlink 条目: {}", file.name());
+                    log::warn!(
+                        "跳过目标不合法的 symlink 条目: {}",
+                        file.name().as_deref().unwrap_or("<invalid-name>")
+                    );
                     continue;
                 };
                 symlinks.push((outpath, target));
