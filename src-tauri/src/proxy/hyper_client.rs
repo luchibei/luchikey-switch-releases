@@ -379,6 +379,7 @@ pub(crate) fn clear_raw_pool() {
 ///
 /// `log_display` is a caller-supplied, already-sanitized string used only for
 /// logging; this layer never derives a log value from the raw `uri`.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub async fn send_request(
     uri: http::Uri,
@@ -389,6 +390,32 @@ pub async fn send_request(
     body: impl Into<Bytes>,
     timeout: std::time::Duration,
     proxy_url: Option<&str>,
+) -> Result<ProxyResponse, ProxyError> {
+    send_request_with_fallback_policy(
+        uri,
+        log_display,
+        method,
+        headers,
+        original_extensions,
+        body,
+        timeout,
+        proxy_url,
+        proxy_url.is_none(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn send_request_with_fallback_policy(
+    uri: http::Uri,
+    log_display: &str,
+    method: http::Method,
+    headers: http::HeaderMap,
+    original_extensions: http::Extensions,
+    body: impl Into<Bytes>,
+    timeout: std::time::Duration,
+    proxy_url: Option<&str>,
+    allow_dead_local_proxy_fallback: bool,
 ) -> Result<ProxyResponse, ProxyError> {
     let started = tokio::time::Instant::now();
     let body: Bytes = body.into();
@@ -413,7 +440,15 @@ pub async fn send_request(
     if has_cases || proxy_url.is_some() {
         let result = tokio::time::timeout(
             timeout,
-            send_raw_request(&uri, &method, &headers, &original_cases, &body, proxy_url),
+            send_raw_request(
+                &uri,
+                &method,
+                &headers,
+                &original_cases,
+                &body,
+                proxy_url,
+                allow_dead_local_proxy_fallback,
+            ),
         )
         .await
         .map_err(|_| ProxyError::Timeout(format!("请求超时: {}s", timeout.as_secs())))?;
@@ -580,6 +615,7 @@ async fn send_raw_request(
     original_cases: &OriginalHeaderCases,
     body: &[u8],
     proxy_url: Option<&str>,
+    allow_dead_local_proxy_fallback: bool,
 ) -> Result<ProxyResponse, RawExchangeError> {
     let resolved_proxy;
     let proxy_url = match proxy_url {
@@ -634,9 +670,10 @@ async fn send_raw_request(
 
     match result {
         Err(RawExchangeError::Final(err))
-            if proxy_url.is_some_and(|p| {
-                super::http_client::is_loopback_url(p) && is_proxy_tcp_connection_refused(&err)
-            }) =>
+            if allow_dead_local_proxy_fallback
+                && proxy_url.is_some_and(|p| {
+                    super::http_client::is_loopback_url(p) && is_proxy_tcp_connection_refused(&err)
+                }) =>
         {
             if let Some(proxy) = proxy_url {
                 log::warn!(

@@ -2107,7 +2107,6 @@ impl RequestForwarder {
                             effective_deadline.is_some_and(|at| at <= tokio::time::Instant::now());
                         // 显式代理（全局或供应商级）不可达时绝不静默回退到系统代理/直连
                         let candidate = if !has_explicit_proxy
-                            && effective_proxy_url.is_none()
                             && candidate_generation.is_none()
                             && !deadline_passed
                             && is_stale_system_proxy_refusal(&error, url)
@@ -2159,7 +2158,7 @@ impl RequestForwarder {
             let redacted_target = target_for_log
                 .map(std::borrow::Cow::Borrowed)
                 .unwrap_or_else(|| std::borrow::Cow::Owned(crate::redact_url_for_log(url)));
-            let send = crate::proxy::hyper_client::send_request(
+            let send = crate::proxy::hyper_client::send_request_with_fallback_policy(
                 uri.clone(),
                 redacted_target.as_ref(),
                 method.clone(),
@@ -2168,6 +2167,7 @@ impl RequestForwarder {
                 body,
                 send_timeout,
                 effective_proxy_url.as_deref(),
+                !has_explicit_proxy,
             );
             let sent = if let Some(deadline) = effective_deadline {
                 tokio::time::timeout_at(deadline, send).await.map_err(|_| {

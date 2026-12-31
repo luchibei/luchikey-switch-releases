@@ -855,10 +855,8 @@ impl SkillService {
             let file_type = meta.file_type();
 
             if file_type.is_symlink() {
-                let Ok(target) = fs::canonicalize(&path) else {
-                    log::warn!("跳过无法解析的符号链接: {}", path.display());
-                    continue;
-                };
+                let target = fs::canonicalize(&path)
+                    .map_err(|error| anyhow!("failed to copy {}: {error}", path.display()))?;
                 if !target.starts_with(canonical_root) {
                     log::warn!(
                         "跳过指向 Skill 根目录之外的符号链接: {} -> {}",
