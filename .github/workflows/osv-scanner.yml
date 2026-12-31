@@ -1,0 +1,51 @@
+name: OSV-Scanner
+
+on:
+  pull_request:
+    branches: [main, "luchikey/main"]
+    paths:
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - "osv-scanner.toml"
+      - ".github/workflows/osv-scanner.yml"
+  push:
+    branches: [main, "luchikey/main"]
+    paths:
+      - "package.json"
+      - "pnpm-lock.yaml"
+      - "src-tauri/Cargo.toml"
+      - "src-tauri/Cargo.lock"
+      - "osv-scanner.toml"
+      - ".github/workflows/osv-scanner.yml"
+  schedule:
+    - cron: "17 20 * * 0" # 周一 04:17（北京时间），错开 ci.yml
+  workflow_dispatch:
+
+# Reusable workflow declares these three permissions even when upload-sarif is false.
+permissions:
+  actions: read
+  contents: read
+  security-events: write
+
+concurrency:
+  group: osv-scanner-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # PR 增量扫描：仅拦截当前 PR 新引入的已知漏洞，避免存量噪音阻塞日常 PR
+  scan-pr:
+    if: github.repository == 'luchibei/luchikey-switch' && github.event_name == 'pull_request'
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable-pr.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    with:
+      upload-sarif: false
+      fail-on-vuln: true
+
+  # 全量巡检（push / 每周定时 / 手动）：输出完整报告与 SARIF artifact，暂不阻塞发版
+  scan-full:
+    if: github.repository == 'luchibei/luchikey-switch' && github.event_name != 'pull_request'
+    uses: google/osv-scanner-action/.github/workflows/osv-scanner-reusable.yml@b063649de1d90608953d3544d68935524358a428 # v2.8.1
+    with:
+      upload-sarif: false
+      fail-on-vuln: false
