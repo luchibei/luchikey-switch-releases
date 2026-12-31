@@ -1235,8 +1235,9 @@ impl RequestForwarder {
         request_is_streaming: bool,
         preserve_exact_header_case: bool,
         deadline: Option<tokio::time::Instant>,
+        provider_proxy_url: Option<&str>,
     ) -> Result<ProxyResponse, ProxyError> {
-        self.send_upstream_with_policy_host(
+        self.send_upstream_with_policy_host_and_proxy(
             url,
             target_for_log,
             method,
@@ -1247,10 +1248,12 @@ impl RequestForwarder {
             preserve_exact_header_case,
             deadline,
             None,
+            provider_proxy_url,
         )
         .await
     }
 
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn send_upstream_with_policy_host(
         &self,
@@ -1264,6 +1267,37 @@ impl RequestForwarder {
         preserve_exact_header_case: bool,
         deadline: Option<tokio::time::Instant>,
         compression_policy_host_override: Option<&str>,
+    ) -> Result<ProxyResponse, ProxyError> {
+        self.send_upstream_with_policy_host_and_proxy(
+            url,
+            target_for_log,
+            method,
+            headers,
+            extensions,
+            body_bytes,
+            request_is_streaming,
+            preserve_exact_header_case,
+            deadline,
+            compression_policy_host_override,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) async fn send_upstream_with_policy_host_and_proxy(
+        &self,
+        url: &str,
+        target_for_log: &str,
+        method: &http::Method,
+        headers: http::HeaderMap,
+        extensions: &Extensions,
+        body_bytes: impl Into<UpstreamBody>,
+        request_is_streaming: bool,
+        preserve_exact_header_case: bool,
+        deadline: Option<tokio::time::Instant>,
+        compression_policy_host_override: Option<&str>,
+        provider_proxy_url: Option<&str>,
     ) -> Result<ProxyResponse, ProxyError> {
         let body_bytes = body_bytes.into();
         let uri: http::Uri = url.parse().map_err(|e| {
@@ -1297,6 +1331,7 @@ impl RequestForwarder {
                     request_is_streaming,
                     preserve_exact_header_case,
                     deadline,
+                    provider_proxy_url,
                     Some(
                         |family: String, cfg_idx: usize, failed_idx: usize, budget: Duration| async move {
                             crate::proxy::http_client::race_luchikey_mirrors_health_excluding_await(
@@ -1334,6 +1369,7 @@ impl RequestForwarder {
             request_is_streaming,
             preserve_exact_header_case,
             deadline,
+            provider_proxy_url,
         ))
         .await
     }
@@ -1423,6 +1459,7 @@ impl RequestForwarder {
             request_is_streaming,
             preserve_exact_header_case,
             deadline,
+            None,
             mirror_racer,
         )
         .await
@@ -1440,6 +1477,7 @@ impl RequestForwarder {
         request_is_streaming: bool,
         preserve_exact_header_case: bool,
         deadline: Option<tokio::time::Instant>,
+        provider_proxy_url: Option<&str>,
     ) -> Result<ProxyResponse, ProxyError> {
         self.send_upstream_candidates_with_racer(
             candidates,
@@ -1451,6 +1489,7 @@ impl RequestForwarder {
             request_is_streaming,
             preserve_exact_header_case,
             deadline,
+            provider_proxy_url,
             None::<fn(String, usize, usize, Duration) -> std::future::Ready<Option<usize>>>,
         )
         .await
@@ -1468,6 +1507,7 @@ impl RequestForwarder {
         request_is_streaming: bool,
         preserve_exact_header_case: bool,
         deadline: Option<tokio::time::Instant>,
+        provider_proxy_url: Option<&str>,
         mirror_racer: Option<F>,
     ) -> Result<ProxyResponse, ProxyError>
     where
@@ -1718,6 +1758,7 @@ impl RequestForwarder {
                     effective_deadline,
                     send_timeout,
                     use_fast_connect,
+                    provider_proxy_url,
                 )
                 .await;
 
@@ -1805,6 +1846,7 @@ impl RequestForwarder {
                                         effective_deadline,
                                         retry_timeout,
                                         false,
+                                        provider_proxy_url,
                                     )
                                     .await
                                 }
@@ -1983,13 +2025,19 @@ impl RequestForwarder {
         effective_deadline: Option<tokio::time::Instant>,
         send_timeout: std::time::Duration,
         use_fast_connect: bool,
+        provider_proxy_url: Option<&str>,
     ) -> Result<ProxyResponse, SendFailure> {
         let luchikey_h2_exempt = uri.host().is_some_and(is_luchikey_gateway_host);
         let pool = crate::proxy::http_client::UploadPool::for_body_len(body.len());
         let uri_host = uri.host().map(str::to_string);
+        let has_explicit_proxy = provider_proxy_url
+            .map(str::trim)
+            .is_some_and(|s| !s.is_empty())
+            || crate::proxy::http_client::get_current_proxy_url().is_some();
         let (effective_proxy_url, pooled_client) =
-            crate::proxy::http_client::forwarder_route_for_url_with_connect_async(
+            crate::proxy::http_client::forwarder_route_for_provider_with_connect_async(
                 url,
+                provider_proxy_url,
                 pool,
                 use_fast_connect,
                 move |proxy_url| {
@@ -2002,7 +2050,7 @@ impl RequestForwarder {
                 },
             )
             .await
-            .map_err(ProxyError::ConfigError)?;
+            .map_err(ProxyError::ForwardFailed)?;
         let is_socks_proxy = effective_proxy_url
             .as_deref()
             .map(is_socks_proxy_url)
@@ -2057,7 +2105,10 @@ impl RequestForwarder {
                         // 截止时间已过就不再重试，保留原始连接错误
                         let deadline_passed =
                             effective_deadline.is_some_and(|at| at <= tokio::time::Instant::now());
-                        let candidate = if candidate_generation.is_none()
+                        // 显式代理（全局或供应商级）不可达时绝不静默回退到系统代理/直连
+                        let candidate = if !has_explicit_proxy
+                            && effective_proxy_url.is_none()
+                            && candidate_generation.is_none()
                             && !deadline_passed
                             && is_stale_system_proxy_refusal(&error, url)
                         {
@@ -2429,6 +2480,7 @@ mod tests {
                         false,
                         false,
                         None,
+                        None,
                     )
                     .await
                     .expect("send_upstream must succeed");
@@ -2500,6 +2552,7 @@ mod tests {
                         br#"{"ping":true}"#.to_vec(),
                         false,
                         preserve_exact_header_case,
+                        None,
                         None,
                     )
                     .await
@@ -3383,6 +3436,7 @@ mod tests {
                 false,
                 false,
                 None,
+                None,
             )
             .await
             .expect("non-LuchiKey 502 passes through");
@@ -4012,6 +4066,7 @@ mod tests {
                 effective_deadline,
                 budget,
                 false,
+                None,
             )
             .await;
         let elapsed = started.elapsed();

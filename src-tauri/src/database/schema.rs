@@ -400,6 +400,24 @@ impl Database {
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
+        // 17b. Usage Hourly Rollups 表 (小时聚合统计，本机时区)
+        // 日聚合不含小时，明细剪枝后年度报告的「作息」只能靠这张表。
+        // total_tokens 是四项 Token 之和，与年度总量同口径。
+        // provider_id 用来区分会话日志行和代理行，重建 Codex 用量时只删前者。
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS usage_hourly_rollups (
+                date TEXT NOT NULL,
+                hour INTEGER NOT NULL,
+                app_type TEXT NOT NULL,
+                provider_id TEXT NOT NULL,
+                request_count INTEGER NOT NULL DEFAULT 0,
+                total_tokens INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (date, hour, app_type, provider_id)
+            )",
+            [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
         // 18. Session Log Sync 表 (会话日志同步状态)
         //
         // last_byte_offset：Claude 路径的字节游标（seek 增量读）；NULL 表示
@@ -457,6 +475,35 @@ impl Database {
             "CREATE INDEX IF NOT EXISTS idx_session_usage_dedup_semantic
              ON session_usage_dedup(data_source, semantic_id, has_entry_id)",
             [],
+        )
+        .map_err(|e| AppError::Database(e.to_string()))?;
+
+        // Agent Activity 表 (命令、提交、测试、MCP、Skill、子代理的次数，来自会话日志)
+        // 不存命令原文：daily 只有类别和名称，seen 只有调用 id 的哈希。
+        // sync 是这项扫描自己的游标，和用量同步的 session_log_sync 互不影响；
+        // parser_state 是还没等到结果的调用（类别、日期和哈希）。
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS agent_activity_daily (
+                date TEXT NOT NULL,
+                app_type TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                name TEXT NOT NULL DEFAULT '',
+                total INTEGER NOT NULL DEFAULT 0,
+                succeeded INTEGER NOT NULL DEFAULT 0,
+                failed INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (date, app_type, kind, name)
+            );
+            CREATE TABLE IF NOT EXISTS agent_activity_seen (
+                call_key INTEGER PRIMARY KEY
+            );
+            CREATE TABLE IF NOT EXISTS agent_activity_sync (
+                file_path TEXT PRIMARY KEY,
+                last_modified INTEGER NOT NULL,
+                file_size INTEGER NOT NULL,
+                byte_offset INTEGER NOT NULL,
+                tail_fingerprint INTEGER NOT NULL,
+                parser_state TEXT
+            );",
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
 
@@ -4575,7 +4622,7 @@ impl Database {
         })
     }
 
-    /// 检查当前数据库是否已经包含全部 17 张核心业务表、全部必需索引及最新 v33 关键列
+    /// 检查当前数据库是否已经包含全部 21 张核心业务表、全部必需索引及最新 v33 关键列
     /// （用于 `user_version == SCHEMA_VERSION` 启动快路径的完整兜底校验；缺任一表、索引或关键列即回退执行 DDL/迁移）。
     pub(crate) fn has_core_schema_tables(conn: &Connection) -> Result<bool, AppError> {
         const CORE_TABLES: &[&str] = &[
@@ -4593,8 +4640,12 @@ impl Database {
             "stream_check_logs",
             "proxy_live_backup",
             "usage_daily_rollups",
+            "usage_hourly_rollups",
             "session_log_sync",
             "session_usage_dedup",
+            "agent_activity_daily",
+            "agent_activity_seen",
+            "agent_activity_sync",
             "profiles",
         ];
         const REQUIRED_INDEXES: &[&str] = &[
@@ -4620,7 +4671,9 @@ impl Database {
                      'skills', 'skill_repos', 'settings', 'proxy_config',
                      'provider_health', 'proxy_request_logs', 'model_pricing',
                      'stream_check_logs', 'proxy_live_backup', 'usage_daily_rollups',
-                     'session_log_sync', 'session_usage_dedup', 'profiles'
+                     'usage_hourly_rollups', 'session_log_sync', 'session_usage_dedup',
+                     'agent_activity_daily', 'agent_activity_seen', 'agent_activity_sync',
+                     'profiles'
                  ))
                  OR (type = 'index' AND name IN (
                      'idx_request_logs_provider', 'idx_request_logs_created_at',
@@ -6367,6 +6420,22 @@ mod tests {
         );
         Database::create_tables_on_conn(&conn)?;
         assert!(Database::has_core_schema_tables(&conn)?);
+
+        // Dropping any v4.0.67 annual-report table at SCHEMA_VERSION 33 must disable fast-path and be recreated.
+        for table in [
+            "usage_hourly_rollups",
+            "agent_activity_daily",
+            "agent_activity_seen",
+            "agent_activity_sync",
+        ] {
+            conn.execute(&format!("DROP TABLE {table}"), [])?;
+            assert!(
+                !Database::has_core_schema_tables(&conn)?,
+                "missing annual-report table {table} must disable fast-path"
+            );
+            Database::create_tables_on_conn(&conn)?;
+            assert!(Database::has_core_schema_tables(&conn)?);
+        }
 
         // Dropping v33 enabled_stepcode columns must also invalidate fast-path and be repaired.
         for table in ["mcp_servers", "skills"] {

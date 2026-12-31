@@ -38,7 +38,9 @@ import {
 } from "@/config/qoderProviderPresets";
 import { piPresetModelSources } from "./helpers/piPresetModelSources";
 import { positiveInteger } from "@/lib/modelMetadata";
+import { withProviderProxy } from "@/lib/proxyUrl";
 import { BasicFormFields, REQUIRED_LABEL } from "./BasicFormFields";
+import { ProviderProxyField } from "./ProviderProxyField";
 import { useFormIssues } from "./hooks";
 import {
   NAME_FIELD,
@@ -190,6 +192,7 @@ export function QoderProviderForm({
   const [category, setCategory] = useState<ProviderCategory>(
     initialData?.category ?? "custom",
   );
+  const [proxyUrl, setProxyUrl] = useState(initialData?.meta?.proxyUrl ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { data: existing } = useProvidersQuery("qoder");
@@ -315,6 +318,7 @@ export function QoderProviderForm({
     setIsFetchingModels(true);
     fetchModelsForConfig(endpoint, apiKey, undefined, undefined, undefined, {
       apiFormat: MODEL_FETCH_API_FORMATS[protocol],
+      proxyUrl: proxyUrl.trim() || undefined,
     })
       .then((result) => {
         if (generation !== modelFetchGeneration.current) return;
@@ -335,7 +339,7 @@ export function QoderProviderForm({
           setIsFetchingModels(false);
         }
       });
-  }, [apiKey, baseUrl, protocol, t]);
+  }, [apiKey, baseUrl, protocol, proxyUrl, t]);
 
   const typedModelId = useTypedModelId();
   const fillModelMetadata = useModelMetadataFill({
@@ -387,6 +391,7 @@ export function QoderProviderForm({
         if (id === QODER_ACCOUNT_PRESET_ID) return;
         const next = PRESETS.find((entry) => entry.id === id)?.preset;
         setCategory(next?.category ?? "custom");
+        setProxyUrl("");
         update(formConfig(structuredClone(next?.settingsConfig)));
         setExpanded(new Set());
         setProviderKey(next?.providerKey ?? "");
@@ -448,11 +453,17 @@ export function QoderProviderForm({
           setError("");
           try {
             const trimmed = identity.name.trim();
+            const officialMeta = initialData?.meta
+              ? { ...initialData.meta }
+              : undefined;
+            if (isOfficial && officialMeta) delete officialMeta.proxyUrl;
             await onSubmit({
               ...identity,
               name: trimmed,
               providerKey: isEdit ? providerId! : providerKey,
-              meta: initialData?.meta,
+              meta: isOfficial
+                ? officialMeta
+                : withProviderProxy(initialData?.meta, proxyUrl),
               presetCategory: category,
               settingsConfig: JSON.stringify(
                 isOfficial ? {} : finalize(config, trimmed),
@@ -580,6 +591,12 @@ export function QoderProviderForm({
                 onChange={(value) => updateProvider({ baseUrl: value })}
                 error={errorFor("qoder-base-url")}
                 placeholder="https://api.example.com/v1"
+              />
+              <ProviderProxyField
+                id="qoder-provider-proxy-url"
+                value={proxyUrl}
+                onChange={setProxyUrl}
+                directOnly
               />
               <div className="space-y-3 border-l border-border pl-3">
                 <div className="flex items-center justify-between">

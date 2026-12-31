@@ -85,6 +85,8 @@ import {
 import { fillKimiModel, metadataFilledAnything } from "./modelMetadataFill";
 import { positiveInteger } from "@/lib/modelMetadata";
 import { RequestHeadersEditor } from "./RequestHeadersEditor";
+import { ProviderProxyField } from "./ProviderProxyField";
+import { withProviderProxy } from "@/lib/proxyUrl";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import type { ProviderFormProps } from "./ProviderForm";
 import { normalizeProviderKey } from "./helpers/providerKey";
@@ -171,6 +173,7 @@ export function KimiProviderForm({
   const [category, setCategory] = useState<ProviderCategory>(
     initialData?.category ?? "custom",
   );
+  const [proxyUrl, setProxyUrl] = useState(initialData?.meta?.proxyUrl ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const { data: existing } = useProvidersQuery("kimi");
@@ -348,7 +351,11 @@ export function KimiProviderForm({
       undefined,
       undefined,
       findRequestHeaderValue(requestHeaders, "user-agent"),
-      { apiFormat: MODEL_FETCH_API_FORMATS[providerType], requestHeaders },
+      {
+        apiFormat: MODEL_FETCH_API_FORMATS[providerType],
+        requestHeaders,
+        proxyUrl,
+      },
     )
       .then((result) => {
         if (generation !== modelFetchGeneration.current) return;
@@ -369,7 +376,16 @@ export function KimiProviderForm({
           setIsFetchingModels(false);
         }
       });
-  }, [apiKey, baseUrl, headersKey, isOfficial, providerId, providerType, t]);
+  }, [
+    apiKey,
+    baseUrl,
+    headersKey,
+    isOfficial,
+    providerId,
+    providerType,
+    proxyUrl,
+    t,
+  ]);
 
   const typedModelId = useTypedModelId();
   const fillModelMetadata = useModelMetadataFill({
@@ -451,6 +467,7 @@ export function KimiProviderForm({
       presetEntries={PRESETS}
       onPresetChange={(id) => {
         setPresetId(id);
+        setProxyUrl("");
         if (id === KIMI_ACCOUNT_PRESET_ID) return;
         const preset =
           id === "custom" ? undefined : kimiProviderPresets[Number(id)];
@@ -507,7 +524,10 @@ export function KimiProviderForm({
               ...identity,
               name: identity.name.trim(),
               providerKey: key,
-              meta: initialData?.meta,
+              meta:
+                category === "official"
+                  ? initialData?.meta
+                  : withProviderProxy(initialData?.meta, proxyUrl),
               presetCategory: category,
               settingsConfig: JSON.stringify({
                 ...config,
@@ -880,6 +900,15 @@ export function KimiProviderForm({
             )}
           </div>
         </fieldset>
+        {category !== "official" && (
+          <ProviderProxyField
+            key={presetId}
+            id="kimi-provider-proxy-url"
+            value={proxyUrl}
+            onChange={setProxyUrl}
+            directOnly
+          />
+        )}
         <NativeConfigEditor
           appId="kimi"
           file="config.toml"

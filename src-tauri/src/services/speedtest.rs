@@ -46,19 +46,31 @@ impl EndpointLatency {
 pub struct SpeedtestService;
 
 impl SpeedtestService {
-    /// 测试一组端点的响应延迟。
+    /// 测试一组端点的响应延迟。`provider_proxy` 为表单里当前填写的供应商代理，
+    /// 按 [`no_redirect_for_provider`](crate::proxy::http_client::no_redirect_for_provider) 的优先级生效。
     #[cfg(test)]
     pub async fn test_endpoints(
         urls: Vec<String>,
         timeout_secs: Option<u64>,
+        provider_proxy: Option<&str>,
     ) -> Result<Vec<EndpointLatency>, AppError> {
-        Self::test_endpoints_with_listener(urls, timeout_secs, None).await
+        Self::test_endpoints_with_listener_and_proxy(urls, timeout_secs, None, provider_proxy).await
     }
 
+    #[cfg(test)]
     pub async fn test_endpoints_with_listener(
         urls: Vec<String>,
         timeout_secs: Option<u64>,
         proxy_listener: Option<(String, u16)>,
+    ) -> Result<Vec<EndpointLatency>, AppError> {
+        Self::test_endpoints_with_listener_and_proxy(urls, timeout_secs, proxy_listener, None).await
+    }
+
+    pub async fn test_endpoints_with_listener_and_proxy(
+        urls: Vec<String>,
+        timeout_secs: Option<u64>,
+        proxy_listener: Option<(String, u16)>,
+        provider_proxy: Option<&str>,
     ) -> Result<Vec<EndpointLatency>, AppError> {
         if urls.is_empty() {
             return Ok(vec![]);
@@ -110,9 +122,11 @@ impl SpeedtestService {
         let semaphore = Arc::new(Semaphore::new(MAX_CONCURRENT_ENDPOINTS));
         let listener_ref = Arc::new(proxy_listener);
 
+        let provider_proxy_ref = provider_proxy.map(str::to_owned);
         let tasks = valid_targets.into_iter().map(|(idx, trimmed, parsed_url)| {
             let semaphore = Arc::clone(&semaphore);
             let listener_ref = Arc::clone(&listener_ref);
+            let provider_proxy_owned = provider_proxy_ref.clone();
             async move {
                 let _permit = match semaphore.acquire().await {
                     Ok(p) => p,
@@ -133,8 +147,12 @@ impl SpeedtestService {
                     return (idx, EndpointLatency::err(trimmed, None, reason));
                 }
 
-                // 不跟随重定向，防止开放重定向或跳往内网/本地元数据服务；本机地址直连
-                let client = match crate::proxy::http_client::no_redirect_for_url(&trimmed) {
+                // 不跟随重定向，防止开放重定向或跳往内网/本地元数据服务；
+                // 本机地址直连 > 全局代理 > 供应商代理 > 系统代理
+                let client = match crate::proxy::http_client::no_redirect_for_provider(
+                    &trimmed,
+                    provider_proxy_owned.as_deref(),
+                ) {
                     Ok(c) => c,
                     Err(e) => {
                         return (
@@ -148,12 +166,20 @@ impl SpeedtestService {
                     }
                 };
 
+                let explicit_provider_proxy = provider_proxy_owned
+                    .as_deref()
+                    .map(str::trim)
+                    .is_some_and(|s| !s.is_empty());
                 let latency = Self::probe_endpoint_with_dead_proxy_fallback(
                     &client,
                     trimmed,
                     parsed_url,
                     request_timeout,
-                    None,
+                    if explicit_provider_proxy {
+                        Some(false)
+                    } else {
+                        None
+                    },
                 )
                 .await;
 
@@ -419,9 +445,12 @@ mod tests {
 
     #[test]
     fn test_endpoints_handles_empty_list() {
-        let result =
-            tauri::async_runtime::block_on(SpeedtestService::test_endpoints(Vec::new(), Some(5)))
-                .expect("empty list should succeed");
+        let result = tauri::async_runtime::block_on(SpeedtestService::test_endpoints(
+            Vec::new(),
+            Some(5),
+            None,
+        ))
+        .expect("empty list should succeed");
         assert!(result.is_empty());
     }
 
@@ -429,6 +458,7 @@ mod tests {
     fn test_endpoints_reports_invalid_url() {
         let result = tauri::async_runtime::block_on(SpeedtestService::test_endpoints(
             vec!["not a url".into(), "".into()],
+            None,
             None,
         ))
         .expect("invalid inputs should still succeed");
@@ -487,10 +517,13 @@ mod tests {
             }
         });
 
-        let result =
-            SpeedtestService::test_endpoints(vec![format!("http://127.0.0.1:{port}")], Some(2))
-                .await
-                .unwrap();
+        let result = SpeedtestService::test_endpoints(
+            vec![format!("http://127.0.0.1:{port}")],
+            Some(2),
+            None,
+        )
+        .await
+        .unwrap();
         assert_eq!(result.len(), 1);
         assert!(result[0].error.is_some());
         assert_eq!(
@@ -587,7 +620,7 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let (url, accepts, methods, srv) = spawn_speedtest_mock(200, 200, 128 * 1024).await;
-        let result = SpeedtestService::test_endpoints(vec![url], Some(5))
+        let result = SpeedtestService::test_endpoints(vec![url], Some(5), None)
             .await
             .unwrap();
         srv.abort();
@@ -612,7 +645,7 @@ mod tests {
         use std::sync::atomic::Ordering;
 
         let (url, accepts, methods, srv) = spawn_speedtest_mock(405, 200, 256).await;
-        let result = SpeedtestService::test_endpoints(vec![url], Some(5))
+        let result = SpeedtestService::test_endpoints(vec![url], Some(5), None)
             .await
             .unwrap();
         srv.abort();
@@ -643,7 +676,7 @@ mod tests {
         ] {
             let (url, _accepts, _methods, srv) =
                 spawn_speedtest_mock(head_status, get_status, 64).await;
-            let result = SpeedtestService::test_endpoints(vec![url], Some(5))
+            let result = SpeedtestService::test_endpoints(vec![url], Some(5), None)
                 .await
                 .unwrap();
             srv.abort();
@@ -679,6 +712,7 @@ mod tests {
         let result = SpeedtestService::test_endpoints(
             vec![format!("http://{addr}/?key=secret-token")],
             Some(5),
+            None,
         )
         .await
         .unwrap();
@@ -753,6 +787,41 @@ mod tests {
         assert!(
             err.contains("本地代理连接被拒") && err.contains("连接被拒绝"),
             "expected localized dead-proxy + direct failure detail, got: {err}"
+        );
+    }
+
+    #[test]
+    fn test_endpoints_uses_provider_proxy() {
+        // 供应商代理无效时，远端地址应报代理错误（说明确实用了供应商代理），
+        // 本机地址不受影响、仍然直连。
+        let result = tauri::async_runtime::block_on(SpeedtestService::test_endpoints(
+            vec![
+                "https://api.example.com".into(),
+                "http://127.0.0.1:9".into(),
+            ],
+            Some(2),
+            Some("ftp://127.0.0.1:1"),
+        ))
+        .expect("speedtest should succeed");
+
+        assert_eq!(result.len(), 2);
+        assert!(
+            result[0]
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Invalid proxy scheme"),
+            "remote endpoint should go through the provider proxy: {:?}",
+            result[0].error
+        );
+        assert!(
+            !result[1]
+                .error
+                .as_deref()
+                .unwrap_or_default()
+                .contains("proxy"),
+            "loopback endpoint should bypass the provider proxy: {:?}",
+            result[1].error
         );
     }
 }

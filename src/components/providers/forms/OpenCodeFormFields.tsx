@@ -306,6 +306,9 @@ interface OpenCodeFormFieldsProps {
   };
   errorFor?: (field: string) => string | undefined;
   onModelIdIssue?: ComponentProps<typeof ModelIdInput>["onIssue"];
+
+  /** 供应商级代理，获取模型列表时使用（后端在启用全局代理时忽略） */
+  proxyUrl?: string;
 }
 
 /** 表单校验按这些元素 id 定位字段 */
@@ -341,6 +344,7 @@ export function OpenCodeFormFields({
   required,
   errorFor,
   onModelIdIssue,
+  proxyUrl,
 }: OpenCodeFormFieldsProps) {
   const { t } = useTranslation();
   const npmError = errorFor?.(OPENCODE_FIELD_IDS.npm);
@@ -393,7 +397,7 @@ export function OpenCodeFormFields({
       undefined,
       undefined,
       customUserAgent,
-      { apiFormat: MODEL_FETCH_API_FORMATS[npm], requestHeaders },
+      { apiFormat: MODEL_FETCH_API_FORMATS[npm], requestHeaders, proxyUrl },
     )
       .then((result) => {
         if (generation !== modelFetchGeneration.current) return;
@@ -416,7 +420,7 @@ export function OpenCodeFormFields({
           setIsFetchingModels(false);
         }
       });
-  }, [baseUrl, apiKey, headers, npm, t]);
+  }, [baseUrl, apiKey, headers, npm, proxyUrl, t]);
 
   // Track which models have expanded options panel
   const [expandedModels, setExpandedModels] = useState<Set<string>>(new Set());

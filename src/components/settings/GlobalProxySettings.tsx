@@ -19,58 +19,11 @@ import {
   type DetectedProxy,
 } from "@/hooks/useGlobalProxy";
 import { useUnsavedChangesFlag } from "@/lib/unsavedChanges";
-
-/** 从完整 URL 提取认证信息 */
-function extractAuth(url: string): {
-  baseUrl: string;
-  username: string;
-  password: string;
-} {
-  if (!url.trim()) return { baseUrl: "", username: "", password: "" };
-
-  try {
-    const parsed = new URL(url);
-    const username = decodeURIComponent(parsed.username || "");
-    const password = decodeURIComponent(parsed.password || "");
-    // 移除认证信息，获取基础 URL
-    parsed.username = "";
-    parsed.password = "";
-    return { baseUrl: parsed.toString(), username, password };
-  } catch {
-    return { baseUrl: url, username: "", password: "" };
-  }
-}
-
-/** 将认证信息合并到 URL */
-function mergeAuth(
-  baseUrl: string,
-  username: string,
-  password: string,
-): string {
-  if (!baseUrl.trim()) return "";
-  if (!username.trim()) return baseUrl;
-
-  try {
-    const parsed = new URL(baseUrl);
-    // URL 对象的 username/password setter 会自动进行 percent-encoding
-    // 不要使用 encodeURIComponent，否则会导致双重编码
-    parsed.username = username.trim();
-    if (password) {
-      parsed.password = password;
-    }
-    return parsed.toString();
-  } catch {
-    // URL 解析失败，尝试手动插入（此时需要手动编码）
-    const match = baseUrl.match(/^(\w+:\/\/)(.+)$/);
-    if (match) {
-      const auth = password
-        ? `${encodeURIComponent(username.trim())}:${encodeURIComponent(password)}@`
-        : `${encodeURIComponent(username.trim())}@`;
-      return `${match[1]}${auth}${match[2]}`;
-    }
-    return baseUrl;
-  }
-}
+import {
+  extractProxyAuth,
+  hasProxyCredentialsAndHost,
+  mergeProxyAuth,
+} from "@/lib/proxyUrl";
 
 export function GlobalProxySettings() {
   const { t } = useTranslation();
@@ -89,14 +42,18 @@ export function GlobalProxySettings() {
 
   // 计算完整 URL（含认证信息）
   const fullUrl = useMemo(
-    () => mergeAuth(url, username, password),
+    () => mergeProxyAuth(url, username, password),
     [url, username, password],
   );
 
   // 同步远程配置
   useEffect(() => {
     if (savedUrl !== undefined) {
-      const { baseUrl, username: u, password: p } = extractAuth(savedUrl || "");
+      const {
+        baseUrl,
+        username: u,
+        password: p,
+      } = extractProxyAuth(savedUrl || "");
       setUrl(baseUrl);
       setUsername(u);
       setPassword(p);
@@ -105,8 +62,14 @@ export function GlobalProxySettings() {
   }, [savedUrl]);
 
   const handleSave = async () => {
+    // 回车保存不会先触发失焦，同一次事件内要使用刚拆出的凭据。
+    const typed = splitAddressCredentials(url);
     try {
-      await setMutation.mutateAsync(fullUrl);
+      await setMutation.mutateAsync(
+        typed
+          ? mergeProxyAuth(typed.baseUrl, typed.username, typed.password)
+          : fullUrl,
+      );
       setDirty(false);
     } catch {
       // 错误已由 mutation onError 统一提示，这里吞掉防止 unhandledrejection
@@ -132,12 +95,19 @@ export function GlobalProxySettings() {
   };
 
   const handleSelect = (proxyUrl: string) => {
-    const { baseUrl, username: u, password: p } = extractAuth(proxyUrl);
-    setUrl(baseUrl);
-    setUsername(u);
-    setPassword(p);
+    const parts = extractProxyAuth(proxyUrl);
+    setUrl(parts.baseUrl);
+    setUsername(parts.username);
+    setPassword(parts.password);
     setDirty(true);
     setDetected([]);
+    return parts;
+  };
+
+  const splitAddressCredentials = (next: string) => {
+    if (!hasProxyCredentialsAndHost(next)) return;
+    setShowPassword(false);
+    return handleSelect(next);
   };
 
   const handleClear = () => {
@@ -181,6 +151,25 @@ export function GlobalProxySettings() {
           onChange={(e) => {
             setUrl(e.target.value);
             setDirty(true);
+          }}
+          onPaste={(e) => {
+            const pasted = e.clipboardData
+              .getData("text")
+              .replace(/[\r\n]+/g, "");
+            const start =
+              e.currentTarget.selectionStart ?? e.currentTarget.value.length;
+            const end =
+              e.currentTarget.selectionEnd ?? e.currentTarget.value.length;
+            const next =
+              e.currentTarget.value.slice(0, start) +
+              pasted +
+              e.currentTarget.value.slice(end);
+            if (splitAddressCredentials(next)) {
+              e.preventDefault();
+            }
+          }}
+          onBlur={(e) => {
+            splitAddressCredentials(e.target.value);
           }}
           onKeyDown={handleKeyDown}
           className="font-mono text-sm flex-1"

@@ -40,6 +40,7 @@ import { BackupListSection } from "@/components/settings/BackupListSection";
 import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
 import { EditionAboutSection } from "@/components/luchikey/EditionAboutSection";
 import { NetworkSelfCheckPanel } from "@/components/luchikey/NetworkSelfCheckPanel";
+import { isFeatureEnabled } from "@/config/features";
 import { RoutingSection } from "@/components/settings/sections/RoutingSection";
 import { PrivacyFilterConfigPanel } from "@/components/settings/PrivacyFilterConfigPanel";
 import { GlobalProxySettings } from "@/components/settings/GlobalProxySettings";
@@ -770,6 +771,7 @@ export function SettingsPage({
           <EditionAboutSection
             isPortable={isPortable}
             autoUpdateEnabled={settings?.autoUpdateEnabled ?? false}
+            usageEnabled={isFeatureEnabled(settings ?? savedSettings, "usage")}
             onAutoSave={handleAutoSave}
           />
         );

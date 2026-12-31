@@ -181,6 +181,7 @@ pub async fn fetch_models(
     api_format: Option<&str>,
     request_headers: Option<&BTreeMap<String, String>>,
     include_non_chat_models: bool,
+    proxy_url: Option<&str>,
 ) -> Result<Vec<FetchedModel>, String> {
     let candidates = if api_format == Some("google-generative-ai")
         && models_url_override.is_none()
@@ -212,9 +213,9 @@ pub async fn fetch_models(
         );
         // 重定向到其他主机时，reqwest 不会剥掉供应商自定义的凭据头。
         let mut client = if request_headers.is_some_and(|headers| !headers.is_empty()) {
-            crate::proxy::http_client::no_redirect_for_url(url)?
+            crate::proxy::http_client::no_redirect_for_provider(url, proxy_url)?
         } else {
-            crate::proxy::http_client::get_for_url(url)
+            crate::proxy::http_client::get_for_provider(url, proxy_url)?
         };
         let response = match client
             .get(url)
@@ -225,7 +226,10 @@ pub async fn fetch_models(
         {
             Ok(r) => r,
             Err(e)
-                if crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(url, &e) =>
+                if proxy_url.is_none_or(|p| p.trim().is_empty())
+                    && crate::proxy::http_client::should_fallback_to_direct_on_proxy_error(
+                        url, &e,
+                    ) =>
             {
                 log::warn!(
                     "[ModelFetch] Local proxy connection refused for {}, falling back to direct connection",
@@ -639,6 +643,7 @@ mod tests {
             Some("google-generative-ai"),
             Some(&headers),
             false,
+            None,
         )
         .await;
         server.abort();
@@ -670,9 +675,19 @@ mod tests {
         let base = format!("http://{}", listener.local_addr().unwrap());
         let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
         let headers = BTreeMap::from([("X-Tenant-Key".into(), "tenant-secret".into())]);
-        let models = fetch_models(&base, "key", false, None, None, None, Some(&headers), false)
-            .await
-            .unwrap();
+        let models = fetch_models(
+            &base,
+            "key",
+            false,
+            None,
+            None,
+            None,
+            Some(&headers),
+            false,
+            None,
+        )
+        .await
+        .unwrap();
         server.abort();
         assert_eq!(models.len(), 1);
         assert_eq!(models[0].id, "first");
@@ -1224,6 +1239,7 @@ mod tests {
             None,
             None,
             false,
+            None,
         )
         .await
         .unwrap();
@@ -1291,12 +1307,14 @@ mod tests {
     }
 
     async fn fetch_ids(base: &str, models_url: Option<&str>) -> Vec<String> {
-        fetch_models(base, "key", false, models_url, None, None, None, false)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(|m| m.id)
-            .collect()
+        fetch_models(
+            base, "key", false, models_url, None, None, None, false, None,
+        )
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|m| m.id)
+        .collect()
     }
 
     #[tokio::test]

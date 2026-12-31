@@ -43,6 +43,8 @@ import {
   urlIssues,
 } from "./helpers/formIssues";
 import { normalizeProviderKey } from "./helpers/providerKey";
+import { ProviderProxyField } from "./ProviderProxyField";
+import { withProviderProxy } from "@/lib/proxyUrl";
 import { OPENCODE_FIELD_IDS, OpenCodeFormFields } from "./OpenCodeFormFields";
 import { ProviderPresetSelector } from "./ProviderPresetSelector";
 import { normalizeRequestHeaders } from "./helpers/requestHeaders";
@@ -165,6 +167,7 @@ export function McodeProviderForm({
   const [extraOptions, setExtraOptions] = useState(
     toOpencodeExtraOptions(config.options ?? {}),
   );
+  const [proxyUrl, setProxyUrl] = useState(initialData?.meta?.proxyUrl ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   // The key becomes `custom_provider.<key>` and MCode's default-model
@@ -234,6 +237,7 @@ export function McodeProviderForm({
     update({ ...config, options: { ...config.options, ...next } });
   const choosePreset = (id: string) => {
     setPresetId(id);
+    setProxyUrl("");
     if (id === DSH_ACCOUNT_PRESET_ID) return;
     const selected = id === "custom" ? undefined : presets[Number(id)];
     const next = selected?.settingsConfig ?? {
@@ -293,7 +297,10 @@ export function McodeProviderForm({
             await onSubmit({
               ...identity,
               name: identity.name.trim(),
-              meta: initialData?.meta,
+              meta:
+                category === "official"
+                  ? initialData?.meta
+                  : withProviderProxy(initialData?.meta, proxyUrl),
               providerKey: isEdit ? providerId : providerKey,
               presetCategory: category,
               settingsConfig: JSON.stringify({
@@ -375,7 +382,17 @@ export function McodeProviderForm({
             required={{ apiKey: apiKeyRequired, baseUrl: true, models: true }}
             errorFor={errorFor}
             onModelIdIssue={onModelIdIssue}
+            proxyUrl={proxyUrl}
           />
+          {category !== "official" && (
+            <ProviderProxyField
+              key={presetId}
+              id="mcode-provider-proxy-url"
+              value={proxyUrl}
+              onChange={setProxyUrl}
+              directOnly
+            />
+          )}
         </fieldset>
         {isNative ? (
           <NativeConfigEditor

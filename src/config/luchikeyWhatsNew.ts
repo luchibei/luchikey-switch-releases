@@ -15,6 +15,50 @@ export interface LuchiKeyWhatsNewEntry {
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.80": {
+    version: "1.0.80",
+    items: [
+      {
+        title: {
+          zh: "年度编程报告与分享海报",
+          "zh-TW": "年度程式設計報告與分享海報",
+          en: "Annual Coding Report & Shareable Poster",
+        },
+        detail: {
+          zh: "在「设置 → 关于」或本弹窗顶部打开年度报告，回顾全年 Token 用量、活跃日历、最忙时段、常用工具与模型、命令/提交统计、徽章及画像（中性/锐评），支持导出 PNG 或复制海报图片，全部统计仅在本机完成不上传。",
+          "zh-TW":
+            "在「設定 → 關於」或本彈窗頂部開啟年度報告，回顧全年 Token 用量、活躍日曆、最忙時段、常用工具與模型、命令/提交統計、徽章與畫像（中性/銳評），支援匯出 PNG 或複製海報圖片，全部統計僅在本機完成不上傳。",
+          en: "Open your Annual Report from Settings → About or the top of this dialog to review yearly tokens, active calendar, peak hours, favorite tools/models, command/commit counts, earned badges, and portrait copy (neutral/roast). Export or copy light/dark PNG posters — all computed locally.",
+        },
+      },
+      {
+        title: {
+          zh: "供应商单独设置代理",
+          "zh-TW": "供應商單獨設定代理",
+          en: "Per-Provider Proxy URL",
+        },
+        detail: {
+          zh: "编辑第三方供应商时可单独填写代理地址（支持 http/https/socks5/socks5h 及账号密码），全局代理优先，未配置时跟随系统代理；经路由/聚合转发、测速、拉取模型与用量查询均生效，且显式代理不可达时绝不静默直连回退。",
+          "zh-TW":
+            "編輯第三方供應商時可單獨填寫代理位址（支援 http/https/socks5/socks5h 及帳號密碼），全域代理優先，未設定時跟隨系統代理；經路由/聚合轉發、測速、拉取模型與用量查詢皆生效，且明確代理不可達時絕不靜默直連回退。",
+          en: "Configure an optional per-provider proxy (http/https/socks5/socks5h with optional credentials) for third-party providers. Global proxy takes precedence; applies to routed/stacked requests, speed tests, model fetching, and usage queries without silent direct fallback.",
+        },
+      },
+      {
+        title: {
+          zh: "用量精度、Skills 安全与托盘体验修复",
+          "zh-TW": "用量精度、Skills 安全與系統匣體驗修復",
+          en: "Usage Accuracy, Skills Safety & Tray Fixes",
+        },
+        detail: {
+          zh: "修复 Qoder Anthropic 协议缓存重复计费、Codex 压缩时切模型记错用量、超过 4 位小数模型价格无法保存与 Claude 空白模型名问题；Skill 导入/更新失败不再残留残缺文件并自动清理超过 24 小时的中断暂存；粘贴单个网址即可一键填充 HTTP MCP 草稿；修复 OpenCode Go 自动模式思考耗尽预算、mise 安装包误覆盖、Pi 多行模板描述与托盘同邮箱多工作区名称显示。",
+          "zh-TW":
+            "修復 Qoder Anthropic 協定快取重複計費、Codex 壓縮時切換模型記錯用量、超過 4 位小數模型價格無法儲存與 Claude 空白模型名問題；Skill 匯入/更新失敗不再殘留殘缺檔案並自動清理超過 24 小時的中斷暫存；貼上單一網址即可一鍵填入 HTTP MCP 草稿；修復 OpenCode Go 自動模式思考耗盡預算、mise 安裝套件誤覆蓋、Pi 多行範本描述與系統匣同信箱多工作區名稱顯示。",
+          en: "Fixes Qoder Anthropic double-counted cache tokens, Codex mid-compaction model attribution, >4-decimal pricing saves, and blank Claude log models; makes Skill imports/updates atomic and cleans stale >24h staging folders; fills HTTP MCP drafts from a pasted URL; fixes OpenCode Go Auto Mode thinking exhaustion, mise package protection, Pi block-scalar templates, and ChatGPT workspace visibility in the tray.",
+        },
+      },
+    ],
+  },
   "1.0.79": {
     version: "1.0.79",
     items: [

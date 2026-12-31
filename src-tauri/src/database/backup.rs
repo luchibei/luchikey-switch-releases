@@ -260,8 +260,12 @@ const SYNC_SKIP_TABLES: &[&str] = &[
     "provider_health",
     "proxy_live_backup",
     "usage_daily_rollups",
+    "usage_hourly_rollups",
     "session_log_sync",
     "session_usage_dedup",
+    "agent_activity_daily",
+    "agent_activity_seen",
+    "agent_activity_sync",
 ];
 
 /// Tables whose local data is preserved from the live database during WebDAV import.
@@ -271,8 +275,12 @@ const SYNC_PRESERVE_TABLES: &[&str] = &[
     "stream_check_logs",
     "proxy_live_backup",
     "usage_daily_rollups",
+    "usage_hourly_rollups",
     "session_log_sync",
     "session_usage_dedup",
+    "agent_activity_daily",
+    "agent_activity_seen",
+    "agent_activity_sync",
 ];
 
 const LOCAL_MODEL_PRICING_FILE_DIGEST_KEY: &str = "local_model_pricing_file_digest";

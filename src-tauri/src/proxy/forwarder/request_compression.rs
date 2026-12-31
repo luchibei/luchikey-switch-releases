@@ -40,6 +40,7 @@ impl RequestForwarder {
         request_is_streaming: bool,
         preserve_exact_header_case: bool,
         deadline: Option<tokio::time::Instant>,
+        provider_proxy_url: Option<&str>,
     ) -> Result<ProxyResponse, ProxyError> {
         let compress = method == http::Method::POST && accepts_zstd_request(url);
         self.send_maybe_compressed(
@@ -53,6 +54,7 @@ impl RequestForwarder {
             request_is_streaming,
             preserve_exact_header_case,
             deadline,
+            provider_proxy_url,
         )
         .await
     }
@@ -71,6 +73,7 @@ impl RequestForwarder {
         request_is_streaming: bool,
         preserve_exact_header_case: bool,
         deadline: Option<tokio::time::Instant>,
+        provider_proxy_url: Option<&str>,
     ) -> Result<ProxyResponse, ProxyError> {
         let body = body_bytes.into();
         let send = |headers: http::HeaderMap, body: UpstreamBody| {
@@ -84,6 +87,7 @@ impl RequestForwarder {
                 request_is_streaming,
                 preserve_exact_header_case,
                 deadline,
+                provider_proxy_url,
             )
         };
         if !compress

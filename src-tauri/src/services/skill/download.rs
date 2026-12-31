@@ -868,7 +868,8 @@ impl SkillService {
                         visited,
                     )?;
                 } else if target.is_file() {
-                    fs::copy(&target, &dest_path)?;
+                    fs::copy(&target, &dest_path)
+                        .map_err(|error| anyhow!("failed to copy {}: {error}", path.display()))?;
                 }
                 continue;
             }
@@ -888,7 +889,8 @@ impl SkillService {
                     visited,
                 )?;
             } else if file_type.is_file() {
-                fs::copy(&path, &dest_path)?;
+                fs::copy(&path, &dest_path)
+                    .map_err(|error| anyhow!("failed to copy {}: {error}", path.display()))?;
             }
         }
 

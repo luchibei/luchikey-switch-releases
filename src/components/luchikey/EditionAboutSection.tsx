@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Suspense, lazy, useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TFunction } from "i18next";
 import { getVersion } from "@tauri-apps/api/app";
@@ -23,7 +23,14 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import { UpdateInstallConfirmDialog } from "@/components/UpdateInstallConfirmDialog";
+import { AnnualReportEntryButton } from "@/components/usage/annual-report/AnnualReportEntryButton";
 import { SettingsRow } from "@/components/settings/SettingsLayout";
+
+const AnnualReportModal = lazy(() =>
+  import("@/components/usage/annual-report/AnnualReportModal").then((m) => ({
+    default: m.AnnualReportModal,
+  })),
+);
 import { providersApi, settingsApi } from "@/lib/api";
 import { EDITION, mapEditionUrlForHost } from "@/config/edition";
 import {
@@ -53,6 +60,7 @@ import { useOpenRelayConsole } from "./useOpenRelayConsole";
 interface EditionAboutSectionProps {
   isPortable: boolean;
   autoUpdateEnabled?: boolean;
+  usageEnabled?: boolean;
   onAutoSave?: (updates: { autoUpdateEnabled: boolean }) => Promise<boolean>;
 }
 
@@ -148,10 +156,18 @@ export function formatSelfInstallBlockReason(
 export function EditionAboutSection({
   isPortable,
   autoUpdateEnabled = false,
+  usageEnabled = true,
   onAutoSave,
 }: EditionAboutSectionProps) {
   const { t } = useTranslation();
   const [version, setVersion] = useState<string | null>(appVersionCache);
+  const [annualReportOpen, setAnnualReportOpen] = useState(false);
+
+  useEffect(() => {
+    if (!usageEnabled && annualReportOpen) {
+      setAnnualReportOpen(false);
+    }
+  }, [annualReportOpen, usageEnabled]);
   const [localDownloading, setLocalDownloading] = useState(false);
   const [clearingConsole, setClearingConsole] = useState(false);
   const clearingConsoleRef = useRef(false);
@@ -858,6 +874,9 @@ export function EditionAboutSection({
           <CircleHelp aria-hidden="true" className="h-3.5 w-3.5" />
           {t("luchikey.nav.desktopGuide")}
         </Button>
+        {usageEnabled && (
+          <AnnualReportEntryButton onClick={() => setAnnualReportOpen(true)} />
+        )}
         <LegalDocumentsButton />
         {selfUpdateActive && (
           <Button
@@ -920,6 +939,14 @@ export function EditionAboutSection({
           onInstallNow={() => void executeInstall({ waitForActive: false })}
           onCancel={() => setConfirmInstallOpen(false)}
         />
+      )}
+      {usageEnabled && annualReportOpen && (
+        <Suspense fallback={null}>
+          <AnnualReportModal
+            open={annualReportOpen}
+            onOpenChange={setAnnualReportOpen}
+          />
+        </Suspense>
       )}
     </div>
   );

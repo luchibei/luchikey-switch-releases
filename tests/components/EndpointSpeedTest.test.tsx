@@ -462,4 +462,69 @@ describe("EndpointSpeedTest", () => {
       "DNS 解析失败：无法解析域名 broken.example.com",
     );
   });
+
+  it("passes the form's provider proxy to the speed test", async () => {
+    vscodeApiMock.testApiEndpoints.mockReset();
+    vscodeApiMock.testApiEndpoints.mockResolvedValue([
+      { url: "https://api.example.com", latency: 42, status: 200 },
+    ]);
+
+    render(
+      <EndpointSpeedTest
+        appId="claude"
+        value="https://api.example.com"
+        onChange={vi.fn()}
+        initialEndpoints={[{ url: "https://api.example.com" }]}
+        visible
+        onClose={vi.fn()}
+        autoSelect={false}
+        onAutoSelectChange={vi.fn()}
+        proxyUrl=" socks5://127.0.0.1:1080 "
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "endpointTest.testSpeed" }),
+    );
+
+    await waitFor(() =>
+      expect(vscodeApiMock.testApiEndpoints).toHaveBeenCalled(),
+    );
+    expect(vscodeApiMock.testApiEndpoints).toHaveBeenCalledWith(
+      ["https://api.example.com"],
+      expect.objectContaining({ proxyUrl: "socks5://127.0.0.1:1080" }),
+    );
+  });
+
+  it("omits a blank provider proxy", async () => {
+    vscodeApiMock.testApiEndpoints.mockReset();
+    vscodeApiMock.testApiEndpoints.mockResolvedValue([
+      { url: "https://api.example.com", latency: 42, status: 200 },
+    ]);
+
+    render(
+      <EndpointSpeedTest
+        appId="claude"
+        value="https://api.example.com"
+        onChange={vi.fn()}
+        initialEndpoints={[{ url: "https://api.example.com" }]}
+        visible
+        onClose={vi.fn()}
+        autoSelect={false}
+        onAutoSelectChange={vi.fn()}
+        proxyUrl="   "
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: "endpointTest.testSpeed" }),
+    );
+
+    await waitFor(() =>
+      expect(vscodeApiMock.testApiEndpoints).toHaveBeenCalled(),
+    );
+    expect(
+      vscodeApiMock.testApiEndpoints.mock.calls[0][1].proxyUrl,
+    ).toBeUndefined();
+  });
 });
