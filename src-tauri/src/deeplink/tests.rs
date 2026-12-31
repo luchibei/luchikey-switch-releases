@@ -1576,11 +1576,13 @@ fn desktop_mapping_link_imports_even_though_direct_mode_cannot_switch_to_it() {
     // LuchiKey 版对 Claude Desktop 直连模式跳过切换并由命令层返回 skippedReason="desktop_needs_routing"（不报 activation_error）
     assert!(imported.activation_error.is_none());
     assert_ne!(
-        state
-            .db
-            .get_current_provider(&AppType::ClaudeDesktop)
-            .unwrap()
-            .as_deref(),
+        crate::mode::current::provider_for(
+            &state.db,
+            &AppType::ClaudeDesktop,
+            crate::mode::current::Purpose::Direct,
+        )
+        .unwrap()
+        .as_deref(),
         Some(imported.id.as_str())
     );
     assert!(state
