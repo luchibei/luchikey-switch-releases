@@ -700,7 +700,7 @@ fn read_zip_entries(bytes: Vec<u8>) -> std::collections::HashMap<String, String>
         let mut file = archive.by_index(index).unwrap();
         let mut content = String::new();
         file.read_to_string(&mut content).unwrap();
-        entries.insert(file.name().to_string(), content);
+        entries.insert(file.name().unwrap().to_string(), content);
     }
     entries
 }
