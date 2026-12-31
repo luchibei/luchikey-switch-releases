@@ -488,7 +488,7 @@ impl SkillService {
 
         let root_name = {
             let first = archive.by_index(0)?;
-            first.name().split('/').next().unwrap_or("").to_string()
+            first.name()?.split('/').next().unwrap_or("").to_string()
         };
 
         let mut regular_candidates: Vec<(String, String, SkillMetadata)> = Vec::new();
