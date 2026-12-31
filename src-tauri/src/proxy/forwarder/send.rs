@@ -4869,17 +4869,30 @@ mod tests {
                 false,
                 false,
                 None,
-                Some(move |family: String, cfg: usize, failed: usize, budget: Duration| {
-                    let health_for_race = Arc::clone(&health_for_race);
-                    let race_calls_cb = Arc::clone(&race_calls_cb);
-                    async move {
-                        race_calls_cb.lock().unwrap().push((family.clone(), cfg, failed, budget));
-                        // Simulate race committing mirror 2 (bumping epoch from 0 -> 1).
-                        let epoch = health_for_race.epoch_for_family(&family);
-                        health_for_race.commit_healthy_at(&family, cfg, epoch, 2, Instant::now());
-                        Some(2)
-                    }
-                }),
+                Some(
+                    move |family: String, cfg: usize, failed: usize, budget: Duration| {
+                        let health_for_race = Arc::clone(&health_for_race);
+                        let race_calls_cb = Arc::clone(&race_calls_cb);
+                        async move {
+                            race_calls_cb.lock().unwrap().push((
+                                family.clone(),
+                                cfg,
+                                failed,
+                                budget,
+                            ));
+                            // Simulate race committing mirror 2 (bumping epoch from 0 -> 1).
+                            let epoch = health_for_race.epoch_for_family(&family);
+                            health_for_race.commit_healthy_at(
+                                &family,
+                                cfg,
+                                epoch,
+                                2,
+                                Instant::now(),
+                            );
+                            Some(2)
+                        }
+                    },
+                ),
             )
             .await
             .expect("failover must succeed on mirror 1 after promoted mirror 2 returns 502");

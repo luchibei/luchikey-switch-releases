@@ -12,6 +12,7 @@ import JsonEditor from "@/components/JsonEditor";
 import { useDarkMode } from "@/hooks/useDarkMode";
 import { useLatestRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
+import { useTypedModelId } from "@/hooks/useTypedModelId";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -302,14 +303,13 @@ export function CodebuddyProviderForm({
       });
   }, [url, apiKey, t]);
 
+  const typedModelId = useTypedModelId();
   const fillModelMetadata = useModelMetadataFill({
     baseUrl: url,
     presets: codebuddyPresetModelSources,
     prefetch: fetchedModels.length > 0,
   });
-  const selectFetchedModel = (id: string) => {
-    setModelId(id);
-    modelIdRef.current = id;
+  const fillModelMetadataFor = (id: string) =>
     // 补全可能晚到：确认模型 ID 仍是这个再补。
     fillModelMetadata(id, (metadata) => {
       if (modelIdRef.current !== id) return false;
@@ -319,6 +319,10 @@ export function CodebuddyProviderForm({
       update(filled);
       return true;
     });
+  const selectFetchedModel = (id: string) => {
+    setModelId(id);
+    modelIdRef.current = id;
+    fillModelMetadataFor(id);
   };
   const [expanded, setExpanded] = useState(false);
 
@@ -457,7 +461,7 @@ export function CodebuddyProviderForm({
                 value={url}
                 onChange={(value) => setField("url", value)}
                 placeholder="https://api.example.com/v1/chat/completions"
-                hint={t("codebuddy.urlHint")}
+                help={t("codebuddy.urlHint")}
                 error={errorFor("codebuddy-url")}
               />
               <div className="space-y-2">
@@ -531,6 +535,9 @@ export function CodebuddyProviderForm({
                           id="codebuddy-model-id"
                           value={modelId}
                           onChange={(event) => setModelId(event.target.value)}
+                          {...typedModelId((id) =>
+                            fillModelMetadataFor(id.trim()),
+                          )}
                           disabled={isEdit}
                           placeholder="deepseek-flash"
                           aria-label={t("opencode.modelId")}
@@ -629,9 +636,14 @@ export function CodebuddyProviderForm({
               </div>
             </fieldset>
             <div className="space-y-2">
-              <Label htmlFor="codebuddy-settings-config">
-                {t("provider.configJson")}
-              </Label>
+              <div className="flex items-center gap-1">
+                <Label htmlFor="codebuddy-settings-config">
+                  {t("provider.configJson")}
+                </Label>
+                <HelpTip title={t("provider.configJson")}>
+                  {t("codebuddy.jsonHint")}
+                </HelpTip>
+              </div>
               <JsonEditor
                 id="codebuddy-settings-config"
                 ariaLabel={t("provider.configJson")}
@@ -657,7 +669,6 @@ export function CodebuddyProviderForm({
                 field="codebuddy-settings-config"
                 message={errorFor("codebuddy-settings-config")}
               />
-              <p className="text-xs text-fg-2">{t("codebuddy.jsonHint")}</p>
             </div>
           </>
         )}

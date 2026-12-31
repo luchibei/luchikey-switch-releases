@@ -14,6 +14,7 @@ const { settingsApiMock, trayPanelApiMock, updateMock } = vi.hoisted(() => ({
   settingsApiMock: {
     get: vi.fn(),
     save: vi.fn(),
+    completeInitialSetup: vi.fn().mockResolvedValue(false),
     openExternal: vi.fn().mockResolvedValue(undefined),
     openPortableUpdateDownload: vi.fn().mockResolvedValue(undefined),
   },
@@ -54,6 +55,20 @@ vi.mock("@tauri-apps/api/app", () => ({
 vi.mock("@tauri-apps/api/event", () => ({
   listen: vi.fn().mockResolvedValue(() => {}),
 }));
+
+vi.mock("@/lib/api/settings", async () => {
+  const actual =
+    await vi.importActual<typeof import("@/lib/api/settings")>(
+      "@/lib/api/settings",
+    );
+  return {
+    ...actual,
+    settingsApi: {
+      ...actual.settingsApi,
+      ...settingsApiMock,
+    },
+  };
+});
 
 vi.mock("@/lib/api", async () => {
   const actual = await vi.importActual<typeof import("@/lib/api")>("@/lib/api");
@@ -96,6 +111,7 @@ vi.mock("@/tray-panel/usePanelTheme", () => ({
   usePanelTheme: () => ({ dark: false, explicit: false }),
 }));
 
+import { APP_IDS } from "@/config/appSpecs";
 import { useMountedRef } from "@/hooks/useMountedRef";
 import { FirstRunNoticeDialog } from "@/components/FirstRunNoticeDialog";
 import { EditionAboutSection } from "@/components/luchikey/EditionAboutSection";
@@ -211,24 +227,32 @@ describe("shellUxParity", () => {
       .spyOn(console, "error")
       .mockImplementation(() => undefined);
     const user = userEvent.setup();
+    localStorage.setItem(
+      "cc-switch-cache:installed-apps",
+      JSON.stringify(Object.fromEntries(APP_IDS.map((id) => [id, false]))),
+    );
     settingsApiMock.get.mockResolvedValue({
       firstRunNoticeConfirmed: false,
       onboardingTourSeen: undefined,
     });
     settingsApiMock.save.mockRejectedValueOnce(new Error("EACCES: read-only"));
 
-    renderWithQuery(<FirstRunNoticeDialog />);
+    try {
+      renderWithQuery(<FirstRunNoticeDialog />);
 
-    const skipBtn = await screen.findByRole("button", {
-      name: /跳过|Skip|tutorial\.skip/i,
-    });
-    await user.click(skipBtn);
+      const skipBtn = await screen.findByRole("button", {
+        name: /跳过|Skip|tutorial\.skip/i,
+      });
+      await user.click(skipBtn);
 
-    await waitFor(() => {
-      expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
-    });
-    expect(settingsApiMock.save).toHaveBeenCalledTimes(1);
-    consoleError.mockRestore();
+      await waitFor(() => {
+        expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+        expect(settingsApiMock.save).toHaveBeenCalledTimes(1);
+      });
+    } finally {
+      localStorage.removeItem("cc-switch-cache:installed-apps");
+      consoleError.mockRestore();
+    }
   });
 
   it("TrayPanel shows retry button instead of infinite spinner on cold load failure without raw i18n keys", async () => {

@@ -6370,7 +6370,9 @@ mod tests {
 
         // Dropping v33 enabled_stepcode columns must also invalidate fast-path and be repaired.
         for table in ["mcp_servers", "skills"] {
-            conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN enabled_stepcode;"))?;
+            conn.execute_batch(&format!(
+                "ALTER TABLE {table} DROP COLUMN enabled_stepcode;"
+            ))?;
             assert!(
                 !Database::has_core_schema_tables(&conn)?,
                 "missing {table}.enabled_stepcode must disable fast-path"

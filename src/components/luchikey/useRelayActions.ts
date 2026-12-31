@@ -19,7 +19,7 @@ import { usageApi, type GatewaySettings } from "@/lib/api/relayUsage";
 import { notifySwitchWarnings } from "@/hooks/useProviderActions";
 import { proxyKeys } from "@/lib/query/proxy";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
-import { usageKeys } from "@/lib/query/usage";
+import { providerUsageKeys } from "@/lib/query/usage";
 import { toast } from "@/lib/toast";
 import { reportFrontendError } from "@/lib/frontendLogger";
 import { appHas } from "@/config/appSpecs";
@@ -217,7 +217,10 @@ export function useRefreshTools() {
             item.providerId
               ? [
                   queryClient.invalidateQueries({
-                    queryKey: usageKeys.script(item.providerId, item.appId),
+                    queryKey: providerUsageKeys.script(
+                      item.providerId,
+                      item.appId,
+                    ),
                   }),
                 ]
               : [],

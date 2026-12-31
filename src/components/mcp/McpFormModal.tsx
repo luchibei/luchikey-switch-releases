@@ -1278,9 +1278,7 @@ const McpFormModal: React.FC<McpFormModalProps> = ({
                   apps: appNames(sseAsHttpApps),
                 })}
               >
-                {t("mcpPage.drawer.sseAsHttpBody", {
-                  apps: appNames(sseAsHttpApps),
-                })}
+                {t("mcpPage.drawer.sseAsHttpBody")}
               </Notice>
             )}
             {sseRejectedApps.length > 0 && (

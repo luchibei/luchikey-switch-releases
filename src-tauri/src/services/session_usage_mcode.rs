@@ -159,11 +159,7 @@ fn sync_from_database(
     Ok(result)
 }
 
-fn source_has_pending_message_fill(
-    source: &rusqlite::Connection,
-    mark: i64,
-    cursor: i64,
-) -> bool {
+fn source_has_pending_message_fill(source: &rusqlite::Connection, mark: i64, cursor: i64) -> bool {
     if mark >= cursor {
         return false;
     }

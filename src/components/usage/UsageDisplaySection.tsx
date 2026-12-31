@@ -4,6 +4,7 @@ import { reportFrontendError } from "@/lib/frontendLogger";
 import { isImeComposing } from "@/utils/domUtils";
 import { RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { HelpTip } from "@/components/ui/help-tip";
 import { Input } from "@/components/ui/input";
 import {
   Select,
@@ -309,9 +310,14 @@ export function UsageDisplaySection({
                   ))}
                 </SelectContent>
               </Select>
-              <label htmlFor={rateId} className="text-body text-fg-2">
-                {t("usage.display.rate")}
-              </label>
+              <div className="flex items-center gap-1">
+                <label htmlFor={rateId} className="text-body text-fg-2">
+                  {t("usage.display.rate")}
+                </label>
+                <HelpTip title={t("usage.display.rate")}>
+                  {t("usage.display.rateHelp")}
+                </HelpTip>
+              </div>
               {/* 汇率跟着来源单占一行：自动时只读，手动时可直接改 */}
               <div className="flex items-center gap-2 text-body tabular-nums text-fg-2">
                 <span className="shrink-0">1 USD =</span>
@@ -386,13 +392,13 @@ export function UsageDisplaySection({
             </>
           )}
         </div>
-        {currency !== "USD" && (
+        {currency !== "USD" && (rateInvalid || rateSource === "auto") && (
           <div className="mt-2 flex flex-col gap-0.5 text-caption text-fg-3">
             {rateInvalid ? (
               <p className="m-0 text-danger-text">
                 {t("usage.display.rateInvalid")}
               </p>
-            ) : rateSource === "auto" ? (
+            ) : (
               <>
                 <p className={cn("m-0", rateFetchFailed && "text-danger-text")}>
                   {rateFetchFailed
@@ -444,12 +450,6 @@ export function UsageDisplaySection({
                     })}
                   </a>
                 </p>
-                <p className="m-0">{t("usage.display.rateAutoHint")}</p>
-              </>
-            ) : (
-              <>
-                <p className="m-0">{t("usage.display.rateHint")}</p>
-                <p className="m-0">{t("usage.display.approxNote")}</p>
               </>
             )}
           </div>

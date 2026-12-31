@@ -53,6 +53,9 @@ interface FirstRunNoticeDialogProps {
 /**
  * LuchiKey 外壳模式：使用首页 NewUserChecklist 引导，不自动弹出上游教程（无对应锚点且会拽离首页），
  * 仅在首次进入主界面时静默落盘首次启动标记与 Codex 新装自动本地路由标记。
+ *
+ * 上游使用教程的宿主语义：没看过（见 `isTourPending`）时自动打开，跳过或看完都记下来，以后不再自动打开；关于页可以用 startOnboardingTour() 手动重看。
+ * 全新安装没选应用就跳过时，只启用默认勾选的（检测到的；一个都没检测到就全部启用）。
  */
 function LuchiKeyFirstRunAutoAcknowledge({
   deferAutoAcknowledge,
@@ -144,7 +147,15 @@ function UpstreamFirstRunTour({
   const [confirmed, setConfirmed] = useState<Partial<SetupChoices>>({});
   // 关掉教程到保存完之间，侧栏先按要保存的显示
   const [saving, setSaving] = useState<SetupChoices | null>(null);
-  const draft = useInitialSetupDraft(settings, firstRunPending);
+  // 全新安装没选应用就跳过了，在等检测结果（见 skip）
+  const [skipWaiting, setSkipWaiting] = useState(false);
+  const draft = useInitialSetupDraft(settings, firstRunPending || skipWaiting);
+  // 和后端 `awaits_initial_setup` 一样看
+  const freshInstall =
+    !settings?.onboardingTourSeen &&
+    !settings?.firstRunNoticeConfirmed &&
+    !settings?.managedApps &&
+    !settings?.disabledFeatures;
 
   const preview: SetupChoices | null =
     firstRunPending && draft.ready ? draft : saving;
@@ -232,13 +243,12 @@ function UpstreamFirstRunTour({
     await acknowledgeFirstRun();
   };
 
-  const skip = async () => {
-    setClosed(true);
+  const saveSkipped = async (apps?: SetupChoices["apps"]) => {
     // 设置里已经有名单的，没选到的保持原样；没有就是全部启用
     const defaults: SetupChoices = settings
       ? currentChoices(settings)
       : { apps: [...APP_IDS], disabledFeatures: [] };
-    const choices = { ...defaults, ...confirmed };
+    const choices = { ...defaults, ...(apps && { apps }), ...confirmed };
     setSaving(choices);
     try {
       await saveChoices(choices);
@@ -250,9 +260,23 @@ function UpstreamFirstRunTour({
     await acknowledgeFirstRun();
   };
 
+  const skip = () => {
+    setClosed(true);
+    if (freshInstall && !confirmed.apps) setSkipWaiting(true);
+    else void saveSkipped();
+  };
+
+  // 检测可能还没跑完（刚打开就点了跳过）：等默认勾选定下来再保存
+  useEffect(() => {
+    if (!skipWaiting || !draft.defaultsSettled) return;
+    setSkipWaiting(false);
+    void saveSkipped(draft.defaultApps);
+    // 只等这两个条件；saveSkipped、draft 每次渲染都是新的
+  }, [skipWaiting, draft.defaultsSettled]);
+
   const handleClose = () => {
     setReplaying(false);
-    if (firstRunPending) void skip();
+    if (firstRunPending) skip();
   };
 
   const confirmStep = (choice: TourChoice) => {
@@ -300,12 +324,7 @@ function UpstreamFirstRunTour({
               ),
               confirmed: confirmedSteps,
               onConfirm: confirmStep,
-              // 和后端 `awaits_initial_setup` 一样看
-              importsOnFinish:
-                !settings?.onboardingTourSeen &&
-                !settings?.firstRunNoticeConfirmed &&
-                !settings?.managedApps &&
-                !settings?.disabledFeatures,
+              importsOnFinish: freshInstall,
               onFinish: finish,
             }
           : undefined

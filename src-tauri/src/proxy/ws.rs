@@ -159,11 +159,9 @@ impl ActiveWsTunnelGuard {
 
 impl Drop for ActiveWsTunnelGuard {
     fn drop(&mut self) {
-        let _ = ACTIVE_WS_TUNNELS.fetch_update(
-            Ordering::AcqRel,
-            Ordering::Acquire,
-            |current| Some(current.saturating_sub(1)),
-        );
+        let _ = ACTIVE_WS_TUNNELS.fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            Some(current.saturating_sub(1))
+        });
     }
 }
 
@@ -1865,7 +1863,9 @@ async fn connect_ws_stream(ws_uri: &Uri, egress: WsEgress<'_>) -> Result<WsStrea
                 );
                 WsTransport::Tcp(connect_tcp_nodelay(host, port, false).await?)
             }
-            Err(ProxyError::ForwardFailed(msg)) if msg.starts_with(PROXY_TCP_CONN_REFUSED_PREFIX) => {
+            Err(ProxyError::ForwardFailed(msg))
+                if msg.starts_with(PROXY_TCP_CONN_REFUSED_PREFIX) =>
+            {
                 return Err(ProxyError::ForwardFailed(
                     super::error::format_classified_network_error(
                         super::error::NetworkErrorKind::Refused,
@@ -2292,16 +2292,14 @@ async fn dial_upstream_ws_with_failover(
                 handshake_timeout,
                 WS_MULTI_DOMAIN_TOTAL_BUDGET,
                 WsEgress::App,
-                Some(|family: String, cfg_idx: usize, failed_idx: usize, left: Duration| async move {
-                    super::http_client::race_luchikey_mirrors_health_excluding_await(
-                        &family,
-                        cfg_idx,
-                        failed_idx,
-                        false,
-                        left,
-                    )
-                    .await
-                }),
+                Some(
+                    |family: String, cfg_idx: usize, failed_idx: usize, left: Duration| async move {
+                        super::http_client::race_luchikey_mirrors_health_excluding_await(
+                            &family, cfg_idx, failed_idx, false, left,
+                        )
+                        .await
+                    },
+                ),
             )
             .await;
             if matches!(dialed, Err(WsDialError::Filtered(_))) {
@@ -2428,9 +2426,7 @@ async fn dial_candidates_with_total_budget(
         handshake_timeout,
         total_budget,
         egress,
-        None::<
-            fn(String, usize, usize, Duration) -> std::future::Ready<Option<usize>>,
-        >,
+        None::<fn(String, usize, usize, Duration) -> std::future::Ready<Option<usize>>>,
     )
     .await
 }
@@ -4559,8 +4555,7 @@ fn sanitize_ws_upstream_error_json(text: String, from_gateway: bool) -> String {
     if !matches!(event_type, Some("error" | "response.failed")) {
         return text;
     }
-    let sanitized =
-        super::error::sanitize_upstream_stream_error_json_for_origin(val, from_gateway);
+    let sanitized = super::error::sanitize_upstream_stream_error_json_for_origin(val, from_gateway);
     serde_json::to_string(&sanitized).unwrap_or(text)
 }
 
@@ -8473,8 +8468,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ws_first_candidate_transport_failure_races_and_promotes_winner_without_retrying_failed()
-    {
+    async fn ws_first_candidate_transport_failure_races_and_promotes_winner_without_retrying_failed(
+    ) {
         let closed_0 = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let closed_0_port = closed_0.local_addr().unwrap().port();
         drop(closed_0);
@@ -8545,14 +8540,16 @@ mod tests {
             Duration::from_secs(2),
             Duration::from_secs(10),
             WsEgress::App,
-            Some(move |family: String, cfg: usize, failed: usize, _left: Duration| {
-                let race_calls_cb = Arc::clone(&race_calls_cb);
-                async move {
-                    race_calls_cb.lock().unwrap().push((family, cfg, failed));
-                    // Attempt to return winner 2 (must skip middle mirror 1 and never retry 0).
-                    Some(2)
-                }
-            }),
+            Some(
+                move |family: String, cfg: usize, failed: usize, _left: Duration| {
+                    let race_calls_cb = Arc::clone(&race_calls_cb);
+                    async move {
+                        race_calls_cb.lock().unwrap().push((family, cfg, failed));
+                        // Attempt to return winner 2 (must skip middle mirror 1 and never retry 0).
+                        Some(2)
+                    }
+                },
+            ),
         )
         .await
         .expect("should jump directly to promoted winner mirror 2");
@@ -8596,13 +8593,15 @@ mod tests {
             Duration::from_secs(1),
             Duration::from_secs(3),
             WsEgress::App,
-            Some(move |_family: String, _cfg: usize, _failed: usize, _left: Duration| {
-                let race_hits_cb = Arc::clone(&race_hits_cb);
-                async move {
-                    race_hits_cb.fetch_add(1, Ordering::SeqCst);
-                    Some(1)
-                }
-            }),
+            Some(
+                move |_family: String, _cfg: usize, _failed: usize, _left: Duration| {
+                    let race_hits_cb = Arc::clone(&race_hits_cb);
+                    async move {
+                        race_hits_cb.fetch_add(1, Ordering::SeqCst);
+                        Some(1)
+                    }
+                },
+            ),
         )
         .await;
         assert!(res.is_err());
@@ -8859,31 +8858,46 @@ mod tests {
         let db = Arc::new(Database::memory().expect("memory db"));
         let state = ProxyState::for_test(db);
         let baseline_tunnels = active_ws_tunnels();
-        let baseline_conns = state.status_counters.active_connections.load(Ordering::Acquire);
+        let baseline_conns = state
+            .status_counters
+            .active_connections
+            .load(Ordering::Acquire);
         {
             let _g1 = WsTunnelConnectionGuard::acquire(state.status_counters.clone());
             assert_eq!(active_ws_tunnels(), baseline_tunnels + 1);
             assert_eq!(
-                state.status_counters.active_connections.load(Ordering::Acquire),
+                state
+                    .status_counters
+                    .active_connections
+                    .load(Ordering::Acquire),
                 baseline_conns + 1
             );
             {
                 let _g2 = WsTunnelConnectionGuard::acquire(state.status_counters.clone());
                 assert_eq!(active_ws_tunnels(), baseline_tunnels + 2);
                 assert_eq!(
-                    state.status_counters.active_connections.load(Ordering::Acquire),
+                    state
+                        .status_counters
+                        .active_connections
+                        .load(Ordering::Acquire),
                     baseline_conns + 2
                 );
             }
             assert_eq!(active_ws_tunnels(), baseline_tunnels + 1);
             assert_eq!(
-                state.status_counters.active_connections.load(Ordering::Acquire),
+                state
+                    .status_counters
+                    .active_connections
+                    .load(Ordering::Acquire),
                 baseline_conns + 1
             );
         }
         assert_eq!(active_ws_tunnels(), baseline_tunnels);
         assert_eq!(
-            state.status_counters.active_connections.load(Ordering::Acquire),
+            state
+                .status_counters
+                .active_connections
+                .load(Ordering::Acquire),
             baseline_conns
         );
     }
@@ -9012,7 +9026,9 @@ mod tests {
                 TsMessage::Text(r#"{"type":"response.created"}"#.into())
             );
 
-            shutdown_tx.send(ShutdownMode::Drain(Duration::from_secs(10))).unwrap();
+            shutdown_tx
+                .send(ShutdownMode::Drain(Duration::from_secs(10)))
+                .unwrap();
             // Simulate `begin_graceful_drain` taking & dropping `shutdown_tx`.
             drop(shutdown_tx);
 
@@ -9030,7 +9046,8 @@ mod tests {
             assert_eq!(next_data_frame(&mut client).await, TsMessage::Text(delta));
 
             // Completing the turn delivers `response.completed` and THEN closes with Close(1001).
-            let done = r#"{"type":"response.completed","response":{"id":"resp_drain_1"}}"#.to_string();
+            let done =
+                r#"{"type":"response.completed","response":{"id":"resp_drain_1"}}"#.to_string();
             push_tx.send(done.clone()).unwrap();
             assert_eq!(next_data_frame(&mut client).await, TsMessage::Text(done));
 
@@ -9051,7 +9068,9 @@ mod tests {
         {
             let (mut client, shutdown_tx, _, _, relay_task, upstream_task) =
                 spawn_shutdown_relay(true).await;
-            shutdown_tx.send(ShutdownMode::Drain(Duration::from_secs(10))).unwrap();
+            shutdown_tx
+                .send(ShutdownMode::Drain(Duration::from_secs(10)))
+                .unwrap();
             let frame = tokio::time::timeout(Duration::from_secs(1), client.next())
                 .await
                 .expect("idle tunnel must close immediately on Drain")
@@ -9075,7 +9094,9 @@ mod tests {
                 .unwrap();
             let _ = next_data_frame(&mut client).await;
             let started = Instant::now();
-            shutdown_tx.send(ShutdownMode::Drain(Duration::from_millis(90))).unwrap();
+            shutdown_tx
+                .send(ShutdownMode::Drain(Duration::from_millis(90)))
+                .unwrap();
             let frame = tokio::time::timeout(Duration::from_secs(1), client.next())
                 .await
                 .expect("Drain deadline must close tunnel")
@@ -9103,7 +9124,9 @@ mod tests {
                 .await
                 .unwrap();
             let _ = next_data_frame(&mut client).await;
-            shutdown_tx.send(ShutdownMode::Drain(Duration::from_secs(10))).unwrap();
+            shutdown_tx
+                .send(ShutdownMode::Drain(Duration::from_secs(10)))
+                .unwrap();
             assert!(
                 tokio::time::timeout(Duration::from_millis(60), client.next())
                     .await
@@ -9128,14 +9151,20 @@ mod tests {
             let (mut client, shutdown_tx, _, received, relay_task, upstream_task) =
                 spawn_shutdown_relay(true).await;
             client
-                .send(TsMessage::Text(r#"{"type":"response.create","id":"turn1"}"#.into()))
+                .send(TsMessage::Text(
+                    r#"{"type":"response.create","id":"turn1"}"#.into(),
+                ))
                 .await
                 .unwrap();
             let _ = next_data_frame(&mut client).await;
-            shutdown_tx.send(ShutdownMode::Drain(Duration::from_secs(10))).unwrap();
+            shutdown_tx
+                .send(ShutdownMode::Drain(Duration::from_secs(10)))
+                .unwrap();
             tokio::time::sleep(Duration::from_millis(30)).await;
             client
-                .send(TsMessage::Text(r#"{"type":"response.create","id":"turn2"}"#.into()))
+                .send(TsMessage::Text(
+                    r#"{"type":"response.create","id":"turn2"}"#.into(),
+                ))
                 .await
                 .unwrap();
             let frame = tokio::time::timeout(Duration::from_secs(1), client.next())

@@ -208,7 +208,9 @@ describe("ResetPasswordForm", () => {
           resolveClip = resolve;
         }),
     );
-    const { unmount } = render(<ResetPasswordForm onDone={vi.fn()} onResend={vi.fn()} />);
+    const { unmount } = render(
+      <ResetPasswordForm onDone={vi.fn()} onResend={vi.fn()} />,
+    );
 
     await user.click(screen.getByRole("button", { name: "粘贴" }));
     unmount();

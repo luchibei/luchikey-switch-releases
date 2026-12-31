@@ -1198,7 +1198,7 @@ describe("P1-8, P1-9, P1-10 & P2-6: RedeemBox recovery, Subscriptions, Wallet Au
       groupId: 12,
       status: "active",
       startsAt: "2026-12-01T00:00:00Z",
-      expiresAt: "2026-12-31T00:00:00Z",
+      expiresAt: "2027-12-31T00:00:00Z",
       dailyUsageUsd: 1,
       weeklyUsageUsd: 5,
       monthlyUsageUsd: 10,

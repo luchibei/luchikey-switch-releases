@@ -1133,8 +1133,9 @@ async fn enter_locked_classified(
             let mode = current::mode_state(&app_prep);
             let saved_route = match explicit_route {
                 Some(route) => Some(route),
-                None => route_provider(&state_prep, &app_prep, &mode)
-                    .map_err(EnterError::Transient)?,
+                None => {
+                    route_provider(&state_prep, &app_prep, &mode).map_err(EnterError::Transient)?
+                }
             };
             let route = match saved_route {
                 Some(route) => route,
@@ -1342,11 +1343,7 @@ async fn warn_if_official_route(state: &AppState, app: &AppType, route: &Provide
     }
 }
 
-async fn exit_locked_async(
-    state: &AppState,
-    app: &AppType,
-    keep_mode: bool,
-) -> Result<(), String> {
+async fn exit_locked_async(state: &AppState, app: &AppType, keep_mode: bool) -> Result<(), String> {
     let state = state.clone();
     let app = app.clone();
     run_blocking(move || exit_locked(&state, &app, keep_mode)).await?
@@ -1575,7 +1572,8 @@ pub async fn detach_all_for_recovery(state: &AppState) -> usize {
                 let app_run = app.clone();
                 run_blocking(move || {
                     let mode = current::mode_state(&app_run);
-                    let has_placeholder = state_run.proxy_service.live_has_proxy_placeholder(&app_run);
+                    let has_placeholder =
+                        state_run.proxy_service.live_has_proxy_placeholder(&app_run);
                     if mode.attached {
                         exit_locked(&state_run, &app_run, true).map(|()| true)
                     } else if has_placeholder {
@@ -1675,7 +1673,11 @@ pub async fn switch_route_locked(
             Ok((mode, current.enabled, None))
         } else {
             let live_now = LiveNow::of(&state_prep, &app_prep, &mode)?;
-            Ok((mode, current.enabled, Some((live_now, new_state, next_stack))))
+            Ok((
+                mode,
+                current.enabled,
+                Some((live_now, new_state, next_stack)),
+            ))
         }
     })
     .await??;
@@ -1958,12 +1960,12 @@ pub(crate) async fn set_stack_member_holding_lock(
     if let Err(message) = set_stack_member_locked(state, app, provider_id, enabled).await {
         let app_str = app.as_str().to_owned();
         let partial = run_blocking(move || {
-            operation::pending_published(&DeviceStore::for_device(), &app_str)
-                .unwrap_or_else(|error| {
+            operation::pending_published(&DeviceStore::for_device(), &app_str).unwrap_or_else(
+                |error| {
                     log::warn!("读取 {app_str} 的写前意图失败: {error}");
                     None
-                })
-                == Some(true)
+                },
+            ) == Some(true)
         })
         .await
         .unwrap_or(false);
@@ -2039,25 +2041,27 @@ async fn publish_stack(state: &AppState, app: &AppType, next: StackState) -> Res
     let state_prep = state.clone();
     let app_prep = app.clone();
     let next_prep = next.clone();
-    let attached = run_blocking(move || -> Result<Option<(ModeState, Provider, LiveNow)>, String> {
-        match attached_route(&state_prep, &app_prep)? {
-            Some((mode, route)) => {
-                let live_now = LiveNow::of(&state_prep, &app_prep, &mode)?;
-                Ok(Some((mode, route, live_now)))
+    let attached = run_blocking(
+        move || -> Result<Option<(ModeState, Provider, LiveNow)>, String> {
+            match attached_route(&state_prep, &app_prep)? {
+                Some((mode, route)) => {
+                    let live_now = LiveNow::of(&state_prep, &app_prep, &mode)?;
+                    Ok(Some((mode, route, live_now)))
+                }
+                None => {
+                    commit_state(
+                        &state_prep,
+                        &app_prep,
+                        &PendingTarget {
+                            stack: Some(next_prep),
+                            ..PendingTarget::default()
+                        },
+                    )?;
+                    Ok(None)
+                }
             }
-            None => {
-                commit_state(
-                    &state_prep,
-                    &app_prep,
-                    &PendingTarget {
-                        stack: Some(next_prep),
-                        ..PendingTarget::default()
-                    },
-                )?;
-                Ok(None)
-            }
-        }
-    })
+        },
+    )
     .await??;
     if let Some((mode, route, live_now)) = attached {
         write_proxy(state, app, op::STACK, &route, &live_now, mode, Some(next))
@@ -2085,12 +2089,12 @@ pub async fn set_stack_role_bindings(
     if let Err(message) = set_stack_role_bindings_locked(state, app, bindings).await {
         let app_str = app.as_str().to_owned();
         let partial = run_blocking(move || {
-            operation::pending_published(&DeviceStore::for_device(), &app_str)
-                .unwrap_or_else(|error| {
+            operation::pending_published(&DeviceStore::for_device(), &app_str).unwrap_or_else(
+                |error| {
                     log::warn!("读取 {app_str} 的写前意图失败: {error}");
                     None
-                })
-                == Some(true)
+                },
+            ) == Some(true)
         })
         .await
         .unwrap_or(false);
@@ -2111,7 +2115,8 @@ async fn set_stack_role_bindings_locked(
             let current = settled_stack(&app_prep)?;
             let mode = current::mode_state(&app_prep);
             let route = mode.proxy_route.as_deref().filter(|_| mode.is_proxy());
-            let members = stack::members(&state_prep.db, &app_prep, &current, route).map_err(err)?;
+            let members =
+                stack::members(&state_prep.db, &app_prep, &current, route).map_err(err)?;
             if bindings == current.role_bindings {
                 return Ok(None);
             }
@@ -2329,20 +2334,22 @@ pub async fn adopt_codex_stack_catalog(state: &AppState) -> Result<Option<&'stat
     let app = AppType::Codex;
     let _guard = lock_settled(state, &app).await.map_err(err)?;
     let state_prep = state.clone();
-    let prepared = run_blocking(move || -> Result<Option<(ModeState, Provider, LiveNow)>, String> {
-        let Some((mode, mut route)) = attached_route(&state_prep, &AppType::Codex)? else {
-            return Ok(None);
-        };
-        if let Some(settings) = codex_direct::settings_without_row_catalog(&route) {
-            state_prep
-                .db
-                .update_provider_settings_config(&AppType::Codex, &route.id, &settings)
-                .map_err(err)?;
-            route.settings_config = settings;
-        }
-        let live_now = LiveNow::of(&state_prep, &AppType::Codex, &mode)?;
-        Ok(Some((mode, route, live_now)))
-    })
+    let prepared = run_blocking(
+        move || -> Result<Option<(ModeState, Provider, LiveNow)>, String> {
+            let Some((mode, mut route)) = attached_route(&state_prep, &AppType::Codex)? else {
+                return Ok(None);
+            };
+            if let Some(settings) = codex_direct::settings_without_row_catalog(&route) {
+                state_prep
+                    .db
+                    .update_provider_settings_config(&AppType::Codex, &route.id, &settings)
+                    .map_err(err)?;
+                route.settings_config = settings;
+            }
+            let live_now = LiveNow::of(&state_prep, &AppType::Codex, &mode)?;
+            Ok(Some((mode, route, live_now)))
+        },
+    )
     .await??;
     let Some((mode, route, live_now)) = prepared else {
         return Ok(None);
@@ -2365,16 +2372,18 @@ pub async fn resync_codex_stack_catalog(state: &AppState) -> Result<(), String> 
     let app = AppType::Codex;
     let _guard = lock_settled(state, &app).await.map_err(err)?;
     let state_prep = state.clone();
-    let prepared = run_blocking(move || -> Result<Option<(ModeState, Provider, LiveNow)>, String> {
-        if !settled_stack(&AppType::Codex)?.enabled {
-            return Ok(None);
-        }
-        let Some((mode, route)) = attached_route(&state_prep, &AppType::Codex)? else {
-            return Ok(None);
-        };
-        let live_now = LiveNow::of(&state_prep, &AppType::Codex, &mode)?;
-        Ok(Some((mode, route, live_now)))
-    })
+    let prepared = run_blocking(
+        move || -> Result<Option<(ModeState, Provider, LiveNow)>, String> {
+            if !settled_stack(&AppType::Codex)?.enabled {
+                return Ok(None);
+            }
+            let Some((mode, route)) = attached_route(&state_prep, &AppType::Codex)? else {
+                return Ok(None);
+            };
+            let live_now = LiveNow::of(&state_prep, &AppType::Codex, &mode)?;
+            Ok(Some((mode, route, live_now)))
+        },
+    )
     .await??;
     let Some((mode, route, live_now)) = prepared else {
         return Ok(());
@@ -2390,13 +2399,15 @@ pub async fn resync_codex_proxy(state: &AppState) -> Result<(), String> {
     let app = AppType::Codex;
     let _guard = lock_settled(state, &app).await.map_err(err)?;
     let state_prep = state.clone();
-    let prepared = run_blocking(move || -> Result<Option<(ModeState, Provider, LiveNow)>, String> {
-        let Some((mode, route)) = attached_route(&state_prep, &AppType::Codex)? else {
-            return Ok(None);
-        };
-        let live_now = LiveNow::of(&state_prep, &AppType::Codex, &mode)?;
-        Ok(Some((mode, route, live_now)))
-    })
+    let prepared = run_blocking(
+        move || -> Result<Option<(ModeState, Provider, LiveNow)>, String> {
+            let Some((mode, route)) = attached_route(&state_prep, &AppType::Codex)? else {
+                return Ok(None);
+            };
+            let live_now = LiveNow::of(&state_prep, &AppType::Codex, &mode)?;
+            Ok(Some((mode, route, live_now)))
+        },
+    )
     .await??;
     let Some((mode, route, live_now)) = prepared else {
         return Ok(());
@@ -2719,8 +2730,10 @@ async fn startup_app(state: &AppState, app: &AppType) -> Result<(), String> {
     let plan = run_blocking(move || -> Result<StartupPlan, String> {
         let mut mode = current::mode_state(&app_prep);
         // 新版自己接上时写的占位符不算遗留物（比如重启更新时没来得及分离）。
-        let placeholder =
-            !mode.attached && state_prep.proxy_service.live_has_proxy_placeholder(&app_prep);
+        let placeholder = !mode.attached
+            && state_prep
+                .proxy_service
+                .live_has_proxy_placeholder(&app_prep);
         let legacy = had_backup || placeholder;
         let enabled = if app_prep == AppType::ClaudeDesktop {
             // 旧版按卡片决定 Desktop 走不走路由：直连指针是模型映射卡就是在用路由。只在第一次

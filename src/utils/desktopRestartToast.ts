@@ -120,8 +120,9 @@ export async function executeDesktopAppRestart({
     toastModule.toast.success(
       t("appPage.desktopApp.restarted", { name: displayName }),
       {
-      closeButton: true,
-    });
+        closeButton: true,
+      },
+    );
     if (queryClient) {
       await queryClient.invalidateQueries({
         queryKey: ["desktop-app-status", app],

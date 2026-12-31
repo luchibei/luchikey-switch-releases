@@ -18,7 +18,9 @@ use std::time::{Duration, Instant};
 use tauri::menu::{ContextMenu, Menu};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconEvent};
 use tauri::{AppHandle, PhysicalPosition, PhysicalSize, Rect, Wry};
-use windows_sys::Win32::Foundation::{HANDLE, HWND, LPARAM, LRESULT, NO_ERROR, POINT, RECT, S_OK, WPARAM};
+use windows_sys::Win32::Foundation::{
+    HANDLE, HWND, LPARAM, LRESULT, NO_ERROR, POINT, RECT, S_OK, WPARAM,
+};
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     MibAddInstance, MibDeleteInstance, NotifyIpInterfaceChange, IF_TYPE_SOFTWARE_LOOPBACK,
     MIB_IPINTERFACE_ROW, MIB_NOTIFICATION_TYPE,
@@ -596,7 +598,8 @@ mod tests {
         };
 
         // 1. Verify NET_LUID_LH.Value high-16-bit IfType extraction.
-        let make_luid = |if_type: u32, idx: u64| ((if_type as u64) << 48) | ((idx & 0xFF_FFFF) << 24);
+        let make_luid =
+            |if_type: u32, idx: u64| ((if_type as u64) << 48) | ((idx & 0xFF_FFFF) << 24);
         assert_eq!(
             net_luid_if_type(make_luid(IF_TYPE_SOFTWARE_LOOPBACK, 1)),
             IF_TYPE_SOFTWARE_LOOPBACK

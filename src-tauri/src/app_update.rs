@@ -654,8 +654,8 @@ fn prioritize_updater_endpoints(
     effective_origin: Option<&str>,
 ) -> Vec<url::Url> {
     // 无登录态时保持 tauri.conf.json 顺序（首位即为 static.luchikey.com），避免回切核心域。
-    let Some(target_domain) = effective_origin
-        .and_then(|o| crate::edition::resolve_luchikey_domain(Some(o)))
+    let Some(target_domain) =
+        effective_origin.and_then(|o| crate::edition::resolve_luchikey_domain(Some(o)))
     else {
         return urls;
     };
@@ -2180,9 +2180,7 @@ mod tests {
         for dir in [old, same_version_again, current, empty] {
             assert!(!dir.exists(), "{} should be gone", dir.display());
         }
-        assert!(newer
-            .join(format!("{APP}-1.0.68-installer.msi"))
-            .is_file());
+        assert!(newer.join(format!("{APP}-1.0.68-installer.msi")).is_file());
     }
 
     #[test]
@@ -2218,9 +2216,7 @@ mod tests {
         }
         assert!(same_name_file.is_file());
         assert!(shared.join("notes.txt").is_file());
-        assert!(!shared
-            .join(format!("{APP}-1.0.61-installer.msi"))
-            .exists());
+        assert!(!shared.join(format!("{APP}-1.0.61-installer.msi")).exists());
     }
 
     #[test]

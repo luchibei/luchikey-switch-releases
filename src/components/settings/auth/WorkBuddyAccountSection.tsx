@@ -467,7 +467,7 @@ function WorkBuddyEditionAccountSection({
       })}
       helpSide={helpSide}
       subtitle={t("authCenter.workbuddy.editionHint", {
-        defaultValue: "当前管理{{edition}}账号，可在「应用」页切换版本。",
+        defaultValue: "{{edition}} · 在「应用」页切换",
         edition: t(
           edition === "cn"
             ? "workbuddy.chinaEdition"

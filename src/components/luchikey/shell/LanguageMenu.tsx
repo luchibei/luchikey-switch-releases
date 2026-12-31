@@ -42,7 +42,7 @@ export function LanguageRadioItems({
   );
 }
 
-/** 标题条语言切换菜单（8 种语言，均显示本族名） */
+/** 标题条语言切换菜单（9 种语言，均显示本族名） */
 export function LanguageMenu({ className }: { className?: string }) {
   const { t } = useTranslation();
   const { language, changing, change } = useQuickLanguage();

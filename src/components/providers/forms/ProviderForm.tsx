@@ -688,10 +688,12 @@ function ProviderFormFull({
             !(entry.preset as GeminiProviderPreset).apiFormat,
         );
     } else if (appId === "opencode") {
-      return (loadedOpencodePresets ?? []).map<PresetEntry>((preset, index) => ({
-        id: `opencode-${index}`,
-        preset,
-      }));
+      return (loadedOpencodePresets ?? []).map<PresetEntry>(
+        (preset, index) => ({
+          id: `opencode-${index}`,
+          preset,
+        }),
+      );
     } else if (appId === "openclaw") {
       return (loadedOpenclawPresets ?? []).map<PresetEntry>(
         (preset, index) => ({

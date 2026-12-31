@@ -78,13 +78,15 @@ export interface DeepLinkImportRequest {
 }
 
 export type ImportResult =
+  // activationError：已经保存，但随后的切换 / 启用失败的原因
   | {
       type: "provider";
       id: string;
       activated?: boolean;
       skippedReason?: string;
+      activationError?: string | null;
     }
-  | { type: "prompt"; id: string }
+  | { type: "prompt"; id: string; activationError?: string | null }
   | {
       type: "mcp";
       importedCount: number;

@@ -103,7 +103,9 @@ describe("inviteLink", () => {
     const siteBase = ["https:", "", ["luchikeyai", "com"].join(".")].join("/");
     const evilBase = ["https:", "", "evil.example"].join("/");
     expect(
-      parseInviteLink(`用我的邀请链接注册送额度：${siteBase}/register?aff=FRIEND88，快来看看！`),
+      parseInviteLink(
+        `用我的邀请链接注册送额度：${siteBase}/register?aff=FRIEND88，快来看看！`,
+      ),
     ).toEqual({
       kind: "ok",
       aff: "FRIEND88",
@@ -114,7 +116,9 @@ describe("inviteLink", () => {
       parseInviteLink(`谨防外链：${evilBase}/register?aff=BAD123`),
     ).toEqual({ kind: "foreign" });
 
-    expect(extractLabeledAffCode("推荐人的邀请码：【LUCHI_2026】")).toBe("LUCHI_2026");
+    expect(extractLabeledAffCode("推荐人的邀请码：【LUCHI_2026】")).toBe(
+      "LUCHI_2026",
+    );
     expect(extractLabeledAffCode("邀请码：#FRIEND42")).toBe("FRIEND42");
     expect(affCodeFrom("Referral Code: `FRIEND_99`")).toBe("FRIEND_99");
 
@@ -134,17 +138,32 @@ describe("inviteLink", () => {
     ).toBeNull();
 
     const hex64 = "ab12cd34".repeat(8);
-    const tronUrl = ["https:", "", "tronscan.org", "#", "transaction", hex64].join("/");
+    const tronUrl = [
+      "https:",
+      "",
+      "tronscan.org",
+      "#",
+      "transaction",
+      hex64,
+    ].join("/");
     const bscUrl = ["https:", "", "bscscan.com", "tx", hex64].join("/");
     expect(extractCryptoTxHash(tronUrl, "TRC20")).toBe(hex64);
     expect(extractCryptoTxHash(`0x${hex64}`, "TRON")).toBe(hex64);
     expect(extractCryptoTxHash(bscUrl, "BSC")).toBe(`0x${hex64}`);
-    expect(extractCryptoTxHash(`交易哈希：【0x${hex64}】`, "ERC20")).toBe(`0x${hex64}`);
+    expect(extractCryptoTxHash(`交易哈希：【0x${hex64}】`, "ERC20")).toBe(
+      `0x${hex64}`,
+    );
     expect(extractCryptoTxHash(`TxID: #0x${hex64}`, "BSC")).toBe(`0x${hex64}`);
-    expect(extractCryptoTxHash(`查看交易：${bscUrl}，已确认`, "BSC")).toBe(`0x${hex64}`);
+    expect(extractCryptoTxHash(`查看交易：${bscUrl}，已确认`, "BSC")).toBe(
+      `0x${hex64}`,
+    );
 
-    expect(cleanOrderSearchKeyword("订单号：PAY2026122201，")).toBe("PAY2026122201");
-    expect(cleanOrderSearchKeyword("订单号：#ORD-20261222")).toBe("ORD-20261222");
+    expect(cleanOrderSearchKeyword("订单号：PAY2026122201，")).toBe(
+      "PAY2026122201",
+    );
+    expect(cleanOrderSearchKeyword("订单号：#ORD-20261222")).toBe(
+      "ORD-20261222",
+    );
     expect(cleanOrderSearchKeyword("【ORD-20261222】")).toBe("ORD-20261222");
     expect(cleanOrderSearchKeyword("Order #ORD-9988")).toBe("ORD-9988");
   });

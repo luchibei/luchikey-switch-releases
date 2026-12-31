@@ -15,6 +15,50 @@ export interface LuchiKeyWhatsNewEntry {
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.79": {
+    version: "1.0.79",
+    items: [
+      {
+        title: {
+          zh: "同步上游 v4.0.66 核心功能与巴西葡萄牙语",
+          "zh-TW": "同步上游 v4.0.66 核心功能與巴西葡萄牙語",
+          en: "Synced Upstream v4.0.66 Features & pt-BR Localization",
+        },
+        detail: {
+          zh: "Windows 会话管理支持一键在首选终端恢复会话；隐私过滤器新增自定义关键词/正则规则与实时预览；请求详情点「未定价」可直接补填模型价格；应用页合并展示桌面版与命令行版并改为三态菜单；手打模型 ID 自动补全已知参数；新增巴西葡萄牙语（pt-BR）、Kimi K3.2 Flash 预设，并跟随腾讯官方将 CodeBuddy CLI 改名为 WorkBuddy Code。",
+          "zh-TW":
+            "Windows 工作階段管理支援一鍵在首選終端機恢復工作階段；隱私過濾器新增自訂關鍵字/正規表示式規則與即時預覽；請求詳情點「未定價」可直接補填模型價格；應用頁合併顯示桌面版與命令列版並改為三態選單；手動輸入模型 ID 自動補全已知參數；新增巴西葡萄牙語（pt-BR）、Kimi K3.2 Flash 預設，並跟隨騰訊官方將 CodeBuddy CLI 改名為 WorkBuddy Code。",
+          en: "Adds one-click session resume in your preferred Windows terminal, custom keyword/regex privacy filter rules with live preview, inline pricing setup directly from unpriced requests, merged desktop/CLI app rows with a 3-state menu, auto-filled model metadata when typing IDs, Brazilian Portuguese (pt-BR), the Kimi K3.2 Flash preset, and the WorkBuddy Code rename.",
+        },
+      },
+      {
+        title: {
+          zh: "数据库损坏恢复、路由报错与用量准确性修复",
+          "zh-TW": "資料庫損壞還原、路由錯誤與用量準確性修復",
+          en: "Database Recovery, Routing Errors & Usage Fixes",
+        },
+        detail: {
+          zh: "数据库文件损坏时自动寻找最新可用备份并询问恢复，启动报错窗口跟随界面语言；修复 Claude 经路由使用 OpenAI Chat / Gemini Native 上游中途报错被误判为正常结束的问题；修复 Copilot 切模型报错、Codex Windows 多实例重启与工作区名显示、换到 Kimi 后压缩失败、OpenCode 历史用量重复累加与余额刷新过频。",
+          "zh-TW":
+            "資料庫檔案損壞時自動尋找最新可用備份並詢問還原，啟動錯誤視窗跟隨介面語言；修復 Claude 經路由使用 OpenAI Chat / Gemini Native 上游中途錯誤被誤判為正常結束的問題；修復 Copilot 切換模型錯誤、Codex Windows 多執行個體重啟與工作區名稱顯示、換到 Kimi 後壓縮失敗、OpenCode 歷史用量重複累加與餘額刷新過頻。",
+          en: "Offers to restore the latest usable backup when the SQLite database is damaged and honors the saved UI language in startup dialogs; reports mid-stream upstream errors back to Claude instead of treating them as success; fixes Copilot model-switching errors, Windows default-instance Codex restarts, workspace labels, Kimi compaction retries, OpenCode pruned-message double counting, and redundant balance refreshes.",
+        },
+      },
+      {
+        title: {
+          zh: "新版教程视频与视觉性能打磨",
+          "zh-TW": "新版教學影片與視覺效能打磨",
+          en: "Updated Tutorial Video & Visual Polish",
+        },
+        detail: {
+          zh: "同步新版《LuchiKey 桌面端使用教程》视频地址；优化半透明托盘对比度、字体与无障碍标签，接入 3D WebP 视觉素材并升级弹窗与下载页；新增路由切换骨架屏并实现供应商预设懒加载以进一步瘦身弹窗包体积。",
+          "zh-TW":
+            "同步新版《LuchiKey 桌面端使用教學》影片網址；最佳化半透明系統匣對比度、字型與無障礙標籤，接入 3D WebP 視覺素材並升級彈窗與下載頁；新增路由切換骨架屏並實作供應商預設懶載入以進一步精簡彈窗體積。",
+          en: "Points the in-app guide to the refreshed LuchiKey desktop tutorial video; improves translucent tray contrast, typography, and accessibility with new 3D WebP visuals and upgraded dialogs/download page; adds delayed route skeletons and lazy-loaded provider presets to slim shared dialog chunks.",
+        },
+      },
+    ],
+  },
   "1.0.78": {
     version: "1.0.78",
     items: [

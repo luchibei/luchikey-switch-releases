@@ -3,7 +3,7 @@
 //! Handles importing prompt configurations via ccswitch:// URLs.
 
 use super::utils::decode_base64_param;
-use super::DeepLinkImportRequest;
+use super::{DeepLinkImportRequest, DeepLinkImported};
 use crate::error::AppError;
 use crate::prompt::Prompt;
 use crate::services::PromptService;
@@ -15,7 +15,7 @@ use std::str::FromStr;
 pub fn import_prompt_from_deeplink(
     state: &AppState,
     request: DeepLinkImportRequest,
-) -> Result<String, AppError> {
+) -> Result<DeepLinkImported, AppError> {
     // Verify this is a prompt request
     if request.resource != "prompt" {
         return Err(AppError::InvalidInput(format!(
@@ -81,19 +81,24 @@ pub fn import_prompt_from_deeplink(
     PromptService::upsert_prompt(state, app_type.clone(), &id, prompt)?;
 
     // If enabled flag is set, enable this prompt (which will disable others)
+    let mut activation_error = None;
     if should_enable {
-        if let Err(err) = PromptService::enable_prompt(state, app_type.clone(), &id) {
-            if let Err(rollback_err) = state.db.delete_prompt(&app_type, &id) {
-                return Err(AppError::Message(format!(
-                    "启用提示词失败: {err}; 回滚已导入提示词失败: {rollback_err}"
-                )));
+        match PromptService::enable_prompt(state, app_type, &id) {
+            Ok(_) => log::info!("Successfully imported and enabled prompt '{name}' for {app_str}"),
+            // 提示词已经存好：和供应商一样，只报启用失败（#10665）
+            Err(error) => {
+                log::error!(
+                    "Imported prompt '{name}' for {app_str} but failed to enable it: {error}"
+                );
+                activation_error = Some(error.to_string());
             }
-            return Err(err);
         }
-        log::info!("Successfully imported and enabled prompt '{name}' for {app_str}");
     } else {
         log::info!("Successfully imported prompt '{name}' for {app_str} (disabled)");
     }
 
-    Ok(id)
+    Ok(DeepLinkImported {
+        id,
+        activation_error,
+    })
 }

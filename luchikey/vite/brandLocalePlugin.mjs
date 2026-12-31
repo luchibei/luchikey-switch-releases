@@ -25,6 +25,7 @@ const SUPPORTED_LOCALES = new Set([
   "de",
   "ja",
   "ko",
+  "pt-BR",
   "ru",
   "tr",
 ]);

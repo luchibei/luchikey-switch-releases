@@ -415,9 +415,8 @@ pub(super) fn should_default_luchikey_response_gzip(
     {
         return false;
     }
-    let eligible_route =
-        (*method == http::Method::GET && is_models_list_endpoint(endpoint))
-            || *method == http::Method::POST;
+    let eligible_route = (*method == http::Method::GET && is_models_list_endpoint(endpoint))
+        || *method == http::Method::POST;
     if !eligible_route {
         return false;
     }
@@ -1206,7 +1205,12 @@ mod tests {
         }
 
         // Non-LuchiKey hosts stay untouched
-        for foreign in ["api.openai.com", "api.anthropic.com", "luchi.cc", "evil.test"] {
+        for foreign in [
+            "api.openai.com",
+            "api.anthropic.com",
+            "luchi.cc",
+            "evil.test",
+        ] {
             assert!(!should_default_models_gzip(
                 &http::Method::GET,
                 "/v1/models",

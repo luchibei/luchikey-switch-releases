@@ -2845,7 +2845,11 @@ fn init_checked_pre_migration_backup_fails_closed_on_luchikey_v32_and_allows_exp
     {
         let conn = Connection::open(&db_path)?;
         assert_eq!(Database::get_user_version(&conn)?, 32);
-        assert!(!Database::has_column(&conn, "mcp_servers", "enabled_stepcode")?);
+        assert!(!Database::has_column(
+            &conn,
+            "mcp_servers",
+            "enabled_stepcode"
+        )?);
         assert!(!Database::has_column(&conn, "skills", "enabled_stepcode")?);
     }
 

@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/select";
 import { useLatestRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
+import { useTypedModelId } from "@/hooks/useTypedModelId";
 import { useQoderEdition } from "@/hooks/useQoderEdition";
 import {
   fetchModelsForConfig,
@@ -336,6 +337,7 @@ export function QoderProviderForm({
       });
   }, [apiKey, baseUrl, protocol, t]);
 
+  const typedModelId = useTypedModelId();
   const fillModelMetadata = useModelMetadataFill({
     baseUrl,
     presets: piPresetModelSources,
@@ -659,6 +661,9 @@ export function QoderProviderForm({
                                   model: event.target.value,
                                 })
                               }
+                              {...typedModelId((id) =>
+                                fillModelMetadataFor(index, id),
+                              )}
                               placeholder="model-id"
                               aria-label={t("opencode.modelId")}
                               aria-required

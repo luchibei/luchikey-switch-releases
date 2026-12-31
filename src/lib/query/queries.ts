@@ -5,7 +5,7 @@ import { usageApi } from "@/lib/api/usage";
 import { sessionsApi } from "@/lib/api/sessions";
 import type { AppId } from "@/lib/api/types";
 import type { Provider, UsageResult, SessionMeta } from "@/types";
-import { usageKeys } from "@/lib/query/usage";
+import { providerUsageKeys } from "@/lib/query/usage";
 import { extractErrorMessage } from "@/utils/errorUtils";
 export { useSettingsQuery } from "./settings";
 
@@ -262,7 +262,7 @@ export const useUsageQuery = (
       isTransientUsageError(state.data));
 
   const query = useQuery<UsageResult>({
-    queryKey: usageKeys.script(providerId, appId),
+    queryKey: providerUsageKeys.script(providerId, appId),
     queryFn: async () => usageApi.query(providerId, appId),
     enabled: enabled && !!providerId,
     // 正常状态尊重用户配置的 autoQueryInterval；若当前落入瞬时错误（如开机启动时

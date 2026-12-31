@@ -28,6 +28,7 @@ fn only_an_inaccessible_tool_directory_makes_absence_uncertain() {
 }
 
 #[test]
+#[serial_test::serial]
 fn dedicated_paths_exclude_other_tools_and_shared_manager_directories() {
     let home = crate::config::get_home_dir();
     let grok_bin = home.join(".grok").join("bin");

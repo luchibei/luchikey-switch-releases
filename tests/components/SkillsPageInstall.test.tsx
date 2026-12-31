@@ -626,7 +626,10 @@ describe("SkillsPage (Discover)", () => {
 
     handle.refresh();
     await waitFor(() =>
-      expect(toast.warning).toHaveBeenCalledWith("skills.skillssh.error", expect.any(Object)),
+      expect(toast.warning).toHaveBeenCalledWith(
+        "skills.skillssh.error",
+        expect.any(Object),
+      ),
     );
     expect(screen.getByText("Page 0 Skill")).toBeInTheDocument();
   });

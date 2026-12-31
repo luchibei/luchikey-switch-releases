@@ -1392,7 +1392,8 @@ mod tests {
             }),
             None,
         );
-        db.save_provider(&AppType::Claude, &claude_provider).unwrap();
+        db.save_provider(&AppType::Claude, &claude_provider)
+            .unwrap();
         db.set_current_provider(&AppType::Claude, "ws-s1-claude")
             .unwrap();
 
@@ -1469,7 +1470,10 @@ mod tests {
             .expect("created frame")
             .expect("ws open")
             .expect("ws ok");
-        assert_eq!(created, TsMessage::Text(r#"{"type":"response.created"}"#.into()));
+        assert_eq!(
+            created,
+            TsMessage::Text(r#"{"type":"response.created"}"#.into())
+        );
         assert_eq!(
             service.active_request_count().await,
             1,

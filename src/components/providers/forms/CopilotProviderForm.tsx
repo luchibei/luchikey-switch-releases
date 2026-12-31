@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/select";
 import { useLatestRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
+import { useTypedModelId } from "@/hooks/useTypedModelId";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
@@ -531,7 +532,8 @@ export function CopilotProviderForm({
       });
   }, [baseUrl, credential, headersKey, providerType, t]);
 
-  // 选中的模型按 Pi 预设和 models.dev 补上下文 / 输出上限（只补没填的）
+  const typedModelId = useTypedModelId();
+  // 选中或手打的模型按 Pi 预设和 models.dev 补上下文 / 输出上限（只补没填的）
   const fillModelMetadata = useModelMetadataFill({
     baseUrl,
     presets: piPresetModelSources,
@@ -723,7 +725,7 @@ export function CopilotProviderForm({
       hint={
         isEdit
           ? t("opencode.providerKeyLockedHint")
-          : t("copilot.form.providerIdHint", { id: cardId || "my-provider" })
+          : t("copilot.form.providerIdHint")
       }
       error={errorFor("copilot-provider-id")}
     />
@@ -814,6 +816,7 @@ export function CopilotProviderForm({
                       onChange={(e) =>
                         updateModel(index, { id: e.target.value })
                       }
+                      {...typedModelId((id) => fillModelMetadataFor(id))}
                       placeholder="model-id"
                       aria-label={t("opencode.modelId")}
                       aria-required
@@ -960,9 +963,7 @@ export function CopilotProviderForm({
               : t("copilot.form.byokTitle")
           }
         >
-          {isOfficial
-            ? t("copilot.form.officialHint")
-            : t("copilot.form.byokHint")}
+          {isOfficial ? t("copilot.form.officialHint") : null}
         </Notice>
         <fieldset
           disabled={busy || (!isOfficial && Boolean(textError))}

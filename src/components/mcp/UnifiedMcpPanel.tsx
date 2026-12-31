@@ -831,9 +831,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
                   </Button>
                 </>
               }
-            >
-              {t("mcpPage.discovery.readOnly")}
-            </Notice>
+            />
           )}
           {showDiscoveryFailure && (
             <Notice
@@ -859,9 +857,7 @@ const UnifiedMcpPanel: React.FC<UnifiedMcpPanelProps> = ({
                   {t("mcpPage.discovery.retry")}
                 </Button>
               }
-            >
-              {t("mcpPage.discovery.readOnly")}
-            </Notice>
+            />
           )}
         </NoticeSlot>
 

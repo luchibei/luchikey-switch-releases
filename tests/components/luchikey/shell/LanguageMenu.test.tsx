@@ -60,6 +60,7 @@ beforeAll(() => {
         languageOptionGerman: "Deutsch",
         languageOptionJapanese: "日本語",
         languageOptionKorean: "한국어",
+        languageOptionPortuguese: "Português-BR",
         languageOptionRussian: "Русский",
         languageOptionTurkish: "Türkçe",
       },
@@ -87,14 +88,14 @@ afterEach(async () => {
 });
 
 describe("LanguageMenu", () => {
-  it("renders without QueryClientProvider, lists 8 languages, and saves selected language", async () => {
+  it("renders without QueryClientProvider, lists 9 languages, and saves selected language", async () => {
     const user = userEvent.setup();
     render(<LanguageMenu />);
     const trigger = screen.getByRole("button", { name: "界面语言：简体中文" });
     await user.click(trigger);
 
     const items = await screen.findAllByRole("menuitemradio");
-    expect(items).toHaveLength(8);
+    expect(items).toHaveLength(9);
     expect(
       screen.getByRole("menuitemradio", { name: "简体中文" }),
     ).toHaveAttribute("aria-checked", "true");

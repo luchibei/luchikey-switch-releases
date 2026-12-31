@@ -872,7 +872,9 @@ pub enum ProxyError {
     #[error("请求转发失败: {0}")]
     ForwardFailed(String),
 
-    #[error("当前没有可用的供应商渠道。请打开 LuchiKey 检查已启用渠道，或在工具页切换可用供应商后重试")]
+    #[error(
+        "当前没有可用的供应商渠道。请打开 LuchiKey 检查已启用渠道，或在工具页切换可用供应商后重试"
+    )]
     NoAvailableProvider,
 
     #[error("所有供应商已因连续失败暂时熔断（默认冷却约 60 秒后自动探测恢复）。请稍候重试，或在 LuchiKey 手动切换供应商 / 重置熔断状态")]
@@ -1221,9 +1223,7 @@ pub fn classify_reqwest_error(error: &reqwest::Error) -> NetworkErrorKind {
 pub(crate) fn format_network_error_hint(kind: NetworkErrorKind) -> &'static str {
     match kind {
         NetworkErrorKind::Dns => "域名解析失败（DNS），请检查网络连接或切换代理节点后重试",
-        NetworkErrorKind::Blocked => {
-            "本地连接被防火墙或安全软件拦截，请放行 LuchiKey 后重试"
-        }
+        NetworkErrorKind::Blocked => "本地连接被防火墙或安全软件拦截，请放行 LuchiKey 后重试",
         NetworkErrorKind::Refused => {
             "连接被拒绝，请检查代理软件是否正在运行，或关闭残留系统代理后重试"
         }

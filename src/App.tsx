@@ -41,10 +41,12 @@ import {
   useProxyRunning,
   useProxyTakeoverStatus,
 } from "@/lib/query/proxy";
+import { managedAuthStatusQueryKey } from "@/lib/query/managedAuth";
 import { piApi } from "@/lib/api/pi";
 import { providersApi } from "@/lib/api/providers";
 import { settingsApi } from "@/lib/api/settings";
 import type { AppId, AuthCenterTarget, ProviderSwitchEvent } from "@/lib/api";
+import type { ManagedAuthProvider } from "@/lib/api/auth";
 import {
   ENV_CHECK_APPS,
   checkAllEnvConflicts,
@@ -933,6 +935,13 @@ function App() {
     },
   );
 
+  // 后台查到了 ChatGPT workspace 名称，账号的显示名变了
+  useTauriEvent<ManagedAuthProvider>("managed-auth-updated", (provider) => {
+    void queryClient.invalidateQueries({
+      queryKey: managedAuthStatusQueryKey(provider),
+    });
+  });
+
   // 主界面和托盘切换、新增、保存 Grok Build 卡片都走这一个事件
   useTauriEvent<GrokDesktopSyncNotice>("grokbuild-desktop-sync", (notice) => {
     showGrokDesktopSyncNotice(notice, t);
@@ -1296,6 +1305,14 @@ function App() {
   };
   const exitSettingsRef = useRef(exitSettings);
   exitSettingsRef.current = exitSettings;
+
+  const selectSettingsSection = (section: SettingsSection) => {
+    if (managementBusyRef.current) return;
+    if (shownSettingsSection === section && !appConfigScrollTarget) return;
+    if (confirmLeave(() => selectSettingsSection(section))) return;
+    setAppConfigScrollTarget(undefined);
+    setSettingsSection(section);
+  };
 
   const selectApp = (app: AppId) => {
     if (managementBusyRef.current) return;
@@ -2289,10 +2306,7 @@ function App() {
               className="min-h-0 flex-1 overflow-y-auto scroll-stable"
             >
               <div className="px-6 pb-10 pt-4">
-                <AuthCenterPanel
-                  authScrollTarget={authScrollTarget}
-                  showIntro={false}
-                />
+                <AuthCenterPanel authScrollTarget={authScrollTarget} />
               </div>
             </div>
           </>
@@ -2475,7 +2489,7 @@ function App() {
       />
     </>
   );
-  const selectSettingsSection = (section: SettingsSection) => {
+  const openSettingsSectionFromShell = (section: SettingsSection) => {
     if (managementBusyRef.current) return;
     // CommandPalette / AllFeaturesPage 会紧接着调用 onNavigate("settings")：
     // 本次已通过 openSettings(section) 原子完成，跳过同微任务里的后续跳转以避免覆盖到 about 或冲掉 pendingLeave。
@@ -2535,7 +2549,7 @@ function App() {
             settingsSection={shownSettingsSection}
             onSelectApp={selectApp}
             onSelectPage={openPageFromNav}
-            onSelectSettingsSection={selectSettingsSection}
+            onSelectSettingsSection={openSettingsSectionFromShell}
             onExitSettings={exitSettings}
             appsUpdateAvailable={appsUpdateAvailable}
             mainRef={mainScrollRef}
@@ -2557,7 +2571,7 @@ function App() {
                   settingsSection={shownSettingsSection}
                   onSelectApp={selectApp}
                   onSelectPage={openPageFromNav}
-                  onSelectSettingsSection={selectSettingsSection}
+                  onSelectSettingsSection={openSettingsSectionFromShell}
                   onExitSettings={exitSettings}
                   appsUpdateAvailable={appsUpdateAvailable}
                 />

@@ -19,7 +19,7 @@ import {
 import { refreshAdditiveLiveState } from "@/lib/query/additiveLiveState";
 import { proxyKeys } from "@/lib/query/proxy";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
-import { usageKeys } from "@/lib/query/usage";
+import { providerUsageKeys } from "@/lib/query/usage";
 import { toast } from "@/lib/toast";
 import { decodeBase64Utf8 } from "@/lib/utils/base64";
 import { localizeDeeplinkError } from "@/utils/deeplinkError";
@@ -233,6 +233,7 @@ export function DeepLinkImportModal({
       }
       if (isClaudeProviderLink) {
         const targetErrors: Array<{ app: AppId; error: unknown }> = [];
+        const activationErrors: string[] = [];
         for (const targetApp of claudeTargetApps) {
           if (importedTargetsRef.current.has(targetApp)) continue;
           try {
@@ -250,6 +251,9 @@ export function DeepLinkImportModal({
               ) {
                 desktopNeedsRoutingSkippedRef.current = true;
               }
+              if (result.activationError) {
+                activationErrors.push(result.activationError);
+              }
               if (targetApp === "claude" && activateAfterImport) {
                 await skipClaudeOnboarding();
                 await syncClaudePlugin(false);
@@ -259,7 +263,7 @@ export function DeepLinkImportModal({
                   queryKey: ["providers", targetApp],
                 }),
                 queryClient.invalidateQueries({
-                  queryKey: usageKeys.script(result.id, targetApp),
+                  queryKey: providerUsageKeys.script(result.id, targetApp),
                 }),
                 queryClient.invalidateQueries({ queryKey: ["settings"] }),
                 ...(targetApp === "claude-desktop"
@@ -305,6 +309,11 @@ export function DeepLinkImportModal({
             }),
             closeButton: true,
           });
+        } else if (activationErrors.length > 0) {
+          toast.warning(t("deeplink.importedNotSwitched"), {
+            description: activationErrors.join("；"),
+            closeButton: true,
+          });
         } else if (
           targetsToImport.includes("claude-desktop") &&
           activateAfterImport
@@ -337,7 +346,10 @@ export function DeepLinkImportModal({
             ...(importingRequest.app
               ? [
                   queryClient.invalidateQueries({
-                    queryKey: usageKeys.script(result.id, importingRequest.app),
+                    queryKey: providerUsageKeys.script(
+                      result.id,
+                      importingRequest.app,
+                    ),
                   }),
                 ]
               : []),
@@ -387,6 +399,11 @@ export function DeepLinkImportModal({
               }),
               closeButton: true,
             });
+          } else if (result.activationError) {
+            toast.warning(t("deeplink.importedNotSwitched"), {
+              description: result.activationError,
+              closeButton: true,
+            });
           } else if (
             activateAfterImport &&
             importingRequest.app &&
@@ -412,12 +429,19 @@ export function DeepLinkImportModal({
               detail: { app: importingRequest.app },
             }),
           );
-          toast.success(t("deeplink.promptImportSuccess"), {
-            description: t("deeplink.promptImportSuccessDescription", {
-              name: importingRequest.name,
-            }),
-            closeButton: true,
-          });
+          if (result.activationError) {
+            toast.warning(t("deeplink.promptImportedNotEnabled"), {
+              description: result.activationError,
+              closeButton: true,
+            });
+          } else {
+            toast.success(t("deeplink.promptImportSuccess"), {
+              description: t("deeplink.promptImportSuccessDescription", {
+                name: importingRequest.name,
+              }),
+              closeButton: true,
+            });
+          }
         } else if (result.type === "mcp") {
           // 强制刷新 MCP 相关缓存，确保管理页重新从数据库加载
           await queryClient.invalidateQueries({
@@ -1314,11 +1338,6 @@ export function DeepLinkImportModal({
                   <span>{t("deeplink.providerEnabledWarning")}</span>
                 </div>
               )}
-
-            {/* Warning */}
-            <div className="rounded-lg bg-warning-soft p-3 text-sm text-warning-text">
-              {t("deeplink.warning")}
-            </div>
           </>
         )}
       </div>

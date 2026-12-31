@@ -776,7 +776,10 @@ mod tests {
             let upgraded = crate::settings::get_settings();
             let visible = upgraded.visible_apps.clone().expect("visibleApps present");
             assert!(!visible.qoder, "upgraded users keep qoder hidden once");
-            assert!(!visible.stepcode, "upgraded users keep stepcode hidden once");
+            assert!(
+                !visible.stepcode,
+                "upgraded users keep stepcode hidden once"
+            );
             assert_eq!(
                 upgraded
                     .local_migrations
@@ -835,7 +838,10 @@ mod tests {
 
             let upgraded = crate::settings::get_settings();
             let visible = upgraded.visible_apps.clone().expect("visibleApps present");
-            assert!(!visible.stepcode, "upgraded users keep stepcode hidden once");
+            assert!(
+                !visible.stepcode,
+                "upgraded users keep stepcode hidden once"
+            );
             assert_eq!(
                 upgraded
                     .local_migrations

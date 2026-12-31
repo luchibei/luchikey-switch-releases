@@ -58,7 +58,7 @@ pub async fn import_from_deeplink_unified(
             .await
             .map_err(|e| format!("导入供应商任务执行失败: {e}"))?
             .map_err(|e| e.to_string())?;
-            if switches_codex {
+            if switches_codex && outcome.activation_error.is_none() {
                 crate::codex_history_migration::schedule_codex_history_migration(app.clone());
             }
             crate::tray::refresh_tray_menu(&app);
@@ -66,7 +66,7 @@ pub async fn import_from_deeplink_unified(
         }
         "prompt" => {
             let state_cloned = state.inner().clone();
-            let prompt_id = tauri::async_runtime::spawn_blocking(move || {
+            let imported = tauri::async_runtime::spawn_blocking(move || {
                 import_prompt_from_deeplink(&state_cloned, request)
             })
             .await
@@ -74,7 +74,8 @@ pub async fn import_from_deeplink_unified(
             .map_err(|e| e.to_string())?;
             Ok(serde_json::json!({
                 "type": "prompt",
-                "id": prompt_id
+                "id": imported.id,
+                "activationError": imported.activation_error
             }))
         }
         "mcp" => {
@@ -109,6 +110,7 @@ struct ProviderDeepLinkOutcome {
     id: String,
     activated: bool,
     skipped_reason: Option<&'static str>,
+    activation_error: Option<String>,
 }
 
 fn import_provider_deeplink_with_outcome(
@@ -117,7 +119,9 @@ fn import_provider_deeplink_with_outcome(
 ) -> Result<ProviderDeepLinkOutcome, AppError> {
     let app_str = request.app.clone();
     let requested_enabled = request.enabled;
-    let provider_id = import_provider_from_deeplink(state, request)?;
+    let imported = import_provider_from_deeplink(state, request)?;
+    let provider_id = imported.id;
+    let activation_error = imported.activation_error;
 
     let app_type = app_str
         .as_deref()
@@ -143,7 +147,7 @@ fn import_provider_deeplink_with_outcome(
             if skip_desktop_direct_switch {
                 (false, Some("desktop_needs_routing"))
             } else {
-                (activate, None)
+                (activate && activation_error.is_none(), None)
             }
         }
         None => (false, None),
@@ -153,6 +157,7 @@ fn import_provider_deeplink_with_outcome(
         id: provider_id,
         activated,
         skipped_reason,
+        activation_error,
     })
 }
 
@@ -161,6 +166,7 @@ fn finalize_provider_import_response(outcome: ProviderDeepLinkOutcome) -> serde_
         "type": "provider",
         "id": outcome.id,
         "activated": outcome.activated,
+        "activationError": outcome.activation_error,
     });
     if let Some(reason) = outcome.skipped_reason {
         payload["skippedReason"] = serde_json::json!(reason);

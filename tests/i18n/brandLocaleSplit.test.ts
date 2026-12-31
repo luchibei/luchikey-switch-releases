@@ -20,6 +20,7 @@ import de from "@/i18n/locales/de.json";
 import en from "@/i18n/locales/en.json";
 import ja from "@/i18n/locales/ja.json";
 import ko from "@/i18n/locales/ko.json";
+import ptBR from "@/i18n/locales/pt-BR.json";
 import ru from "@/i18n/locales/ru.json";
 import tr from "@/i18n/locales/tr.json";
 import zh from "@/i18n/locales/zh.json";
@@ -42,6 +43,7 @@ const VIRTUAL_LOADERS = {
   de: () => import("virtual:luchikey-brand-locale/de"),
   ja: () => import("virtual:luchikey-brand-locale/ja"),
   ko: () => import("virtual:luchikey-brand-locale/ko"),
+  "pt-BR": () => import("virtual:luchikey-brand-locale/pt-BR"),
   ru: () => import("virtual:luchikey-brand-locale/ru"),
   tr: () => import("virtual:luchikey-brand-locale/tr"),
 } as const;
@@ -53,6 +55,7 @@ const UPSTREAM = {
   de,
   ja,
   ko,
+  "pt-BR": ptBR,
   ru,
   tr,
 } as const;

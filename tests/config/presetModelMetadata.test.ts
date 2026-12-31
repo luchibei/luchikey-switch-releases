@@ -47,15 +47,18 @@ describe("preset model metadata sources", () => {
     ["opencode", opencodePresetModelSources],
     ["mcode", mcodePresetModelSources],
     ["pi", piPresetModelSources],
-  ])("collects reviewed model values from %s presets", async (_app, sources) => {
-    const list = await sources();
-    expect(list.length).toBeGreaterThan(0);
-    expect(await sources()).toBe(list);
-    for (const source of list) {
-      expect(source.baseUrl).toBeTruthy();
-      expect(source.models.size).toBeGreaterThan(0);
-    }
-  });
+  ])(
+    "collects reviewed model values from %s presets",
+    async (_app, sources) => {
+      const list = await sources();
+      expect(list.length).toBeGreaterThan(0);
+      expect(await sources()).toBe(list);
+      for (const source of list) {
+        expect(source.baseUrl).toBeTruthy();
+        expect(source.models.size).toBeGreaterThan(0);
+      }
+    },
+  );
 
   it("keeps lightweight Claude modelsUrl index aligned with claudeProviderPresets", () => {
     const expected: Record<string, string> = {};

@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/select";
 import { useLatestRef } from "@/hooks/useLatestRef";
 import { useModelMetadataFill } from "@/hooks/useModelMetadataFill";
+import { useTypedModelId } from "@/hooks/useTypedModelId";
 import {
   fetchModelsForConfig,
   showFetchModelsError,
@@ -370,6 +371,7 @@ export function KimiProviderForm({
       });
   }, [apiKey, baseUrl, headersKey, isOfficial, providerId, providerType, t]);
 
+  const typedModelId = useTypedModelId();
   const fillModelMetadata = useModelMetadataFill({
     baseUrl,
     presets: kimiPresetModelSources,
@@ -729,6 +731,9 @@ export function KimiProviderForm({
                           onChange={(e) =>
                             updateModel(key, { model: e.target.value })
                           }
+                          {...typedModelId((id) =>
+                            fillModelMetadataFor(key, id),
+                          )}
                           placeholder="model-id"
                           aria-label={t("opencode.modelId")}
                           aria-required

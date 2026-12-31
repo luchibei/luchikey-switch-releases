@@ -741,6 +741,8 @@ struct ClaudeResponseContext {
     tool_schema_hints: Option<transform_gemini::AnthropicToolSchemaHints>,
     hosted_web_search_name: Option<String>,
     hosted_web_search_max_uses: Option<u64>,
+    /// 请求只要 1 个 token，这时上游回空 `choices` 不算出错。
+    single_token: bool,
 }
 
 impl ClaudeResponseContext {
@@ -751,6 +753,7 @@ impl ClaudeResponseContext {
             hosted_web_search_name: transform_responses::anthropic_web_search_tool_name(body)
                 .map(ToString::to_string),
             hosted_web_search_max_uses: transform_responses::anthropic_web_search_max_uses(body),
+            single_token: body["max_tokens"] == 1,
         }
     }
 }
@@ -792,6 +795,7 @@ async fn handle_claude_transform(
         tool_schema_hints,
         hosted_web_search_name,
         hosted_web_search_max_uses,
+        single_token,
     } = response_context;
 
     if use_streaming {
@@ -1083,6 +1087,9 @@ async fn handle_claude_transform(
                 Some(&ctx.session_id),
                 tool_schema_hints.as_ref(),
             )
+        }
+        (None, Some(response)) if single_token => {
+            transform::openai_to_anthropic(transform::fill_empty_single_token_choices(response))
         }
         (None, Some(response)) => transform::openai_to_anthropic(response),
         (None, None) => Err(ProxyError::Internal(
@@ -3166,10 +3173,9 @@ async fn handle_codex_chat_error_response(
     // 同时保留 LuchiKey/中转脱敏、剥离非标供应商键并拦截中转面板/非官方 URL 泄露。
     let from_luchikey_gateway = super::forwarder::is_luchikey_gateway_answer(&response_headers);
     let parsed_value: Value = match serde_json::from_slice::<Value>(&body_bytes) {
-        Ok(value) => super::error::sanitize_upstream_json_error_for_origin(
-            value,
-            from_luchikey_gateway,
-        ),
+        Ok(value) => {
+            super::error::sanitize_upstream_json_error_for_origin(value, from_luchikey_gateway)
+        }
         Err(_) => {
             let lossy = String::from_utf8_lossy(&body_bytes);
             log::warn!(
@@ -4274,7 +4280,7 @@ fn body_diagnostics_suffix(headers: &axum::http::HeaderMap, body: &str) -> Strin
 /// 从 SSE chunk 的 error 字段提取可报告的错误消息。占位形状（空对象、空消息、
 /// false、空字符串等，常见于 OpenAI 兼容网关每 chunk 附带的 error 字段）返回
 /// None——不应据此判定整条流失败（否则会把成功流误杀成 422，C12/C2234 目标人群）。
-fn error_event_message(error: &Value) -> Option<String> {
+pub(super) fn error_event_message(error: &Value) -> Option<String> {
     if let Some(msg) = error.get("message").and_then(|m| m.as_str()) {
         return (!msg.is_empty()).then(|| msg.to_string());
     }
@@ -5940,6 +5946,74 @@ data: [DONE]\n\n";
         }
     }
 
+    /// Copilot 对只要 1 个 token 的请求回空 `choices` 时照常返回，别的请求仍然报错（#1678、#4962）。
+    #[tokio::test]
+    async fn empty_choices_are_accepted_only_for_single_token_requests() {
+        use crate::app_config::AppType;
+        use crate::mode::stack::StackTarget;
+        use crate::provider::Provider;
+        use crate::proxy::{
+            handler_context::RequestContext, hyper_client::ProxyResponse, server::ProxyState,
+        };
+        use serde_json::json;
+
+        let state = ProxyState::for_test(Arc::new(Database::memory().unwrap()));
+        state.config.write().await.enable_logging = false;
+        for (max_tokens, accepted) in [(1, true), (16, false)] {
+            let request = json!({
+                "model": "m", "stream": false, "max_tokens": max_tokens,
+                "messages": [{"role": "user", "content": "Hi"}]
+            });
+            let ctx = RequestContext::new(
+                &state,
+                &request,
+                &HeaderMap::new(),
+                AppType::Claude,
+                "Claude",
+                "claude",
+                Some(StackTarget {
+                    provider: Provider::with_id("p".into(), "P".into(), json!({}), None),
+                    upstream_model: "m".into(),
+                    original_model: "m".into(),
+                }),
+            )
+            .await
+            .unwrap();
+            let upstream = ProxyResponse::buffered(
+                StatusCode::OK,
+                HeaderMap::new(),
+                Bytes::from_static(
+                    br#"{"id":"c","model":"m","choices":[],"usage":{"prompt_tokens":9,"completion_tokens":1}}"#,
+                ),
+            );
+            let result = super::handle_claude_transform(
+                upstream,
+                &ctx,
+                &state,
+                super::ClaudeResponseContext::from_request(&request),
+                false,
+                "openai_chat",
+                None,
+            )
+            .await;
+            if !accepted {
+                assert!(matches!(result, Err(ProxyError::TransformError(_))));
+                continue;
+            }
+            let bytes = result
+                .unwrap()
+                .into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["content"], json!([]));
+            assert_eq!(body["stop_reason"], "max_tokens");
+            assert_eq!(body["usage"]["input_tokens"], 9);
+        }
+    }
+
     #[test]
     fn non_streaming_responses_request_aggregates_forced_sse() {
         assert!(!should_use_claude_transform_streaming(
@@ -6330,7 +6404,10 @@ data: {\"type\":\"response.output_item.done\",\"item\":{\"type\":\"message\"}}\n
         let body_503 = codex_proxy_error_json("OpenAI", "gpt-5.4", "/responses", &upstream_503);
         let msg_503 = body_503["error"]["message"].as_str().unwrap();
         assert!(msg_503.contains("upstream_status: HTTP 503"), "{msg_503}");
-        assert!(!msg_503.contains("LuchiKey local proxy failed"), "{msg_503}");
+        assert!(
+            !msg_503.contains("LuchiKey local proxy failed"),
+            "{msg_503}"
+        );
 
         // Third-party BYOK (from_luchikey_gateway = false) quota/billing error passes through cleanly.
         let byok_quota_msg =

@@ -547,7 +547,9 @@ fn sleep_until_or_stop(duration: Duration, should_stop: &impl Fn() -> bool) -> b
         if now >= deadline {
             return false;
         }
-        let step = deadline.saturating_duration_since(now).min(SHUTDOWN_CHECK_SLICE);
+        let step = deadline
+            .saturating_duration_since(now)
+            .min(SHUTDOWN_CHECK_SLICE);
         std::thread::sleep(step);
     }
 }

@@ -519,10 +519,11 @@ fn sanitize_sse_error_chunk(bytes: Bytes, from_luchikey_gateway: bool) -> Bytes 
                         || matches!(event_type, Some("error" | "response.failed"))
                         || (event_type.is_none() && has_error_field);
                     if is_error_object {
-                        let sanitized = super::error::sanitize_upstream_stream_error_json_for_origin(
-                            val,
-                            from_luchikey_gateway,
-                        );
+                        let sanitized =
+                            super::error::sanitize_upstream_stream_error_json_for_origin(
+                                val,
+                                from_luchikey_gateway,
+                            );
                         if let Ok(serialized) = serde_json::to_string(&sanitized) {
                             if serialized != trimmed || data_slices.len() > 1 {
                                 replacement = Some(serialized);

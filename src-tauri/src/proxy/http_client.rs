@@ -185,13 +185,11 @@ pub(crate) fn trigger_network_change_refresh(app_handle: Option<tauri::AppHandle
 /// hyper raw clients, and WebSocket connectors so cold WS dials resume H2 TLS tickets.
 pub(crate) fn shared_tls_session_store() -> Arc<rustls::client::ClientSessionMemoryCache> {
     static STORE: OnceLock<Arc<rustls::client::ClientSessionMemoryCache>> = OnceLock::new();
-    Arc::clone(
-        STORE.get_or_init(|| {
-            Arc::new(rustls::client::ClientSessionMemoryCache::new(
-                TLS_SESSION_CACHE_CAPACITY,
-            ))
-        }),
-    )
+    Arc::clone(STORE.get_or_init(|| {
+        Arc::new(rustls::client::ClientSessionMemoryCache::new(
+            TLS_SESSION_CACHE_CAPACITY,
+        ))
+    }))
 }
 
 /// Pure wake-from-sleep detector comparing wall-clock elapsed time against monotonic
@@ -251,11 +249,10 @@ pub(crate) fn spawn_wake_refresh_watchdog(app_handle: tauri::AppHandle) {
                     .map(|s| s.proxy_url.is_none() && s.client.is_some())
                     .unwrap_or(false);
                 if following_system_proxy {
-                    let changed = tokio::task::spawn_blocking(
-                        refresh_if_system_proxy_changed_in_place,
-                    )
-                    .await
-                    .unwrap_or(false);
+                    let changed =
+                        tokio::task::spawn_blocking(refresh_if_system_proxy_changed_in_place)
+                            .await
+                            .unwrap_or(false);
                     if changed {
                         reprewarm_remembered_luchikey_origins();
                     }
@@ -308,9 +305,10 @@ where
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
             }
-            let ok = tokio::time::timeout(attempt_timeout, probe(host, domain_idx, attempt_timeout))
-                .await
-                .unwrap_or(false);
+            let ok =
+                tokio::time::timeout(attempt_timeout, probe(host, domain_idx, attempt_timeout))
+                    .await
+                    .unwrap_or(false);
             (domain_idx, ok)
         });
     }
@@ -2352,7 +2350,10 @@ fn forwarder_fast_builder(pool: UploadPool) -> reqwest::ClientBuilder {
     forwarder_builder_with_connect(pool, NO_REDIRECT_FAST_CONNECT_TIMEOUT)
 }
 
-fn forwarder_builder_with_connect(pool: UploadPool, connect_timeout: Duration) -> reqwest::ClientBuilder {
+fn forwarder_builder_with_connect(
+    pool: UploadPool,
+    connect_timeout: Duration,
+) -> reqwest::ClientBuilder {
     let builder = base_builder()
         .connect_timeout(connect_timeout)
         .redirect(reqwest::redirect::Policy::none());

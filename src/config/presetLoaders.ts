@@ -28,12 +28,10 @@ export const CLAUDE_PRESET_MODELS_URL_INDEX: Readonly<Record<string, string>> =
     "https://api.deepseek.com/anthropic": "https://api.deepseek.com/models",
     "https://api.lkeap.cloud.tencent.com/plan/anthropic":
       "https://tokenhub.tencentmaas.com/plan/v3/models",
-    "https://api.novita.ai/anthropic":
-      "https://api.novita.ai/openai/v1/models",
+    "https://api.novita.ai/anthropic": "https://api.novita.ai/openai/v1/models",
     "https://ai-gateway.vercel.sh/claude-code":
       "https://ai-gateway.vercel.sh/coding-agent/v1/models",
-    "https://api.jiekou.ai/anthropic":
-      "https://api.jiekou.ai/openai/v1/models",
+    "https://api.jiekou.ai/anthropic": "https://api.jiekou.ai/openai/v1/models",
     "https://api.commandcode.ai/provider":
       "https://api.commandcode.ai/provider/v1/models",
     "https://token.moi.matrixorigin.cn":
