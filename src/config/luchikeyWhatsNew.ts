@@ -15,6 +15,50 @@ export interface LuchiKeyWhatsNewEntry {
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.82": {
+    version: "1.0.82",
+    items: [
+      {
+        title: {
+          zh: "超大上下文 zstd 压缩上限扩至 96 MiB 与阶段遥测",
+          "zh-TW": "超大上下文 zstd 壓縮上限擴至 96 MiB 與階段遙測",
+          en: "96 MiB Relay zstd Compression & Request Phase Telemetry",
+        },
+        detail: {
+          zh: "发往中转站的大请求自动 zstd 压缩上限由 32 MiB 提升至 96 MiB（对齐网关 8 MiB 窗口上限，内置多窗口高熵/图片快速跳过与并发内存护栏），同时修正路由提示文案并补齐上传/等待/思考/生成实时阶段统计与零载荷压缩诊断。",
+          "zh-TW":
+            "發往中轉站的大請求自動 zstd 壓縮上限由 32 MiB 提升至 96 MiB（對齊閘道 8 MiB 視窗上限，內建多視窗高熵/圖片快速跳過與並發記憶體護欄），同時修正路由提示文案並補齊上傳/等待/思考/生成即時階段統計與零載荷壓縮診斷。",
+          en: "Raises relay zstd compression ceiling from 32 MiB to 96 MiB (pinned to 2 MiB window_log with multi-window high-entropy skip and concurrency permits), aligns routing notice copy, and adds lock-free uploading/waiting/thinking/streaming phase counters and zero-payload compression diagnostics.",
+        },
+      },
+      {
+        title: {
+          zh: "更新下载重定向去重与模型发现作用域缓存",
+          "zh-TW": "更新下載重新導向去重與模型發現作用域快取",
+          en: "Updater Redirect Deduplication & Scoped Model Discovery",
+        },
+        detail: {
+          zh: "自动更新器在遇到 302 跳转至已失败同源镜像时自动跳过并优先切换独立备用镜像，同时修正慢速正常下载误判停滞的问题；模型目录按「账号 × 供应商 × 权限」隔离缓存，瞬时失败保留同作用域旧列表并标注过期，切换账号/供应商或遇 401/403 立即清空。",
+          "zh-TW":
+            "自動更新器在遇到 302 跳轉至已失敗同源鏡像時自動跳過並優先切換獨立備用鏡像，同時修正慢速正常下載誤判停滯的問題；模型目錄按「帳號 × 供應商 × 權限」隔離快取，瞬時失敗保留同作用域舊清單並標註過期，切換帳號/供應商或遇 401/403 立即清空。",
+          en: "Deduplicates update mirror redirects so candidates resolving to an already-failed host are skipped in favor of distinct mirrors, prevents active slow downloads from false stall timeouts, and scopes model discovery cache by account/provider/permissions with immediate clear on switches or 401/403.",
+        },
+      },
+      {
+        title: {
+          zh: "系统托盘异常恢复与并发状态一致性加固",
+          "zh-TW": "系統匣異常恢復與並發狀態一致性加固",
+          en: "Tray Panel Error Recovery & Refresh Race Guards",
+        },
+        detail: {
+          zh: "分离托盘读取错误与操作错误：冷启动失败关闭提示后仍保留重试入口不再卡在加载动画；相同快照数据刷新成功立即清除历史读错；为异步刷新补齐单调序号与切换代次守卫，杜绝旧响应覆盖新状态。",
+          "zh-TW":
+            "分離系統匣讀取錯誤與操作錯誤：冷啟動失敗關閉提示後仍保留重試入口不再卡在載入動畫；相同快照資料重新整理成功立即清除歷史讀錯；為非同步重新整理補齊單調序號與切換代次守衛，杜絕舊回應覆蓋新狀態。",
+          en: "Separates tray read errors from action errors, preserves a retry fallback after dismissing cold-boot errors, clears stale read errors before identical-snapshot early returns, and guards async refreshes with monotonic sequence IDs.",
+        },
+      },
+    ],
+  },
   "1.0.81": {
     version: "1.0.81",
     items: [
