@@ -831,6 +831,12 @@ const zh: Messages = {
     updateConfirmWait: "等待当前对话完成后自动重启",
     updateConfirmWaiting: "正在等待当前对话完成…",
     updateConfirmNow: "立即重启",
+    updateDrainProgress:
+      "剩余 {{count}} 个活跃请求，最多等待 {{remaining}} 秒…",
+    updateDrainProgressNoTimer: "剩余 {{count}} 个活跃请求，正在等待完成…",
+    updateDrainCancel: "取消等待",
+    updateDrainForce: "立即安装",
+    updateDrainActionFailed: "操作失败，请稍后重试",
     updateUacCancelledTitle: "已取消管理员授权，更新未安装",
     updateUacCancelledDesc:
       "安装前已暂停本地代理与单实例保护，建议点击「重启应用恢复」恢复正常运行。",
@@ -1797,6 +1803,12 @@ const zhTW: Messages = {
     updateConfirmWait: "等待目前對話完成後自動重啟",
     updateConfirmWaiting: "正在等待目前對話完成…",
     updateConfirmNow: "立即重啟",
+    updateDrainProgress:
+      "剩餘 {{count}} 個活躍請求，最多等待 {{remaining}} 秒…",
+    updateDrainProgressNoTimer: "剩餘 {{count}} 個活躍請求，正在等待完成…",
+    updateDrainCancel: "取消等待",
+    updateDrainForce: "立即安裝",
+    updateDrainActionFailed: "操作失敗，請稍後重試",
     updateUacCancelledTitle: "已取消管理員授權，更新未安裝",
     updateUacCancelledDesc:
       "安裝前已暫停本機代理與單實例保護，建議點選「重啟應用恢復」恢復正常運作。",
@@ -2838,6 +2850,13 @@ const en: Messages = {
     updateConfirmWait: "Wait for active chats, then restart",
     updateConfirmWaiting: "Waiting for active chats to finish…",
     updateConfirmNow: "Restart now",
+    updateDrainProgress:
+      "{{count}} active request(s) remaining (up to {{remaining}}s left)…",
+    updateDrainProgressNoTimer:
+      "{{count}} active request(s) remaining, waiting to finish…",
+    updateDrainCancel: "Cancel wait",
+    updateDrainForce: "Install now",
+    updateDrainActionFailed: "Action failed, please try again",
     updateUacCancelledTitle:
       "Administrator elevation canceled; update not installed",
     updateUacCancelledDesc:

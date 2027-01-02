@@ -1,4 +1,14 @@
-import { memo, useCallback, useId, useMemo, useState } from "react";
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import type {
   InfiniteData,
@@ -33,6 +43,11 @@ import { useUsageDisplaySettings } from "./useUsageDisplaySettings";
 
 /** 列表里每条的花费写几位小数（和网页控制台的表格一样） */
 const ROW_COST_DIGITS = 6;
+/** 超过此行数且挂载于页面滚动容器内时启用虚拟滚动，避免无限分页累积上万 DOM 节点 */
+const VIRTUALIZE_MIN_ROWS = 30;
+const COLLAPSED_ROW_ESTIMATE_PX = 64;
+const EXPANDED_ROW_ESTIMATE_PX = 360;
+const VIRTUAL_INITIAL_RECT = { width: 1000, height: 720 };
 
 export type UsageLogsQuery = UseInfiniteQueryResult<
   InfiniteData<Page<UsageLog>>,
@@ -44,6 +59,9 @@ export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
   const { t, i18n } = useTranslation();
   const locale = i18n.language;
   const [open, setOpen] = useState<number | null>(null);
+  const listRef = useRef<HTMLUListElement>(null);
+  const [scrollParent, setScrollParent] = useState<HTMLElement | null>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
   const { showCacheRate, showUpstreamResponseModel, showLongContextBadge } =
     useUsageDisplaySettings();
   const pages = logs.data?.pages;
@@ -53,9 +71,55 @@ export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
     [pages],
   );
   const total = pages?.[0]?.total ?? 0;
+  const hasRows = items.length > 0;
   const handleToggle = useCallback((id: number) => {
     setOpen((current) => (current === id ? null : id));
   }, []);
+
+  useLayoutEffect(() => {
+    const el = listRef.current;
+    if (!el) return;
+    const parent = el.closest<HTMLElement>(".lk-page-scroll, #main-content");
+    setScrollParent(parent);
+    if (!parent) return;
+
+    const measureOffset = () => {
+      const offset =
+        el.getBoundingClientRect().top -
+        parent.getBoundingClientRect().top +
+        parent.scrollTop;
+      const rounded = Math.max(0, Math.round(offset));
+      setScrollMargin((prev) => (prev === rounded ? prev : rounded));
+    };
+    measureOffset();
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measureOffset);
+    observer.observe(parent);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasRows]);
+
+  const shouldVirtualize =
+    scrollParent !== null && items.length > VIRTUALIZE_MIN_ROWS;
+  const virtualizer = useVirtualizer({
+    count: shouldVirtualize ? items.length : 0,
+    getScrollElement: () => scrollParent,
+    estimateSize: (index) =>
+      items[index]?.id === open
+        ? EXPANDED_ROW_ESTIMATE_PX
+        : COLLAPSED_ROW_ESTIMATE_PX,
+    getItemKey: (index) => items[index]?.id ?? index,
+    overscan: 8,
+    scrollMargin,
+    initialRect: VIRTUAL_INITIAL_RECT,
+  });
+
+  useEffect(() => {
+    if (shouldVirtualize) {
+      virtualizer.measure();
+    }
+  }, [open, shouldVirtualize, virtualizer]);
 
   if (logs.isError && items.length === 0) {
     return (
@@ -105,19 +169,51 @@ export function UsageLogList({ logs }: { logs: UsageLogsQuery }) {
           total: formatCount(total, locale),
         })}
       </p>
-      <ul className="m-0 flex list-none flex-col gap-1.5 p-0">
-        {items.map((log) => (
-          <UsageLogRow
-            key={log.id}
-            log={log}
-            showCacheRate={showCacheRate}
-            showUpstreamResponseModel={showUpstreamResponseModel}
-            showLongContextBadge={showLongContextBadge}
-            expanded={open === log.id}
-            onToggle={handleToggle}
-          />
-        ))}
-      </ul>
+      {(() => {
+        const virtualItems = shouldVirtualize
+          ? virtualizer.getVirtualItems()
+          : [];
+        const isVirtualized = shouldVirtualize && virtualItems.length > 0;
+        const paddingTop = isVirtualized
+          ? Math.max(
+              0,
+              virtualItems[0].start - virtualizer.options.scrollMargin,
+            )
+          : 0;
+        const paddingBottom = isVirtualized
+          ? Math.max(
+              0,
+              virtualizer.getTotalSize() -
+                (virtualItems[virtualItems.length - 1].end -
+                  virtualizer.options.scrollMargin),
+            )
+          : 0;
+        const renderedItems = isVirtualized
+          ? virtualItems
+              .map((virtualRow) => items[virtualRow.index])
+              .filter((log): log is UsageLog => Boolean(log))
+          : items;
+        return (
+          <ul
+            ref={listRef}
+            data-virtualized={isVirtualized ? "true" : undefined}
+            style={isVirtualized ? { paddingTop, paddingBottom } : undefined}
+            className="m-0 flex list-none flex-col gap-1.5 p-0"
+          >
+            {renderedItems.map((log) => (
+              <UsageLogRow
+                key={log.id}
+                log={log}
+                showCacheRate={showCacheRate}
+                showUpstreamResponseModel={showUpstreamResponseModel}
+                showLongContextBadge={showLongContextBadge}
+                expanded={open === log.id}
+                onToggle={handleToggle}
+              />
+            ))}
+          </ul>
+        );
+      })()}
       {logs.hasNextPage && (
         <PillButton
           variant="link"

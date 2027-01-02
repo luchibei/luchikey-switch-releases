@@ -124,7 +124,7 @@ export const PillButton = forwardRef<HTMLButtonElement, PillButtonProps>(
           // lk-pill-button：Windows 对比度主题里补边框（kit.css）
           "lk-pill-button inline-flex shrink-0 select-none items-center justify-center whitespace-nowrap rounded-full",
           "disabled:cursor-not-allowed disabled:opacity-45",
-          "motion-safe:transition-[background-color,color,box-shadow,transform] motion-safe:[transition-duration:var(--lk-dur-fast)] motion-safe:[transition-timing-function:var(--lk-ease-out)] motion-safe:enabled:active:scale-[0.97] [&[aria-haspopup]]:active:scale-100",
+          "motion-safe:transition-[background-color,color,transform] motion-safe:[transition-duration:var(--lk-dur-fast)] motion-safe:[transition-timing-function:var(--lk-ease-out)] motion-safe:enabled:active:scale-[0.97] [&[aria-haspopup]]:active:scale-100",
           SIZE_CLASS[size],
           VARIANT_CLASS[variant],
           badge && !loading ? BADGE_PAD[size] : lead ? ICON_PAD[size] : null,

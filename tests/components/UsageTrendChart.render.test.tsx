@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import type { ComponentProps, ReactNode } from "react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { render as rtlRender, screen } from "@testing-library/react";
@@ -46,6 +48,11 @@ const useUsageTrendsMock = vi.hoisted(() =>
   })),
 );
 
+const observedChartProps = vi.hoisted(() => ({
+  barDataRefs: [] as unknown[],
+  xAxisFormatters: [] as unknown[],
+}));
+
 vi.mock("recharts", async (importOriginal) => {
   const recharts = await importOriginal<typeof import("recharts")>();
   return {
@@ -59,14 +66,21 @@ vi.mock("recharts", async (importOriginal) => {
         height={132}
       />
     ),
-    BarChart: (props: ComponentProps<typeof recharts.BarChart>) => (
-      <recharts.BarChart
-        {...props}
-        responsive={false}
-        width={640}
-        height={132}
-      />
-    ),
+    BarChart: (props: ComponentProps<typeof recharts.BarChart>) => {
+      observedChartProps.barDataRefs.push(props.data);
+      return (
+        <recharts.BarChart
+          {...props}
+          responsive={false}
+          width={640}
+          height={132}
+        />
+      );
+    },
+    XAxis: (props: ComponentProps<typeof recharts.XAxis>) => {
+      observedChartProps.xAxisFormatters.push(props.tickFormatter);
+      return <recharts.XAxis {...props} />;
+    },
   };
 });
 
@@ -210,5 +224,49 @@ describe("UsageTrendChart styles", () => {
     const { container } = renderWithChartType("unknown");
     expect(container.querySelector(".recharts-bar-rectangle")).not.toBeNull();
     expect(container.querySelector(".recharts-area")).toBeNull();
+  });
+
+  it("B-04: stabilizes chartData & formatXTick across parent rerenders as clock advances and keeps flushSync ResizeObserver", () => {
+    observedChartProps.barDataRefs.length = 0;
+    observedChartProps.xAxisFormatters.length = 0;
+
+    let fakeNow = Date.parse("2026-09-30T12:00:00Z");
+    const dateNowSpy = vi.spyOn(Date, "now").mockImplementation(() => fakeNow);
+
+    try {
+      const { rerender } = render(
+        <UsageTrendChart
+          range={{ preset: "7d" }}
+          metric="tokens"
+          refreshIntervalMs={0}
+        />,
+      );
+      const firstData = observedChartProps.barDataRefs.at(-1);
+      const firstFormatter = observedChartProps.xAxisFormatters.at(-1);
+      expect(firstData).toBeDefined();
+      expect(typeof firstFormatter).toBe("function");
+
+      // 时钟前进 5 秒后同 range/trends 重渲染，不应因 resolveUsageRange 每秒漂移重建 chartData 或 formatXTick
+      fakeNow += 5_000;
+      rerender(
+        <UsageTrendChart
+          range={{ preset: "7d" }}
+          metric="tokens"
+          refreshIntervalMs={0}
+        />,
+      );
+      expect(observedChartProps.barDataRefs.at(-1)).toBe(firstData);
+      expect(observedChartProps.xAxisFormatters.at(-1)).toBe(firstFormatter);
+    } finally {
+      dateNowSpy.mockRestore();
+    }
+
+    // 硬护栏：ResizeObserver 内必须保留 flushSync（防止侧栏开合 1 帧右缘错位）
+    const source = readFileSync(
+      resolve(process.cwd(), "src/components/usage/UsageTrendChart.tsx"),
+      "utf8",
+    );
+    expect(source).toContain("flushSync(() => setWidth(next))");
+    expect(source).toContain("xTickLabelMap");
   });
 });

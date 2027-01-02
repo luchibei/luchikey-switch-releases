@@ -22,6 +22,11 @@ const update = vi.hoisted(() => ({
     downloaded: number;
     total?: number | null;
   } | null,
+  drainProgress: null as {
+    activeRequests: number;
+    elapsedSecs: number;
+    timeoutSecs: number;
+  } | null,
   dismissUpdate: vi.fn(() => {
     update.isDismissed = true;
     if (update.readyUpdate?.version) {
@@ -33,6 +38,9 @@ const update = vi.hoisted(() => ({
   }),
   clearDownloadProgress: vi.fn(() => {
     update.downloadProgress = null;
+  }),
+  clearDrainProgress: vi.fn(() => {
+    update.drainProgress = null;
   }),
   refreshAutoUpdate: vi.fn(async () => {}),
   resetDismiss: vi.fn(() => {
@@ -59,8 +67,21 @@ const toastMock = vi.hoisted(() => ({
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
-    t: (key: string, options?: { version?: string }) =>
-      options?.version ? `${key}:${options.version}` : key,
+    t: (
+      key: string,
+      options?: {
+        version?: string;
+        count?: number;
+        remaining?: number;
+      },
+    ) => {
+      if (options?.version) return `${key}:${options.version}`;
+      if (options?.count !== undefined && options?.remaining !== undefined) {
+        return `${key}:${options.count}:${options.remaining}`;
+      }
+      if (options?.count !== undefined) return `${key}:${options.count}`;
+      return key;
+    },
   }),
 }));
 
@@ -68,6 +89,7 @@ vi.mock("@/contexts/UpdateContext", () => ({
   useUpdate: () => update,
   useUpdateDownloadProgress: () => update.downloadProgress,
   useUpdateActiveConnections: () => update.activeConnections,
+  useUpdateDrainProgress: () => update.drainProgress,
 }));
 
 vi.mock("@/lib/api", () => ({
@@ -92,6 +114,11 @@ describe("AutoUpdatePrompt", () => {
     update.isDismissed = false;
     update.isInstalling = false;
     update.downloadProgress = null;
+    update.drainProgress = null;
+    update.clearDrainProgress.mockClear();
+    update.clearUpdate.mockClear();
+    invokeMock.mockReset();
+    invokeMock.mockResolvedValue(true);
     api.installUpdateAndRestart.mockReset();
     api.installUpdateAndRestart.mockResolvedValue(true);
     api.restartAppToRecover.mockReset();
@@ -422,5 +449,86 @@ describe("AutoUpdatePrompt", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("shows live drain progress/countdown in confirm dialog and invokes control_update_drain cancel/force (C-03)", async () => {
+    let resolveInstall!: (installed: boolean) => void;
+    api.installUpdateAndRestart.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveInstall = resolve;
+        }),
+    );
+    update.readyUpdate = { version: "4.1.0" };
+    update.activeConnections = 2;
+
+    const { rerender } = render(<AutoUpdatePrompt />);
+    await userEvent.click(screen.getByText("autoUpdate.installNow"));
+    expect(
+      await screen.findByTestId("update-install-confirm-dialog"),
+    ).toBeInTheDocument();
+
+    await userEvent.click(
+      screen.getByTestId("update-confirm-wait-and-restart"),
+    );
+    expect(api.installUpdateAndRestart).toHaveBeenCalledWith({
+      waitForActive: true,
+    });
+
+    // Simulate backend update-drain-progress tick (1 active request, 12s elapsed of 180s timeout => 168s remaining)
+    update.drainProgress = {
+      activeRequests: 1,
+      elapsedSecs: 12,
+      timeoutSecs: 180,
+    };
+    rerender(<AutoUpdatePrompt />);
+
+    expect(screen.getByTestId("update-drain-status")).toHaveTextContent(
+      "luchikey.errors.updateDrainProgress:1:168",
+    );
+
+    // Click "立即安装" (force) -> invoke("control_update_drain", { action: "force" })
+    await userEvent.click(screen.getByTestId("update-drain-force"));
+    expect(invokeMock).toHaveBeenCalledWith("control_update_drain", {
+      action: "force",
+    });
+
+    // Click "取消等待" (cancel) -> invoke("control_update_drain", { action: "cancel" })
+    // and when backend restores PENDING and returns Ok(false), clearUpdate MUST NOT wipe the ready update!
+    await userEvent.click(screen.getByTestId("update-drain-cancel"));
+    expect(invokeMock).toHaveBeenCalledWith("control_update_drain", {
+      action: "cancel",
+    });
+
+    resolveInstall(false);
+    await waitFor(() => {
+      expect(update.setIsInstalling).toHaveBeenCalledWith(false);
+      expect(update.refreshAutoUpdate).toHaveBeenCalled();
+    });
+    expect(update.clearUpdate).not.toHaveBeenCalled();
+  });
+
+  it("renders inline drain countdown and cancel/force actions in floating card when drainProgress is active", async () => {
+    update.readyUpdate = { version: "4.1.0" };
+    update.drainProgress = {
+      activeRequests: 3,
+      elapsedSecs: 30,
+      timeoutSecs: 180,
+    };
+
+    render(<AutoUpdatePrompt />);
+    expect(screen.getByTestId("update-prompt-drain-status")).toHaveTextContent(
+      "luchikey.errors.updateDrainProgress:3:150",
+    );
+
+    await userEvent.click(screen.getByTestId("update-prompt-drain-force"));
+    expect(invokeMock).toHaveBeenCalledWith("control_update_drain", {
+      action: "force",
+    });
+
+    await userEvent.click(screen.getByTestId("update-prompt-drain-cancel"));
+    expect(invokeMock).toHaveBeenCalledWith("control_update_drain", {
+      action: "cancel",
+    });
   });
 });

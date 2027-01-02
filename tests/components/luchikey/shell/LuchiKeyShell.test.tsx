@@ -892,4 +892,91 @@ describe("LuchiKeyShell", () => {
     await user.click(screen.getByTestId("lk-guide-cta-openAboutSelfCheck"));
     expect(onSelectSettingsSection).toHaveBeenCalledWith("about");
   });
+
+  it("B-02: MutationObserver detects skeleton handoff without full-subtree querySelectorAll scans", async () => {
+    const animateSpy = vi.fn(() => ({
+      cancel: vi.fn(),
+      finish: vi.fn(),
+      onfinish: null,
+      oncancel: null,
+    }));
+    const originalAnimate = HTMLElement.prototype.animate;
+    HTMLElement.prototype.animate =
+      animateSpy as unknown as typeof HTMLElement.prototype.animate;
+
+    const client = createTestQueryClient();
+    const mainRef = createRef<HTMLElement>();
+    const qsaSpy = vi.spyOn(Element.prototype, "querySelectorAll");
+
+    try {
+      const { rerender } = render(
+        <QueryClientProvider client={client}>
+          <WindowChromeProvider controls={null} placement="strip">
+            <LuchiKeyShell
+              view="lkKeys"
+              activeApp="claude"
+              visibleApps={RELAY_TOOLS}
+              settingsSection="general"
+              mainRef={mainRef}
+              onSelectApp={vi.fn()}
+              onSelectPage={vi.fn()}
+              onSelectSettingsSection={vi.fn()}
+              onExitSettings={vi.fn()}
+            >
+              <header className="lk-sheet-header">keys-header</header>
+              <div className="lk-page-scroll">
+                <div aria-hidden="true">
+                  <div className="h-12 motion-safe:animate-pulse" />
+                </div>
+              </div>
+            </LuchiKeyShell>
+          </WindowChromeProvider>
+        </QueryClientProvider>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+      qsaSpy.mockClear();
+      animateSpy.mockClear();
+
+      rerender(
+        <QueryClientProvider client={client}>
+          <WindowChromeProvider controls={null} placement="strip">
+            <LuchiKeyShell
+              view="lkKeys"
+              activeApp="claude"
+              visibleApps={RELAY_TOOLS}
+              settingsSection="general"
+              mainRef={mainRef}
+              onSelectApp={vi.fn()}
+              onSelectPage={vi.fn()}
+              onSelectSettingsSection={vi.fn()}
+              onExitSettings={vi.fn()}
+            >
+              <header className="lk-sheet-header">keys-header</header>
+              <div className="lk-page-scroll">
+                <section data-testid="real-keys-list-shallow">
+                  real-keys
+                </section>
+              </div>
+            </LuchiKeyShell>
+          </WindowChromeProvider>
+        </QueryClientProvider>,
+      );
+
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      expect(qsaSpy).not.toHaveBeenCalled();
+      expect(animateSpy).toHaveBeenCalledWith(
+        [{ opacity: 0.65 }, { opacity: 1 }],
+        { duration: 160, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+    } finally {
+      qsaSpy.mockRestore();
+      HTMLElement.prototype.animate = originalAnimate;
+    }
+  });
 });

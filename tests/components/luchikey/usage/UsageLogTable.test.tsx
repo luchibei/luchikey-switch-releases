@@ -223,4 +223,72 @@ describe("UsageLogTable", () => {
     expect(tableWrapper?.className).toContain("overflow-x-auto");
     expect(tableWrapper?.className).not.toContain("max-h-[70vh]");
   });
+
+  it("B-02: virtualizes large log tables inside .lk-page-scroll while preserving A5 scroll invariants", async () => {
+    const user = userEvent.setup();
+    const qc = createTestQueryClient();
+    const manyItems = Array.from({ length: 120 }, (_, index) => ({
+      ...sampleLog,
+      id: index + 1,
+      requestId: `req-table-virt-${index + 1}`,
+      model: `claude-model-${index + 1}`,
+    }));
+    const largeLogsQuery = {
+      ...logsQuery,
+      data: {
+        pages: [
+          {
+            items: manyItems,
+            total: manyItems.length,
+            page: 1,
+            pageSize: 50,
+            pages: 3,
+          },
+        ],
+        pageParams: [1],
+      },
+    } as unknown as UsageLogsQuery;
+
+    const scrollBox = document.createElement("div");
+    scrollBox.className = "lk-page-scroll";
+    Object.defineProperties(scrollBox, {
+      offsetWidth: { value: 1000, configurable: true },
+      offsetHeight: { value: 720, configurable: true },
+      clientWidth: { value: 1000, configurable: true },
+      clientHeight: { value: 720, configurable: true },
+    });
+    document.body.appendChild(scrollBox);
+
+    try {
+      const { container } = render(
+        <QueryClientProvider client={qc}>
+          <UsageLogTable
+            logs={largeLogsQuery}
+            sort={{ by: "created_at", order: "desc" }}
+            onSortChange={vi.fn()}
+          />
+        </QueryClientProvider>,
+        { container: scrollBox },
+      );
+
+      const tableWrapper = container.querySelector("table")?.parentElement;
+      expect(tableWrapper?.className).toContain("overflow-x-auto");
+      expect(tableWrapper?.className).not.toContain("max-h-[70vh]");
+
+      const dataRows = container.querySelectorAll(
+        "tbody tr:not([data-virtual-spacer])",
+      );
+      expect(dataRows.length).toBeGreaterThan(0);
+      expect(dataRows.length).toBeLessThan(60);
+      expect(
+        container.querySelector('tbody tr[data-virtual-spacer="bottom"]'),
+      ).not.toBeNull();
+
+      const firstExpandBtn = dataRows[0].querySelector("button")!;
+      await user.click(firstExpandBtn);
+      expect(firstExpandBtn).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      scrollBox.remove();
+    }
+  });
 });

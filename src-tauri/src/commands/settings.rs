@@ -1,6 +1,6 @@
 use crate::app_config::AppType;
 use crate::error::AppError;
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 fn merge_settings_for_save(
     mut incoming: crate::settings::AppSettings,
@@ -113,8 +113,16 @@ pub async fn set_app_managed(
                     .proxy_service
                     .lock_switch_for_app(app_type.as_str())
                     .await;
-                if let Err(err) = crate::services::McpService::resume_for_app(&state, &app_type) {
-                    log::warn!("启用 {app}：写入 MCP 失败: {err}");
+                let task_state = state.inner().clone();
+                let task_app = app_type.clone();
+                match tauri::async_runtime::spawn_blocking(move || {
+                    crate::services::McpService::resume_for_app(&task_state, &task_app)
+                })
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => log::warn!("启用 {app}：写入 MCP 失败: {err}"),
+                    Err(err) => log::warn!("启用 {app}：写入 MCP 任务失败: {err}"),
                 }
             }
             let task_state = state.inner().clone();
@@ -188,8 +196,16 @@ pub async fn set_feature_enabled(
             // 和「立即重新同步」一样逐应用拿切换锁再写
             for app in crate::services::McpService::live_sync_apps() {
                 let _guard = state.proxy_service.lock_switch_for_app(app.as_str()).await;
-                if let Err(err) = crate::services::McpService::resume_for_app(&state, &app) {
-                    log::warn!("打开 MCP 功能：写入 {} 失败: {err}", app.as_str());
+                let task_state = state.inner().clone();
+                let task_app = app.clone();
+                match tauri::async_runtime::spawn_blocking(move || {
+                    crate::services::McpService::resume_for_app(&task_state, &task_app)
+                })
+                .await
+                {
+                    Ok(Ok(())) => {}
+                    Ok(Err(err)) => log::warn!("打开 MCP 功能：写入 {} 失败: {err}", app.as_str()),
+                    Err(err) => log::warn!("打开 MCP 功能：写入 {} 任务失败: {err}", app.as_str()),
                 }
             }
         }
@@ -814,6 +830,60 @@ pub async fn restart_app(app: AppHandle) -> Result<bool, String> {
 /// 更新安装前等待活跃代理请求/WS 对话自然排空的最大时长。
 const ACTIVE_REQUESTS_DRAIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
+/// 更新排空等待进度事件名（载荷字段：`activeRequests`, `elapsedSecs`, `timeoutSecs`）。
+pub const UPDATE_DRAIN_PROGRESS_EVENT: &str = "update-drain-progress";
+
+static UPDATE_DRAIN_CONTROLLER: std::sync::Mutex<
+    Option<tokio::sync::watch::Sender<Option<crate::services::proxy::ActiveRequestDrainAction>>>,
+> = std::sync::Mutex::new(None);
+
+struct UpdateDrainControllerGuard;
+
+impl Drop for UpdateDrainControllerGuard {
+    fn drop(&mut self) {
+        *UPDATE_DRAIN_CONTROLLER
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+    }
+}
+
+fn register_update_drain_controller() -> (
+    UpdateDrainControllerGuard,
+    tokio::sync::watch::Receiver<Option<crate::services::proxy::ActiveRequestDrainAction>>,
+) {
+    let (tx, rx) = tokio::sync::watch::channel(None);
+    *UPDATE_DRAIN_CONTROLLER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(tx);
+    (UpdateDrainControllerGuard, rx)
+}
+
+fn parse_update_drain_action(
+    action: &str,
+) -> Result<crate::services::proxy::ActiveRequestDrainAction, String> {
+    match action.trim().to_ascii_lowercase().as_str() {
+        "cancel" => Ok(crate::services::proxy::ActiveRequestDrainAction::Cancel),
+        "force" => Ok(crate::services::proxy::ActiveRequestDrainAction::Force),
+        _ => Err(format!("不支持的更新排空操作: {action}")),
+    }
+}
+
+/// 控制正在进行的更新活跃请求排空等待：
+/// - `"cancel"`：取消等待并中止本次安装（保留已下载缓存包）；
+/// - `"force"`：立即结束排空等待并继续执行安装与重启。
+#[tauri::command]
+pub async fn control_update_drain(action: String) -> Result<(), String> {
+    let parsed = parse_update_drain_action(&action)?;
+    if let Some(tx) = UPDATE_DRAIN_CONTROLLER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_ref()
+    {
+        let _ = tx.send(Some(parsed));
+    }
+    Ok(())
+}
+
 #[cfg(any(target_os = "windows", test))]
 const WINDOWS_UAC_CANCELLED_PREFIX: &str = "UAC_CANCELLED:";
 
@@ -865,11 +935,61 @@ pub async fn restart_app_to_recover(app: tauri::AppHandle) -> Result<(), String>
     Ok(())
 }
 
+fn drain_control_is_cancelled(
+    rx: Option<
+        &tokio::sync::watch::Receiver<Option<crate::services::proxy::ActiveRequestDrainAction>>,
+    >,
+) -> bool {
+    rx.and_then(|rx| *rx.borrow()) == Some(crate::services::proxy::ActiveRequestDrainAction::Cancel)
+}
+
+async fn run_cancellable_pre_drain<T, Fut>(
+    rx: Option<
+        &mut tokio::sync::watch::Receiver<Option<crate::services::proxy::ActiveRequestDrainAction>>,
+    >,
+    fut: Fut,
+) -> Option<T>
+where
+    Fut: std::future::Future<Output = T>,
+{
+    let Some(rx) = rx else {
+        return Some(fut.await);
+    };
+    if *rx.borrow() == Some(crate::services::proxy::ActiveRequestDrainAction::Cancel) {
+        return None;
+    }
+    tokio::pin!(fut);
+    loop {
+        tokio::select! {
+            biased;
+            changed = rx.changed() => {
+                if *rx.borrow() == Some(crate::services::proxy::ActiveRequestDrainAction::Cancel) {
+                    return None;
+                }
+                if changed.is_err() {
+                    return Some(fut.await);
+                }
+            }
+            output = &mut fut => {
+                return Some(output);
+            }
+        }
+    }
+}
+
+fn should_reuse_fresh_inflight_pending(
+    prev_pending: Option<&str>,
+    next_pending: Option<&str>,
+) -> bool {
+    next_pending.is_some() && (prev_pending.is_none() || next_pending != prev_pending)
+}
+
 /// 下载并安装应用更新，然后由后端直接重启应用。
 ///
 /// 自动更新已经在后台下好同一版本时，安装前撤回校验仅给 5s 短超时，超时或离线直接
-/// 放行已验签的 `PENDING` 包（见 `app_update`）；`wait_for_active == Some(true)` 时在
-/// 停机清理前先等待活跃请求排空（最长 90s）。
+/// 放行已验签的 `PENDING` 包（见 `app_update`）；若后台恰好正在下载，先等在途下载
+/// 落盘并直接复用已校验版本，避免重跑全套 `check_for_update`；`wait_for_active == Some(true)`
+/// 时在停机清理前先等待活跃请求排空（最长 90s，可经 `control_update_drain` 在预排空与排空全流程中随时取消或强装）。
 #[tauri::command]
 pub async fn install_update_and_restart(
     app: AppHandle,
@@ -883,28 +1003,85 @@ pub async fn install_update_and_restart(
     let Some(_installing) = crate::app_update::begin_install() else {
         return Err("正在安装更新，请稍候".to_string());
     };
+    // 只要开启 wait_for_active，拿到安装权后立即注册排空控制器，避免在预排空阶段
+    // （等待在途下载、5s 撤回校验、下载安装包）丢失前端发来的 cancel / force 信号。
+    let (drain_guard, mut drain_rx) = if wait_for_active {
+        let (guard, rx) = register_update_drain_controller();
+        (Some(guard), Some(rx))
+    } else {
+        (None, None)
+    };
+    let prev_pending_version = crate::app_update::pending_version();
+    if crate::app_update::is_downloading() {
+        log::info!("检测到后台更新正在下载，先等待在途下载完成以直接复用已校验版本");
+        let Some(next_pending_version) = run_cancellable_pre_drain(
+            drain_rx.as_mut(),
+            crate::app_update::wait_for_any_inflight_download(std::time::Duration::from_secs(600)),
+        )
+        .await
+        else {
+            log::info!("用户在等待在途后台下载阶段取消了更新安装");
+            return Ok(false);
+        };
+        if should_reuse_fresh_inflight_pending(
+            prev_pending_version.as_deref(),
+            next_pending_version.as_deref(),
+        ) {
+            if let Some((update, bytes)) = crate::app_update::take_any_pending() {
+                log::info!(
+                    "在途后台更新下载已完成，直接复用已校验版本: {}",
+                    update.version
+                );
+                return install_and_restart(app, update, bytes, drain_guard, drain_rx).await;
+            }
+        }
+    }
     let checked = if crate::app_update::pending_version().is_some() {
-        match crate::app_update::check_for_update_for_pending(&app).await {
+        let Some(revocation) = run_cancellable_pre_drain(
+            drain_rx.as_mut(),
+            crate::app_update::check_for_update_for_pending(&app),
+        )
+        .await
+        else {
+            log::info!("用户在安装前撤回校验阶段取消了更新安装");
+            return Ok(false);
+        };
+        match revocation {
             crate::app_update::PendingRevocationOutcome::Checked(update) => Some(update),
             crate::app_update::PendingRevocationOutcome::RevokedOrUpToDate => None,
             crate::app_update::PendingRevocationOutcome::FallbackToPending { reason } => {
+                if drain_control_is_cancelled(drain_rx.as_ref()) {
+                    log::info!("用户在安装前撤回校验阶段取消了更新安装");
+                    return Ok(false);
+                }
                 if let Some((update, bytes)) = crate::app_update::take_any_pending() {
                     log::warn!(
                         "安装前短超时撤回校验未完成（{reason}），直接放行已验签的 {}",
                         update.version
                     );
-                    return install_and_restart(app, update, bytes, wait_for_active).await;
+                    return install_and_restart(app, update, bytes, drain_guard, drain_rx).await;
                 }
                 return Err(reason);
             }
         }
     } else {
-        match crate::app_update::check_for_update(&app).await {
+        let Some(check_res) =
+            run_cancellable_pre_drain(drain_rx.as_mut(), crate::app_update::check_for_update(&app))
+                .await
+        else {
+            log::info!("用户在检查更新阶段取消了更新安装");
+            return Ok(false);
+        };
+        match check_res {
             Ok(update) => update,
             Err(e) => {
+                if drain_control_is_cancelled(drain_rx.as_ref()) {
+                    log::info!("用户在检查更新阶段取消了更新安装");
+                    return Ok(false);
+                }
                 if let Some((update, bytes)) = crate::app_update::take_any_pending() {
                     log::warn!("检查更新失败（{e}），改装已下载的 {}", update.version);
-                    return install_and_restart(app, update, bytes, wait_for_active).await;
+                    return install_and_restart(app, update, bytes, drain_guard, drain_rx).await;
                 }
                 return Err(e);
             }
@@ -916,15 +1093,27 @@ pub async fn install_update_and_restart(
         return Ok(false);
     };
 
+    if drain_control_is_cancelled(drain_rx.as_ref()) {
+        log::info!("用户在下载安装包前取消了更新安装");
+        return Ok(false);
+    }
+
     let cached = match crate::app_update::take_pending_bytes_for(&update.version) {
         Some(pending) => Some(pending),
         None => {
             // 若后台恰好在下载同一个版本，等待其完成并直接复用，避免重复拉取 15~20 MB 安装包
-            crate::app_update::wait_for_inflight_download(
-                &update.version,
-                std::time::Duration::from_secs(600),
+            let Some(()) = run_cancellable_pre_drain(
+                drain_rx.as_mut(),
+                crate::app_update::wait_for_inflight_download(
+                    &update.version,
+                    std::time::Duration::from_secs(600),
+                ),
             )
-            .await;
+            .await
+            else {
+                log::info!("用户在等待同版本下载阶段取消了更新安装");
+                return Ok(false);
+            };
             crate::app_update::take_pending_bytes_for(&update.version)
         }
     };
@@ -935,12 +1124,25 @@ pub async fn install_update_and_restart(
             (pending_update, bytes)
         }
         None => {
+            if drain_control_is_cancelled(drain_rx.as_ref()) {
+                log::info!("用户在开始下载更新包前取消了更新安装");
+                return Ok(false);
+            }
             log::info!("开始下载应用更新: {}", update.version);
-            crate::app_update::download_update_bytes(&app, update).await?
+            let Some(download_res) = run_cancellable_pre_drain(
+                drain_rx.as_mut(),
+                crate::app_update::download_update_bytes(&app, update),
+            )
+            .await
+            else {
+                log::info!("用户在下载安装包阶段取消了更新安装");
+                return Ok(false);
+            };
+            download_res?
         }
     };
 
-    install_and_restart(app, update, bytes, wait_for_active).await
+    install_and_restart(app, update, bytes, drain_guard, drain_rx).await
 }
 
 /// macOS 更新会原地替换 `.app` bundle。如果先返回前端、再让旧 WebView 调
@@ -950,30 +1152,63 @@ async fn install_and_restart(
     app: AppHandle,
     update: tauri_plugin_updater::Update,
     bytes: Vec<u8>,
-    wait_for_active: bool,
+    drain_guard: Option<UpdateDrainControllerGuard>,
+    drain_rx: Option<
+        tokio::sync::watch::Receiver<Option<crate::services::proxy::ActiveRequestDrainAction>>,
+    >,
 ) -> Result<bool, String> {
+    if drain_control_is_cancelled(drain_rx.as_ref()) {
+        log::info!("进入安装阶段前检测到用户已取消更新排空等待，中止本次安装");
+        crate::app_update::restore_pending(update, bytes);
+        return Ok(false);
+    }
     crate::app_update::verify_update_signature_version(&update.signature, &update.version)?;
-    if wait_for_active {
+    if let Some(drain_rx) = drain_rx {
         if let Some(state) = app.try_state::<crate::store::AppState>() {
             log::info!(
                 "等待活跃代理请求与 WS 对话排空后再安装更新（最长 {}s）",
                 ACTIVE_REQUESTS_DRAIN_TIMEOUT.as_secs()
             );
-            let drained = state
+            let outcome = state
                 .proxy_service
-                .wait_for_active_requests_drain(ACTIVE_REQUESTS_DRAIN_TIMEOUT)
+                .wait_for_active_requests_drain_controlled(
+                    ACTIVE_REQUESTS_DRAIN_TIMEOUT,
+                    Some(drain_rx),
+                    |progress| {
+                        let _ = app.emit(UPDATE_DRAIN_PROGRESS_EVENT, progress);
+                    },
+                )
                 .await;
-            if drained {
-                log::info!("活跃请求已全部排空，开始安装应用更新");
-            } else {
-                let remaining = state.proxy_service.active_request_count().await;
-                log::warn!(
-                    "等待活跃请求排空超时（{}s，剩余 {} 条），继续执行更新安装与重启",
-                    ACTIVE_REQUESTS_DRAIN_TIMEOUT.as_secs(),
-                    remaining
-                );
+            drop(drain_guard);
+            match outcome {
+                crate::services::proxy::ActiveRequestDrainOutcome::Drained => {
+                    log::info!("活跃请求已全部排空，开始安装应用更新");
+                }
+                crate::services::proxy::ActiveRequestDrainOutcome::Forced { remaining } => {
+                    log::warn!(
+                        "用户选择跳过排空等待（剩余 {remaining} 条活跃请求），立即继续安装与重启"
+                    );
+                }
+                crate::services::proxy::ActiveRequestDrainOutcome::TimedOut { remaining } => {
+                    log::warn!(
+                        "等待活跃请求排空超时（{}s，剩余 {} 条），继续执行更新安装与重启",
+                        ACTIVE_REQUESTS_DRAIN_TIMEOUT.as_secs(),
+                        remaining
+                    );
+                }
+                crate::services::proxy::ActiveRequestDrainOutcome::Cancelled { remaining } => {
+                    log::info!(
+                        "用户已取消等待活跃请求排空（剩余 {remaining} 条），中止本次更新安装"
+                    );
+                    crate::app_update::restore_pending(update, bytes);
+                    return Ok(false);
+                }
             }
+        } else {
+            drop(drain_guard);
         }
+    } else {
+        drop(drain_guard);
     }
     log::info!("开始安装应用更新: {}", update.version);
 
@@ -2075,5 +2310,127 @@ command = "own"
             crate::settings::get_current_provider(&app).as_deref(),
             Some("codex-official")
         );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn control_update_drain_dispatches_cancel_and_force_and_rejects_unknown() {
+        // 无在途排空时保持幂等成功，不误报错误
+        super::control_update_drain("cancel".to_string())
+            .await
+            .expect("cancel without active drain is a no-op");
+        super::control_update_drain("force".to_string())
+            .await
+            .expect("force without active drain is a no-op");
+        assert!(super::control_update_drain("unknown".to_string())
+            .await
+            .is_err());
+
+        // 有在途排空时能立即投递 cancel / force，并在 guard 释放后自动清理
+        {
+            let (_guard, mut rx) = super::register_update_drain_controller();
+            super::control_update_drain("cancel".to_string())
+                .await
+                .unwrap();
+            rx.changed().await.unwrap();
+            assert_eq!(
+                *rx.borrow(),
+                Some(crate::services::proxy::ActiveRequestDrainAction::Cancel)
+            );
+        }
+        {
+            let (_guard, mut rx) = super::register_update_drain_controller();
+            super::control_update_drain("FORCE".to_string())
+                .await
+                .unwrap();
+            rx.changed().await.unwrap();
+            assert_eq!(
+                *rx.borrow(),
+                Some(crate::services::proxy::ActiveRequestDrainAction::Force)
+            );
+        }
+        assert!(
+            super::UPDATE_DRAIN_CONTROLLER.lock().unwrap().is_none(),
+            "controller guard drop must clear global sender"
+        );
+    }
+
+    #[test]
+    fn fresh_inflight_pending_reuse_predicate_distinguishes_fresh_vs_stale_cache() {
+        assert!(super::should_reuse_fresh_inflight_pending(
+            None,
+            Some("1.0.81")
+        ));
+        assert!(super::should_reuse_fresh_inflight_pending(
+            Some("1.0.80"),
+            Some("1.0.81")
+        ));
+        assert!(!super::should_reuse_fresh_inflight_pending(
+            Some("1.0.80"),
+            Some("1.0.80")
+        ));
+        assert!(!super::should_reuse_fresh_inflight_pending(None, None));
+        assert!(!super::should_reuse_fresh_inflight_pending(
+            Some("1.0.80"),
+            None
+        ));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn pre_drain_cancel_and_force_signals_are_preserved_across_async_stages() {
+        use std::time::Duration;
+
+        // 1. Pre-drain Cancel arrives while waiting on a slow async stage -> aborts immediately.
+        {
+            let (_guard, mut rx) = super::register_update_drain_controller();
+            let started = tokio::time::Instant::now();
+            let cancel_task = tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(30)).await;
+                super::control_update_drain("cancel".to_string())
+                    .await
+                    .unwrap();
+            });
+            let stage_result = super::run_cancellable_pre_drain(Some(&mut rx), async {
+                tokio::time::sleep(Duration::from_secs(10)).await;
+                "should_not_complete"
+            })
+            .await;
+            cancel_task.await.unwrap();
+            assert_eq!(stage_result, None, "pre-drain cancel must abort slow stage");
+            assert!(
+                started.elapsed() < Duration::from_secs(1),
+                "pre-drain cancel must wake immediately, elapsed={:?}",
+                started.elapsed()
+            );
+            assert!(super::drain_control_is_cancelled(Some(&rx)));
+        }
+
+        // 2. Pre-drain Force arrives during an async stage -> does NOT cancel the stage and remains stored in rx!
+        {
+            let (_guard, mut rx) = super::register_update_drain_controller();
+            let force_task = tokio::spawn(async {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+                super::control_update_drain("force".to_string())
+                    .await
+                    .unwrap();
+            });
+            let stage_result = super::run_cancellable_pre_drain(Some(&mut rx), async {
+                tokio::time::sleep(Duration::from_millis(60)).await;
+                "checked_ok"
+            })
+            .await;
+            force_task.await.unwrap();
+            assert_eq!(
+                stage_result,
+                Some("checked_ok"),
+                "pre-drain force must let check finish and carry Force into drain wait"
+            );
+            assert!(!super::drain_control_is_cancelled(Some(&rx)));
+            assert_eq!(
+                *rx.borrow(),
+                Some(crate::services::proxy::ActiveRequestDrainAction::Force)
+            );
+        }
     }
 }

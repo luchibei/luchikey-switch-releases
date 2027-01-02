@@ -51,6 +51,7 @@ export function formatSessionExpiredMessage(
 import { clearAccountSectionIntent } from "../accountPage/accountSections";
 import { clearCreateKeyIntent } from "../keys/createKeyIntent";
 import { clearNoticePreviewCache } from "../notices/noticeMarkdownPreview";
+import { resetStudioLaunchState } from "../studio/studioLaunchState";
 import { clearPriceViewIntent } from "../prices/priceIntent";
 import { clearStatusIntent } from "../status/statusIntent";
 import { clearUsageViewIntent } from "../usage/usageViewIntent";
@@ -240,13 +241,7 @@ export function RelayAccountProvider({ children }: { children: ReactNode }) {
     clearLotteryIntent();
     clearPelicanIntent();
     clearNoticePreviewCache();
-    void import("../studio/useOpenStudio")
-      .then((mod) => {
-        mod.resetStudioLaunchState?.();
-      })
-      .catch(() => {
-        // 工作台模块按需加载失败时跳过
-      });
+    resetStudioLaunchState();
     setGatewayError(null);
     stopSubscriptionWatch();
     for (const key of ACCOUNT_LOCAL_STORAGE_KEYS) {

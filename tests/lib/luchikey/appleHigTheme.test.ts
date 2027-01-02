@@ -414,6 +414,46 @@ describe("Apple HIG invariants (Desktop Switch)", () => {
     expect(themeCss).toMatch(
       /@media \(prefers-reduced-transparency: reduce\)[\s\S]*\.glass,\s*\.glass-card[\s\S]*backdrop-filter:\s*none;/,
     );
+
+    // B-10: Dark dialog nested .lk-panel lifts --lk-control-border to pass WCAG 1.4.11 >= 3:1 over #2c3554 and #232a42
+    const darkDialogPanelBorder = readToken(
+      darkDialogPanelBlock,
+      "--lk-control-border",
+    );
+    const darkDialogPanelFill = readToken(darkDialogPanelBlock, "--lk-fill");
+    const darkDialogPanelBg = readToken(darkDialogBlock, "--lk-panel");
+    expect(darkDialogPanelBorder).toBe("#7c88ad");
+    expect(
+      contrastRatio(darkDialogPanelBorder, darkDialogPanelFill),
+    ).toBeGreaterThanOrEqual(3.0);
+    expect(
+      contrastRatio(darkDialogPanelBorder, darkDialogPanelBg),
+    ).toBeGreaterThanOrEqual(3.0);
+
+    // A-09: LuchiKey shell reskins .annual-flow-btn to Style D navy-blue gradient, disables grain, pauses when inactive, and adds forced-colors border
+    expect(reskinCss).toContain(':root[data-lk-shell="on"] .annual-flow-btn');
+    expect(reskinCss).toContain("var(--lk-card-from)");
+    expect(reskinCss).toContain("var(--lk-card-mid)");
+    expect(reskinCss).toContain("var(--lk-card-to)");
+    expect(reskinCss).toMatch(
+      /:root\[data-lk-shell="on"\] \.annual-flow-btn-grain\s*\{[\s\S]*?display:\s*none;/,
+    );
+    expect(reskinCss).toMatch(
+      /html\[data-window-active="false"\] \.annual-flow-btn-mesh-a[\s\S]*?animation-play-state:\s*paused;/,
+    );
+    expect(reskinCss).toMatch(
+      /@media \(forced-colors: active\)[\s\S]*?:root\[data-lk-shell="on"\] \.annual-flow-btn[\s\S]*?border:\s*1px solid ButtonText;/,
+    );
+
+    // A-09: annualReport.css keeps upstream --ar-red intact, preserves Windows red close hover, and adds forced-colors rules
+    const annualReportCss = readFileSync(
+      resolve(repoRoot, "src/components/usage/annual-report/annualReport.css"),
+      "utf8",
+    ).replace(/\r\n/g, "\n");
+    expect(annualReportCss).toContain("--ar-red: #e8412f;");
+    expect(annualReportCss).toContain(":hover:not([data-window-close])");
+    expect(annualReportCss).toContain("button[data-window-close]:hover");
+    expect(annualReportCss).toContain("@media (forced-colors: active)");
   });
 
   it("forbids uncompiled Tailwind v3 opacity utilities on raw var(--*) or nonexistent *-bg tokens across src/", () => {

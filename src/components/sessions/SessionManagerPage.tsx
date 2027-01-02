@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useTranslation } from "react-i18next";
 import {
   defaultRangeExtractor,
@@ -68,7 +77,11 @@ import {
   SessionItem,
   sessionMenuItemClass,
 } from "./SessionItem";
-import { SessionReader } from "./reader/SessionReader";
+const LazySessionReader = lazy(() =>
+  import("./reader/SessionReader").then((m) => ({
+    default: m.SessionReader,
+  })),
+);
 import { sessionKeys, useSessionTranscript } from "@/lib/query/sessions";
 import { SessionDeleteDialog, SessionSourcesDialog } from "./SessionDialogs";
 import {
@@ -326,14 +339,16 @@ export function SessionManagerPage({
     [contentHits],
   );
   const trimmedQuery = query.trim();
+  const deferredQuery = useDeferredValue(query);
+  const trimmedDeferredQuery = deferredQuery.trim();
   // 搜索时全部展开，否则匹配到的会话会藏在收起的项目里
   const isGroupOpen = useCallback(
-    (key: string) => trimmedQuery !== "" || expanded.has(key),
-    [trimmedQuery, expanded],
+    (key: string) => trimmedDeferredQuery !== "" || expanded.has(key),
+    [trimmedDeferredQuery, expanded],
   );
   // 元数据命中（前端子串扫描）+ 正文命中（后端索引），按会话去重
   const matches = useMemo(() => {
-    const metaMatches = searchSessions(query);
+    const metaMatches = searchSessions(deferredQuery);
     if (contentHits.size === 0) return sortSessionsByTime(metaMatches);
     const seen = new Set(metaMatches.map(getSessionKey));
     const contentOnly = archiveScopedSessions.filter(
@@ -345,7 +360,7 @@ export function SessionManagerPage({
     return sortSessionsByTime([...metaMatches, ...contentOnly]);
   }, [
     searchSessions,
-    query,
+    deferredQuery,
     contentHits,
     archiveScopedSessions,
     contentProviderIds,
@@ -844,8 +859,8 @@ export function SessionManagerPage({
         showDir={groupMode === "time"}
         selectionMode={selectionMode}
         isChecked={selectedKeys.has(key)}
-        searchQuery={trimmedQuery}
-        contentHit={trimmedQuery ? contentHitOf(session) : undefined}
+        searchQuery={trimmedDeferredQuery}
+        contentHit={trimmedDeferredQuery ? contentHitOf(session) : undefined}
         launchTerminal={terminalName}
         bordered={bordered}
         openButtonId={openButtonId(key)}
@@ -965,7 +980,7 @@ export function SessionManagerPage({
     getScrollElement: () => listScrollRef.current,
     estimateSize: (index) => {
       const row = listRows[index];
-      if (row?.kind === "session" && trimmedQuery) {
+      if (row?.kind === "session" && trimmedDeferredQuery) {
         return getSessionRowHeight(contentHitOf(row.session), selectionMode);
       }
       return LIST_ROW_HEIGHT[row?.kind ?? "session"];
@@ -984,7 +999,7 @@ export function SessionManagerPage({
   // 正文命中改变了行高（行下方的摘录），已缓存的位置要重新算
   useEffect(() => {
     listVirtualizer.measure();
-  }, [listVirtualizer, contentHits, selectionMode, trimmedQuery]);
+  }, [listVirtualizer, contentHits, selectionMode, trimmedDeferredQuery]);
 
   const renderProjectHeader = (
     group: (typeof projectGroups)[number],
@@ -1313,34 +1328,53 @@ export function SessionManagerPage({
 
       <div id="main-content" className="flex min-h-0 flex-1 flex-col">
         {readerSession && (
-          <SessionReader
-            key={readerKey}
-            session={readerSession}
-            appName={appName(readerSession.providerId)}
-            transcript={transcript}
-            listQuery={trimmedQuery}
-            initialFind={readerInitialFind}
-            launchTerminal={terminalName}
-            hasPrev={readerIndex > 0}
-            hasNext={
-              readerIndex >= 0 && readerIndex < orderedSessions.length - 1
+          <Suspense
+            fallback={
+              <div
+                role="status"
+                className="flex flex-1 items-center justify-center gap-2 text-body text-fg-2"
+              >
+                <Loader2
+                  aria-hidden="true"
+                  className="h-4 w-4 motion-safe:animate-spin"
+                />
+                <span>
+                  {t("common.loading", { defaultValue: "加载中..." })}
+                </span>
+              </div>
             }
-            onPrev={() =>
-              readerIndex > 0 &&
-              setReaderKey(getSessionKey(orderedSessions[readerIndex - 1]))
-            }
-            onNext={() =>
-              readerIndex >= 0 &&
-              readerIndex < orderedSessions.length - 1 &&
-              setReaderKey(getSessionKey(orderedSessions[readerIndex + 1]))
-            }
-            onBack={backToList}
-            onLaunch={() => void handleLaunch(readerSession)}
-            onCopy={handleCopy}
-            onOpenTerminalSettings={onOpenTerminalSettings ?? (() => undefined)}
-            onReload={() => void reloadMessages()}
-            onDelete={() => openDelete([readerSession], "reader")}
-          />
+          >
+            <LazySessionReader
+              key={readerKey}
+              session={readerSession}
+              appName={appName(readerSession.providerId)}
+              transcript={transcript}
+              listQuery={trimmedQuery}
+              initialFind={readerInitialFind}
+              launchTerminal={terminalName}
+              hasPrev={readerIndex > 0}
+              hasNext={
+                readerIndex >= 0 && readerIndex < orderedSessions.length - 1
+              }
+              onPrev={() =>
+                readerIndex > 0 &&
+                setReaderKey(getSessionKey(orderedSessions[readerIndex - 1]))
+              }
+              onNext={() =>
+                readerIndex >= 0 &&
+                readerIndex < orderedSessions.length - 1 &&
+                setReaderKey(getSessionKey(orderedSessions[readerIndex + 1]))
+              }
+              onBack={backToList}
+              onLaunch={() => void handleLaunch(readerSession)}
+              onCopy={handleCopy}
+              onOpenTerminalSettings={
+                onOpenTerminalSettings ?? (() => undefined)
+              }
+              onReload={() => void reloadMessages()}
+              onDelete={() => openDelete([readerSession], "reader")}
+            />
+          </Suspense>
         )}
 
         {/* 列表在阅读页打开时只是藏起来，返回后滚动位置还在 */}

@@ -1,11 +1,4 @@
-import {
-  Suspense,
-  lazy,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { Suspense, lazy, useContext, useEffect, useRef, useState } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { getVersion } from "@tauri-apps/api/app";
 import { Sparkles } from "lucide-react";

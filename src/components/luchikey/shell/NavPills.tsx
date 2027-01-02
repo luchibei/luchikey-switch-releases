@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import type { BadgeTone, KitIcon } from "@/components/luchikey/kit";
 import { HUB_CHILD_VIEWS, type GlobalPage, type View } from "@/lib/navigation";
+import { preloadRoute } from "@/lib/routePreload";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useRelayKeys } from "../account/queries";
 import { useTicketSummary } from "../account/supportQueries";
@@ -126,26 +127,32 @@ export function NavPills({ view, onSelectPage }: NavPillsProps) {
         const parent =
           !here && page === "lkAll" && HUB_CHILD_VIEWS.includes(view);
         return (
-          <NavPill
+          <div
             key={page}
-            label={t(labelKey)}
-            icon={icon}
-            tone={tone}
-            current={here || parent}
-            parentOfCurrent={parent}
-            shortcut={String(index + 1)}
-            count={count}
-            dot={showTicketDot}
-            dotTone={showTicketDot ? "danger" : undefined}
-            draws={showDraws ? draws : undefined}
-            hint={pillHint(
-              t,
-              count,
-              showDraws ? draws : 0,
-              showTicketDot ? ticketUnread : 0,
-            )}
-            onClick={() => onSelectPage(page)}
-          />
+            className="flex flex-col"
+            onMouseEnter={() => preloadRoute(page)}
+            onFocus={() => preloadRoute(page)}
+          >
+            <NavPill
+              label={t(labelKey)}
+              icon={icon}
+              tone={tone}
+              current={here || parent}
+              parentOfCurrent={parent}
+              shortcut={String(index + 1)}
+              count={count}
+              dot={showTicketDot}
+              dotTone={showTicketDot ? "danger" : undefined}
+              draws={showDraws ? draws : undefined}
+              hint={pillHint(
+                t,
+                count,
+                showDraws ? draws : 0,
+                showTicketDot ? ticketUnread : 0,
+              )}
+              onClick={() => onSelectPage(page)}
+            />
+          </div>
         );
       })}
     </div>

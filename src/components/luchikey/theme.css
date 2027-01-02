@@ -585,6 +585,7 @@
   --lk-fill: #2c3554;
   --lk-fill-hover: #354063;
   --lk-raised: #2f3857;
+  --lk-control-border: #7c88ad;
 }
 
 /* 嵌套在 .lk-panel / .lk-row 内部的子卡片与子行（抽奖奖品、发票记录、第三方绑定）：

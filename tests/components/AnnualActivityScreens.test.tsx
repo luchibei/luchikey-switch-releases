@@ -26,10 +26,14 @@ import { CraftScreen } from "@/components/usage/annual-report/screens/CraftScree
 import { PortraitScreen } from "@/components/usage/annual-report/screens/PortraitScreen";
 import { resolveAnnualScreens } from "@/components/usage/annual-report/screens";
 import { SealsScreen } from "@/components/usage/annual-report/screens/SealsScreen";
+import { VolumeScreen } from "@/components/usage/annual-report/screens/VolumeScreen";
 import zh from "@/i18n/locales/zh.json";
 
 vi.mock("@/hooks/useMoneyFormat", () => ({
-  useMoneyFormat: () => ({ moneyShort: (usd: unknown) => `$${String(usd)}` }),
+  useMoneyFormat: () => ({
+    moneyShort: (usd: unknown) => `$${String(usd)}`,
+    usdHint: () => undefined,
+  }),
 }));
 
 const facts: AnnualFacts = {
@@ -344,6 +348,57 @@ describe("PortraitScreen", () => {
     expect(screen.getByText("专家")).toBeInTheDocument();
     expect(screen.queryByText("宜")).not.toBeInTheDocument();
     expect(screen.queryByText("忌")).not.toBeInTheDocument();
+  });
+
+  it("uses proportional grid columns and zoom-safe sizing across Portrait, Craft, and Volume screens (B-08)", () => {
+    const { container: portraitContainer } = renderScreen(
+      <PortraitScreen report={makeReport()} headingId="h" />,
+    );
+    const portraitGrid = portraitContainer.firstElementChild as HTMLElement;
+    expect(portraitGrid.className).toContain(
+      "group-data-[density=compact]/report:grid-cols-[minmax(0,1fr)_minmax(240px,44%)]",
+    );
+    expect(portraitContainer.innerHTML).not.toContain("pr-[456px]");
+    expect(portraitContainer.innerHTML).not.toContain("w-[420px]");
+
+    const { container: craftContainer } = renderScreen(
+      <CraftScreen report={makeReport()} headingId="h2" />,
+    );
+    const dl = craftContainer.querySelector("dl");
+    expect(dl?.className).toContain("min-h-[var(--matrix)]");
+    expect(dl?.className).toContain("overflow-y-auto");
+    expect(dl?.className).not.toMatch(/(?<!min-)h-\[var\(--matrix\)\]/);
+
+    const volumeReport = makeReport({
+      summary: {
+        totalRequests: 100,
+        totalCost: "12.00",
+        totalInputTokens: 1_000_000,
+        totalOutputTokens: 200_000,
+        totalCacheCreationTokens: 0,
+        totalCacheReadTokens: 8_800_000,
+        successRate: 99,
+        realTotalTokens: 10_000_000,
+        cacheHitRate: 0.898,
+      },
+      outputPerDay: 1_000,
+      totalCostUsd: 12,
+      tokenParts: [
+        { id: "cacheRead", tokens: 8_800_000, share: 0.88 },
+        { id: "cacheWrite", tokens: 0, share: 0 },
+        { id: "input", tokens: 1_000_000, share: 0.1 },
+        { id: "output", tokens: 200_000, share: 0.02 },
+      ],
+    });
+    const { container: volumeContainer } = renderScreen(
+      <VolumeScreen report={volumeReport} headingId="h3" />,
+    );
+    expect(volumeContainer.innerHTML).toContain(
+      "group-data-[density=compact]/report:[--hero-width:min(390px,46vw)]",
+    );
+    expect(volumeContainer.innerHTML).toContain(
+      "group-data-[density=compact]/report:w-[min(352px,42vw)]",
+    );
   });
 });
 

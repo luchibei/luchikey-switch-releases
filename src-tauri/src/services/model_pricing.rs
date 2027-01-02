@@ -419,7 +419,7 @@ pub(crate) fn sync_local_model_pricing_on_startup(
 }
 
 pub fn get_models_dev_sync_state(db: &Database) -> Result<ModelsDevSyncState, AppError> {
-    sync_local_model_pricing(db)?;
+    sync_local_model_pricing_on_startup(db, false)?;
     let _file_guard = crate::sync_utils::lock_file_operation(file_lock());
     let file = load_or_create_file_unlocked()?;
     Ok(ModelsDevSyncState {

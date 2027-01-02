@@ -43,7 +43,9 @@ const urlInput = () =>
 const usernameInput = () =>
   screen.getByLabelText(/settings\.globalProxy\.username|用户名/);
 const passwordInput = () =>
-  screen.getByLabelText(/settings\.globalProxy\.password|密码/);
+  screen.getByLabelText(/settings\.globalProxy\.password|密码/, {
+    selector: "input",
+  });
 const globalNotice = /providerForm\.proxyUrlGlobalEnabled|已启用全局代理/;
 
 describe("ProviderProxyField", () => {
@@ -227,5 +229,25 @@ describe("ProviderProxyField", () => {
     expect(urlInput()).toHaveValue("http://127.0.0.1:7890");
     expect(passwordInput()).toHaveValue("50%");
     expect(passwordInput()).toHaveAttribute("type", "password");
+  });
+
+  it("exposes a keyboard-focusable password visibility toggle with aria-label, title, aria-pressed, and p-0 (A-10)", async () => {
+    const user = userEvent.setup();
+    render(<Harness initial="http://user:secret@127.0.0.1:7890" />);
+    const toggle = screen.getByRole("button", {
+      name: /settings\.globalProxy\.showPassword|显示密码/,
+    });
+    expect(toggle).not.toHaveAttribute("tabindex", "-1");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(toggle).toHaveAttribute("title");
+    expect(toggle.className).toContain("p-0");
+    expect(toggle.className).not.toContain("px-3");
+
+    await user.click(toggle);
+    expect(passwordInput()).toHaveAttribute("type", "text");
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(toggle).toHaveAccessibleName(
+      /settings\.globalProxy\.hidePassword|隐藏密码/,
+    );
   });
 });

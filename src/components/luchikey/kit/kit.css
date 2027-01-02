@@ -510,6 +510,12 @@
         var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1));
   }
 
+  /* 等宽分段开关各项宽度一致，滑块仅走纯 GPU transform，不触发 width 过渡重排 */
+  .lk-seg[data-full-width="true"] > .lk-seg-thumb[data-ready="true"] {
+    transition: transform var(--lk-dur-base, 200ms)
+      var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1));
+  }
+
   .lk-copy-morph-copy,
   .lk-copy-morph-check {
     transition:
@@ -522,8 +528,6 @@
       background-color var(--lk-dur-fast, 140ms)
         var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1)),
       color var(--lk-dur-fast, 140ms)
-        var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1)),
-      box-shadow var(--lk-dur-fast, 140ms)
         var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1));
   }
 
@@ -540,11 +544,8 @@
   }
 
   button.lk-member {
-    transition:
-      transform var(--lk-dur-base, 200ms)
-        var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1)),
-      box-shadow var(--lk-dur-base, 200ms)
-        var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1));
+    transition: transform var(--lk-dur-base, 200ms)
+      var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1));
   }
 
   button.lk-member:hover {

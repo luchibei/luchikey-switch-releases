@@ -16,7 +16,7 @@ impl Database {
     pub fn get_all_universal_providers(
         &self,
     ) -> Result<HashMap<String, UniversalProvider>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
 
         let mut stmt = conn
             .prepare("SELECT value FROM settings WHERE key = ?")

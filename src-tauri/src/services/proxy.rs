@@ -21,6 +21,105 @@ use tokio::task::JoinHandle;
 
 use crate::live::project::claude::PROXY_TOKEN_PLACEHOLDER;
 
+/// 更新安装前等待活跃代理请求排空的外部控制指令。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveRequestDrainAction {
+    /// 取消等待并中止本次安装
+    Cancel,
+    /// 立即跳过排空等待并继续安装
+    Force,
+}
+
+/// 活跃代理请求排空等待的进度快照（`update-drain-progress` 事件载荷）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UpdateDrainProgress {
+    pub active_requests: u64,
+    pub elapsed_secs: u64,
+    pub timeout_secs: u64,
+}
+
+/// 活跃代理请求排空等待的结束原因。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActiveRequestDrainOutcome {
+    Drained,
+    TimedOut { remaining: u64 },
+    Forced { remaining: u64 },
+    Cancelled { remaining: u64 },
+}
+
+async fn wait_for_active_requests_drain_loop<C, Fut, F>(
+    max_wait: Duration,
+    poll_interval: Duration,
+    mut active_count: C,
+    mut control_rx: Option<tokio::sync::watch::Receiver<Option<ActiveRequestDrainAction>>>,
+    mut on_progress: F,
+) -> ActiveRequestDrainOutcome
+where
+    C: FnMut() -> Fut,
+    Fut: std::future::Future<Output = u64>,
+    F: FnMut(UpdateDrainProgress),
+{
+    let started = tokio::time::Instant::now();
+    let deadline = started + max_wait;
+    let timeout_secs = max_wait.as_secs();
+    let mut last_emitted: Option<(u64, u64)> = None;
+
+    loop {
+        let active = active_count().await;
+        let elapsed_secs = started.elapsed().as_secs().min(timeout_secs);
+        // 取消信号优先级最高：即使在预排空阶段或刚归零瞬间收到取消，也绝不继续重启安装。
+        if let Some(ActiveRequestDrainAction::Cancel) =
+            control_rx.as_ref().and_then(|rx| *rx.borrow())
+        {
+            return ActiveRequestDrainOutcome::Cancelled { remaining: active };
+        }
+        if active == 0 {
+            if last_emitted.is_some() && last_emitted != Some((0, elapsed_secs)) {
+                on_progress(UpdateDrainProgress {
+                    active_requests: 0,
+                    elapsed_secs,
+                    timeout_secs,
+                });
+            }
+            return ActiveRequestDrainOutcome::Drained;
+        }
+
+        if let Some(ActiveRequestDrainAction::Force) =
+            control_rx.as_ref().and_then(|rx| *rx.borrow())
+        {
+            return ActiveRequestDrainOutcome::Forced { remaining: active };
+        }
+
+        if last_emitted != Some((active, elapsed_secs)) {
+            on_progress(UpdateDrainProgress {
+                active_requests: active,
+                elapsed_secs,
+                timeout_secs,
+            });
+            last_emitted = Some((active, elapsed_secs));
+        }
+
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            return ActiveRequestDrainOutcome::TimedOut { remaining: active };
+        }
+        let sleep_dur = deadline.saturating_duration_since(now).min(poll_interval);
+        if let Some(rx) = control_rx.as_mut() {
+            tokio::select! {
+                changed = rx.changed() => {
+                    if changed.is_err() {
+                        control_rx = None;
+                    }
+                }
+                _ = tokio::time::sleep(sleep_dur) => {}
+            }
+        } else {
+            tokio::time::sleep(sleep_dur).await;
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct ProxyService {
     db: Arc<Database>,
@@ -752,19 +851,35 @@ impl ProxyService {
     /// 轮询等待在途代理请求全部排空（每 200ms 检查一次）：
     /// 在 `max_wait` 内归零返回 `true`，超时仍有在途请求返回 `false`。
     pub async fn wait_for_active_requests_drain(&self, max_wait: Duration) -> bool {
+        matches!(
+            self.wait_for_active_requests_drain_controlled(max_wait, None, |_| {})
+                .await,
+            ActiveRequestDrainOutcome::Drained
+        )
+    }
+
+    /// 可控制、可上报进度的活跃代理请求排空等待：
+    /// - 立即检测归零（0ms 返回 `Drained`）；
+    /// - 监听 `control_rx` 响应用户取消（`Cancel`）或立即强装（`Force`），无须等下一次轮询；
+    /// - 每秒及在途请求数变化时回调 `on_progress` 上报进度。
+    pub async fn wait_for_active_requests_drain_controlled<F>(
+        &self,
+        max_wait: Duration,
+        control_rx: Option<tokio::sync::watch::Receiver<Option<ActiveRequestDrainAction>>>,
+        on_progress: F,
+    ) -> ActiveRequestDrainOutcome
+    where
+        F: FnMut(UpdateDrainProgress),
+    {
         const POLL_INTERVAL: Duration = Duration::from_millis(200);
-        let deadline = tokio::time::Instant::now() + max_wait;
-        loop {
-            if self.active_request_count().await == 0 {
-                return true;
-            }
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                return false;
-            }
-            let remaining = deadline.saturating_duration_since(now);
-            tokio::time::sleep(remaining.min(POLL_INTERVAL)).await;
-        }
+        wait_for_active_requests_drain_loop(
+            max_wait,
+            POLL_INTERVAL,
+            || self.active_request_count(),
+            control_rx,
+            on_progress,
+        )
+        .await
     }
 
     pub(crate) async fn active_listen_endpoint(&self) -> Option<(String, u16)> {
@@ -1563,5 +1678,155 @@ mod tests {
         service.stop().await.unwrap();
         http_upstream_handle.abort();
         ws_upstream_handle.abort();
+    }
+
+    #[tokio::test]
+    async fn controlled_drain_responds_immediately_to_cancel_and_force_and_emits_progress() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        // 1. Cancel aborts wait immediately and does not wait for timeout.
+        let active = Arc::new(AtomicU64::new(3));
+        let (tx, rx) = tokio::sync::watch::channel(None);
+        let progress_events = Arc::new(std::sync::Mutex::new(Vec::<UpdateDrainProgress>::new()));
+        let progress_cb = Arc::clone(&progress_events);
+        let active_clone = Arc::clone(&active);
+
+        let started = std::time::Instant::now();
+        let waiter = tokio::spawn(async move {
+            wait_for_active_requests_drain_loop(
+                Duration::from_secs(90),
+                Duration::from_millis(200),
+                move || {
+                    let count = active_clone.load(Ordering::SeqCst);
+                    async move { count }
+                },
+                Some(rx),
+                move |p| {
+                    progress_cb.lock().unwrap().push(p);
+                },
+            )
+            .await
+        });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        tx.send(Some(ActiveRequestDrainAction::Cancel)).unwrap();
+        let outcome = waiter.await.unwrap();
+        assert_eq!(
+            outcome,
+            ActiveRequestDrainOutcome::Cancelled { remaining: 3 }
+        );
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cancel must wake immediately, elapsed={:?}",
+            started.elapsed()
+        );
+        let recorded = progress_events.lock().unwrap().clone();
+        assert!(!recorded.is_empty(), "must emit initial progress snapshot");
+        assert_eq!(recorded[0].active_requests, 3);
+        assert_eq!(recorded[0].timeout_secs, 90);
+        let json = serde_json::to_value(recorded[0]).unwrap();
+        assert_eq!(json["activeRequests"], serde_json::json!(3));
+        assert_eq!(json["timeoutSecs"], serde_json::json!(90));
+        assert!(json["elapsedSecs"].is_u64());
+
+        // 2. Force exits immediately with Forced { remaining }.
+        let (tx_force, rx_force) = tokio::sync::watch::channel(None);
+        let started_force = std::time::Instant::now();
+        let waiter_force = tokio::spawn(async move {
+            wait_for_active_requests_drain_loop(
+                Duration::from_secs(90),
+                Duration::from_millis(200),
+                || async { 2 },
+                Some(rx_force),
+                |_| {},
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        tx_force
+            .send(Some(ActiveRequestDrainAction::Force))
+            .unwrap();
+        assert_eq!(
+            waiter_force.await.unwrap(),
+            ActiveRequestDrainOutcome::Forced { remaining: 2 }
+        );
+        assert!(started_force.elapsed() < Duration::from_secs(2));
+
+        // 3. Active count drops to 0 -> emits changed count and final 0 snapshot, returns Drained.
+        let count_seq = Arc::new(AtomicU64::new(2));
+        let count_seq_reader = Arc::clone(&count_seq);
+        let seq_events = Arc::new(std::sync::Mutex::new(Vec::<UpdateDrainProgress>::new()));
+        let seq_events_cb = Arc::clone(&seq_events);
+        let drain_task = tokio::spawn(async move {
+            wait_for_active_requests_drain_loop(
+                Duration::from_secs(10),
+                Duration::from_millis(20),
+                move || {
+                    let v = count_seq_reader.load(Ordering::SeqCst);
+                    async move { v }
+                },
+                None,
+                move |p| {
+                    seq_events_cb.lock().unwrap().push(p);
+                },
+            )
+            .await
+        });
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        count_seq.store(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(35)).await;
+        count_seq.store(0, Ordering::SeqCst);
+        assert_eq!(
+            drain_task.await.unwrap(),
+            ActiveRequestDrainOutcome::Drained
+        );
+        let counts: Vec<u64> = seq_events
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|p| p.active_requests)
+            .collect();
+        assert_eq!(counts.first().copied(), Some(2));
+        assert!(
+            counts.contains(&1),
+            "expected intermediate change event: {counts:?}"
+        );
+        assert_eq!(counts.last().copied(), Some(0));
+
+        // 4. Pre-drain signals sent BEFORE entering wait_for_active_requests_drain_loop must never be lost.
+        let (tx_pre_cancel, rx_pre_cancel) = tokio::sync::watch::channel(None);
+        tx_pre_cancel
+            .send(Some(ActiveRequestDrainAction::Cancel))
+            .unwrap();
+        // Even when active count is already 0, pre-existing Cancel must win over Drained.
+        assert_eq!(
+            wait_for_active_requests_drain_loop(
+                Duration::from_secs(90),
+                Duration::from_millis(200),
+                || async { 0 },
+                Some(rx_pre_cancel),
+                |_| {},
+            )
+            .await,
+            ActiveRequestDrainOutcome::Cancelled { remaining: 0 }
+        );
+
+        let (tx_pre_force, rx_pre_force) = tokio::sync::watch::channel(None);
+        tx_pre_force
+            .send(Some(ActiveRequestDrainAction::Force))
+            .unwrap();
+        let started_pre_force = std::time::Instant::now();
+        assert_eq!(
+            wait_for_active_requests_drain_loop(
+                Duration::from_secs(90),
+                Duration::from_millis(200),
+                || async { 4 },
+                Some(rx_pre_force),
+                |_| {},
+            )
+            .await,
+            ActiveRequestDrainOutcome::Forced { remaining: 4 }
+        );
+        assert!(started_pre_force.elapsed() < Duration::from_millis(100));
     }
 }

@@ -9,6 +9,7 @@ import { useSidebarStatus, type AppNavStatus } from "@/hooks/useSidebarStatus";
 import type { AppId } from "@/lib/api";
 import type { GlobalPage, View } from "@/lib/navigation";
 import { isAppPage } from "@/lib/navigation";
+import { preloadRoute } from "@/lib/routePreload";
 import { useSettingsQuery } from "@/lib/query";
 import { cn } from "@/lib/utils";
 import type { VisibleApps } from "@/types";
@@ -131,79 +132,97 @@ export function ToolDock({
         {apps.map((app) => {
           const status = appStatus(app);
           return (
-            <DockButton
+            <div
               key={app}
-              label={APP_DISPLAY_NAME[app]}
-              shortLabel={SHORT_NAME[app] ?? APP_DISPLAY_NAME[app]}
-              kind="app"
-              relayApp={isRelayApp(app) ? app : undefined}
-              current={onAppPage && activeApp === app}
-              marker={statusMarker(status)}
-              hint={statusHint(status)}
-              onClick={() => onSelectApp(app)}
+              className="w-full min-w-0"
+              onMouseEnter={() => preloadRoute("providers")}
+              onFocus={() => preloadRoute("providers")}
             >
-              {isRelayApp(app) ? (
-                app === "claude-desktop" ? (
-                  <>
-                    <ToolGlyph app={app} size={glyphSize} />
-                    <span
-                      aria-hidden="true"
-                      className={cn(
-                        "absolute -bottom-0.5 -end-0.5 inline-flex items-center justify-center rounded-full bg-[var(--lk-mark-surface)] text-[var(--lk-mark-claude)] ring-1 ring-[var(--lk-mark-ring,var(--lk-line))]",
-                        rail ? "h-3 w-3" : "h-3.5 w-3.5",
-                      )}
-                    >
-                      <Monitor
+              <DockButton
+                label={APP_DISPLAY_NAME[app]}
+                shortLabel={SHORT_NAME[app] ?? APP_DISPLAY_NAME[app]}
+                kind="app"
+                relayApp={isRelayApp(app) ? app : undefined}
+                current={onAppPage && activeApp === app}
+                marker={statusMarker(status)}
+                hint={statusHint(status)}
+                onClick={() => onSelectApp(app)}
+              >
+                {isRelayApp(app) ? (
+                  app === "claude-desktop" ? (
+                    <>
+                      <ToolGlyph app={app} size={glyphSize} />
+                      <span
                         aria-hidden="true"
-                        className={rail ? "h-2 w-2" : "h-2.5 w-2.5"}
-                        strokeWidth={2.25}
-                      />
-                    </span>
-                  </>
+                        className={cn(
+                          "absolute -bottom-0.5 -end-0.5 inline-flex items-center justify-center rounded-full bg-[var(--lk-mark-surface)] text-[var(--lk-mark-claude)] ring-1 ring-[var(--lk-mark-ring,var(--lk-line))]",
+                          rail ? "h-3 w-3" : "h-3.5 w-3.5",
+                        )}
+                      >
+                        <Monitor
+                          aria-hidden="true"
+                          className={rail ? "h-2 w-2" : "h-2.5 w-2.5"}
+                          strokeWidth={2.25}
+                        />
+                      </span>
+                    </>
+                  ) : (
+                    <ToolGlyph app={app} size={glyphSize} />
+                  )
                 ) : (
-                  <ToolGlyph app={app} size={glyphSize} />
-                )
-              ) : (
-                <AppGlyph
-                  app={app}
-                  size={appIconSize}
-                  badgeClassName="bg-[var(--lk-mark-surface)]"
-                />
-              )}
-            </DockButton>
+                  <AppGlyph
+                    app={app}
+                    size={appIconSize}
+                    badgeClassName="bg-[var(--lk-mark-surface)]"
+                  />
+                )}
+              </DockButton>
+            </div>
           );
         })}
-        <DockButton
-          label={t("luchikey.nav.officialAccounts")}
-          shortLabel={t("luchikey.nav.dockOfficial")}
-          kind="auth"
-          current={view === "auth"}
-          marker={authNeedsAttention ? "alert" : undefined}
-          hint={authNeedsAttention ? t("nav.authNeedsReauth") : undefined}
-          onClick={() => onSelectPage("auth")}
+        <div
+          className="w-full min-w-0"
+          onMouseEnter={() => preloadRoute("auth")}
+          onFocus={() => preloadRoute("auth")}
         >
-          <ShieldCheck
-            aria-hidden="true"
-            className={cn("lk-icon", rail ? "h-4 w-4" : "h-5 w-5")}
-          />
-        </DockButton>
-        <DockButton
-          label={t("luchikey.nav.moreTools")}
-          shortLabel={t("luchikey.nav.dockMore")}
-          kind="apps"
-          current={view === "apps"}
-          marker={appsUpdateAvailable ? "update" : undefined}
-          hint={appsUpdateAvailable ? t("nav.appsHasUpdate") : undefined}
-          onClick={() => onSelectPage("apps")}
+          <DockButton
+            label={t("luchikey.nav.officialAccounts")}
+            shortLabel={t("luchikey.nav.dockOfficial")}
+            kind="auth"
+            current={view === "auth"}
+            marker={authNeedsAttention ? "alert" : undefined}
+            hint={authNeedsAttention ? t("nav.authNeedsReauth") : undefined}
+            onClick={() => onSelectPage("auth")}
+          >
+            <ShieldCheck
+              aria-hidden="true"
+              className={cn("lk-icon", rail ? "h-4 w-4" : "h-5 w-5")}
+            />
+          </DockButton>
+        </div>
+        <div
+          className="w-full min-w-0"
+          onMouseEnter={() => preloadRoute("apps")}
+          onFocus={() => preloadRoute("apps")}
         >
-          <LayoutGrid
-            aria-hidden="true"
-            className={cn(
-              "lk-icon",
-              rail ? "h-[15px] w-[15px]" : "h-[18px] w-[18px]",
-            )}
-          />
-        </DockButton>
+          <DockButton
+            label={t("luchikey.nav.moreTools")}
+            shortLabel={t("luchikey.nav.dockMore")}
+            kind="apps"
+            current={view === "apps"}
+            marker={appsUpdateAvailable ? "update" : undefined}
+            hint={appsUpdateAvailable ? t("nav.appsHasUpdate") : undefined}
+            onClick={() => onSelectPage("apps")}
+          >
+            <LayoutGrid
+              aria-hidden="true"
+              className={cn(
+                "lk-icon",
+                rail ? "h-[15px] w-[15px]" : "h-[18px] w-[18px]",
+              )}
+            />
+          </DockButton>
+        </div>
       </div>
     </div>
   );

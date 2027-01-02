@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { SlidersHorizontal } from "lucide-react";
 import { toast } from "@/lib/toast";
@@ -11,7 +11,11 @@ import {
   SettingsSwitchRow,
 } from "@/components/settings/SettingsLayout";
 import { reportFrontendError } from "@/lib/frontendLogger";
-import { PrivacyFilterRulesModal } from "@/components/settings/PrivacyFilterRulesModal";
+const LazyPrivacyFilterRulesModal = lazy(() =>
+  import("@/components/settings/PrivacyFilterRulesModal").then((m) => ({
+    default: m.PrivacyFilterRulesModal,
+  })),
+);
 
 export function PrivacyFilterConfigPanel() {
   const { t } = useTranslation();
@@ -118,12 +122,14 @@ export function PrivacyFilterConfigPanel() {
       </SettingsCard>
 
       {isEditorOpen && (
-        <PrivacyFilterRulesModal
-          isOpen={isEditorOpen}
-          config={config}
-          onClose={() => setIsEditorOpen(false)}
-          onSaved={setConfig}
-        />
+        <Suspense fallback={null}>
+          <LazyPrivacyFilterRulesModal
+            isOpen={isEditorOpen}
+            config={config}
+            onClose={() => setIsEditorOpen(false)}
+            onSaved={setConfig}
+          />
+        </Suspense>
       )}
     </>
   );

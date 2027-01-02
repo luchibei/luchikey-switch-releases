@@ -105,8 +105,7 @@ export interface LuchiKeyShellProps extends WalletPaneProps {
   children: ReactNode;
 }
 
-const SKELETON_CANDIDATE_SELECTOR =
-  "[data-lk-skeleton], .motion-safe\\:animate-pulse, .animate-pulse";
+const MAX_SHALLOW_SKELETON_CHILDREN = 6;
 
 function isReducedMotion(): boolean {
   return Boolean(
@@ -129,12 +128,29 @@ function isSkeletonElement(el: Element): boolean {
   return true;
 }
 
-function containsSkeletonNode(node: Node): boolean {
+function isSkeletonWrapper(el: HTMLElement): boolean {
+  return (
+    el.hasAttribute("data-lk-skeleton-group") ||
+    el.getAttribute("aria-hidden") === "true" ||
+    el.getAttribute("role") === "status"
+  );
+}
+
+/**
+ * 浅层 O(1) 骨架匹配（B-02）：
+ * 绝不对卸载/新增子树调用 `querySelectorAll`，仅检查节点自身及骨架包装容器的有限直接子节点，
+ * 彻底消除虚拟滚动回收与大表格筛选时的全子树 DOM 扫描。
+ */
+function hasShallowSkeletonMarker(node: Node): boolean {
   if (!(node instanceof HTMLElement)) return false;
   if (isSkeletonElement(node)) return true;
-  const candidates = node.querySelectorAll(SKELETON_CANDIDATE_SELECTOR);
-  for (const candidate of Array.from(candidates)) {
-    if (isSkeletonElement(candidate)) return true;
+  if (!isSkeletonWrapper(node)) return false;
+  let child = node.firstElementChild;
+  let inspected = 0;
+  while (child && inspected < MAX_SHALLOW_SKELETON_CHILDREN) {
+    if (isSkeletonElement(child)) return true;
+    child = child.nextElementSibling;
+    inspected += 1;
   }
   return false;
 }
@@ -321,11 +337,34 @@ export function LuchiKeyShell({
         return;
       }
       if (isReducedMotion()) return;
+      // 仅收集本批次确实有真实元素插入的容器：纯卸载（如虚拟滚动/关浮层）直接 O(1) 返回
+      const addedTargets = new Set<Node>();
+      for (const record of records) {
+        const addedNodes = record.addedNodes;
+        for (let i = 0; i < addedNodes.length; i += 1) {
+          const added = addedNodes[i];
+          if (
+            added instanceof HTMLElement &&
+            added.getAttribute("aria-hidden") !== "true"
+          ) {
+            addedTargets.add(record.target);
+            break;
+          }
+        }
+      }
+      if (addedTargets.size === 0) return;
+
       const skeletonTargets = new Set<Node>();
       for (const record of records) {
-        if (record.removedNodes.length === 0) continue;
-        for (const removed of Array.from(record.removedNodes)) {
-          if (containsSkeletonNode(removed)) {
+        if (
+          record.removedNodes.length === 0 ||
+          !addedTargets.has(record.target)
+        ) {
+          continue;
+        }
+        const removedNodes = record.removedNodes;
+        for (let i = 0; i < removedNodes.length; i += 1) {
+          if (hasShallowSkeletonMarker(removedNodes[i])) {
             skeletonTargets.add(record.target);
             break;
           }
@@ -334,12 +373,18 @@ export function LuchiKeyShell({
       if (skeletonTargets.size === 0) return;
       const toReveal = new Set<HTMLElement>();
       for (const record of records) {
-        if (record.addedNodes.length === 0) continue;
-        if (!skeletonTargets.has(record.target)) continue;
-        for (const added of Array.from(record.addedNodes)) {
+        if (
+          record.addedNodes.length === 0 ||
+          !skeletonTargets.has(record.target)
+        ) {
+          continue;
+        }
+        const addedNodes = record.addedNodes;
+        for (let i = 0; i < addedNodes.length; i += 1) {
+          const added = addedNodes[i];
           if (!(added instanceof HTMLElement)) continue;
           if (added.getAttribute("aria-hidden") === "true") continue;
-          if (containsSkeletonNode(added)) continue;
+          if (hasShallowSkeletonMarker(added)) continue;
           toReveal.add(added);
         }
       }

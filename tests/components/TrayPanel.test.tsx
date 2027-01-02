@@ -2416,4 +2416,154 @@ describe("TrayPanel compact quota presentation", () => {
     });
     await waitFor(() => expect(openMainBtn).not.toBeDisabled());
   });
+
+  it("reuses fresh relay cache on hot reopen within staleTime and runs cold status in parallel with state (B-01)", async () => {
+    vi.useRealTimers();
+    let resolveState!: (value: TrayPanelState) => void;
+    const signedInState: TrayPanelState = {
+      ...state,
+      luchikey: {
+        signedIn: true,
+        accountLabel: "hot@example.com",
+        balance: 50,
+        quickLinks: [{ id: "nav:page:lkHome", text: "首页" }],
+      },
+    };
+    relayStatusMock.mockReset().mockResolvedValue({
+      signedIn: true,
+      user: { id: 99 },
+      host: "https://relay.example.com",
+      effectiveOrigin: "https://relay.example.com",
+    });
+    relayDashboardMock.mockReset().mockResolvedValue({
+      balance: 50,
+      availableBalance: 50,
+      activeTemporaryBalance: 0,
+      temporaryBalanceExpiresAt: null,
+      totalApiKeys: 1,
+      activeApiKeys: 1,
+      todayRequests: 4,
+      todayActualCost: 0.5,
+      totalActualCost: 5,
+    });
+    relaySubscriptionsMock.mockReset().mockResolvedValue([]);
+    vi.mocked(trayPanelApi.placement).mockResolvedValue({
+      ...windows,
+      seq: 70,
+    });
+    vi.mocked(trayPanelApi.state)
+      .mockImplementationOnce(
+        () =>
+          new Promise<TrayPanelState>((resolve) => {
+            resolveState = resolve;
+          }),
+      )
+      .mockResolvedValue(signedInState);
+
+    renderPanel();
+
+    // Parallel cold start: relayAccountApi.status fires before trayPanelApi.state resolves
+    await waitFor(() => {
+      expect(relayStatusMock).toHaveBeenCalledTimes(1);
+    });
+    expect(relayDashboardMock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveState(signedInState);
+    });
+
+    expect(
+      await screen.findByTestId("tray-luchikey-today-cost"),
+    ).toHaveTextContent("$0.50");
+    expect(relayDashboardMock).toHaveBeenCalledTimes(1);
+    expect(relaySubscriptionsMock).toHaveBeenCalledTimes(1);
+
+    // Hide and hot-reopen within 30s staleTime: MUST NOT trigger redundant relay refetches
+    await act(async () => {
+      emitTauriEvent(HIDE_EVENT, undefined);
+    });
+    await act(async () => {
+      emitTauriEvent(SHOW_EVENT, { ...windows, seq: 71 });
+    });
+    await waitFor(() => {
+      expect(vi.mocked(trayPanelApi.state)).toHaveBeenCalledTimes(2);
+    });
+    await paint();
+    expect(relayStatusMock).toHaveBeenCalledTimes(1);
+    expect(relayDashboardMock).toHaveBeenCalledTimes(1);
+    expect(relaySubscriptionsMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("exposes clear button in SubPanel search input and marks expanded AppRow with data-active (B-10)", async () => {
+    vi.useRealTimers();
+    const manyProvidersState: TrayPanelState = {
+      ...state,
+      apps: [
+        {
+          app: "claude",
+          name: "Claude Code",
+          current: "Alpha",
+          mode: "Direct",
+          modeKind: "direct",
+          header: "Switch provider",
+          quota: null,
+          checkedText: null,
+          addId: null,
+          addText: "Add provider",
+          attention: null,
+          rows: ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"].map(
+            (name, idx) => ({
+              kind: "provider" as const,
+              id: `prov:claude:p${idx + 1}`,
+              text: name,
+              enabled: true,
+              checked: idx === 0,
+              provider: {
+                name,
+                hint: null,
+                icon: null,
+                iconColor: null,
+                quota: null,
+                inFailover: false,
+                circuitOpen: false,
+                official: false,
+                mode: null,
+              },
+            }),
+          ),
+        },
+      ],
+    };
+    vi.mocked(trayPanelApi.placement).mockResolvedValue({
+      ...windows,
+      seq: 80,
+    });
+    vi.mocked(trayPanelApi.state).mockResolvedValue(manyProvidersState);
+
+    renderPanel();
+    const appBtn = (await screen.findByText("Claude Code")).closest("button")!;
+    expect(appBtn).not.toHaveAttribute("data-active");
+
+    fireEvent.click(appBtn);
+    await waitFor(() => {
+      expect(appBtn).toHaveAttribute("data-active", "true");
+    });
+
+    const input = await screen.findByPlaceholderText("Search providers");
+    expect(
+      screen.queryByTestId("tray-sub-search-clear"),
+    ).not.toBeInTheDocument();
+
+    fireEvent.change(input, { target: { value: "Gamma" } });
+    expect(screen.getByText("Gamma")).toBeInTheDocument();
+    expect(screen.queryByText("Alpha")).not.toBeInTheDocument();
+
+    const clearBtn = screen.getByTestId("tray-sub-search-clear");
+    fireEvent.click(clearBtn);
+    expect(input).toHaveValue("");
+    expect(screen.getByText("Alpha")).toBeInTheDocument();
+    expect(
+      screen.queryByTestId("tray-sub-search-clear"),
+    ).not.toBeInTheDocument();
+  });
 });

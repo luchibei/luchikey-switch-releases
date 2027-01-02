@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { useTranslation } from "react-i18next";
 import { Download, Loader2 } from "lucide-react";
@@ -10,6 +10,7 @@ import {
   useUpdateActiveConnections,
   useUpdateDownloadProgress,
 } from "@/contexts/UpdateContext";
+import { useUpdateDrainProgress } from "@/contexts/updateDrainStore";
 import { settingsApi } from "@/lib/api";
 import {
   formatDownloadProgress,
@@ -52,6 +53,8 @@ export function AutoUpdatePrompt({
     dismissConfirmInstall,
     downloadProgress: updateProgress,
     clearDownloadProgress,
+    drainProgress: updateDrainProgress,
+    clearDrainProgress,
     isDismissed,
     dismissUpdate,
     isInstalling,
@@ -62,10 +65,16 @@ export function AutoUpdatePrompt({
   } = useUpdate();
   const activeConnections = useUpdateActiveConnections();
   const contextProgress = useUpdateDownloadProgress();
+  const contextDrainProgress = useUpdateDrainProgress?.() ?? null;
   const downloadProgress = contextProgress ?? updateProgress ?? null;
+  const drainProgress = contextDrainProgress ?? updateDrainProgress ?? null;
   const [localInstalling, setLocalInstalling] = useState(false);
   const [confirmOpen, setConfirmOpen] = useState(false);
   const [waitingForActive, setWaitingForActive] = useState(false);
+  const [drainActionBusy, setDrainActionBusy] = useState<
+    "cancel" | "force" | null
+  >(null);
+  const drainCancelledRef = useRef(false);
   const progressLabel = formatDownloadProgress(downloadProgress);
   const installing = isInstalling ?? localInstalling;
   const setInstallingState = setIsInstalling ?? setLocalInstalling;
@@ -155,9 +164,46 @@ export function AutoUpdatePrompt({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [visible, installing, dismissUpdate]);
 
+  const handleControlDrain = useCallback(
+    async (action: "cancel" | "force") => {
+      if (drainActionBusy !== null) return;
+      setDrainActionBusy(action);
+      if (action === "cancel") {
+        drainCancelledRef.current = true;
+      }
+      try {
+        await invoke("control_update_drain", { action });
+        if (action === "cancel") {
+          clearDrainProgress?.();
+          setWaitingForActive(false);
+          setConfirmOpen(false);
+          dismissConfirmInstall?.();
+        }
+      } catch (error) {
+        if (action === "cancel") {
+          drainCancelledRef.current = false;
+        }
+        toast.error(
+          t("luchikey.errors.updateDrainActionFailed", {
+            defaultValue: "操作失败，请稍后重试",
+          }),
+          {
+            description: extractErrorMessage(error) || undefined,
+            closeButton: true,
+          },
+        );
+      } finally {
+        setDrainActionBusy(null);
+      }
+    },
+    [clearDrainProgress, dismissConfirmInstall, drainActionBusy, t],
+  );
+
   const executeInstall = useCallback(
     async (options?: { waitForActive?: boolean }) => {
       if (installing) return;
+      drainCancelledRef.current = false;
+      clearDrainProgress?.();
       setWaitingForActive(Boolean(options?.waitForActive));
       setInstallingState(true);
       try {
@@ -166,9 +212,14 @@ export function AutoUpdatePrompt({
           ? await settingsApi.installUpdateAndRestart(options)
           : await settingsApi.installUpdateAndRestart();
         if (!installed) {
-          // 服务器上已经没有更新了（版本被撤回）：后端不再报这个包，提示随之收起
-          clearUpdate?.();
+          const cancelledByUser = drainCancelledRef.current;
+          drainCancelledRef.current = false;
+          if (!cancelledByUser) {
+            // 服务器上已经没有更新了（版本被撤回）：后端不再报这个包，提示随之收起
+            clearUpdate?.();
+          }
           clearDownloadProgress?.();
+          clearDrainProgress?.();
           setInstallingState(false);
           setWaitingForActive(false);
           setConfirmOpen(false);
@@ -176,6 +227,7 @@ export function AutoUpdatePrompt({
           await refreshAutoUpdate();
         }
       } catch (error) {
+        drainCancelledRef.current = false;
         console.error("[AutoUpdatePrompt] Install failed", error);
         const raw = extractErrorMessage(error);
         const uacCancelled = isUacCancelledError(raw);
@@ -224,6 +276,7 @@ export function AutoUpdatePrompt({
           });
         }
         clearDownloadProgress?.();
+        clearDrainProgress?.();
         setInstallingState(false);
         setWaitingForActive(false);
         setConfirmOpen(false);
@@ -233,6 +286,7 @@ export function AutoUpdatePrompt({
     },
     [
       clearDownloadProgress,
+      clearDrainProgress,
       clearUpdate,
       dismissConfirmInstall,
       installing,
@@ -276,16 +330,41 @@ export function AutoUpdatePrompt({
       activeConnections={confirmConnections}
       installing={installing}
       waitingForActive={waitingForActive}
+      drainProgress={drainProgress}
+      drainActionBusy={drainActionBusy}
       onWaitAndInstall={() => void executeInstall({ waitForActive: true })}
       onInstallNow={() => void executeInstall({ waitForActive: false })}
       onCancel={() => {
         setConfirmOpen(false);
         dismissConfirmInstall?.();
       }}
+      onCancelDrain={() => void handleControlDrain("cancel")}
+      onForceInstall={() => void handleControlDrain("force")}
     />
   ) : null;
 
   if (!visible) return confirmDialog;
+
+  const isDraining = (installing && waitingForActive) || drainProgress != null;
+  const drainRemainingSecs =
+    drainProgress && drainProgress.timeoutSecs > 0
+      ? Math.max(0, drainProgress.timeoutSecs - drainProgress.elapsedSecs)
+      : null;
+  const drainCount = drainProgress
+    ? drainProgress.activeRequests
+    : Math.max(1, activeConnections);
+  const drainLabel = isDraining
+    ? drainRemainingSecs !== null
+      ? t("luchikey.errors.updateDrainProgress", {
+          count: drainCount,
+          remaining: drainRemainingSecs,
+          defaultValue: `剩余 ${drainCount} 个活跃请求，最多等待 ${drainRemainingSecs} 秒…`,
+        })
+      : t("luchikey.errors.updateDrainProgressNoTimer", {
+          count: drainCount,
+          defaultValue: `剩余 ${drainCount} 个活跃请求，正在等待完成…`,
+        })
+    : null;
 
   const body = ready
     ? routingInUse
@@ -318,43 +397,87 @@ export function AutoUpdatePrompt({
           </p>
           {/* 缩进 = 图标宽 14px + 间距 6px，和标题文字左对齐 */}
           <p className="ps-5 text-caption text-fg-2">{body}</p>
-          {installing && progressLabel && (
+          {drainLabel && (
+            <p
+              data-testid="update-prompt-drain-status"
+              className="ps-5 text-caption tabular-nums text-fg-2"
+            >
+              {drainLabel}
+            </p>
+          )}
+          {installing && progressLabel && !drainLabel && (
             <p className="ps-5 text-caption tabular-nums text-fg-2">
               {progressLabel}
             </p>
           )}
           <div className="grid grid-cols-2 gap-1.5 pt-2">
-            <Button
-              type="button"
-              variant="neutral"
-              size="compact"
-              onClick={handleLater}
-              disabled={installing}
-            >
-              {t("autoUpdate.later")}
-            </Button>
-            <Button
-              type="button"
-              variant="solid"
-              size="compact"
-              onClick={() => (manual ? handleOpenDownload() : handleInstall())}
-              disabled={installing}
-            >
-              {installing ? (
-                <>
-                  <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
-                  {t("settings.updating")}
-                </>
-              ) : (
-                t(
-                  ready
-                    ? "autoUpdate.installNow"
-                    : manual
-                      ? "luchikey.updatePrompt.openDownload"
-                      : "luchikey.updatePrompt.updateNow",
-                )
-              )}
-            </Button>
+            {isDraining ? (
+              <>
+                <Button
+                  type="button"
+                  variant="neutral"
+                  size="compact"
+                  data-testid="update-prompt-drain-cancel"
+                  onClick={() => void handleControlDrain("cancel")}
+                  disabled={drainActionBusy !== null}
+                >
+                  {t("luchikey.errors.updateDrainCancel", {
+                    defaultValue: "取消等待",
+                  })}
+                </Button>
+                <Button
+                  type="button"
+                  variant="solid"
+                  size="compact"
+                  data-testid="update-prompt-drain-force"
+                  onClick={() => void handleControlDrain("force")}
+                  disabled={drainActionBusy !== null}
+                >
+                  {drainActionBusy === "force" && (
+                    <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                  )}
+                  {t("luchikey.errors.updateDrainForce", {
+                    defaultValue: "立即安装",
+                  })}
+                </Button>
+              </>
+            ) : (
+              <>
+                <Button
+                  type="button"
+                  variant="neutral"
+                  size="compact"
+                  onClick={handleLater}
+                  disabled={installing}
+                >
+                  {t("autoUpdate.later")}
+                </Button>
+                <Button
+                  type="button"
+                  variant="solid"
+                  size="compact"
+                  onClick={() =>
+                    manual ? handleOpenDownload() : handleInstall()
+                  }
+                  disabled={installing}
+                >
+                  {installing ? (
+                    <>
+                      <Loader2 className="h-3.5 w-3.5 motion-safe:animate-spin" />
+                      {t("settings.updating")}
+                    </>
+                  ) : (
+                    t(
+                      ready
+                        ? "autoUpdate.installNow"
+                        : manual
+                          ? "luchikey.updatePrompt.openDownload"
+                          : "luchikey.updatePrompt.updateNow",
+                    )
+                  )}
+                </Button>
+              </>
+            )}
           </div>
         </div>
       </div>

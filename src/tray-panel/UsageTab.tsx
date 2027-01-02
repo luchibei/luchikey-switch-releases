@@ -167,6 +167,7 @@ function Segmented<T extends string>({
     <div
       role="group"
       aria-label={label}
+      data-tray-segmented=""
       onKeyDown={(event) => {
         if (options.length <= 1) return;
         let nextIdx: number | null = null;
@@ -528,7 +529,7 @@ export function UsageTab({
                 title={t("luchikey.shell.tray.refreshRelay")}
                 disabled={relayFetching}
                 onClick={handleManualRelayRefresh}
-                className="flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground motion-safe:transition-colors hover:bg-black/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 dark:hover:bg-white/[0.1]"
+                className="relative flex h-5 w-5 items-center justify-center rounded-md text-muted-foreground before:absolute before:-inset-1 before:content-[''] motion-safe:transition-colors hover:bg-black/[0.06] hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50 dark:hover:bg-white/[0.1]"
               >
                 <RefreshCw
                   className={cn(

@@ -507,4 +507,51 @@ describe("UsageHeatmap inline drawer & Shift+click range selection", () => {
     fireEvent.keyDown(getDayCell(recentB), { key: "Escape" });
     expect(drawer).toHaveAttribute("data-state", "closed");
   });
+
+  it("B-02: isolates React.memo(HeatmapGrid) so normal cell hover updates tooltip without re-rendering all 371 cells", () => {
+    const formattedArgs: Array<Date | number | undefined> = [];
+    const origDesc = Object.getOwnPropertyDescriptor(
+      Intl.DateTimeFormat.prototype,
+      "format",
+    )!;
+    const origGet = origDesc.get!;
+    Object.defineProperty(Intl.DateTimeFormat.prototype, "format", {
+      configurable: true,
+      get(this: Intl.DateTimeFormat) {
+        const bound = origGet.call(this);
+        return (arg?: Date | number) => {
+          formattedArgs.push(arg);
+          return bound(arg);
+        };
+      },
+    });
+    const countMonthLabelFormats = () =>
+      formattedArgs.filter(
+        (arg) => arg instanceof Date && arg.getFullYear() === 2024,
+      ).length;
+
+    try {
+      render(<UsageHeatmap metric="tokens" refreshIntervalMs={0} />);
+      // 首次挂载时 HeatmapGrid 渲染整张 53×7 网格与月份标签
+      expect(countMonthLabelFormats()).toBeGreaterThanOrEqual(11);
+      expect(formattedArgs.length).toBeGreaterThan(300);
+
+      for (const day of [recentA, recentMid, recentB]) {
+        formattedArgs.length = 0;
+        fireEvent.mouseEnter(getDayCell(day));
+        expect(screen.getByRole("tooltip")).toBeInTheDocument();
+        // 常规悬停只更新父组件浮层卡片，React.memo(HeatmapGrid) 0 次重渲染
+        expect(countMonthLabelFormats()).toBe(0);
+        expect(formattedArgs.length).toBeLessThanOrEqual(2);
+      }
+
+      formattedArgs.length = 0;
+      fireEvent.mouseLeave(getDayCell(recentB));
+      expect(screen.queryByRole("tooltip")).not.toBeInTheDocument();
+      expect(countMonthLabelFormats()).toBe(0);
+      expect(formattedArgs.length).toBe(0);
+    } finally {
+      Object.defineProperty(Intl.DateTimeFormat.prototype, "format", origDesc);
+    }
+  });
 });

@@ -17,6 +17,7 @@ use std::fs::{self, File};
 use std::io::{BufRead, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Instant, UNIX_EPOCH};
 
 use chrono::{Local, NaiveDate, TimeZone};
@@ -33,6 +34,8 @@ use crate::scope::Feature;
 
 /// 攒够这么多条就提交一次，大文件不会一次占住数据库锁太久。
 const COMMIT_BATCH: usize = 1000;
+/// 无事件文件游标攒批提交大小，避免大量空/纯对话文件逐个写事务刷盘。
+const CURSOR_BATCH: usize = 64;
 /// 每个文件最多记住这么多个还没有结果的调用，更早的按结果未知处理。
 const MAX_PENDING: usize = 64;
 /// 指纹覆盖游标前的字节数，用来发现文件被改写。
@@ -42,6 +45,72 @@ const MAX_NAME_CHARS: usize = 128;
 
 /// 扫描正在进行。这期间库里的次数只算到一半，汇总带上这个标记，界面先不展示。
 static SCANNING: AtomicBool = AtomicBool::new(false);
+static SYNC_SCHEDULED: AtomicBool = AtomicBool::new(false);
+static RESCAN_REQUESTED: AtomicBool = AtomicBool::new(false);
+
+/// 独立的活动日志扫描互斥锁：与 `session_sync_mutex` 解耦，避免年度报告历史首扫阻塞
+/// 手动用量同步或 Codex 用量重建。
+pub fn agent_activity_mutex() -> &'static tokio::sync::Mutex<()> {
+    static LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+/// 后台异步调度一次活动日志扫描：在独立 `agent_activity_mutex()` 下执行，
+/// 并发触发自动合并为至多一轮补扫，退出流程中立即中止。
+pub(crate) fn schedule_background_sync(db: Arc<Database>) {
+    if crate::is_app_exiting() {
+        return;
+    }
+    RESCAN_REQUESTED.store(true, Ordering::Release);
+    if SYNC_SCHEDULED
+        .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+        .is_err()
+    {
+        return;
+    }
+    tauri::async_runtime::spawn(async move {
+        struct ScheduledGuard {
+            active: bool,
+        }
+        impl Drop for ScheduledGuard {
+            fn drop(&mut self) {
+                if self.active {
+                    SYNC_SCHEDULED.store(false, Ordering::Release);
+                }
+            }
+        }
+        let mut scheduled = ScheduledGuard { active: true };
+        let _lock = agent_activity_mutex().lock().await;
+        loop {
+            loop {
+                RESCAN_REQUESTED.store(false, Ordering::Release);
+                if crate::is_app_exiting() {
+                    return;
+                }
+                let db_for_scan = Arc::clone(&db);
+                let _ = tauri::async_runtime::spawn_blocking(move || {
+                    sync(&db_for_scan);
+                })
+                .await;
+                if !RESCAN_REQUESTED.load(Ordering::Acquire) || crate::is_app_exiting() {
+                    break;
+                }
+            }
+            // 先释放调度标记再做一次终检，避免与新到来的 `schedule_background_sync` 产生丢唤醒竞态。
+            scheduled.active = false;
+            SYNC_SCHEDULED.store(false, Ordering::Release);
+            if !RESCAN_REQUESTED.load(Ordering::Acquire)
+                || crate::is_app_exiting()
+                || SYNC_SCHEDULED
+                    .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                    .is_err()
+            {
+                break;
+            }
+            scheduled.active = true;
+        }
+    });
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -337,10 +406,12 @@ struct Cursor {
     state: Option<String>,
 }
 
-/// 扫描新写入的会话日志。调用方必须持有
-/// [`session_sync_mutex`](crate::services::session_usage::session_sync_mutex)。
+/// 扫描新写入的会话日志。调用方应持有 [`agent_activity_mutex`]。
 /// 失败只记日志：这里的问题不能让用量同步看起来失败。
 pub(crate) fn sync(db: &Database) {
+    if crate::is_app_exiting() {
+        return;
+    }
     let mut sources = Vec::new();
     if Feature::Usage.enabled_for(&AppType::Claude) {
         sources.push(Source {
@@ -356,17 +427,76 @@ pub(crate) fn sync(db: &Database) {
             parse: codex::process_line,
         });
     }
+    struct ScanningGuard;
+    impl Drop for ScanningGuard {
+        fn drop(&mut self) {
+            SCANNING.store(false, Ordering::Release);
+        }
+    }
     SCANNING.store(true, Ordering::Release);
+    let _scanning_guard = ScanningGuard;
     let scanned = scan_sources(db, &sources);
-    SCANNING.store(false, Ordering::Release);
+    drop(_scanning_guard);
     if let Err(error) = scanned {
         log::warn!("[AGENT-ACTIVITY] 活动扫描失败: {error}");
     }
-    // 每轮都发：扫描期间打开的年度报告靠它知道可以重新取数了
-    crate::usage_events::notify_agent_activity_scanned();
+    if !crate::is_app_exiting() {
+        // 每轮都发：扫描期间打开的年度报告靠它知道可以重新取数了
+        crate::usage_events::notify_agent_activity_scanned();
+    }
+}
+
+struct PendingCursor {
+    file_path: String,
+    cursor: Cursor,
+    parser_state: String,
+}
+
+/// 维护游标前最近 `FINGERPRINT_BYTES` 字节的滑动尾部缓冲，
+/// 避免每批提交都重新 `File::open` + `seek` + 重读磁盘计算尾指纹。
+struct TailWindow {
+    buf: Vec<u8>,
+}
+
+impl TailWindow {
+    fn new() -> Self {
+        Self { buf: Vec::new() }
+    }
+
+    fn from_bytes(bytes: Vec<u8>) -> Self {
+        let max = FINGERPRINT_BYTES as usize;
+        if bytes.len() > max {
+            Self {
+                buf: bytes[bytes.len() - max..].to_vec(),
+            }
+        } else {
+            Self { buf: bytes }
+        }
+    }
+
+    fn push(&mut self, data: &[u8]) {
+        let max = FINGERPRINT_BYTES as usize;
+        if data.len() >= max {
+            self.buf.clear();
+            self.buf.extend_from_slice(&data[data.len() - max..]);
+            return;
+        }
+        let overflow = (self.buf.len() + data.len()).saturating_sub(max);
+        if overflow > 0 {
+            self.buf.drain(..overflow);
+        }
+        self.buf.extend_from_slice(data);
+    }
+
+    fn fingerprint(&self) -> i64 {
+        first_i64(&Sha256::digest(&self.buf))
+    }
 }
 
 fn scan_sources(db: &Database, sources: &[Source]) -> Result<(), AppError> {
+    if crate::is_app_exiting() {
+        return Ok(());
+    }
     let started = Instant::now();
     let cursors = load_cursors(db)?;
     std::thread::scope(|scope| {
@@ -376,14 +506,32 @@ fn scan_sources(db: &Database, sources: &[Source]) -> Result<(), AppError> {
                 let cursors = &cursors;
                 scope.spawn(move || {
                     let (mut read, mut failed) = (0, 0);
+                    let mut pending_cursors: Vec<PendingCursor> = Vec::new();
                     for path in &source.files {
-                        match scan_file(db, source, path, cursors) {
+                        if crate::is_app_exiting() {
+                            break;
+                        }
+                        match scan_file(db, source, path, cursors, &mut pending_cursors) {
                             Ok(true) => read += 1,
                             Ok(false) => {}
                             Err(error) => {
                                 failed += 1;
                                 log::debug!("[AGENT-ACTIVITY] 会话日志读取失败: {error}");
                             }
+                        }
+                        if pending_cursors.len() >= CURSOR_BATCH {
+                            if let Err(error) = commit_cursors_batch(db, &mut pending_cursors) {
+                                pending_cursors.clear();
+                                failed += 1;
+                                log::debug!("[AGENT-ACTIVITY] 批量提交游标失败: {error}");
+                            }
+                        }
+                    }
+                    if !pending_cursors.is_empty() && !crate::is_app_exiting() {
+                        if let Err(error) = commit_cursors_batch(db, &mut pending_cursors) {
+                            pending_cursors.clear();
+                            failed += 1;
+                            log::debug!("[AGENT-ACTIVITY] 批量提交游标失败: {error}");
                         }
                     }
                     (read, failed)
@@ -406,7 +554,7 @@ fn scan_sources(db: &Database, sources: &[Source]) -> Result<(), AppError> {
 }
 
 fn load_cursors(db: &Database) -> Result<HashMap<String, Cursor>, AppError> {
-    let conn = lock_conn!(db.conn);
+    let conn = lock_conn!(*db.read_conn());
     let mut stmt = conn.prepare(
         "SELECT file_path, last_modified, file_size, byte_offset, tail_fingerprint, parser_state
          FROM agent_activity_sync",
@@ -432,7 +580,11 @@ fn scan_file(
     source: &Source,
     path: &Path,
     cursors: &HashMap<String, Cursor>,
+    pending_cursors: &mut Vec<PendingCursor>,
 ) -> Result<bool, AppError> {
+    if crate::is_app_exiting() {
+        return Ok(false);
+    }
     let io = |error: std::io::Error| AppError::Message(error.to_string());
     let mut file = File::open(path).map_err(io)?;
     let metadata = file.metadata().map_err(io)?;
@@ -455,9 +607,12 @@ fn scan_file(
     // 截断、改写和压缩过的文件从头读：已登记的调用不会重复计数
     let mut state = ScanState::default();
     let mut offset = 0;
+    let mut tail_window = TailWindow::new();
     if let Some(cursor) = cursor.filter(|c| !compressed && c.offset <= size) {
-        if fingerprint_before(&mut file, cursor.offset).map_err(io)? == cursor.fingerprint {
+        let initial_tail = read_tail_before(&mut file, cursor.offset).map_err(io)?;
+        if first_i64(&Sha256::digest(&initial_tail)) == cursor.fingerprint {
             offset = cursor.offset;
+            tail_window = TailWindow::from_bytes(initial_tail);
             state = cursor
                 .state
                 .as_deref()
@@ -470,12 +625,18 @@ fn scan_file(
     let mut reader = codex_rollout_file::reader_from_file(path, file).map_err(io)?;
     let mut line = Vec::new();
     loop {
+        if crate::is_app_exiting() {
+            return Ok(false);
+        }
         line.clear();
         let read = reader.read_until(b'\n', &mut line).map_err(io)?;
         // 没写完的半行留到下次
         let finished = !line.ends_with(b"\n");
         if !finished {
             offset += read as u64;
+            if !compressed {
+                tail_window.push(&line);
+            }
             (source.parse)(&line, &mut state);
             if state.events.len() < COMMIT_BATCH {
                 continue;
@@ -484,23 +645,34 @@ fn scan_file(
         let fingerprint = if compressed {
             0
         } else {
-            let mut file = File::open(path).map_err(io)?;
-            fingerprint_before(&mut file, offset).map_err(io)?
+            tail_window.fingerprint()
         };
         // 中途提交的游标不盖修改时间，这次没读完下次还会接着读
         let stamp = if finished { modified } else { -1 };
+        let next_cursor = Cursor {
+            modified: stamp,
+            size: size as i64,
+            offset,
+            fingerprint,
+            state: None,
+        };
+        if finished && state.events.is_empty() {
+            let parser_state = serde_json::to_string(&state)
+                .map_err(|error| AppError::Message(format!("活动扫描状态序列化失败: {error}")))?;
+            pending_cursors.push(PendingCursor {
+                file_path: file_path.into_owned(),
+                cursor: next_cursor,
+                parser_state,
+            });
+            return Ok(true);
+        }
         commit(
             db,
             &source.app,
             &file_path,
-            Cursor {
-                modified: stamp,
-                size: size as i64,
-                offset,
-                fingerprint,
-                state: None,
-            },
+            next_cursor,
             &mut state,
+            pending_cursors,
         )?;
         if finished {
             return Ok(true);
@@ -508,22 +680,55 @@ fn scan_file(
     }
 }
 
-/// 游标前一小段内容的指纹。
-fn fingerprint_before(file: &mut File, offset: u64) -> std::io::Result<i64> {
+/// 读出游标前一小段内容，供校验历史游标并初始化内存滑动尾部缓冲。
+fn read_tail_before(file: &mut File, offset: u64) -> std::io::Result<Vec<u8>> {
     let len = offset.min(FINGERPRINT_BYTES);
     let mut tail = vec![0; len as usize];
     file.seek(SeekFrom::Start(offset - len))?;
     file.read_exact(&mut tail)?;
-    Ok(first_i64(&Sha256::digest(&tail)))
+    Ok(tail)
 }
 
-/// 计数和游标在同一事务里提交。
+/// 批量提交无事件文件的游标（单事务）。
+fn commit_cursors_batch(
+    db: &Database,
+    pending_cursors: &mut Vec<PendingCursor>,
+) -> Result<(), AppError> {
+    if pending_cursors.is_empty() {
+        return Ok(());
+    }
+    let conn = lock_conn!(db.conn);
+    let tx = conn.unchecked_transaction()?;
+    {
+        let mut upsert_cursor = tx.prepare_cached(
+            "INSERT OR REPLACE INTO agent_activity_sync
+                (file_path, last_modified, file_size, byte_offset, tail_fingerprint, parser_state)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )?;
+        for entry in pending_cursors.iter() {
+            upsert_cursor.execute(params![
+                entry.file_path,
+                entry.cursor.modified,
+                entry.cursor.size,
+                entry.cursor.offset as i64,
+                entry.cursor.fingerprint,
+                entry.parser_state
+            ])?;
+        }
+    }
+    tx.commit()?;
+    pending_cursors.clear();
+    Ok(())
+}
+
+/// 计数和游标在同一事务里提交（顺带落盘此前攒批的无事件文件游标）。
 fn commit(
     db: &Database,
     app: &AppType,
     file_path: &str,
     cursor: Cursor,
     state: &mut ScanState,
+    pending_cursors: &mut Vec<PendingCursor>,
 ) -> Result<(), AppError> {
     let events = std::mem::take(&mut state.events);
     let parser_state = serde_json::to_string(&state)
@@ -568,12 +773,22 @@ fn commit(
                 failed
             ])?;
         }
-        tx.prepare_cached(
+        let mut upsert_cursor = tx.prepare_cached(
             "INSERT OR REPLACE INTO agent_activity_sync
                 (file_path, last_modified, file_size, byte_offset, tail_fingerprint, parser_state)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        )?
-        .execute(params![
+        )?;
+        for entry in pending_cursors.iter() {
+            upsert_cursor.execute(params![
+                entry.file_path,
+                entry.cursor.modified,
+                entry.cursor.size,
+                entry.cursor.offset as i64,
+                entry.cursor.fingerprint,
+                entry.parser_state
+            ])?;
+        }
+        upsert_cursor.execute(params![
             file_path,
             cursor.modified,
             cursor.size,
@@ -583,6 +798,7 @@ fn commit(
         ])?;
     }
     tx.commit()?;
+    pending_cursors.clear();
     Ok(())
 }
 
@@ -692,7 +908,7 @@ impl Database {
         };
         let range = [day(start_date, "0000-00-00")?, day(end_date, "9999-99-99")?];
 
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let from = conn.query_row(
             "SELECT MIN(date) FROM agent_activity_daily WHERE date BETWEEN ?1 AND ?2",
             params![range[0], range[1]],
@@ -744,3 +960,98 @@ impl Database {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod optimization_tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn tail_window_matches_file_fingerprint_across_boundaries() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("tail.jsonl");
+        let chunks: &[Vec<u8>] = &[
+            b"short line 1\n".to_vec(),
+            vec![b'a'; 2000],
+            b"\n".to_vec(),
+            vec![b'b'; 3000],
+            b"\n".to_vec(),
+            vec![b'c'; 6000],
+            b"\n".to_vec(),
+            b"final tail line\n".to_vec(),
+        ];
+
+        let mut all = Vec::new();
+        let mut window = TailWindow::new();
+        for chunk in chunks {
+            all.extend_from_slice(chunk);
+            window.push(chunk);
+            std::fs::write(&path, &all).unwrap();
+            let mut f = File::open(&path).unwrap();
+            let expected_tail = read_tail_before(&mut f, all.len() as u64).unwrap();
+            let expected = first_i64(&Sha256::digest(&expected_tail));
+            assert_eq!(window.fingerprint(), expected, "len={}", all.len());
+        }
+
+        // 从中间偏移恢复 `TailWindow::from_bytes` 后继续追加，指纹仍与磁盘一致
+        let mid = 4500u64;
+        let mut f = File::open(&path).unwrap();
+        let resumed_tail = read_tail_before(&mut f, mid).unwrap();
+        let mut resumed = TailWindow::from_bytes(resumed_tail);
+        resumed.push(&all[mid as usize..]);
+        assert_eq!(resumed.fingerprint(), window.fingerprint());
+    }
+
+    #[test]
+    fn zero_event_files_batch_commit_cursors_and_skip_rescan() {
+        let dir = tempfile::tempdir().unwrap();
+        let db = Database::memory().unwrap();
+        let projects = dir.path().join("claude/projects/demo");
+        fs::create_dir_all(&projects).unwrap();
+
+        let total_files = CURSOR_BATCH + 9;
+        for idx in 0..total_files {
+            let path = projects.join(format!("empty-{idx:03}.jsonl"));
+            let mut f = File::create(&path).unwrap();
+            writeln!(
+                f,
+                "{{\"type\":\"user\",\"timestamp\":\"2026-12-01T12:00:00Z\",\"message\":{{\"role\":\"user\",\"content\":\"hello {idx}\"}}}}"
+            )
+            .unwrap();
+        }
+
+        let sources = [Source {
+            app: AppType::Claude,
+            files: claude_files(&dir.path().join("claude/projects")),
+            parse: claude::process_line,
+        }];
+        scan_sources(&db, &sources).unwrap();
+
+        let cursors = load_cursors(&db).unwrap();
+        assert_eq!(cursors.len(), total_files);
+
+        // 二次扫描全部命中游标跳过，不重复读取
+        let mut pending = Vec::new();
+        for path in &sources[0].files {
+            let read = scan_file(&db, &sources[0], path, &cursors, &mut pending).unwrap();
+            assert!(
+                !read,
+                "unchanged 0-event file should skip: {}",
+                path.display()
+            );
+        }
+        assert!(pending.is_empty());
+    }
+
+    #[tokio::test]
+    async fn agent_activity_mutex_is_independent_of_session_sync_mutex() {
+        let _session_guard = crate::services::session_usage::session_sync_mutex()
+            .lock()
+            .await;
+        let activity_guard = agent_activity_mutex().try_lock();
+        assert!(
+            activity_guard.is_ok(),
+            "agent_activity_mutex must not contend with session_sync_mutex"
+        );
+    }
+}

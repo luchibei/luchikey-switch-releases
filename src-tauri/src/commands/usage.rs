@@ -339,10 +339,10 @@ fn get_model_pricing_blocking(
     db: &crate::database::Database,
 ) -> Result<Vec<ModelPricingInfo>, AppError> {
     log::info!("获取模型定价列表");
-    db.ensure_model_pricing_seeded()?;
-    crate::services::model_pricing::sync_local_model_pricing(db)?;
+    let pricing_seed_ran = db.ensure_model_pricing_seeded_if_changed()?;
+    crate::services::model_pricing::sync_local_model_pricing_on_startup(db, pricing_seed_ran)?;
 
-    let conn = crate::database::lock_conn!(db.conn);
+    let conn = crate::database::lock_conn!(*db.read_conn());
 
     // 检查表是否存在
     let table_exists: bool = conn
@@ -485,14 +485,19 @@ pub async fn sync_session_usage(
     state: State<'_, AppState>,
 ) -> Result<crate::services::session_usage::SessionSyncResult, AppError> {
     let db = state.db.clone();
-    let _guard = crate::services::session_usage::session_sync_mutex()
-        .lock()
-        .await;
-    tauri::async_runtime::spawn_blocking(move || {
-        crate::services::session_usage::sync_all_unlocked(&db)
-    })
-    .await
-    .map_err(|error| AppError::Message(format!("会话用量同步任务失败: {error}")))
+    let db_for_activity = db.clone();
+    let result = {
+        let _guard = crate::services::session_usage::session_sync_mutex()
+            .lock()
+            .await;
+        tauri::async_runtime::spawn_blocking(move || {
+            crate::services::session_usage::sync_all_unlocked(&db)
+        })
+        .await
+        .map_err(|error| AppError::Message(format!("会话用量同步任务失败: {error}")))?
+    };
+    crate::services::agent_activity::schedule_background_sync(db_for_activity);
+    Ok(result)
 }
 
 /// 会话日志扫描（后台定时或手动同步）最近一次完成的时间，毫秒时间戳；
@@ -681,5 +686,75 @@ mod tests {
         )));
         assert!(err.is_err());
         assert_eq!(crate::usage_events::take_test_notify_count(), 1);
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn get_model_pricing_uses_digest_fast_path_without_spurious_backfill() {
+        let _home = crate::test_support::TestHome::new();
+        let db = crate::database::Database::memory().expect("memory db");
+
+        // 写入一条自定义模型定价到 model-pricing.json 并通过首次读取完成摘要同步
+        crate::services::model_pricing::update_model_pricing(
+            &db,
+            ModelPricingInfo {
+                model_id: "fast-path-custom-model".into(),
+                display_name: "Fast Path Custom".into(),
+                input_cost_per_million: "2".into(),
+                output_cost_per_million: "4".into(),
+                cache_read_cost_per_million: "0.2".into(),
+                cache_creation_cost_per_million: "2.5".into(),
+            },
+        )
+        .expect("seed custom pricing override");
+        let _ = get_model_pricing_blocking(&db).expect("initial fast-path warmup");
+
+        // 插入一条 0 成本的用量日志；若再次读取模型定价走摘要快路径，不应误触发全表 backfill
+        {
+            let conn = db.conn.lock().expect("lock db");
+            conn.execute(
+                "INSERT INTO proxy_request_logs
+                    (request_id, provider_id, app_type, model, input_tokens, output_tokens,
+                     total_cost_usd, latency_ms, status_code, created_at)
+                 VALUES ('req-fast-path', 'p1', 'claude', 'fast-path-custom-model',
+                         1000000, 1000000, '0', 10, 200, 1700000000)",
+                [],
+            )
+            .expect("insert zero-cost log");
+        }
+
+        let pricing = get_model_pricing_blocking(&db).expect("fast-path read pricing");
+        assert!(pricing
+            .iter()
+            .any(|row| row.model_id == "fast-path-custom-model"));
+        let _ = crate::services::model_pricing::get_models_dev_sync_state(&db)
+            .expect("fast-path read sync state");
+
+        let cost_after: String = {
+            let conn = db.conn.lock().expect("lock db");
+            conn.query_row(
+                "SELECT total_cost_usd FROM proxy_request_logs WHERE request_id = 'req-fast-path'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("query cost")
+        };
+        assert_eq!(
+            cost_after, "0",
+            "unchanged model-pricing reads must not trigger full-table backfill"
+        );
+
+        // 外部手工修改 model-pricing.json 后，摘要失配仍会自动同步新定价
+        let file_path = crate::services::model_pricing::model_pricing_file_path();
+        let edited = std::fs::read_to_string(&file_path)
+            .expect("read pricing file")
+            .replace("\"2\"", "\"9\"");
+        std::fs::write(&file_path, edited).expect("write edited pricing file");
+        let updated_pricing = get_model_pricing_blocking(&db).expect("reload edited pricing");
+        let updated = updated_pricing
+            .iter()
+            .find(|row| row.model_id == "fast-path-custom-model")
+            .expect("custom model present");
+        assert_eq!(updated.input_cost_per_million, "9");
     }
 }

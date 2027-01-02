@@ -81,7 +81,7 @@ export const IconCircleButton = forwardRef<
         // lk-pill-button：Windows 对比度主题里补边框（kit.css）
         "lk-pill-button inline-flex shrink-0 items-center justify-center rounded-full",
         "disabled:cursor-not-allowed disabled:opacity-45",
-        "motion-safe:transition-[background-color,color,box-shadow,transform] motion-safe:duration-150 motion-safe:active:scale-[0.94] [&[aria-haspopup]]:active:scale-100",
+        "motion-safe:transition-[background-color,color,transform] motion-safe:duration-150 motion-safe:active:scale-[0.94] [&[aria-haspopup]]:active:scale-100",
         SIZE_CLASS[size],
         VARIANT_CLASS[variant],
         className,

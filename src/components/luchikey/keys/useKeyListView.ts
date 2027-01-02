@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useDeferredValue, useMemo, useState } from "react";
 import type {
   RelayApiKey,
   RelayGroup,
@@ -28,13 +28,16 @@ export function useKeyListView(
 ) {
   const [prefs, updatePrefs] = useKeyListPrefs();
   const [query, setQuery] = useState("");
+  const deferredQuery = useDeferredValue(query);
   const [groupId, setGroupId] = useState<number | null>(null);
   const showToolbar = keys.length >= KEY_TOOLBAR_MIN_KEYS;
   const showViewToggle = keys.length >= KEY_DENSE_MIN_KEYS;
   const filter: KeyListFilter = useMemo(
     () =>
-      showToolbar ? { query, status: prefs.status, groupId } : EMPTY_KEY_FILTER,
-    [showToolbar, query, prefs.status, groupId],
+      showToolbar
+        ? { query: deferredQuery, status: prefs.status, groupId }
+        : EMPTY_KEY_FILTER,
+    [showToolbar, deferredQuery, prefs.status, groupId],
   );
 
   const counts = useMemo(() => keyStatusCounts(keys, Date.now()), [keys]);

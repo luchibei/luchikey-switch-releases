@@ -202,4 +202,28 @@ describe("GlobalProxySettings", () => {
 
     expect(urlInput).toHaveValue("");
   });
+
+  it("vertically aligns the address row, matches Save button height to h-control, and toggles aria-pressed on password eye button (A-10)", async () => {
+    const user = userEvent.setup();
+    render(<GlobalProxySettings />);
+    const urlInput = screen.getByPlaceholderText(
+      "http://127.0.0.1:7890 / socks5://127.0.0.1:1080",
+    );
+    expect(urlInput.parentElement?.className).toContain("items-center");
+
+    const saveButton = screen.getByRole("button", { name: "common.save" });
+    expect(saveButton.className).toContain("h-control");
+    expect(saveButton.className).not.toContain("h-control-sm");
+
+    const toggle = screen.getByRole("button", {
+      name: "settings.globalProxy.showPassword",
+    });
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+    expect(toggle.className).toContain("p-0");
+    expect(toggle.className).not.toContain("px-3");
+
+    await user.click(toggle);
+    expect(toggle).toHaveAttribute("aria-pressed", "true");
+    expect(toggle).toHaveAccessibleName("settings.globalProxy.hidePassword");
+  });
 });

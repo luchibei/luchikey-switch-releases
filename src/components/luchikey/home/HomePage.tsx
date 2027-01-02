@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useMemo,
@@ -9,17 +11,16 @@ import {
 import { useTranslation } from "react-i18next";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { ChevronDown, ChevronUp, House, RefreshCw } from "lucide-react";
+import { DelayedRouteSkeleton } from "@/components/DelayedRouteSkeleton";
 import { PillButton, SheetHeader } from "@/components/luchikey/kit";
 import { RELAY_APPS, type RelayAppId } from "@/config/edition";
 import { providersApi } from "@/lib/api";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { settingsApi } from "@/lib/api/settings";
-import { focusRangeInUsage } from "@/lib/luchikey/usageFilters";
+import { focusRangeInUsage } from "@/lib/luchikey/usageFilterIntent";
 import type { PresetRange } from "@/lib/luchikey/usageRange";
 import type { GlobalPage } from "@/lib/navigation";
 import type { VisibleApps } from "@/types";
-import { RelaySetupDialog } from "../RelaySetupDialog";
-import { HomeQuickSetupDialog } from "./HomeQuickSetupDialog";
 import { SecurityTotpNudgeBanner } from "../account/SecurityTotpNudgeBanner";
 import { useRelayAccount } from "../account/RelayAccountProvider";
 import { useGroupRates } from "../account/pricingQueries";
@@ -41,7 +42,7 @@ import { refreshPaymentSwitches } from "../wallet/payment/paymentSwitches";
 import { usePaymentCenter } from "../wallet/payment/PaymentCenter";
 import { useTopUpState } from "../wallet/payment/useTopUpState";
 import { requestRedeemFocus } from "../wallet/redeemIntent";
-import { requestRenewSubscription } from "../wallet/subscriptions/SubscriptionSection";
+import { requestRenewSubscription } from "../wallet/subscriptions/subscriptionIntent";
 import { useOpenRelayConsole } from "../useOpenRelayConsole";
 import { CodexWsReminder } from "./CodexWsReminder";
 import { LocalRoutingTipBanner } from "./LocalRoutingTipBanner";
@@ -63,6 +64,15 @@ import { TodayStrip } from "./TodayStrip";
 import { ToolCard } from "./ToolCard";
 import { useSharedProxyRunning } from "./useToolTile";
 import { USAGE_HEADING_ID, UsageOverview } from "./UsageOverview";
+
+const RelaySetupDialog = lazy(() =>
+  import("../RelaySetupDialog").then((m) => ({ default: m.RelaySetupDialog })),
+);
+const HomeQuickSetupDialog = lazy(() =>
+  import("./HomeQuickSetupDialog").then((m) => ({
+    default: m.HomeQuickSetupDialog,
+  })),
+);
 
 /** 4 张工具卡：默认 2×2，宽屏 4×1，避免出现 3+1 孤行与 1360px 窄卡片挤压。 */
 const TOOL_GRID_CLASS =
@@ -504,35 +514,39 @@ export function HomePage({
       </div>
 
       {setupApp && (
-        <RelaySetupDialog
-          open
-          initialApp={setupApp}
-          onOpenChange={(open) => !open && setSetupApp(null)}
-        />
+        <Suspense fallback={<DelayedRouteSkeleton variant="dialog" />}>
+          <RelaySetupDialog
+            open
+            initialApp={setupApp}
+            onOpenChange={(open) => !open && setSetupApp(null)}
+          />
+        </Suspense>
       )}
 
-      {signedIn && (
-        <HomeQuickSetupDialog
-          key={accountId ?? "none"}
-          appId={quickSetup?.appId ?? null}
-          currentKey={quickSetup?.currentKey}
-          preferImageKey={quickSetup?.preferImageKey}
-          keys={keysQuery.data ?? []}
-          groups={groupsQuery.data ?? []}
-          groupRates={groupRatesQuery.data}
-          loading={keysQuery.isLoading || groupsQuery.isLoading}
-          loadError={keysQuery.error ?? groupsQuery.error}
-          keysLoading={keysQuery.isLoading}
-          groupsLoading={groupsQuery.isLoading}
-          keysError={keysQuery.error}
-          groupsError={groupsQuery.error}
-          onRetry={() => {
-            void keysQuery.refetch();
-            void groupsQuery.refetch();
-          }}
-          onOpenKeysPage={() => onNavigate("lkKeys")}
-          onOpenChange={(open) => !open && setQuickSetup(null)}
-        />
+      {signedIn && quickSetup !== null && (
+        <Suspense fallback={<DelayedRouteSkeleton variant="dialog" />}>
+          <HomeQuickSetupDialog
+            key={accountId ?? "none"}
+            appId={quickSetup.appId}
+            currentKey={quickSetup.currentKey}
+            preferImageKey={quickSetup.preferImageKey}
+            keys={keysQuery.data ?? []}
+            groups={groupsQuery.data ?? []}
+            groupRates={groupRatesQuery.data}
+            loading={keysQuery.isLoading || groupsQuery.isLoading}
+            loadError={keysQuery.error ?? groupsQuery.error}
+            keysLoading={keysQuery.isLoading}
+            groupsLoading={groupsQuery.isLoading}
+            keysError={keysQuery.error}
+            groupsError={groupsQuery.error}
+            onRetry={() => {
+              void keysQuery.refetch();
+              void groupsQuery.refetch();
+            }}
+            onOpenKeysPage={() => onNavigate("lkKeys")}
+            onOpenChange={(open) => !open && setQuickSetup(null)}
+          />
+        </Suspense>
       )}
     </>
   );

@@ -384,4 +384,16 @@ describe("TitleStrip", () => {
     await user.click(guideBtn);
     expect(onOpenGuide).toHaveBeenCalledTimes(1);
   });
+
+  it("collapses signed-in account email below 840px to protect narrow/125% zoom title strip layout (B-09)", () => {
+    account.signedIn = true;
+    account.status = { user: { email: "smoke@example.com" } };
+    renderStrip({ controls: <button type="button">关闭</button> });
+    const accountBtn = screen.getByRole("button", {
+      name: "已登录：smoke@example.com",
+    });
+    const emailSpan = within(accountBtn).getByText("smoke@example.com");
+    expect(emailSpan.className).toContain("hidden");
+    expect(emailSpan.className).toContain("min-[840px]:inline");
+  });
 });

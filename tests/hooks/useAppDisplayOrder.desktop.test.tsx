@@ -51,11 +51,16 @@ describe("desktop application display order", () => {
         async (id: string) => id === app,
       );
       const client = createTestQueryClient();
-      const view = renderHook(() => useAppDisplayOrder(), {
-        wrapper: ({ children }: { children: ReactNode }) => (
-          <QueryClientProvider client={client}>{children}</QueryClientProvider>
-        ),
-      });
+      const view = renderHook(
+        () => useAppDisplayOrder(undefined, undefined, { liveProbe: true }),
+        {
+          wrapper: ({ children }: { children: ReactNode }) => (
+            <QueryClientProvider client={client}>
+              {children}
+            </QueryClientProvider>
+          ),
+        },
+      );
       await waitFor(() => {
         expect(view.result.current.hasInstalledGrouping).toBe(true);
         expect(view.result.current.installedApps).toEqual([app]);
@@ -81,11 +86,14 @@ describe("desktop application display order", () => {
     api.isDesktopAppInstalled.mockResolvedValue(false);
     api.getGrokBuildDesktopStatus.mockResolvedValueOnce({ installed: true });
     const client = createTestQueryClient();
-    const view = renderHook(() => useAppDisplayOrder(), {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    });
+    const view = renderHook(
+      () => useAppDisplayOrder(undefined, undefined, { liveProbe: true }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
     await waitFor(() => {
       expect(view.result.current.hasInstalledGrouping).toBe(true);
       expect(view.result.current.installedApps).toEqual(["grokbuild"]);
@@ -97,11 +105,14 @@ describe("desktop application display order", () => {
     api.isDesktopAppInstalled.mockResolvedValue(false);
     api.getDshDesktopStatus.mockResolvedValueOnce({ installed: true });
     const client = createTestQueryClient();
-    const view = renderHook(() => useAppDisplayOrder(), {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    });
+    const view = renderHook(
+      () => useAppDisplayOrder(undefined, undefined, { liveProbe: true }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
     await waitFor(() => {
       expect(view.result.current.hasInstalledGrouping).toBe(true);
       expect(view.result.current.installedApps).toEqual(["dsh"]);
@@ -114,15 +125,39 @@ describe("desktop application display order", () => {
     api.isDesktopAppInstalled.mockResolvedValue(false);
     api.getOpencodeDesktopStatus.mockResolvedValueOnce({ installed: true });
     const client = createTestQueryClient();
-    const view = renderHook(() => useAppDisplayOrder(), {
-      wrapper: ({ children }: { children: ReactNode }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    });
+    const view = renderHook(
+      () => useAppDisplayOrder(undefined, undefined, { liveProbe: true }),
+      {
+        wrapper: ({ children }: { children: ReactNode }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
     await waitFor(() => {
       expect(view.result.current.hasInstalledGrouping).toBe(true);
       expect(view.result.current.installedApps).toEqual(["opencode"]);
     });
     expect(view.result.current.orderedApps[0]).toBe("opencode");
+  });
+
+  it("issues zero desktop status IPCs when liveProbe is omitted (default false)", () => {
+    api.getConfigStatus.mockClear();
+    api.isDesktopAppInstalled.mockClear();
+    api.getAgyDesktopStatus.mockClear();
+    api.getGrokBuildDesktopStatus.mockClear();
+    api.getDshDesktopStatus.mockClear();
+    api.getOpencodeDesktopStatus.mockClear();
+    const client = createTestQueryClient();
+    renderHook(() => useAppDisplayOrder(), {
+      wrapper: ({ children }: { children: ReactNode }) => (
+        <QueryClientProvider client={client}>{children}</QueryClientProvider>
+      ),
+    });
+    expect(api.getConfigStatus).not.toHaveBeenCalled();
+    expect(api.isDesktopAppInstalled).not.toHaveBeenCalled();
+    expect(api.getAgyDesktopStatus).not.toHaveBeenCalled();
+    expect(api.getGrokBuildDesktopStatus).not.toHaveBeenCalled();
+    expect(api.getDshDesktopStatus).not.toHaveBeenCalled();
+    expect(api.getOpencodeDesktopStatus).not.toHaveBeenCalled();
   });
 });

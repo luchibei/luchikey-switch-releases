@@ -77,8 +77,8 @@ const DetailSchema = z
     group_id: z.number().int().positive().nullish(),
     group_ids: z.array(z.number().int().positive()).nullish(),
     // 按 Key 的 OpenAI 默认档位网关已退役（不再发）：只为读得出老 Key，值不对也不让整个详情读失败
-    openai_default_service_tier: z.unknown(),
-    openai_default_fast_mode: z.unknown(),
+    openai_default_service_tier: z.unknown().optional(),
+    openai_default_fast_mode: z.unknown().optional(),
   })
   .transform((key) => {
     const rawTier = key.openai_default_service_tier;

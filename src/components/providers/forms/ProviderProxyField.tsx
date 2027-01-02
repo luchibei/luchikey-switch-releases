@@ -185,10 +185,28 @@ export function ProviderProxyField({
             type="button"
             variant="ghost"
             size="icon"
-            className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+            className="absolute right-0 top-0 h-full p-0 hover:bg-transparent"
             onClick={() => setShowPassword((v) => !v)}
             disabled={globalEnabled}
-            tabIndex={-1}
+            aria-pressed={showPassword && !globalEnabled}
+            aria-label={
+              showPassword && !globalEnabled
+                ? t("settings.globalProxy.hidePassword", {
+                    defaultValue: "隐藏密码",
+                  })
+                : t("settings.globalProxy.showPassword", {
+                    defaultValue: "显示密码",
+                  })
+            }
+            title={
+              showPassword && !globalEnabled
+                ? t("settings.globalProxy.hidePassword", {
+                    defaultValue: "隐藏密码",
+                  })
+                : t("settings.globalProxy.showPassword", {
+                    defaultValue: "显示密码",
+                  })
+            }
           >
             {showPassword && !globalEnabled ? (
               <EyeOff className="h-4 w-4 text-fg-2" />

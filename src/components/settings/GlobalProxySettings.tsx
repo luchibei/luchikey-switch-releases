@@ -143,7 +143,7 @@ export function GlobalProxySettings() {
       <p className="text-sm text-fg-2">{t("settings.globalProxy.hint")}</p>
 
       {/* 代理地址输入框和按钮 */}
-      <div className="flex gap-2">
+      <div className="flex items-center gap-2">
         <Input
           aria-label={t("settings.globalProxy.label")}
           placeholder="http://127.0.0.1:7890 / socks5://127.0.0.1:1080"
@@ -218,7 +218,7 @@ export function GlobalProxySettings() {
         <Button
           onClick={handleSave}
           disabled={!dirty || setMutation.isPending}
-          size="sm"
+          size="default"
         >
           {setMutation.isPending && (
             <Loader2 className="h-4 w-4 motion-safe:animate-spin" />
@@ -228,7 +228,7 @@ export function GlobalProxySettings() {
       </div>
 
       {/* 认证信息：用户名 + 密码（可选） */}
-      <div className="flex gap-2">
+      <div className="flex items-center gap-2">
         <Input
           aria-label={t("settings.globalProxy.username")}
           placeholder={t("settings.globalProxy.username")}
@@ -257,8 +257,9 @@ export function GlobalProxySettings() {
             type="button"
             variant="ghost"
             size="icon"
-            className="absolute right-0 top-0 h-full px-3 hover:bg-transparent"
+            className="absolute right-0 top-0 h-full p-0 hover:bg-transparent"
             onClick={() => setShowPassword(!showPassword)}
+            aria-pressed={showPassword}
             aria-label={
               showPassword
                 ? t("settings.globalProxy.hidePassword")

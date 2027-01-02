@@ -187,7 +187,7 @@ function AccountPill({
             aria-label={accountLabel}
             className={cn(
               CHIP_CLASS,
-              "min-w-0 max-w-full shrink gap-2 pe-2.5 ps-1",
+              "min-w-0 max-w-full shrink gap-1 pe-2 ps-1 min-[840px]:gap-2 min-[840px]:pe-2.5",
             )}
           >
             <span className="relative inline-flex shrink-0">
@@ -219,7 +219,7 @@ function AccountPill({
             </span>
             <span
               title={email}
-              className="min-w-0 max-w-[clamp(96px,22vw,220px)] truncate font-semibold"
+              className="hidden min-w-0 max-w-[clamp(96px,22vw,220px)] truncate font-semibold min-[840px]:inline"
             >
               {email}
             </span>

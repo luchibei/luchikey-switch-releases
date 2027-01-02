@@ -31,7 +31,7 @@ impl Database {
 
     /// 同步读取全局代理监听端口，供应用启动阶段尽早在 `http_client::init` 前登记自环识别端口。
     pub(crate) fn get_configured_proxy_listen_port(&self) -> u16 {
-        let Ok(conn) = lock_recovering(&self.conn) else {
+        let Ok(conn) = lock_recovering(self.read_conn()) else {
             return 15721;
         };
         conn.query_row(
@@ -56,7 +56,7 @@ impl Database {
     fn get_global_proxy_config_sync(&self) -> Result<GlobalProxyConfig, AppError> {
         // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
         let result = {
-            let conn = lock_conn!(self.conn);
+            let conn = lock_conn!(*self.read_conn());
             conn.query_row(
                 "SELECT proxy_enabled, listen_address, listen_port, enable_logging
                  FROM proxy_config WHERE app_type = 'claude'",
@@ -144,7 +144,7 @@ impl Database {
 
     fn load_pricing_model_source(&self, app_type: &AppType) -> Result<String, AppError> {
         let result = {
-            let conn = lock_conn!(self.conn);
+            let conn = lock_conn!(*self.read_conn());
             conn.query_row(
                 "SELECT pricing_model_source FROM proxy_config WHERE app_type = ?1",
                 [app_type],
@@ -220,7 +220,7 @@ impl Database {
     ) -> Result<AppProxyConfig, AppError> {
         // 使用 block 限制 conn 的作用域，避免跨 await 持有锁
         let result = {
-            let conn = lock_conn!(self.conn);
+            let conn = lock_conn!(*self.read_conn());
             let mut stmt = conn.prepare_cached(
                 "SELECT app_type, enabled, auto_failover_enabled,
                         max_retries, streaming_first_byte_timeout, streaming_idle_timeout, non_streaming_timeout,
@@ -472,7 +472,7 @@ impl Database {
         app_type: &AppType,
     ) -> Result<ProviderHealth, AppError> {
         let result = {
-            let conn = lock_conn!(self.conn);
+            let conn = lock_conn!(*self.read_conn());
 
             conn.query_row(
                 "SELECT provider_id, app_type, is_healthy, consecutive_failures,
@@ -526,7 +526,7 @@ impl Database {
         &self,
         app_type: &AppType,
     ) -> Result<HashMap<String, ProviderHealth>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let mut stmt = conn
             .prepare(
                 "SELECT provider_id, app_type, is_healthy, consecutive_failures,
@@ -725,7 +725,7 @@ impl Database {
     }
 
     fn get_live_backup_sync(&self, app_type: &AppType) -> Result<Option<LiveBackup>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
 
         let result = conn.query_row(
             "SELECT app_type, original_config, backed_up_at FROM proxy_live_backup WHERE app_type = ?1",
@@ -780,7 +780,7 @@ impl Database {
             let defaults = crate::proxy::types::ProxyConfig::default();
             (defaults.listen_address, defaults.listen_port)
         };
-        let (listen_address, port) = match lock_recovering(&self.conn) {
+        let (listen_address, port) = match lock_recovering(self.read_conn()) {
             Ok(conn) => conn
                 .query_row(
                     "SELECT listen_address, listen_port FROM proxy_config WHERE app_type = 'claude'",
@@ -801,7 +801,7 @@ impl Database {
     }
 
     pub fn get_proxy_flags_sync(&self, app_type: &AppType) -> (bool, bool) {
-        let conn = match lock_recovering(&self.conn) {
+        let conn = match lock_recovering(self.read_conn()) {
             Ok(c) => c,
             Err(_) => return (false, false),
         };

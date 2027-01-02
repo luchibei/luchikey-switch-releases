@@ -677,6 +677,7 @@ function AppRow({
     <button
       type="button"
       data-app-row={app.app}
+      data-active={active ? "true" : undefined}
       data-nav="app"
       onMouseEnter={onHover}
       onMouseLeave={onLeave}
@@ -1061,6 +1062,23 @@ function SubPanel({
               autoCorrect="off"
               autoCapitalize="off"
             />
+            {query.length > 0 && (
+              <button
+                type="button"
+                data-testid="tray-sub-search-clear"
+                aria-label={texts.close || "Clear"}
+                onClick={() => {
+                  onQuery("");
+                  searchRef.current?.focus();
+                }}
+                className={cn(
+                  "flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-black/[0.08] hover:text-foreground dark:hover:bg-white/[0.12]",
+                  FOCUS_RING,
+                )}
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            )}
           </label>
         </div>
       )}
@@ -1250,6 +1268,7 @@ export function TrayPanel() {
   const visibilityGenRef = useRef(0);
   const prevAccountLabelRef = useRef<string | null>(null);
   const prevAccountBalanceRef = useRef<number | null | undefined>(undefined);
+  const [relayAccountEpoch, setRelayAccountEpoch] = useState(0);
   const [pendingActionId, setPendingActionId] = useState<string | null>(null);
   const pendingActionRef = useRef<string | null>(null);
   const [confirmingUpdate, setConfirmingUpdate] = useState(false);
@@ -1297,6 +1316,9 @@ export function TrayPanel() {
 
         if (nextLabel === null) {
           setRelaySessionExpired(false);
+          if (prevLabel !== null) {
+            setRelayAccountEpoch((epoch) => epoch + 1);
+          }
           queryClient.removeQueries({ queryKey: ["tray-panel-relay-status"] });
           queryClient.removeQueries({
             queryKey: ["tray-panel-relay-dashboard"],
@@ -1305,8 +1327,9 @@ export function TrayPanel() {
             queryKey: ["tray-panel-relay-subscriptions"],
           });
         } else if (labelChanged) {
-          // 账号已切换：先移除旧账号缓存，随后 setState 会按新 key 拉取新账号数据，不再误重拉旧账号
+          // 账号已切换：先移除旧账号缓存并递增代次，随后 setState 会按新 key 拉取新账号数据，不再误重拉旧账号
           setRelaySessionExpired(false);
+          setRelayAccountEpoch((epoch) => epoch + 1);
           queryClient.removeQueries({ queryKey: ["tray-panel-relay-status"] });
           queryClient.removeQueries({
             queryKey: ["tray-panel-relay-dashboard"],
@@ -1384,7 +1407,8 @@ export function TrayPanel() {
       setQuery("");
       setConfirmingUpdate(false);
       const cold = !lastState.current;
-      const loading = load({ invalidateRelay: true });
+      // 热开尊重 TanStack Query staleTime（30s/60s），仅在曾触发 401 软过期时强制重验；账号切换与余额变化仍由 load() 自动刷新
+      const loading = load({ invalidateRelay: relaySessionExpiredRef.current });
       void queryClient.invalidateQueries({ queryKey: ["settings"] });
       // 反馈行（切换后的「重启生效」）收起即算看过（后端 `mark_feedback_seen`）：沿用上次
       // 内容时先去掉。缓存键跟着换，收起之后才记下的（还没看过）等数据回来照样显示。
@@ -1426,15 +1450,13 @@ export function TrayPanel() {
   const luchikeySignedIn = Boolean(state?.luchikey?.signedIn);
 
   const relayStatusQuery = useQuery({
-    queryKey: [
-      "tray-panel-relay-status",
-      luchikeySignedIn ? (state?.luchikey?.accountLabel ?? "") : "",
-    ],
+    queryKey: ["tray-panel-relay-status", relayAccountEpoch],
     queryFn: async () =>
       typeof relayAccountApi.status === "function"
         ? relayAccountApi.status()
         : null,
-    enabled: panelVisible && luchikeySignedIn,
+    // 冷开阶段与 trayPanelApi.state() 并行发起，打破 3 跳串行门控；已登出时由 state?.luchikey?.signedIn 立即关闭
+    enabled: panelVisible && (state === null || luchikeySignedIn),
     staleTime: 30_000,
     retry: false,
   });
@@ -1443,7 +1465,8 @@ export function TrayPanel() {
     : null;
   const relayStatusReady =
     !luchikeySignedIn ||
-    (!relayStatusQuery.isPending && !relayStatusQuery.isError);
+    (!relayStatusQuery.isError &&
+      (relayStatusQuery.data !== undefined || !relayStatusQuery.isPending));
   const relayUserId = relayStatusQuery.data?.user?.id ?? null;
   const relayOrigin =
     relayStatusQuery.data?.effectiveOrigin ??

@@ -44,6 +44,76 @@ const DATA_GEN_FILE: &str = "relay-console.gen";
 /// 默认窗口标题（前端会传当前语言的标题过来）。
 const DEFAULT_TITLE: &str = "LuchiKey";
 
+/// 控制台窗口深浅主题初始背景色（对齐 `theme.css` `--lk-window`，消除暗色首帧白闪）。
+const CONSOLE_BG_DARK: tauri::window::Color = tauri::window::Color(12, 16, 32, 255);
+const CONSOLE_BG_LIGHT: tauri::window::Color = tauri::window::Color(243, 245, 251, 255);
+
+fn console_background_color_for_theme(theme: Option<tauri::Theme>) -> tauri::window::Color {
+    match theme {
+        Some(tauri::Theme::Dark) => CONSOLE_BG_DARK,
+        _ => CONSOLE_BG_LIGHT,
+    }
+}
+
+fn resolve_console_theme(app: &AppHandle) -> Option<tauri::Theme> {
+    if let Some(theme) = app
+        .get_webview_window("main")
+        .and_then(|window| window.theme().ok())
+    {
+        return Some(theme);
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use winreg::enums::HKEY_CURRENT_USER;
+        use winreg::RegKey;
+
+        let light = RegKey::predef(HKEY_CURRENT_USER)
+            .open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize")
+            .and_then(|key| key.get_value::<u32, _>("AppsUseLightTheme"))
+            .map(|value| value == 1)
+            .ok();
+        light.map(|is_light| {
+            if is_light {
+                tauri::Theme::Light
+            } else {
+                tauri::Theme::Dark
+            }
+        })
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        None
+    }
+}
+
+fn should_reuse_existing_console_window(
+    has_window: bool,
+    has_new_path: bool,
+    applied_proxy: Option<&Option<String>>,
+    desired_proxy: &Option<String>,
+    current_url: Option<&Url>,
+    expected_origin: Option<&Url>,
+) -> bool {
+    if !has_window || has_new_path {
+        return false;
+    }
+    if applied_proxy != Some(desired_proxy) {
+        return false;
+    }
+    let Some(current) = current_url else {
+        return false;
+    };
+    if !policy::is_console_origin(current) {
+        return false;
+    }
+    if let Some(expected) = expected_origin {
+        if current.origin() != expected.origin() {
+            return false;
+        }
+    }
+    true
+}
+
 const DEFAULT_WIDTH: f64 = 1200.0;
 const DEFAULT_HEIGHT: f64 = 820.0;
 const MIN_WIDTH: f64 = 820.0;
@@ -501,6 +571,53 @@ pub fn open(app: &AppHandle, path: Option<&str>, title: Option<&str>) -> Result<
     open_with_url(app, target, navigate_existing, title)
 }
 
+/// 在确认无待清切号状态后，尝试 0ms 聚焦已打开的控制台窗口而不触发换票或重载：
+/// 仅当窗口已存在、无新 `path`、全局代理未变更且当前页仍停留在预期控制台源站时返回 `true`。
+pub fn try_focus_existing(
+    app: &AppHandle,
+    expected_origin: Option<&str>,
+    path: Option<&str>,
+    title: Option<&str>,
+) -> bool {
+    let has_new_path = path.is_some_and(|value| !value.trim().is_empty());
+    if has_new_path {
+        return false;
+    }
+    let expected_origin_url = expected_origin.and_then(|raw| Url::parse(raw.trim()).ok());
+    let desired_proxy_str = crate::proxy::http_client::get_current_proxy_url()
+        .as_deref()
+        .and_then(normalize_webview_proxy_url)
+        .map(|u| u.as_str().to_string());
+
+    let _one_at_a_time = WINDOW_OPS.lock().unwrap_or_else(PoisonError::into_inner);
+    let Some(window) = app.get_webview_window(CONSOLE_LABEL) else {
+        return false;
+    };
+    let applied_proxy = APPLIED_PROXY
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .clone();
+    let current_url = window.url().ok();
+    if !should_reuse_existing_console_window(
+        true,
+        false,
+        applied_proxy.as_ref(),
+        &desired_proxy_str,
+        current_url.as_ref(),
+        expected_origin_url.as_ref(),
+    ) {
+        return false;
+    }
+    if let Some(next_title) = title.map(str::trim).filter(|value| !value.is_empty()) {
+        let _ = window.set_title(next_title);
+    }
+    if !window.is_visible().unwrap_or(true) {
+        fit_before_show(&window);
+    }
+    reveal(&window);
+    true
+}
+
 /// 使用已构造好的同源目标 URL（如免密 SSO 链接）打开控制台窗口。
 pub fn open_with_url(
     app: &AppHandle,
@@ -635,10 +752,12 @@ fn build(
     let navigation_app = app.clone();
     let popup_app = app.clone();
     let (size, minimum) = first_sizes(primary_inner_area(app), smallest_inner_area(app));
+    let bg_color = console_background_color_for_theme(resolve_console_theme(app));
     let mut builder = WebviewWindowBuilder::new(app, CONSOLE_LABEL, WebviewUrl::External(url))
         .title(title)
         .inner_size(size.0, size.1)
         .min_inner_size(minimum.0, minimum.1)
+        .background_color(bg_color)
         .center()
         .visible(false)
         .initialization_script_for_all_frames(PAGE_FIXES_SCRIPT);
@@ -1144,5 +1263,108 @@ mod tests {
         assert_eq!(parse_macos_major_version("15.2.1"), Some(15));
         assert_eq!(parse_macos_major_version("13.6.9"), Some(13));
         assert_eq!(parse_macos_major_version(""), None);
+    }
+
+    #[test]
+    fn fast_focus_reuse_predicate_requires_open_window_same_proxy_same_origin_and_empty_path() {
+        let com_page = Url::parse("https://sub2api.luchikey.com/recharge").unwrap();
+        let com_origin = Url::parse("https://sub2api.luchikey.com").unwrap();
+        let cn_origin = Url::parse("https://sub2api.luchikey.cn").unwrap();
+        let blank = Url::parse("about:blank").unwrap();
+        let no_proxy: Option<String> = None;
+        let http_proxy: Option<String> = Some("http://127.0.0.1:7890/".to_string());
+
+        // Happy path: open window, no new path, same proxy, same console origin -> 0ms focus!
+        assert!(should_reuse_existing_console_window(
+            true,
+            false,
+            Some(&no_proxy),
+            &no_proxy,
+            Some(&com_page),
+            Some(&com_origin),
+        ));
+        assert!(should_reuse_existing_console_window(
+            true,
+            false,
+            Some(&http_proxy),
+            &http_proxy,
+            Some(&com_page),
+            None,
+        ));
+
+        // Reject when window missing
+        assert!(!should_reuse_existing_console_window(
+            false,
+            false,
+            Some(&no_proxy),
+            &no_proxy,
+            Some(&com_page),
+            Some(&com_origin),
+        ));
+        // Reject when explicit new path requested (e.g. /keys)
+        assert!(!should_reuse_existing_console_window(
+            true,
+            true,
+            Some(&no_proxy),
+            &no_proxy,
+            Some(&com_page),
+            Some(&com_origin),
+        ));
+        // Reject when proxy changed or unrecorded (None)
+        assert!(!should_reuse_existing_console_window(
+            true,
+            false,
+            Some(&no_proxy),
+            &http_proxy,
+            Some(&com_page),
+            Some(&com_origin),
+        ));
+        assert!(!should_reuse_existing_console_window(
+            true,
+            false,
+            None,
+            &no_proxy,
+            Some(&com_page),
+            Some(&com_origin),
+        ));
+        // Reject when mirror origin changed (.com -> .cn)
+        assert!(!should_reuse_existing_console_window(
+            true,
+            false,
+            Some(&no_proxy),
+            &no_proxy,
+            Some(&com_page),
+            Some(&cn_origin),
+        ));
+        // Reject when current page is not a console origin (e.g. about:blank) or unreadable
+        assert!(!should_reuse_existing_console_window(
+            true,
+            false,
+            Some(&no_proxy),
+            &no_proxy,
+            Some(&blank),
+            Some(&com_origin),
+        ));
+        assert!(!should_reuse_existing_console_window(
+            true,
+            false,
+            Some(&no_proxy),
+            &no_proxy,
+            None,
+            Some(&com_origin),
+        ));
+    }
+
+    #[test]
+    fn console_background_color_matches_dark_and_light_theme() {
+        assert_eq!(
+            console_background_color_for_theme(Some(tauri::Theme::Dark)),
+            CONSOLE_BG_DARK
+        );
+        assert_eq!(
+            console_background_color_for_theme(Some(tauri::Theme::Light)),
+            CONSOLE_BG_LIGHT
+        );
+        assert_eq!(console_background_color_for_theme(None), CONSOLE_BG_LIGHT);
     }
 }

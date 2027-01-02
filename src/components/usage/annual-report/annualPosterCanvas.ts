@@ -67,9 +67,31 @@ export interface AnnualPosterContent {
 }
 
 export interface RenderAnnualPosterResult {
+  /** 100% 无损 PNG 原字节 Blob（避免预览期同步重复编码 dataUrl + base64） */
   blob: Blob;
-  dataUrl: string;
-  base64: string;
+}
+
+/** 按需将无损 PNG Blob 转为 base64（仅在保存文件时调用） */
+export async function pngBlobToBase64(blob: Blob): Promise<string> {
+  if (typeof blob.arrayBuffer === "function") {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    const chunks: string[] = [];
+    const chunkSize = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      chunks.push(String.fromCharCode(...bytes.subarray(i, i + chunkSize)));
+    }
+    return btoa(chunks.join(""));
+  }
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === "string" ? reader.result : "";
+      resolve(result.replace(/^data:[^;]+;base64,/, ""));
+    };
+    reader.onerror = () =>
+      reject(reader.error ?? new Error("Failed to encode PNG base64"));
+    reader.readAsDataURL(blob);
+  });
 }
 
 const TEXT_FONT =
@@ -518,16 +540,11 @@ export async function renderAnnualPosterPng(args: {
   const footer = { size: 18, minSize: 14, color: p.ink, maxWidth: WIDTH };
   drawText(ctx, content.footer, RIGHT, 1282, { ...footer, align: "right" });
 
-  const dataUrl = canvas.toDataURL("image/png");
   const blob = await new Promise<Blob>((resolve, reject) => {
     canvas.toBlob((result) => {
       if (result) resolve(result);
       else reject(new Error("Failed to encode PNG blob"));
     }, "image/png");
   });
-  return {
-    blob,
-    dataUrl,
-    base64: dataUrl.replace(/^data:image\/png;base64,/, ""),
-  };
+  return { blob };
 }

@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   fireEvent,
@@ -1140,5 +1142,15 @@ describe("SessionManagerPage", () => {
     await waitFor(() => expect(toastErrorMock).toHaveBeenCalled());
     expect(toastSuccessMock).not.toHaveBeenCalledWith("已刷新会话列表");
     listSpy.mockRestore();
+  });
+
+  it("A-08/C-02: lazy-loads SessionReader and defers search filtering with useDeferredValue", () => {
+    const source = readFileSync(
+      resolve(process.cwd(), "src/components/sessions/SessionManagerPage.tsx"),
+      "utf8",
+    );
+    expect(source).not.toMatch(/^\s*import\s+.*SessionReader.*from/m);
+    expect(source).toContain('import("./reader/SessionReader")');
+    expect(source).toContain("useDeferredValue(query)");
   });
 });

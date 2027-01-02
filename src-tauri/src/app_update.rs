@@ -34,6 +34,16 @@ const UPDATE_ENDPOINT_TIMEOUT: Duration = Duration::from_secs(12);
 const UPDATE_ENDPOINT_TIMEOUT_SLACK: Duration = Duration::from_secs(2);
 /// 更新清单检查兜底总超时（至少大于 `endpoints.len() * (12s + 2s) + 5s`）。
 const UPDATE_CHECK_MIN_TOTAL_TIMEOUT: Duration = Duration::from_secs(33);
+/// 阶梯并发竞速：首源未回后拉起全部备源的延迟（300–800ms 区间内取 500ms）。
+const UPDATE_CHECK_STAGGER_DELAY: Duration = Duration::from_millis(500);
+/// 5s 短超时撤回校验的阶梯并发延迟（确保 5s 预算内首源黑洞时备源迅速接管）。
+const UPDATE_CHECK_SHORT_STAGGER_DELAY: Duration = Duration::from_millis(350);
+/// 经代理检查首源无响应时，并发拉起 `no_proxy` 直连竞速的延迟。
+const UPDATE_CHECK_PROXY_DIRECT_RACE_DELAY: Duration = Duration::from_secs(3);
+/// 5s 短超时撤回校验的代理→直连并发竞速延迟。
+const UPDATE_CHECK_SHORT_PROXY_DIRECT_RACE_DELAY: Duration = Duration::from_secs(2);
+/// 阶梯并发竞速单轮检查总超时上限（覆盖 3s 代理→直连切换 + 14s 单源上限 + 缓冲）。
+const UPDATE_CHECK_RACE_TOTAL_TIMEOUT: Duration = Duration::from_secs(22);
 /// 内存 `PENDING` 已有同版本已验签安装包时，安装前撤回校验的短超时上限（超时或网络异常直接放行已验签包，避免干等 150s）。
 pub const PENDING_REVOCATION_CHECK_TIMEOUT: Duration = Duration::from_secs(5);
 
@@ -362,6 +372,36 @@ pub fn discard_pending(app: &AppHandle) {
             crate::tray::refresh_tray_menu(&app_for_tray);
         });
     }
+}
+
+/// 当前是否有后台更新下载正在进行。
+pub fn is_downloading() -> bool {
+    DOWNLOADING.load(Ordering::SeqCst)
+}
+
+/// 若后台正在下载更新，等待其结束并返回最新就绪的 `PENDING` 版本号（避免手动点安装时重跑全套 `check_for_update`）。
+pub async fn wait_for_any_inflight_download(max_wait: Duration) -> Option<String> {
+    let deadline = tokio::time::Instant::now() + max_wait;
+    loop {
+        let notified = download_notify().notified();
+        tokio::pin!(notified);
+        notified.as_mut().enable();
+
+        if !DOWNLOADING.load(Ordering::SeqCst) {
+            break;
+        }
+        let now = tokio::time::Instant::now();
+        if now >= deadline {
+            break;
+        }
+        if tokio::time::timeout(deadline - now, notified.as_mut())
+            .await
+            .is_err()
+        {
+            break;
+        }
+    }
+    pending_version()
 }
 
 /// 若后台正在下载同一个 `version`（或尚在检查清单阶段），等待其结束以便直接复用缓存字节、避免重复拉取安装包。
@@ -706,6 +746,30 @@ fn resolve_initial_download_url(
     url::Url::parse(&mapped).unwrap_or_else(|_| download_url.clone())
 }
 
+/// 在 `prioritize_updater_endpoints` 基础上进一步将最近命中的镜像（`last_check_hit_origin`）置于首位。
+fn order_updater_endpoints(
+    urls: Vec<url::Url>,
+    last_hit_origin: Option<&str>,
+    effective_origin: Option<&str>,
+) -> Vec<url::Url> {
+    let mut ordered = prioritize_updater_endpoints(urls, effective_origin);
+    if let Some(hit_host) = last_hit_origin
+        .and_then(|raw| url::Url::parse(raw.trim()).ok())
+        .and_then(|parsed| parsed.host_str().map(str::to_string))
+    {
+        if let Some(pos) = ordered.iter().position(|u| {
+            u.host_str()
+                .is_some_and(|h| h.eq_ignore_ascii_case(&hit_host))
+        }) {
+            if pos > 0 {
+                let hit = ordered.remove(pos);
+                ordered.insert(0, hit);
+            }
+        }
+    }
+    ordered
+}
+
 fn updater_endpoints_for_app(app: &AppHandle, effective_origin: Option<&str>) -> Vec<url::Url> {
     let urls: Vec<url::Url> = app
         .config()
@@ -721,7 +785,8 @@ fn updater_endpoints_for_app(app: &AppHandle, effective_origin: Option<&str>) ->
                 .collect()
         })
         .unwrap_or_default();
-    prioritize_updater_endpoints(urls, effective_origin)
+    let hit_origin = last_check_hit_origin();
+    order_updater_endpoints(urls, hit_origin.as_deref(), effective_origin)
 }
 
 fn build_updater_for_endpoints_with_timeout(
@@ -794,74 +859,246 @@ pub fn install_update(update: &Update, bytes: &[u8]) -> Result<(), String> {
     update.install(bytes).map_err(|e| e.to_string())
 }
 
-async fn check_endpoints_sequentially(
-    app: &AppHandle,
+/// 阶梯并发竞速探测多镜像更新清单（Happy Eyeballs）：
+/// - `t = 0`：仅发起首源（优先 `last_check_hit_origin` / 当前账号域）请求，首源健康时不产生多余镜像流量；
+/// - `stagger_delay`（300–800ms）后仍无响应，或首源提前失败：立即并发拉起全部备源；
+/// - 若存在代理且 `proxy_direct_race_delay`（3s / 撤回短校验 2s）内代理未返回（或全部代理源提前失败）：
+///   并发拉起 `no_proxy` 直连竞速；
+/// - 任一镜像首次返回有效结果（含 `Ok(None)` 无更新）即刻 `abort_all()` 取消其余在途请求并返回命中源。
+async fn race_update_endpoint_checks<U, F, Fut>(
     endpoints: &[url::Url],
-    use_configured_proxy: bool,
-) -> Result<Option<Update>, String> {
-    check_endpoints_sequentially_with_timeout(
-        app,
-        endpoints,
-        use_configured_proxy,
-        UPDATE_ENDPOINT_TIMEOUT,
-        per_endpoint_check_timeout(),
-        None,
-    )
-    .await
+    has_any_proxy: bool,
+    stagger_delay: Duration,
+    proxy_direct_race_delay: Duration,
+    per_endpoint_timeout: Duration,
+    deadline: tokio::time::Instant,
+    probe: F,
+) -> Result<(url::Url, Option<U>), String>
+where
+    U: Send + 'static,
+    F: Fn(url::Url, bool, Duration) -> Fut + Clone + Send + Sync + 'static,
+    Fut: std::future::Future<Output = Result<Option<U>, String>> + Send + 'static,
+{
+    debug_assert!(!endpoints.is_empty());
+
+    let mut join_set: tokio::task::JoinSet<(bool, url::Url, Result<Option<U>, String>)> =
+        tokio::task::JoinSet::new();
+
+    let spawn_probe =
+        |join_set: &mut tokio::task::JoinSet<(bool, url::Url, Result<Option<U>, String>)>,
+         endpoint: &url::Url,
+         use_proxy: bool| {
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                return false;
+            }
+            let task_timeout = per_endpoint_timeout.min(remaining);
+            let probe_fn = probe.clone();
+            let ep = endpoint.clone();
+            join_set.spawn(async move {
+                let result = match tokio::time::timeout(
+                    task_timeout,
+                    probe_fn(ep.clone(), use_proxy, task_timeout),
+                )
+                .await
+                {
+                    Ok(res) => res,
+                    Err(_) => Err("检查更新超时，请检查网络或代理设置后重试".to_string()),
+                };
+                (use_proxy, ep, result)
+            });
+            true
+        };
+
+    let now = tokio::time::Instant::now();
+    if !spawn_probe(&mut join_set, &endpoints[0], true) {
+        return Err("检查更新超时，请检查网络或代理设置后重试".to_string());
+    }
+
+    let mut primary_backups_launched = endpoints.len() <= 1;
+    let mut primary_inflight = 1usize;
+    let mut direct_wave_launched = !has_any_proxy;
+    let mut direct_backups_launched = !has_any_proxy || endpoints.len() <= 1;
+    let mut last_err: Option<String> = None;
+
+    let primary_backup_at = now + stagger_delay;
+    let direct_race_at = now + proxy_direct_race_delay;
+    let mut direct_backup_at: Option<tokio::time::Instant> = None;
+
+    loop {
+        if join_set.is_empty()
+            && primary_backups_launched
+            && direct_wave_launched
+            && direct_backups_launched
+        {
+            break;
+        }
+
+        // 选取最近一个定时事件（0=拉起主波备源，1=拉起 no_proxy 直连首源，2=拉起直连备源，3=总截止时间）
+        let mut next_event = (deadline, 3u8);
+        if !primary_backups_launched && primary_backup_at < next_event.0 {
+            next_event = (primary_backup_at, 0u8);
+        }
+        if !direct_wave_launched && direct_race_at < next_event.0 {
+            next_event = (direct_race_at, 1u8);
+        }
+        if direct_wave_launched && !direct_backups_launched {
+            if let Some(at) = direct_backup_at {
+                if at < next_event.0 {
+                    next_event = (at, 2u8);
+                }
+            }
+        }
+        let (next_at, event_kind) = next_event;
+
+        tokio::select! {
+            Some(joined) = join_set.join_next(), if !join_set.is_empty() => {
+                match joined {
+                    Ok((_, endpoint, Ok(update))) => {
+                        join_set.abort_all();
+                        return Ok((endpoint, update));
+                    }
+                    Ok((use_proxy, endpoint, Err(err))) => {
+                        log::warn!(
+                            "检查更新源 {} 失败（proxy={use_proxy}）: {err}",
+                            crate::url_for_log(endpoint.as_str())
+                        );
+                        last_err = Some(err);
+                        if use_proxy {
+                            primary_inflight = primary_inflight.saturating_sub(1);
+                            if !primary_backups_launched {
+                                primary_backups_launched = true;
+                                for backup in &endpoints[1..] {
+                                    if spawn_probe(&mut join_set, backup, true) {
+                                        primary_inflight += 1;
+                                    }
+                                }
+                            }
+                            if primary_backups_launched
+                                && primary_inflight == 0
+                                && !direct_wave_launched
+                            {
+                                log::warn!("通过代理检查全部更新源失败，立即切换 no_proxy 直连竞速");
+                                direct_wave_launched = true;
+                                let _ = spawn_probe(&mut join_set, &endpoints[0], false);
+                                if endpoints.len() > 1 {
+                                    direct_backup_at =
+                                        Some(tokio::time::Instant::now() + stagger_delay);
+                                } else {
+                                    direct_backups_launched = true;
+                                }
+                            }
+                        } else if !direct_backups_launched {
+                            direct_backups_launched = true;
+                            for backup in &endpoints[1..] {
+                                let _ = spawn_probe(&mut join_set, backup, false);
+                            }
+                        }
+                    }
+                    Err(join_err) => {
+                        last_err = Some(format!("检查更新任务异常: {join_err}"));
+                    }
+                }
+            }
+            _ = tokio::time::sleep_until(next_at) => {
+                match event_kind {
+                    0 => {
+                        primary_backups_launched = true;
+                        for backup in &endpoints[1..] {
+                            if spawn_probe(&mut join_set, backup, true) {
+                                primary_inflight += 1;
+                            }
+                        }
+                    }
+                    1 => {
+                        log::warn!(
+                            "通过代理检查更新首源超过 {}ms 未返回，并发拉起 no_proxy 直连竞速",
+                            proxy_direct_race_delay.as_millis()
+                        );
+                        direct_wave_launched = true;
+                        let _ = spawn_probe(&mut join_set, &endpoints[0], false);
+                        if endpoints.len() > 1 {
+                            direct_backup_at = Some(tokio::time::Instant::now() + stagger_delay);
+                        } else {
+                            direct_backups_launched = true;
+                        }
+                    }
+                    2 => {
+                        direct_backups_launched = true;
+                        for backup in &endpoints[1..] {
+                            let _ = spawn_probe(&mut join_set, backup, false);
+                        }
+                    }
+                    _ => {
+                        join_set.abort_all();
+                        return Err("检查更新超时，请检查网络或代理设置后重试".to_string());
+                    }
+                }
+            }
+        }
+    }
+
+    join_set.abort_all();
+    Err(last_err.unwrap_or_else(|| "检查更新失败".to_string()))
 }
 
-async fn check_endpoints_sequentially_with_timeout(
+async fn check_endpoints_raced(
     app: &AppHandle,
     endpoints: &[url::Url],
-    use_configured_proxy: bool,
+    has_any_proxy: bool,
     endpoint_timeout: Duration,
     per_endpoint_timeout: Duration,
-    max_total_timeout: Option<Duration>,
+    stagger_delay: Duration,
+    proxy_direct_race_delay: Duration,
+    deadline: tokio::time::Instant,
 ) -> Result<Option<Update>, String> {
     if endpoints.is_empty() {
+        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        if remaining.is_zero() {
+            return Err("检查更新超时，请检查网络或代理设置后重试".to_string());
+        }
         let (updater, total_timeout) = build_updater_for_endpoints_with_timeout(
             app,
             Vec::new(),
-            use_configured_proxy,
-            endpoint_timeout,
+            true,
+            endpoint_timeout.min(remaining),
         )?;
-        let budget = match max_total_timeout {
-            Some(cap) => total_timeout.min(cap),
-            None => total_timeout,
-        };
+        let budget = total_timeout.min(remaining);
         return tokio::time::timeout(budget, updater.check())
             .await
             .map_err(|_| "检查更新超时，请检查网络或代理设置后重试".to_string())?
             .map_err(|err| format!("检查更新失败: {err}"));
     }
 
-    let mut last_err: Option<String> = None;
-    for endpoint in endpoints {
-        let (updater, _) = build_updater_for_endpoints_with_timeout(
-            app,
-            vec![endpoint.clone()],
-            use_configured_proxy,
-            endpoint_timeout,
-        )?;
-        match tokio::time::timeout(per_endpoint_timeout, updater.check()).await {
-            Ok(Ok(update)) => {
-                record_last_check_hit_url(endpoint);
-                return Ok(update);
+    let app_handle = app.clone();
+    let (hit_endpoint, update) = race_update_endpoint_checks(
+        endpoints,
+        has_any_proxy,
+        stagger_delay,
+        proxy_direct_race_delay,
+        per_endpoint_timeout,
+        deadline,
+        move |endpoint, use_proxy, task_budget| {
+            let app = app_handle.clone();
+            let req_timeout = endpoint_timeout.min(task_budget);
+            async move {
+                let (updater, _) = build_updater_for_endpoints_with_timeout(
+                    &app,
+                    vec![endpoint],
+                    use_proxy,
+                    req_timeout,
+                )?;
+                updater
+                    .check()
+                    .await
+                    .map_err(|err| format!("检查更新失败: {err}"))
             }
-            Ok(Err(err)) => {
-                log::warn!(
-                    "检查更新源 {} 失败: {err}",
-                    crate::url_for_log(endpoint.as_str())
-                );
-                last_err = Some(format!("检查更新失败: {err}"));
-            }
-            Err(_) => {
-                log::warn!("检查更新源 {} 超时", crate::url_for_log(endpoint.as_str()));
-                last_err = Some("检查更新超时，请检查网络或代理设置后重试".to_string());
-            }
-        }
-    }
-    Err(last_err.unwrap_or_else(|| "检查更新失败".to_string()))
+        },
+    )
+    .await?;
+
+    record_last_check_hit_url(&hit_endpoint);
+    Ok(update)
 }
 
 /// 已有内存 `PENDING` 包时，安装前快速撤回校验的结果。
@@ -896,10 +1133,12 @@ async fn check_for_update_with_budget(
     app: &AppHandle,
     max_total_timeout: Duration,
 ) -> Result<Option<Update>, String> {
-    let preferred_origin = last_check_hit_origin().or_else(|| effective_relay_origin(app));
-    let endpoints = updater_endpoints_for_app(app, preferred_origin.as_deref());
+    let effective_origin = effective_relay_origin(app);
+    let endpoints = updater_endpoints_for_app(app, effective_origin.as_deref());
     let endpoint_timeout = UPDATE_ENDPOINT_TIMEOUT.min(max_total_timeout);
     let per_endpoint_timeout = per_endpoint_check_timeout().min(max_total_timeout);
+    let stagger_delay = UPDATE_CHECK_SHORT_STAGGER_DELAY.min(max_total_timeout / 4);
+    let direct_race_delay = UPDATE_CHECK_SHORT_PROXY_DIRECT_RACE_DELAY.min(max_total_timeout / 2);
     let has_any_proxy = should_attempt_direct_fallback(
         crate::proxy::http_client::get_current_proxy_url().is_some(),
         &endpoints,
@@ -907,47 +1146,24 @@ async fn check_for_update_with_budget(
     );
     let deadline = tokio::time::Instant::now() + max_total_timeout;
 
-    let first_attempt = tokio::time::timeout_at(
+    let update = check_endpoints_raced(
+        app,
+        &endpoints,
+        has_any_proxy,
+        endpoint_timeout,
+        per_endpoint_timeout,
+        stagger_delay,
+        direct_race_delay,
         deadline,
-        check_endpoints_sequentially_with_timeout(
-            app,
-            &endpoints,
-            true,
-            endpoint_timeout,
-            per_endpoint_timeout,
-            Some(max_total_timeout),
-        ),
     )
-    .await;
-    let update = match first_attempt {
-        Ok(Ok(u)) => u,
-        Ok(Err(err)) if has_any_proxy => {
-            if tokio::time::Instant::now() >= deadline {
-                return Err(err);
-            }
-            log::warn!("快速撤回校验经代理失败，在剩余短超时预算内尝试 no_proxy 直连");
-            tokio::time::timeout_at(
-                deadline,
-                check_endpoints_sequentially_with_timeout(
-                    app,
-                    &endpoints,
-                    false,
-                    endpoint_timeout,
-                    per_endpoint_timeout,
-                    Some(max_total_timeout),
-                ),
-            )
-            .await
-            .map_err(|_| format!("安装前清单撤回校验超时（{}s）", max_total_timeout.as_secs()))??
+    .await
+    .map_err(|err| {
+        if err.contains("超时") {
+            format!("安装前清单撤回校验超时（{}s）", max_total_timeout.as_secs())
+        } else {
+            err
         }
-        Ok(Err(e)) => return Err(e),
-        Err(_) => {
-            return Err(format!(
-                "安装前清单撤回校验超时（{}s）",
-                max_total_timeout.as_secs()
-            ))
-        }
-    };
+    })?;
     if let Some(ref u) = update {
         verify_update_signature_version(&u.signature, &u.version)?;
     }
@@ -966,37 +1182,32 @@ pub(crate) async fn check_for_update_for_pending(
     .await
 }
 
-/// 检查是否有可用更新，拆出单 endpoint 14s 与外层总超时（>= n*14s + 5s）、配置/系统代理错误自动 `no_proxy` 直连回退，
-/// 记录命中镜像域，并验证签名中的版本绑定声明。
+/// 检查是否有可用更新：按 `last_check_hit_origin` 优先的阶梯并发竞速探测 5 个镜像源，
+/// 首源 500ms 未回并发拉备源、代理首源 3s 未回并发拉 `no_proxy` 直连、首成立即 `abort_all()`，
+/// 记录命中镜像域并验证签名中的版本绑定声明。
 pub async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String> {
     let effective_origin = effective_relay_origin(app);
     let endpoints = updater_endpoints_for_app(app, effective_origin.as_deref());
-    let total_timeout = compute_update_check_total_timeout(endpoints.len());
+    let total_timeout =
+        UPDATE_CHECK_RACE_TOTAL_TIMEOUT.min(compute_update_check_total_timeout(endpoints.len()));
     let has_any_proxy = should_attempt_direct_fallback(
         crate::proxy::http_client::get_current_proxy_url().is_some(),
         &endpoints,
         crate::proxy::http_client::effective_proxy_url_for,
     );
+    let deadline = tokio::time::Instant::now() + total_timeout;
 
-    let first_attempt = tokio::time::timeout(
-        total_timeout,
-        check_endpoints_sequentially(app, &endpoints, true),
+    let update = check_endpoints_raced(
+        app,
+        &endpoints,
+        has_any_proxy,
+        UPDATE_ENDPOINT_TIMEOUT,
+        per_endpoint_check_timeout(),
+        UPDATE_CHECK_STAGGER_DELAY,
+        UPDATE_CHECK_PROXY_DIRECT_RACE_DELAY,
+        deadline,
     )
-    .await;
-    let update = match first_attempt {
-        Ok(Ok(u)) => u,
-        Ok(Err(_)) | Err(_) if has_any_proxy => {
-            log::warn!("通过配置或系统代理检查更新失败或超时，启用 no_proxy 直连回退");
-            tokio::time::timeout(
-                total_timeout,
-                check_endpoints_sequentially(app, &endpoints, false),
-            )
-            .await
-            .map_err(|_| "检查更新超时，请检查网络或代理设置后重试".to_string())??
-        }
-        Ok(Err(e)) => return Err(e),
-        Err(_) => return Err("检查更新超时，请检查网络或代理设置后重试".to_string()),
-    };
+    .await?;
     if let Some(ref u) = update {
         verify_update_signature_version(&u.signature, &u.version)?;
     }
@@ -2282,5 +2493,161 @@ mod tests {
             PendingRevocationOutcome::FallbackToPending { ref reason }
                 if reason.contains("超时")
         ));
+    }
+
+    #[test]
+    fn order_updater_endpoints_places_last_hit_origin_first_even_for_luchikeyai() {
+        let urls: Vec<url::Url> = [
+            "https://static.luchikey.com/luchikey-switch/latest.json",
+            "https://static.luchi.cc/luchikey-switch/latest.json",
+            "https://app.luchikey.org/luchikey-switch/latest.json",
+            "https://static.luchikey.cn/luchikey-switch/latest.json",
+            "https://luchikeyai.com/luchikey-switch/latest.json",
+        ]
+        .into_iter()
+        .map(|s| url::Url::parse(s).unwrap())
+        .collect();
+
+        let ordered = order_updater_endpoints(
+            urls.clone(),
+            Some("https://luchikeyai.com"),
+            Some("https://sub2api.luchi.cc"),
+        );
+        assert_eq!(ordered[0].host_str(), Some("luchikeyai.com"));
+        assert_eq!(ordered[1].host_str(), Some("static.luchi.cc"));
+
+        let ordered_cc = order_updater_endpoints(urls, Some("https://app.luchikey.org"), None);
+        assert_eq!(ordered_cc[0].host_str(), Some("app.luchikey.org"));
+    }
+
+    #[tokio::test]
+    async fn staggered_update_race_beats_blackhole_primary_and_aborts_losers() {
+        use std::sync::Arc;
+
+        let endpoints: Vec<url::Url> = [
+            "https://static.luchikey.com/luchikey-switch/latest.json",
+            "https://static.luchi.cc/luchikey-switch/latest.json",
+            "https://app.luchikey.org/luchikey-switch/latest.json",
+        ]
+        .into_iter()
+        .map(|s| url::Url::parse(s).unwrap())
+        .collect();
+
+        // Scenario 1: Primary responds fast -> backups are NEVER even launched.
+        let calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let calls_probe = Arc::clone(&calls);
+        let (hit, ver) = race_update_endpoint_checks(
+            &endpoints,
+            false,
+            Duration::from_millis(120),
+            Duration::from_millis(400),
+            Duration::from_secs(5),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            move |ep, _use_proxy, _timeout| {
+                let calls_probe = Arc::clone(&calls_probe);
+                async move {
+                    calls_probe.fetch_add(1, Ordering::SeqCst);
+                    if ep.host_str() == Some("static.luchikey.com") {
+                        Ok(Some("1.0.81".to_string()))
+                    } else {
+                        tokio::time::sleep(Duration::from_secs(5)).await;
+                        Ok(None)
+                    }
+                }
+            },
+        )
+        .await
+        .expect("primary must win immediately");
+        assert_eq!(hit.host_str(), Some("static.luchikey.com"));
+        assert_eq!(ver.as_deref(), Some("1.0.81"));
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "healthy primary must not trigger backup mirrors"
+        );
+
+        // Scenario 2: Primary hangs (blackhole) inside 5s budget -> backup wins right after stagger.
+        let started = tokio::time::Instant::now();
+        let (hit2, ver2) = race_update_endpoint_checks(
+            &endpoints,
+            false,
+            Duration::from_millis(60),
+            Duration::from_millis(300),
+            Duration::from_secs(5),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            move |ep, _use_proxy, _timeout| async move {
+                match ep.host_str() {
+                    Some("static.luchikey.com") => {
+                        tokio::time::sleep(Duration::from_secs(10)).await;
+                        Ok(None)
+                    }
+                    Some("app.luchikey.org") => {
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                        Ok(Some("1.0.81".to_string()))
+                    }
+                    _ => Err("502 bad gateway".to_string()),
+                }
+            },
+        )
+        .await
+        .expect("healthy backup must win before blackhole primary timeout");
+        assert_eq!(hit2.host_str(), Some("app.luchikey.org"));
+        assert_eq!(ver2.as_deref(), Some("1.0.81"));
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "backup race must finish rapidly, elapsed={:?}",
+            started.elapsed()
+        );
+
+        // Scenario 3: Proxy stalls -> no_proxy wave launches concurrently after proxy_direct_race_delay and wins.
+        let started_proxy = tokio::time::Instant::now();
+        let (hit3, ver3) = race_update_endpoint_checks(
+            &endpoints,
+            true,
+            Duration::from_millis(40),
+            Duration::from_millis(120),
+            Duration::from_secs(5),
+            tokio::time::Instant::now() + Duration::from_secs(5),
+            move |_ep, use_proxy, _timeout| async move {
+                if use_proxy {
+                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    Ok(None)
+                } else {
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                    Ok(Some("1.0.81".to_string()))
+                }
+            },
+        )
+        .await
+        .expect("concurrent no_proxy wave must beat hanging proxy");
+        assert_eq!(hit3.host_str(), Some("static.luchikey.com"));
+        assert_eq!(ver3.as_deref(), Some("1.0.81"));
+        assert!(
+            started_proxy.elapsed() < Duration::from_secs(1),
+            "concurrent direct race must finish rapidly, elapsed={:?}",
+            started_proxy.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn wait_for_any_inflight_download_wakes_immediately_when_guard_drops() {
+        let guard = try_begin_download(Some("1.0.81")).expect("acquire download guard");
+        assert!(is_downloading());
+
+        let started = tokio::time::Instant::now();
+        let waiter =
+            tokio::spawn(async { wait_for_any_inflight_download(Duration::from_secs(5)).await });
+
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        drop(guard);
+
+        let _ = waiter.await.unwrap();
+        assert!(!is_downloading());
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "wait_for_any_inflight_download must wake on guard drop, elapsed={:?}",
+            started.elapsed()
+        );
     }
 }

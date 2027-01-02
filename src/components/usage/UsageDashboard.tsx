@@ -681,6 +681,7 @@ export function UsageDashboard({
   // DeepSeek Harness（Web 与 Desktop 的会话用量合并记在 dsh 下）在 Desktop 显示时也算，
   // 当前选中的即使被隐藏也留着，免得筛选状态无处可见
   const { data: settings } = useSettingsQuery();
+  // A-01: 默认 liveProbe = false（仅读已安装缓存 + appOrder，不触发 11 条探测 IPC）
   const { orderedApps } = useAppDisplayOrder(settings, i18n?.language);
   const filterApps = useMemo(() => {
     const visible = resolveVisibleApps(settings);

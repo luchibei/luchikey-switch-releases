@@ -181,7 +181,76 @@ struct WarmAccountManagers {
     claude: crate::services::claude_account::ClaudeAccountManager,
 }
 
+/// 计算启动阶段后台 Skill 自愈与孤儿暂存清理的门控结果：
+/// `(repair_agy_skill_links, clean_orphaned_copy_staging)`。
+/// 孤儿暂存清理面向全部应用，只要 `Feature::Skills.enabled()` 开启就必须执行，不依赖 AGY 或同步方式。
+fn should_run_startup_skill_cleanup(
+    sync_method: crate::services::skill::SyncMethod,
+    skills_enabled: bool,
+    agy_skills_enabled: bool,
+) -> (bool, bool) {
+    let repair_agy =
+        sync_method != crate::services::skill::SyncMethod::Symlink && agy_skills_enabled;
+    (repair_agy, skills_enabled)
+}
+
+struct WarmOAuthManagers {
+    codex_oauth: crate::proxy::providers::codex_oauth_auth::CodexOAuthManager,
+    xai_oauth: crate::proxy::providers::xai_oauth_auth::XaiOAuthManager,
+}
+
 impl WarmAccountManagers {
+    fn load_parallel_with_oauth(
+        data_dir: std::path::PathBuf,
+        oauth_tx: std::sync::mpsc::SyncSender<WarmOAuthManagers>,
+        warmup_tx: std::sync::mpsc::SyncSender<Self>,
+    ) {
+        use crate::proxy::providers::codex_oauth_auth::CodexOAuthManager;
+        use crate::proxy::providers::copilot_auth::CopilotAuthManager;
+        use crate::proxy::providers::xai_oauth_auth::XaiOAuthManager;
+        use crate::services::agy_account::AgyAccountManager;
+        use crate::services::claude_account::ClaudeAccountManager;
+        use crate::services::codebuddy_account::CodebuddyAccountManager;
+        use crate::services::grokbuild_desktop_account::GrokBuildDesktopAccountManager;
+        use crate::services::stepcode_account::StepCodeAccountManager;
+        use crate::services::workbuddy_account::WorkBuddyAccountManager;
+
+        std::thread::scope(|s| {
+            let codex_dir = data_dir.clone();
+            let codex_oauth = s.spawn(move || CodexOAuthManager::new(codex_dir));
+            let xai_dir = data_dir.clone();
+            let xai_oauth = s.spawn(move || XaiOAuthManager::new(xai_dir));
+            let copilot_dir = data_dir.clone();
+            let copilot = s.spawn(move || CopilotAuthManager::new(copilot_dir));
+            let agy_dir = data_dir.clone();
+            let agy = s.spawn(move || AgyAccountManager::new(agy_dir));
+            let workbuddy_dir = data_dir.clone();
+            let workbuddy = s.spawn(move || WorkBuddyAccountManager::new(workbuddy_dir));
+            let codebuddy_dir = data_dir.clone();
+            let codebuddy = s.spawn(move || CodebuddyAccountManager::new(codebuddy_dir));
+            let stepcode_dir = data_dir.clone();
+            let stepcode = s.spawn(move || StepCodeAccountManager::new(stepcode_dir));
+            let claude_dir = data_dir.clone();
+            let claude = s.spawn(move || ClaudeAccountManager::new(claude_dir));
+            let grokbuild_desktop = GrokBuildDesktopAccountManager::new(data_dir);
+
+            let _ = oauth_tx.send(WarmOAuthManagers {
+                codex_oauth: codex_oauth.join().expect("codex oauth manager warmup"),
+                xai_oauth: xai_oauth.join().expect("xai oauth manager warmup"),
+            });
+
+            let _ = warmup_tx.send(Self {
+                copilot: copilot.join().expect("copilot auth manager warmup"),
+                agy: agy.join().expect("agy account manager warmup"),
+                workbuddy: workbuddy.join().expect("workbuddy account manager warmup"),
+                grokbuild_desktop,
+                codebuddy: codebuddy.join().expect("codebuddy account manager warmup"),
+                stepcode: stepcode.join().expect("stepcode account manager warmup"),
+                claude: claude.join().expect("claude account manager warmup"),
+            });
+        })
+    }
+
     fn load_parallel(data_dir: std::path::PathBuf) -> Self {
         use crate::proxy::providers::copilot_auth::CopilotAuthManager;
         use crate::services::agy_account::AgyAccountManager;
@@ -1181,12 +1250,17 @@ pub fn run() {
 
             // 初始化数据库
             let app_config_dir = crate::config::get_app_config_dir();
-            // A10：趁 SQLite 初始化、启动导入与托盘装配期间在后台阻塞线程池并行预热 7 个账号管理器，
-            // 避免主 UI 线程串行同步读盘，同时确保 `setup()` 返回前全部 `app.manage` 零竞态落位。
+            // A10 / B-07：趁 SQLite 初始化、启动导入与托盘装配期间在后台阻塞线程池并行预热全部 9 个
+            // 账号管理器（含 Codex/xAI OAuth），避免主 UI 线程串行同步读盘，同时保证 `setup()` 返回前零竞态落位。
+            let (oauth_tx, oauth_rx) = std::sync::mpsc::sync_channel(1);
             let (warmup_tx, warmup_rx) = std::sync::mpsc::sync_channel(1);
             let warmup_data_dir = app_config_dir.clone();
             tauri::async_runtime::spawn_blocking(move || {
-                let _ = warmup_tx.send(WarmAccountManagers::load_parallel(warmup_data_dir));
+                WarmAccountManagers::load_parallel_with_oauth(
+                    warmup_data_dir,
+                    oauth_tx,
+                    warmup_tx,
+                );
             });
             let db_path = app_config_dir.join("cc-switch.db");
             let json_path = app_config_dir.join("config.json");
@@ -1360,7 +1434,17 @@ pub fn run() {
                 log::warn!("✗ Failed to run DB-aware managed_apps migration: {e}");
             }
 
-            let app_state = AppState::new(db);
+            let app_state = match oauth_rx.recv() {
+                Ok(warm_oauth) => AppState::new_with_oauth_managers(
+                    db,
+                    Arc::new(warm_oauth.codex_oauth),
+                    Arc::new(tokio::sync::RwLock::new(warm_oauth.xai_oauth)),
+                ),
+                Err(error) => {
+                    log::warn!("后台预热 Codex/xAI OAuth 管理器异常，回退同步加载: {error}");
+                    AppState::new(db)
+                }
+            };
 
             // 设置 AppHandle 用于代理故障转移时的 UI 更新
             app_state.proxy_service.set_app_handle(app.handle().clone());
@@ -1445,72 +1529,79 @@ pub fn run() {
             if crate::scope::app_enabled(&AppType::Codex) {
                 let db_for_codex_history_migration = app_state.db.clone();
                 let app_handle_for_codex_history_migration = app.handle().clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    match crate::codex_history_migration::maybe_migrate_codex_third_party_history_provider_bucket(
-                        &db_for_codex_history_migration,
-                    ) {
-                        Ok(outcome) => {
-                            if let Some(reason) = outcome.skipped_reason {
-                                log::debug!("○ Codex history provider bucket migration skipped: {reason}");
-                            } else {
-                                log::info!(
-                                    "✓ Codex history provider bucket migration completed: sources={}, jsonl_files={}, state_rows={}",
-                                    outcome.source_provider_ids.len(),
-                                    outcome.migrated_jsonl_files,
-                                    outcome.migrated_state_rows
-                                );
+                // B-07：错峰 2.5s 启动 Codex 历史分桶迁移，避免与冷启动首屏 IPC 争抢磁盘 I/O 与数据库锁。
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(2500)).await;
+                    if is_app_exiting() {
+                        return;
+                    }
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        match crate::codex_history_migration::maybe_migrate_codex_third_party_history_provider_bucket(
+                            &db_for_codex_history_migration,
+                        ) {
+                            Ok(outcome) => {
+                                if let Some(reason) = outcome.skipped_reason {
+                                    log::debug!("○ Codex history provider bucket migration skipped: {reason}");
+                                } else {
+                                    log::info!(
+                                        "✓ Codex history provider bucket migration completed: sources={}, jsonl_files={}, state_rows={}",
+                                        outcome.source_provider_ids.len(),
+                                        outcome.migrated_jsonl_files,
+                                        outcome.migrated_state_rows
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                log::warn!("✗ Codex history provider bucket migration failed: {e}");
                             }
                         }
-                        Err(e) => {
-                            log::warn!("✗ Codex history provider bucket migration failed: {e}");
-                        }
-                    }
 
-                    match crate::codex_history_migration::maybe_migrate_codex_provider_template_bucket(
-                        &db_for_codex_history_migration,
-                    ) {
-                        Ok(outcome) => {
-                            if let Some(reason) = outcome.skipped_reason {
-                                log::debug!("○ Codex provider template bucket migration skipped: {reason}");
-                            } else if !outcome.migrated_provider_ids.is_empty() {
-                                log::info!(
-                                    "✓ Codex provider template bucket migration completed: providers={}",
-                                    outcome.migrated_provider_ids.len()
-                                );
+                        match crate::codex_history_migration::maybe_migrate_codex_provider_template_bucket(
+                            &db_for_codex_history_migration,
+                        ) {
+                            Ok(outcome) => {
+                                if let Some(reason) = outcome.skipped_reason {
+                                    log::debug!("○ Codex provider template bucket migration skipped: {reason}");
+                                } else if !outcome.migrated_provider_ids.is_empty() {
+                                    log::info!(
+                                        "✓ Codex provider template bucket migration completed: providers={}",
+                                        outcome.migrated_provider_ids.len()
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                log::warn!("✗ Codex provider template bucket migration failed: {e}");
                             }
                         }
-                        Err(e) => {
-                            log::warn!("✗ Codex provider template bucket migration failed: {e}");
-                        }
-                    }
 
-                    // 旧版官方路由桶（cc-switch-official）迁回 openai，须在统一迁移之前：
-                    // 开关开着时，紧接着的统一迁移会把它们按正常流程带进 custom。
-                    match crate::codex_history_migration::maybe_migrate_codex_legacy_official_history_to_openai_bucket() {
-                        Ok(outcome) => {
-                            if let Some(reason) = outcome.skipped_reason {
-                                log::debug!("○ Codex legacy official history bucket migration skipped: {reason}");
-                            } else {
-                                log::info!(
-                                    "✓ Codex legacy official history bucket migration completed: jsonl_files={}, state_rows={}",
-                                    outcome.migrated_jsonl_files,
-                                    outcome.migrated_state_rows
-                                );
+                        // 旧版官方路由桶（cc-switch-official）迁回 openai，须在统一迁移之前：
+                        // 开关开着时，紧接着的统一迁移会把它们按正常流程带进 custom。
+                        match crate::codex_history_migration::maybe_migrate_codex_legacy_official_history_to_openai_bucket() {
+                            Ok(outcome) => {
+                                if let Some(reason) = outcome.skipped_reason {
+                                    log::debug!("○ Codex legacy official history bucket migration skipped: {reason}");
+                                } else {
+                                    log::info!(
+                                        "✓ Codex legacy official history bucket migration completed: jsonl_files={}, state_rows={}",
+                                        outcome.migrated_jsonl_files,
+                                        outcome.migrated_state_rows
+                                    );
+                                }
+                            }
+                            Err(e) => {
+                                log::warn!("✗ Codex legacy official history bucket migration failed: {e}");
                             }
                         }
-                        Err(e) => {
-                            log::warn!("✗ Codex legacy official history bucket migration failed: {e}");
-                        }
-                    }
 
-                    // 中转站控制台写过的分组（LuchiKey 版）和统一会话开关的官方历史，并入共享的
-                    // custom 组。LuchiKey 版：Codex 开着时不改会话文件，等它退出再迁（上游这里
-                    // 直接迁统一会话历史，不看 Codex 开没开；本版本这个开关默认开，影响面更大）。
-                    // 两个迁移都自门控：live 没选 custom、没有要迁的线程时直接跳过。
-                    crate::codex_history_migration::schedule_codex_history_migration(
-                        app_handle_for_codex_history_migration,
-                    );
-
+                        // 中转站控制台写过的分组（LuchiKey 版）和统一会话开关的官方历史，并入共享的
+                        // custom 组。LuchiKey 版：Codex 开着时不改会话文件，等它退出再迁（上游这里
+                        // 直接迁统一会话历史，不看 Codex 开没开；本版本这个开关默认开，影响面更大）。
+                        // 两个迁移都自门控：live 没选 custom、没有要迁的线程时直接跳过。
+                        crate::codex_history_migration::schedule_codex_history_migration(
+                            app_handle_for_codex_history_migration,
+                        );
+                    })
+                    .await;
                 });
             }
 
@@ -1528,141 +1619,155 @@ pub fn run() {
             }
 
             // 1.6 - 4. 非首屏必需的多应用磁盘扫描与首次导入（累加模式应用供应商、OMO/OMO Slim、
-            // MCP、Prompts）移至后台 spawn_blocking 并发执行，完成后刷新托盘并 emit 事件。
+            // MCP、Prompts）错峰 1.5s 后移至后台 spawn_blocking 并发执行，完成后刷新托盘并 emit 事件，
+            // 避免 0ms 并发启动与首屏 IPC 争抢 SQLite 写锁与磁盘 I/O。
             {
                 let bg_state = app_state.clone();
                 let bg_app = app.handle().clone();
-                tauri::async_runtime::spawn_blocking(move || {
-                    use std::sync::atomic::{AtomicBool, Ordering};
-                    let any_changed = AtomicBool::new(false);
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+                    if is_app_exiting() {
+                        return;
+                    }
+                    let _ = tauri::async_runtime::spawn_blocking(move || {
+                        use std::sync::atomic::{AtomicBool, Ordering};
+                        let any_changed = AtomicBool::new(false);
 
-                    // S3：WorkBuddy 版本探测门控 `app_enabled(WorkBuddy)` 并移出主线程，
-                    // 仍严格排在累加式应用（含 WorkBuddy models.json）导入之前。
-                    if crate::scope::app_enabled(&AppType::WorkBuddy) {
-                        if let Some(edition) = crate::workbuddy_config::init_edition_from_installed()
-                        {
-                            log::info!(
-                                "✓ Detected installed WorkBuddy edition: {}",
-                                edition.display_name()
-                            );
+                        // S3：WorkBuddy 版本探测门控 `app_enabled(WorkBuddy)` 并移出主线程，
+                        // 仍严格排在累加式应用（含 WorkBuddy models.json）导入之前。
+                        if crate::scope::app_enabled(&AppType::WorkBuddy) {
+                            if let Some(edition) =
+                                crate::workbuddy_config::init_edition_from_installed()
+                            {
+                                log::info!(
+                                    "✓ Detected installed WorkBuddy edition: {}",
+                                    edition.display_name()
+                                );
+                            }
                         }
-                    }
 
-                    std::thread::scope(|s| {
-                        // 1.6. 自动同步累加模式应用的原生 providers 到数据库（按启用名单门控）
-                        s.spawn(|| {
-                            for app_type in crate::scope::enabled_apps() {
-                                match crate::services::provider::import_additive_providers_from_live(
-                                    &bg_state,
-                                    &app_type,
-                                ) {
-                                    None => {}
-                                    Some(Ok(count)) if count > 0 => {
-                                        any_changed.store(true, Ordering::Relaxed);
-                                        log::info!(
-                                            "✓ Synced {count} {} provider(s) from live config",
+                        std::thread::scope(|s| {
+                            // 1.6. 自动同步累加模式应用的原生 providers 到数据库（按启用名单门控）
+                            s.spawn(|| {
+                                for app_type in crate::scope::enabled_apps() {
+                                    match crate::services::provider::import_additive_providers_from_live(
+                                        &bg_state,
+                                        &app_type,
+                                    ) {
+                                        None => {}
+                                        Some(Ok(count)) if count > 0 => {
+                                            any_changed.store(true, Ordering::Relaxed);
+                                            log::info!(
+                                                "✓ Synced {count} {} provider(s) from live config",
+                                                app_type.display_name()
+                                            );
+                                        }
+                                        Some(Ok(_)) => log::debug!(
+                                            "○ No {} provider changes from live config",
                                             app_type.display_name()
-                                        );
+                                        ),
+                                        Some(Err(e)) => log::warn!(
+                                            "✗ Failed to import {} providers: {e}",
+                                            app_type.display_name()
+                                        ),
                                     }
-                                    Some(Ok(_)) => log::debug!(
-                                        "○ No {} provider changes from live config",
-                                        app_type.display_name()
-                                    ),
-                                    Some(Err(e)) => log::warn!(
-                                        "✗ Failed to import {} providers: {e}",
-                                        app_type.display_name()
-                                    ),
                                 }
-                            }
-                        });
+                            });
 
-                        // 2. OMO / OMO Slim 配置导入
-                        s.spawn(|| {
-                            if !crate::scope::app_enabled(&AppType::OpenCode) {
-                                return;
-                            }
-                            let (has_omo, has_omo_slim) = bg_state
-                                .db
-                                .get_all_providers(&AppType::OpenCode)
-                                .map(|providers| {
-                                    let omo = providers
-                                        .values()
-                                        .any(|p| p.category.as_deref() == Some("omo"));
-                                    let slim = providers
-                                        .values()
-                                        .any(|p| p.category.as_deref() == Some("omo-slim"));
-                                    (omo, slim)
-                                })
-                                .unwrap_or((true, true));
-                            if !has_omo {
-                                match crate::services::OmoService::import_from_local(
+                            // 2. OMO / OMO Slim 配置导入
+                            s.spawn(|| {
+                                if !crate::scope::app_enabled(&AppType::OpenCode) {
+                                    return;
+                                }
+                                let (has_omo, has_omo_slim) = bg_state
+                                    .db
+                                    .get_all_providers(&AppType::OpenCode)
+                                    .map(|providers| {
+                                        let omo = providers
+                                            .values()
+                                            .any(|p| p.category.as_deref() == Some("omo"));
+                                        let slim = providers
+                                            .values()
+                                            .any(|p| p.category.as_deref() == Some("omo-slim"));
+                                        (omo, slim)
+                                    })
+                                    .unwrap_or((true, true));
+                                if !has_omo {
+                                    match crate::services::OmoService::import_from_local(
+                                        &bg_state,
+                                        &crate::services::omo::STANDARD,
+                                    ) {
+                                        Ok(provider) => {
+                                            any_changed.store(true, Ordering::Relaxed);
+                                            log::info!(
+                                                "✓ Imported OMO config from local as provider '{}'",
+                                                provider.name
+                                            );
+                                        }
+                                        Err(AppError::OmoConfigNotFound) => {
+                                            log::debug!("○ No OMO config to import");
+                                        }
+                                        Err(e) => {
+                                            log::warn!("✗ Failed to import OMO config from local: {e}");
+                                        }
+                                    }
+                                }
+                                if !has_omo_slim {
+                                    match crate::services::OmoService::import_from_local(
+                                        &bg_state,
+                                        &crate::services::omo::SLIM,
+                                    ) {
+                                        Ok(provider) => {
+                                            any_changed.store(true, Ordering::Relaxed);
+                                            log::info!(
+                                                "✓ Imported OMO Slim config from local as provider '{}'",
+                                                provider.name
+                                            );
+                                        }
+                                        Err(AppError::OmoConfigNotFound) => {
+                                            log::debug!("○ No OMO Slim config to import");
+                                        }
+                                        Err(e) => {
+                                            log::warn!(
+                                                "✗ Failed to import OMO Slim config from local: {e}"
+                                            );
+                                        }
+                                    }
+                                }
+                            });
+
+                            // 3. 导入 MCP 服务器配置（表空时触发，按 Feature::Mcp 与启用名单门控）
+                            s.spawn(|| {
+                                let was_empty = bg_state.db.is_mcp_table_empty().unwrap_or(false);
+                                crate::services::mcp::McpService::import_when_empty(&bg_state);
+                                if was_empty && !bg_state.db.is_mcp_table_empty().unwrap_or(true) {
+                                    any_changed.store(true, Ordering::Relaxed);
+                                }
+                            });
+
+                            // 4. 导入提示词文件（表空时触发，按 Feature::Prompts 与启用名单门控）
+                            s.spawn(|| {
+                                let was_empty =
+                                    bg_state.db.is_prompts_table_empty().unwrap_or(false);
+                                crate::services::prompt::PromptService::import_when_empty(
                                     &bg_state,
-                                    &crate::services::omo::STANDARD,
-                                ) {
-                                    Ok(provider) => {
-                                        any_changed.store(true, Ordering::Relaxed);
-                                        log::info!(
-                                            "✓ Imported OMO config from local as provider '{}'",
-                                            provider.name
-                                        );
-                                    }
-                                    Err(AppError::OmoConfigNotFound) => {
-                                        log::debug!("○ No OMO config to import");
-                                    }
-                                    Err(e) => {
-                                        log::warn!("✗ Failed to import OMO config from local: {e}");
-                                    }
+                                );
+                                if was_empty
+                                    && !bg_state.db.is_prompts_table_empty().unwrap_or(true)
+                                {
+                                    any_changed.store(true, Ordering::Relaxed);
                                 }
-                            }
-                            if !has_omo_slim {
-                                match crate::services::OmoService::import_from_local(
-                                    &bg_state,
-                                    &crate::services::omo::SLIM,
-                                ) {
-                                    Ok(provider) => {
-                                        any_changed.store(true, Ordering::Relaxed);
-                                        log::info!(
-                                            "✓ Imported OMO Slim config from local as provider '{}'",
-                                            provider.name
-                                        );
-                                    }
-                                    Err(AppError::OmoConfigNotFound) => {
-                                        log::debug!("○ No OMO Slim config to import");
-                                    }
-                                    Err(e) => {
-                                        log::warn!(
-                                            "✗ Failed to import OMO Slim config from local: {e}"
-                                        );
-                                    }
-                                }
-                            }
+                            });
                         });
 
-                        // 3. 导入 MCP 服务器配置（表空时触发，按 Feature::Mcp 与启用名单门控）
-                        s.spawn(|| {
-                            let was_empty = bg_state.db.is_mcp_table_empty().unwrap_or(false);
-                            crate::services::mcp::McpService::import_when_empty(&bg_state);
-                            if was_empty && !bg_state.db.is_mcp_table_empty().unwrap_or(true) {
-                                any_changed.store(true, Ordering::Relaxed);
-                            }
-                        });
-
-                        // 4. 导入提示词文件（表空时触发，按 Feature::Prompts 与启用名单门控）
-                        s.spawn(|| {
-                            let was_empty = bg_state.db.is_prompts_table_empty().unwrap_or(false);
-                            crate::services::prompt::PromptService::import_when_empty(&bg_state);
-                            if was_empty && !bg_state.db.is_prompts_table_empty().unwrap_or(true) {
-                                any_changed.store(true, Ordering::Relaxed);
-                            }
-                        });
-                    });
-
-                    if any_changed.load(Ordering::Relaxed) {
-                        crate::tray::refresh_tray_menu(&bg_app);
-                    }
-                    if let Err(e) = bg_app.emit("luchikey://startup-import-completed", ()) {
-                        log::debug!("Emit startup-import-completed failed: {e}");
-                    }
+                        if any_changed.load(Ordering::Relaxed) {
+                            crate::tray::refresh_tray_menu(&bg_app);
+                        }
+                        if let Err(e) = bg_app.emit("luchikey://startup-import-completed", ()) {
+                            log::debug!("Emit startup-import-completed failed: {e}");
+                        }
+                    })
+                    .await;
                 });
             }
 
@@ -2000,11 +2105,14 @@ pub fn run() {
             {
                 let db = app.state::<AppState>().db.clone();
                 crate::proxy::http_client::set_proxy_port(db.get_configured_proxy_listen_port());
-                let relay_origin = app
+                let relay_account_for_warm = app
                     .state::<commands::RelayAccountState>()
                     .0
                     .as_ref()
                     .ok()
+                    .cloned();
+                let relay_origin = relay_account_for_warm
+                    .as_ref()
                     .map(|account| account.effective_origin().to_string());
                 let startup_guard = crate::relay_account::begin_http_client_startup_init();
 
@@ -2017,6 +2125,18 @@ pub fn run() {
                         }
                     }
                 });
+
+                // A-04：等待全局 HTTP 客户端就绪后，若已记住登录则后台并发竞速最优镜像并预刷新令牌，
+                // 避免首屏业务查询在主域黑洞时串行卡在 7s POST /auth/refresh 超时。
+                if let Some(account) = relay_account_for_warm {
+                    tauri::async_runtime::spawn(async move {
+                        crate::relay_account::wait_http_client_startup_ready().await;
+                        if is_app_exiting() {
+                            return;
+                        }
+                        account.warm_cold_start_session().await;
+                    });
+                }
             }
 
             // 自动更新：开关打开时后台定时检查并下载新版本（装不装由用户确认）
@@ -2072,23 +2192,31 @@ pub fn run() {
                 crate::tray::mark_startup_settled(&app_handle);
                 // 旧版 AGY 读不了链接进 skills 目录的技能，后台把链接修复为真实目录
                 // （用户选了「只用软链接」或 Skills/AGY 未启用时不动）。
-                if crate::settings::get_skill_sync_method()
-                    != crate::services::skill::SyncMethod::Symlink
-                    && crate::scope::Feature::Skills.enabled_for(&AppType::Agy)
-                {
+                // 上次复制 Skill 时中途退出留下的暂存目录面向全部应用，只要 Skills 功能启用即清理。
+                let (repair_agy_skill_links, clean_orphaned_skill_staging) =
+                    should_run_startup_skill_cleanup(
+                        crate::settings::get_skill_sync_method(),
+                        crate::scope::Feature::Skills.enabled(),
+                        crate::scope::Feature::Skills.enabled_for(&AppType::Agy),
+                    );
+                if repair_agy_skill_links || clean_orphaned_skill_staging {
                     let db_for_agy_skills = state.db.clone();
                     tauri::async_runtime::spawn_blocking(move || {
-                        match crate::services::SkillService::repair_agy_skill_links(
-                            &db_for_agy_skills,
-                        ) {
-                            Ok(count) if count > 0 => {
-                                log::info!("✓ AGY Skill 链接自愈完成，共修复 {count} 个");
+                        if repair_agy_skill_links {
+                            match crate::services::SkillService::repair_agy_skill_links(
+                                &db_for_agy_skills,
+                            ) {
+                                Ok(count) if count > 0 => {
+                                    log::info!("✓ AGY Skill 链接自愈完成，共修复 {count} 个");
+                                }
+                                Ok(_) => {}
+                                Err(e) => log::warn!("AGY Skill 链接自愈失败: {e}"),
                             }
-                            Ok(_) => {}
-                            Err(e) => log::warn!("AGY Skill 链接自愈失败: {e}"),
                         }
-                        // 上次复制 Skill 时中途退出留下的暂存目录
-                        crate::services::SkillService::remove_orphaned_copy_staging();
+                        if clean_orphaned_skill_staging {
+                            // 上次复制 Skill 时中途退出留下的暂存目录
+                            crate::services::SkillService::remove_orphaned_copy_staging();
+                        }
                     });
                 }
                 // Codex 官方做路由、发布了 Stack 模型时，官方模型列表过期就在后台刷新。
@@ -2156,39 +2284,54 @@ pub fn run() {
                             crate::settings::get_settings().session_auto_sync_enabled
                                 && crate::scope::Feature::Usage.enabled()
                         };
-                        if !backfill && !scans() {
+                        let should_scan = scans();
+                        if !backfill && !should_scan {
                             return;
                         }
-                        let _guard = crate::services::session_usage::session_sync_mutex()
-                            .lock()
-                            .await;
-                        let task = tauri::async_runtime::spawn_blocking(move || {
-                            if backfill {
-                                if let Err(error) = db.backfill_missing_usage_costs() {
-                                    log::warn!("Usage cost startup backfill failed: {error}");
+                        let db_for_activity = db.clone();
+                        let scan_ran = {
+                            let _guard = crate::services::session_usage::session_sync_mutex()
+                                .lock()
+                                .await;
+                            let task = tauri::async_runtime::spawn_blocking(move || {
+                                if backfill {
+                                    if let Err(error) = db.backfill_missing_usage_costs() {
+                                        log::warn!("Usage cost startup backfill failed: {error}");
+                                    }
+                                }
+                                let run_scan = scans();
+                                let result = if run_scan {
+                                    crate::services::session_usage::sync_all_unlocked(&db)
+                                } else {
+                                    crate::services::session_usage::SessionSyncResult::default()
+                                };
+                                // 仅在启动回填或实际导入了新行后回收 SQLite 页缓存，
+                                // 避免每 10 分钟空转把热页缓存驱逐掉。
+                                if backfill || result.imported > 0 {
+                                    db.shrink_memory();
+                                }
+                                (run_scan, result)
+                            });
+                            match task.await {
+                                Ok((run_scan, result)) => {
+                                    if !result.errors.is_empty() {
+                                        log::warn!(
+                                            "Session usage sync completed with {} error(s)",
+                                            result.errors.len()
+                                        );
+                                    }
+                                    run_scan
+                                }
+                                Err(error) => {
+                                    log::warn!("Session usage blocking task failed: {error}");
+                                    false
                                 }
                             }
-                            let result = if scans() {
-                                crate::services::session_usage::sync_all_unlocked(&db)
-                            } else {
-                                crate::services::session_usage::SessionSyncResult::default()
-                            };
-                            // 仅在启动回填或实际导入了新行后回收 SQLite 页缓存，
-                            // 避免每 10 分钟空转把热页缓存驱逐掉。
-                            if backfill || result.imported > 0 {
-                                db.shrink_memory();
-                            }
-                            result
-                        });
-                        match task.await {
-                            Ok(result) if !result.errors.is_empty() => {
-                                log::warn!(
-                                    "Session usage sync completed with {} error(s)",
-                                    result.errors.len()
-                                );
-                            }
-                            Ok(_) => {}
-                            Err(error) => log::warn!("Session usage blocking task failed: {error}"),
+                        };
+                        if scan_ran {
+                            crate::services::agent_activity::schedule_background_sync(
+                                db_for_activity,
+                            );
                         }
                     }
 
@@ -2361,6 +2504,7 @@ pub fn run() {
             commands::restart_app,
             commands::restart_app_to_recover,
             commands::install_update_and_restart,
+            commands::control_update_drain,
             commands::get_auto_update_status,
             commands::download_app_update,
             commands::check_app_update_available,
@@ -4350,6 +4494,52 @@ MimeType=x-scheme-handler/luchikey;x-scheme-handler/ccswitch-other;
         assert!(
             wait_pos < startup_pos,
             "wait_http_client_startup_ready() must complete before mode::controller::startup() so early proxy requests never bypass global_proxy_url"
+        );
+    }
+
+    #[test]
+    fn should_run_startup_skill_cleanup_decouples_orphaned_staging_from_agy() {
+        use crate::services::skill::SyncMethod;
+
+        // 默认 LuchiKey 配置（Skills 开、Agy 未启用）：仍必须清理残留暂存目录，但不修 AGY 链接
+        assert_eq!(
+            super::should_run_startup_skill_cleanup(SyncMethod::Auto, true, false),
+            (false, true)
+        );
+        assert_eq!(
+            super::should_run_startup_skill_cleanup(SyncMethod::Symlink, true, true),
+            (false, true)
+        );
+        assert_eq!(
+            super::should_run_startup_skill_cleanup(SyncMethod::Copy, true, true),
+            (true, true)
+        );
+        // Skills 功能整体关闭时两者均不跑
+        assert_eq!(
+            super::should_run_startup_skill_cleanup(SyncMethod::Auto, false, false),
+            (false, false)
+        );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn warm_account_managers_parallel_loads_oauth_and_seven_managers() {
+        let home = crate::test_support::TestHome::new();
+        let data_dir = home.path().join(".luchikey-switch");
+        let (oauth_tx, oauth_rx) = std::sync::mpsc::sync_channel(1);
+        let (warmup_tx, warmup_rx) = std::sync::mpsc::sync_channel(1);
+        super::WarmAccountManagers::load_parallel_with_oauth(data_dir, oauth_tx, warmup_tx);
+
+        let warm_oauth = oauth_rx.recv().expect("receive warmed oauth managers");
+        let _warm_accounts = warmup_rx.recv().expect("receive warmed 7 account managers");
+        let db = std::sync::Arc::new(crate::database::Database::memory().expect("memory db"));
+        let state = crate::store::AppState::new_with_oauth_managers(
+            db,
+            std::sync::Arc::new(warm_oauth.codex_oauth),
+            std::sync::Arc::new(tokio::sync::RwLock::new(warm_oauth.xai_oauth)),
+        );
+        assert!(
+            tauri::async_runtime::block_on(state.codex_oauth_manager.list_accounts()).is_empty()
         );
     }
 }

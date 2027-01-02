@@ -191,6 +191,14 @@ export function resolveSelectableYears(
 }
 
 /**
+ * 1 月里默认打开哪一年取决于上一年有没有记录，必须先等可选年份查完；
+ * 2–12 月默认必为当年，可直接并行拉取年份与报告数据。
+ */
+export function needsYearsForDefaultYear(nowMs: number = Date.now()): boolean {
+  return new Date(nowMs).getMonth() === 0;
+}
+
+/**
  * 默认打开哪一年：1 月里上一年有记录就先看上一年（新一年才几天数据，
  * 而年度报告正是在这时候被打开），其余时候看最新一年。
  */

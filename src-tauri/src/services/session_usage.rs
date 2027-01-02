@@ -102,7 +102,7 @@ pub(crate) type SyncCursors = HashMap<String, SyncCursor>;
 /// 空表回退意味着全量重导，被剪的旧条目会在下次 rollup 时再次累加进汇总，
 /// 永久放大统计。
 pub(crate) fn load_sync_cursors(db: &Database) -> Result<SyncCursors, AppError> {
-    let conn = lock_conn!(db.conn);
+    let conn = lock_conn!(*db.read_conn());
     let mut stmt = conn
         .prepare(
             "SELECT file_path, last_modified, last_line_offset, last_synced_at, last_byte_offset,
@@ -243,7 +243,6 @@ pub fn sync_all_unlocked(db: &Database) -> SessionSyncResult {
     let result = run_sync_steps(db, &steps);
     notify_sync_result(&result);
     record_sync_completed(chrono::Utc::now().timestamp_millis());
-    crate::services::agent_activity::sync(db);
     result
 }
 

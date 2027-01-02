@@ -21,7 +21,12 @@ import {
 } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { useTranslation } from "react-i18next";
-import { WindowControlsContext } from "@/components/shell/AppPageHeader";
+import {
+  ChromePlacementContext,
+  STRIP_CONTROLS_ATTR,
+  TITLE_STRIP,
+  WindowControlsContext,
+} from "@/components/shell/AppPageHeader";
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -33,7 +38,10 @@ import { useTauriEvent } from "@/hooks/useTauriEvent";
 import { cn } from "@/lib/utils";
 import { isTextEditableTarget } from "@/utils/domUtils";
 import { extractErrorMessage } from "@/utils/errorUtils";
-import { resolveDefaultYear } from "./annualReportModel";
+import {
+  needsYearsForDefaultYear,
+  resolveDefaultYear,
+} from "./annualReportModel";
 import { resolveAnnualScreens } from "./screens";
 import { PosterPanel } from "./screens/PosterPanel";
 import {
@@ -79,6 +87,7 @@ export function AnnualReportModal({
   const headingId = useId();
   const contentRef = useRef<HTMLDivElement>(null);
   const windowControls = useContext(WindowControlsContext);
+  const inStrip = useContext(ChromePlacementContext) === "strip";
   const regular = useSyncExternalStore(subscribeResize, isRegularWindow);
 
   const { years, isLoading: yearsLoading } = useAnnualReportYears(open);
@@ -91,14 +100,18 @@ export function AnnualReportModal({
   const [screenIndex, setScreenIndex] = useState(0);
   const [posterOpen, setPosterOpen] = useState(false);
 
-  // 等可选年份查到再取报告：1 月的默认年份要看上一年有没有记录，先取就取错年了
+  // 1 月默认年份取决于上一年有没有记录，需等可选年份查完；2–12 月默认必为当年，年份与报告并行拉取
+  const waitForYears = pickedYear === null && needsYearsForDefaultYear();
   const {
     data,
     error,
     isLoading: reportLoading,
     refetch,
-  } = useAnnualReportData(selectedYear, open && !yearsLoading);
-  const isLoading = yearsLoading || reportLoading;
+  } = useAnnualReportData(
+    selectedYear,
+    open && (!waitForYears || !yearsLoading),
+  );
+  const isLoading = (waitForYears && yearsLoading) || reportLoading;
 
   // 升级后马上打开报告时，后台可能还在数命令和提交。取数时赶上扫描的那份报告，
   // 扫描一结束就重取；其余只标记过期，开着的报告不必每轮同步都重查整年。
@@ -331,15 +344,34 @@ export function AnnualReportModal({
           {(windowControls || DRAG_REGION_ENABLED) && (
             <div
               data-tauri-drag-region
-              className="absolute inset-x-0 top-0 h-9 group-data-[density=compact]/report:h-7"
-              style={DRAG_REGION_STYLE}
+              className={cn(
+                "absolute inset-x-0 top-0",
+                !inStrip && "h-9 group-data-[density=compact]/report:h-7",
+              )}
+              style={
+                inStrip
+                  ? { height: TITLE_STRIP.height, ...DRAG_REGION_STYLE }
+                  : DRAG_REGION_STYLE
+              }
             />
           )}
-          {windowControls && (
-            <div className="annual-window-controls absolute right-4 top-3 z-10 flex items-center gap-1">
-              {windowControls}
-            </div>
-          )}
+          {windowControls &&
+            (inStrip ? (
+              <div
+                {...STRIP_CONTROLS_ATTR}
+                className="annual-window-controls absolute top-0 z-10 flex items-center gap-1"
+                style={{
+                  height: TITLE_STRIP.height,
+                  insetInlineEnd: TITLE_STRIP.controlsInset,
+                }}
+              >
+                {windowControls}
+              </div>
+            ) : (
+              <div className="annual-window-controls absolute right-4 top-3 z-10 flex items-center gap-1">
+                {windowControls}
+              </div>
+            ))}
 
           <div
             className={cn(

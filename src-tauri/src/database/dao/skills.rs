@@ -60,7 +60,7 @@ impl Database {
 
     /// 获取所有已安装的 Skills
     pub fn get_all_installed_skills(&self) -> Result<IndexMap<String, InstalledSkill>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let mut stmt = conn
             .prepare(&format!("{INSTALLED_SKILL_SELECT} ORDER BY name ASC"))
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -79,7 +79,7 @@ impl Database {
 
     /// 获取单个已安装的 Skill
     pub fn get_installed_skill(&self, id: &str) -> Result<Option<InstalledSkill>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let mut stmt = conn
             .prepare(&format!("{INSTALLED_SKILL_SELECT} WHERE id = ?1"))
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -227,7 +227,7 @@ impl Database {
 
     /// 获取所有 Skill 仓库
     pub fn get_skill_repos(&self) -> Result<Vec<SkillRepo>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let mut stmt = conn
             .prepare(
                 "SELECT owner, name, branch, enabled, host FROM skill_repos ORDER BY owner ASC, name ASC",

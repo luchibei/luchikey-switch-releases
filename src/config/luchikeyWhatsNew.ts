@@ -15,6 +15,50 @@ export interface LuchiKeyWhatsNewEntry {
 export const LUCHIKEY_WHATS_NEW: Readonly<
   Record<string, LuchiKeyWhatsNewEntry>
 > = {
+  "1.0.81": {
+    version: "1.0.81",
+    items: [
+      {
+        title: {
+          zh: "启动、切页与大列表全面提速",
+          "zh-TW": "啟動、切頁與大列表全面提速",
+          en: "Faster Startup, Tab Switching & Large Lists",
+        },
+        detail: {
+          zh: "首页、设置页、会话管理与供应商编辑弹窗按需拆包，最高减重 87%；切页启用平滑过渡与悬停预加载，彻底告别白屏闪烁；系统托盘复用缓存并并行拉取，热开秒出；用量明细长列表启用虚拟滚动，热力图与密钥/会话搜索丝滑不卡顿。",
+          "zh-TW":
+            "首頁、設定頁、工作階段管理與供應商編輯彈窗按需拆包，最高減重 87%；切頁啟用平滑過渡與懸停預載，徹底告別白屏閃爍；系統匣複用快取並並行拉取，熱開秒出；用量明細長列表啟用虛擬捲動，熱力圖與金鑰/工作階段搜尋流暢不卡頓。",
+          en: "Splits heavy views (Home, Settings, Sessions, and Provider editors) by up to 87%, adds hover route preloading with flicker-free transitions, removes redundant tray waterfall refreshes, virtualizes long usage logs, and defers session/key search filtering.",
+        },
+      },
+      {
+        title: {
+          zh: "数据库读写分离、代理断网自愈与更新提速",
+          "zh-TW": "資料庫讀寫分離、代理斷網自癒與更新提速",
+          en: "Read/Write DB Separation, Proxy Self-Healing & Faster Updates",
+        },
+        detail: {
+          zh: "高频只读查询切换独立读连接，年度活动后台扫描与手动用量刷新解耦不再互相锁死；休眠唤醒或切换网络时自动清理单供应商代理死连接池，代理报错精准提示中文排查步骤；冷启动自动并发择优刷新登录态、多镜像更新竞速提速，等待活跃请求排空支持实时倒计时与取消/立即安装；已开控制台窗口直接聚焦不再重载冲毁表单，深色首帧告别白闪。",
+          "zh-TW":
+            "高頻唯讀查詢切換獨立讀連線，年度活動背景掃描與手動用量重新整理徹底解耦不再互相鎖死；休眠喚醒或切換網路時自動清理單供應商代理死連線池，代理報錯精準提示中文排查步驟；冷啟動自動並發擇優刷新登入態、多鏡像更新競速提速，等待活躍請求排空支援即時倒數與取消/立即安裝；已開控制台視窗直接聚焦不再重載沖毀表單，深色首幀告別白閃。",
+          en: "Moves high-frequency reads to the dedicated SQLite read connection, decouples background activity scans from manual usage sync, clears stale per-provider proxy pools on network changes with clear Chinese diagnostics, races update mirrors with cancelable/forceable drain progress, warms relay sessions on cold start, and refocuses open console windows without reloading or dark-mode white flashes.",
+        },
+      },
+      {
+        title: {
+          zh: "年度报告视觉融合、高缩放适配与无障碍升级",
+          "zh-TW": "年度報告視覺融合、高縮放適配與無障礙升級",
+          en: "Annual Report Polish, High-Zoom Layout & Accessibility",
+        },
+        detail: {
+          zh: "年度报告入口融入 LuchiKey 藏青蓝胶囊风格并在失焦窗口暂停动画；弹窗补齐 Windows 贴角窗口三键、系统高对比度支持及 115%–125% 缩放自适应，海报改为单次无损 PNG 缓存；同步修复窄窗顶栏防裁切、代理密码显隐按钮键盘可达性、深色嵌套弹窗边框对比度与教程正文焦点环。",
+          "zh-TW":
+            "年度報告入口融入 LuchiKey 藏青藍膠囊風格並在失焦視窗暫停動畫；彈窗補齊 Windows 貼角視窗三鍵、系統高對比支援及 115%–125% 縮放自適應，海報改為單次無損 PNG 快取；同步修復窄窗頂欄防裁切、代理密碼顯隱按鈕鍵盤可達性、深色嵌套彈窗邊框對比度與教學正文焦點環。",
+          en: "Aligns the Annual Report button with the navy capsule shell (pausing animations when unfocused), adds corner window controls, high-contrast rules, 115%–125% zoom layout fixes, and cached single-pass lossless PNG poster rendering; also fixes narrow title-bar overflow, proxy password button keyboard access, dark dialog border contrast, and guide focus rings.",
+        },
+      },
+    ],
+  },
   "1.0.80": {
     version: "1.0.80",
     items: [

@@ -312,7 +312,7 @@ export function DesktopGuideDialog({
               aria-labelledby={tabId}
               tabIndex={0}
               data-testid={`lk-guide-panel-${current.id}`}
-              className="min-h-0 flex-auto overflow-y-auto px-6 py-5 focus:outline-none"
+              className="min-h-0 flex-auto overflow-y-auto px-6 py-5 focus:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--lk-link)]"
             >
               <figure
                 data-testid="lk-guide-chapter-hero"

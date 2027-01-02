@@ -123,7 +123,7 @@ impl Database {
         &self,
         app_type: &AppType,
     ) -> Result<Vec<FailoverQueueItem>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
 
         let mut stmt = conn
             .prepare(

@@ -92,13 +92,63 @@
   outline: none;
 }
 
-/* 软件自绘的窗口按钮用的是主题灰，在彩色底上看不清 */
-.annual-report .annual-window-controls button {
+/* 软件自绘的窗口按钮用的是主题灰，在彩色底上看不清；Windows 关闭钮保留系统红底白字悬停 */
+.annual-report .annual-window-controls button,
+:root
+  .annual-report
+  .annual-window-controls[data-window-controls="strip"][data-caption="windows"]
+  > button {
   border-radius: 0;
   color: var(--ar-ink);
 }
 
-.annual-report .annual-window-controls button:hover {
+.annual-report .annual-window-controls button:hover:not([data-window-close]),
+:root
+  .annual-report
+  .annual-window-controls[data-window-controls="strip"][data-caption="windows"]
+  > button:hover:not([data-window-close]) {
   background: var(--ar-ink);
   color: var(--ar-paper);
+}
+
+.annual-report .annual-window-controls button[data-window-close]:hover,
+:root
+  .annual-report
+  .annual-window-controls[data-window-controls="strip"][data-caption="windows"]
+  > button[data-window-close]:hover {
+  background: var(--lk-win-close-hover, #c42b1c);
+  color: var(--lk-win-close-fg, #ffffff);
+}
+
+/* Windows 高对比度主题：主按钮、章节页码、关闭按钮与数据条/矩阵块补齐边框与激活高亮 */
+@media (forced-colors: active) {
+  .annual-report button {
+    border: 1px solid ButtonText;
+  }
+
+  .annual-report button[aria-current="page"],
+  .annual-report button[aria-pressed="true"] {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+
+  .annual-report .annual-window-controls button {
+    border: 1px solid transparent;
+  }
+
+  .annual-report .annual-window-controls button:hover,
+  .annual-report .annual-window-controls button[data-window-close]:hover {
+    forced-color-adjust: none;
+    background: Highlight;
+    color: HighlightText;
+    border-color: Highlight;
+  }
+
+  .annual-report [role="img"] > div,
+  .annual-report [role="img"] > span {
+    forced-color-adjust: none;
+    border: 1px solid CanvasText;
+  }
 }

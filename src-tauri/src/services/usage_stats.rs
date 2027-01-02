@@ -2270,7 +2270,7 @@ impl Database {
         start_date: Option<i64>,
         end_date: Option<i64>,
     ) -> Result<UsageHourDistribution, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
 
         let mut detail = SqlWhere::default();
         if let Some(start) = start_date {

@@ -133,7 +133,7 @@ export function DelayedRouteSkeleton({
           className,
         )}
       >
-        <div className="flex items-center gap-2.5 rounded-full border border-border/70 bg-card/95 px-4 py-2 text-caption text-fg-2 shadow-sm backdrop-blur-md">
+        <div className="flex items-center gap-2.5 rounded-full border border-border/70 bg-card/95 px-4 py-2 text-caption text-fg-2 shadow-sm backdrop-blur-md [@media(prefers-reduced-transparency:reduce)]:bg-card [@media(prefers-reduced-transparency:reduce)]:backdrop-blur-none">
           <span
             aria-hidden="true"
             className="h-2 w-2 rounded-full bg-primary/70 motion-safe:animate-pulse motion-reduce:animate-none"

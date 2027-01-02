@@ -28,6 +28,15 @@ import { reportFrontendError } from "../lib/frontendLogger";
 import { extractErrorMessage } from "../utils/errorUtils";
 import { notifyBackgroundTaskFailed } from "../lib/backgroundTaskNotice";
 import { toast } from "../lib/toast";
+import {
+  createDrainProgressStore,
+  UPDATE_DRAIN_PROGRESS_EVENT,
+  UpdateDrainProgressStoreContext,
+  useUpdateDrainProgress as useUpdateDrainProgressFromStore,
+  type UpdateDrainProgress,
+} from "./updateDrainStore";
+
+export { UPDATE_DRAIN_PROGRESS_EVENT, type UpdateDrainProgress };
 
 interface UpdateContextValue {
   // 更新状态
@@ -68,6 +77,9 @@ interface UpdateContextValue {
   /** 当前安装包的下载字节进度（独立 Context 下发；保留可选字段兼容测试 mock） */
   downloadProgress?: DownloadProgress | null;
   clearDownloadProgress: () => void;
+  /** 等待活跃请求排空的实时进度（独立 Context 下发；保留可选字段兼容测试 mock） */
+  drainProgress?: UpdateDrainProgress | null;
+  clearDrainProgress?: () => void;
   /** 重新向后端要一次自动更新状态（开关改动后调用） */
   refreshAutoUpdate: () => Promise<void>;
   /** 立刻在后台检查并下载（开关打开时调用）；默认 silent=true 失败不弹红字 toast */
@@ -208,15 +220,22 @@ export function UpdateProvider({
   const [downloadRequested, setDownloadRequested] = useState(false);
   const [isInstalling, setIsInstallingState] = useState(false);
   const isInstallingRef = useRef(false);
-  const setIsInstalling = useCallback((installing: boolean) => {
-    isInstallingRef.current = installing;
-    setIsInstallingState(installing);
-  }, []);
-  // 下载进度与活跃连接数放入独立外部 store：高频字节进度与 5s 连接数抖动不再触发 App 根树重渲染
+  // 下载进度、排空倒计时与活跃连接数放入独立外部 store：高频进度与 1s/5s 抖动不再触发 App 根树重渲染
   const progressStore = useMemo(() => createDownloadProgressStore(), []);
   const activeConnectionsStore = useMemo(
     () => createActiveConnectionsStore(),
     [],
+  );
+  const drainProgressStore = useMemo(() => createDrainProgressStore(), []);
+  const setIsInstalling = useCallback(
+    (installing: boolean) => {
+      isInstallingRef.current = installing;
+      setIsInstallingState(installing);
+      if (!installing) {
+        drainProgressStore.set(null);
+      }
+    },
+    [drainProgressStore],
   );
 
   const effectiveVersion =
@@ -231,6 +250,10 @@ export function UpdateProvider({
   const clearDownloadProgress = useCallback(() => {
     progressStore.set(null);
   }, [progressStore]);
+
+  const clearDrainProgress = useCallback(() => {
+    drainProgressStore.set(null);
+  }, [drainProgressStore]);
 
   const refreshAutoUpdate = useCallback(async () => {
     if (!enabled) return;
@@ -304,6 +327,7 @@ export function UpdateProvider({
     let unlistenReady: (() => void) | undefined;
     let unlistenProgress: (() => void) | undefined;
     let unlistenConfirmInstall: (() => void) | undefined;
+    let unlistenDrainProgress: (() => void) | undefined;
     let disposed = false;
     // 载荷为 null：下好的版本被撤回，提示收起并同步清掉旧更新状态
     listen<ReadyUpdate | null>(UPDATE_READY_EVENT, (event) => {
@@ -365,13 +389,47 @@ export function UpdateProvider({
       })
       .catch((err) => reportFrontendError("监听托盘更新确认事件失败:", err));
 
+    listen<UpdateDrainProgress>(UPDATE_DRAIN_PROGRESS_EVENT, (event) => {
+      const payload = event.payload;
+      if (!payload || typeof payload !== "object") return;
+      const activeRequests =
+        typeof payload.activeRequests === "number" &&
+        Number.isFinite(payload.activeRequests)
+          ? Math.max(0, Math.floor(payload.activeRequests))
+          : 0;
+      const elapsedSecs =
+        typeof payload.elapsedSecs === "number" &&
+        Number.isFinite(payload.elapsedSecs)
+          ? Math.max(0, Math.floor(payload.elapsedSecs))
+          : 0;
+      const timeoutSecs =
+        typeof payload.timeoutSecs === "number" &&
+        Number.isFinite(payload.timeoutSecs)
+          ? Math.max(0, Math.floor(payload.timeoutSecs))
+          : 0;
+      activeConnectionsStore.set(activeRequests);
+      drainProgressStore.set({ activeRequests, elapsedSecs, timeoutSecs });
+    })
+      .then((fn) => {
+        if (disposed) fn();
+        else unlistenDrainProgress = fn;
+      })
+      .catch((err) => reportFrontendError("监听更新排空进度事件失败:", err));
+
     return () => {
       disposed = true;
       unlistenReady?.();
       unlistenProgress?.();
       unlistenConfirmInstall?.();
+      unlistenDrainProgress?.();
     };
-  }, [enabled, refreshAutoUpdate, progressStore, activeConnectionsStore]);
+  }, [
+    enabled,
+    refreshAutoUpdate,
+    progressStore,
+    activeConnectionsStore,
+    drainProgressStore,
+  ]);
 
   const isCheckingRef = useRef(false);
   const lastCheckOkAtRef = useRef(0);
@@ -505,7 +563,8 @@ export function UpdateProvider({
     setIsDismissed(false);
     setReadyUpdate(null);
     progressStore.set(null);
-  }, [progressStore]);
+    drainProgressStore.set(null);
+  }, [progressStore, drainProgressStore]);
 
   // 应用启动时自动检查更新
   useEffect(() => {
@@ -596,6 +655,8 @@ export function UpdateProvider({
       setIsInstalling,
       downloadProgress: null,
       clearDownloadProgress,
+      drainProgress: null,
+      clearDrainProgress,
       refreshAutoUpdate,
       startAutoDownload,
     }),
@@ -619,6 +680,7 @@ export function UpdateProvider({
       isInstalling,
       setIsInstalling,
       clearDownloadProgress,
+      clearDrainProgress,
       refreshAutoUpdate,
       startAutoDownload,
     ],
@@ -630,11 +692,20 @@ export function UpdateProvider({
         <UpdateActiveConnectionsStoreContext.Provider
           value={activeConnectionsStore}
         >
-          {children}
+          <UpdateDrainProgressStoreContext.Provider value={drainProgressStore}>
+            {children}
+          </UpdateDrainProgressStoreContext.Provider>
         </UpdateActiveConnectionsStoreContext.Provider>
       </UpdateDownloadProgressStoreContext.Provider>
     </UpdateContext.Provider>
   );
+}
+
+/** 仅消费等待活跃请求排空的 1s 倒计时进度，避免更新排空期间带动整个外壳重渲染。 */
+export function useUpdateDrainProgress(): UpdateDrainProgress | null {
+  const storeValue = useUpdateDrainProgressFromStore();
+  const optionalUpdate = useContext(UpdateContext);
+  return storeValue ?? optionalUpdate?.drainProgress ?? null;
 }
 
 /** 仅消费安装包字节下载进度，避免下载期间带动整个外壳重渲染。 */

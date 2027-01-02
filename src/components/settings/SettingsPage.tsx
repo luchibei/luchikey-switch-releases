@@ -1,4 +1,6 @@
 import {
+  lazy,
+  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -36,12 +38,7 @@ import type { SettingsSection } from "@/lib/navigation";
 import { AppPageHeader } from "@/components/shell/AppPageHeader";
 import { DirectoryInput } from "@/components/settings/DirectorySettings";
 import { ImportExportSection } from "@/components/settings/ImportExportSection";
-import { BackupListSection } from "@/components/settings/BackupListSection";
-import { WebdavSyncSection } from "@/components/settings/WebdavSyncSection";
-import { EditionAboutSection } from "@/components/luchikey/EditionAboutSection";
-import { NetworkSelfCheckPanel } from "@/components/luchikey/NetworkSelfCheckPanel";
 import { isFeatureEnabled } from "@/config/features";
-import { RoutingSection } from "@/components/settings/sections/RoutingSection";
 import { PrivacyFilterConfigPanel } from "@/components/settings/PrivacyFilterConfigPanel";
 import { GlobalProxySettings } from "@/components/settings/GlobalProxySettings";
 import { IpDiagnostics } from "@/components/settings/IpDiagnostics";
@@ -52,6 +49,32 @@ import {
   getDirtyDirectoryApps,
 } from "@/components/settings/sections/AppConfigSection";
 import { AppConfigSideNav } from "@/components/settings/sections/AppConfigSideNav";
+
+const LazyBackupListSection = lazy(() =>
+  import("@/components/settings/BackupListSection").then((m) => ({
+    default: m.BackupListSection,
+  })),
+);
+const LazyWebdavSyncSection = lazy(() =>
+  import("@/components/settings/WebdavSyncSection").then((m) => ({
+    default: m.WebdavSyncSection,
+  })),
+);
+const LazyEditionAboutSection = lazy(() =>
+  import("@/components/luchikey/EditionAboutSection").then((m) => ({
+    default: m.EditionAboutSection,
+  })),
+);
+const LazyNetworkSelfCheckPanel = lazy(() =>
+  import("@/components/luchikey/NetworkSelfCheckPanel").then((m) => ({
+    default: m.NetworkSelfCheckPanel,
+  })),
+);
+const LazyRoutingSection = lazy(() =>
+  import("@/components/settings/sections/RoutingSection").then((m) => ({
+    default: m.RoutingSection,
+  })),
+);
 import { DIRECTORY_APPS, type DirectoryAppId } from "@/config/directoryApps";
 import { cn } from "@/lib/utils";
 import {
@@ -145,6 +168,7 @@ export function SettingsPage({
   } = useImportExport({ onImportSuccess });
 
   const [showRestartPrompt, setShowRestartPrompt] = useState(false);
+  // A-01: 默认 liveProbe = false（仅读已安装缓存 + appOrder，不触发 11 条探测 IPC）
   const {
     orderedApps: orderedAppConfigs,
     installedApps: installedAppConfigs,
@@ -603,7 +627,7 @@ export function SettingsPage({
           />
         );
       case "routing":
-        return <RoutingSection onOpenApp={onOpenApp} />;
+        return <LazyRoutingSection onOpenApp={onOpenApp} />;
       case "network":
         return (
           <>
@@ -618,7 +642,9 @@ export function SettingsPage({
                 <GlobalProxySettings />
               </div>
             </SettingsBlock>
-            <NetworkSelfCheckPanel variant="card" />
+            <Suspense fallback={null}>
+              <LazyNetworkSelfCheckPanel variant="card" />
+            </Suspense>
             <IpDiagnostics />
           </>
         );
@@ -693,12 +719,14 @@ export function SettingsPage({
               }}
             >
               <div className="rounded-panel border border-border bg-surface p-5">
-                <BackupListSection
-                  backupIntervalHours={settings.backupIntervalHours}
-                  backupRetainCount={settings.backupRetainCount}
-                  backupMaxTotalMb={settings.backupMaxTotalMb}
-                  onSettingsChange={(updates) => handleAutoSave(updates)}
-                />
+                <Suspense fallback={null}>
+                  <LazyBackupListSection
+                    backupIntervalHours={settings.backupIntervalHours}
+                    backupRetainCount={settings.backupRetainCount}
+                    backupMaxTotalMb={settings.backupMaxTotalMb}
+                    onSettingsChange={(updates) => handleAutoSave(updates)}
+                  />
+                </Suspense>
               </div>
             </SettingsBlock>
             <SettingsBlock
@@ -709,12 +737,14 @@ export function SettingsPage({
               }}
             >
               <div className="rounded-panel border border-border bg-surface p-5">
-                <WebdavSyncSection
-                  config={settings.webdavSync}
-                  s3Config={settings.s3Sync}
-                  settings={settings}
-                  onAutoSave={handleAutoSave}
-                />
+                <Suspense fallback={null}>
+                  <LazyWebdavSyncSection
+                    config={settings.webdavSync}
+                    s3Config={settings.s3Sync}
+                    settings={settings}
+                    onAutoSave={handleAutoSave}
+                  />
+                </Suspense>
               </div>
             </SettingsBlock>
             <SettingsBlock
@@ -768,7 +798,7 @@ export function SettingsPage({
         return (
           // LuchiKey 版始终渲染定制关于页：已将检查更新、下载安装重启与自动更新开关集成在内，
           // 不切回硬编码上游 CC Switch Logo / Star / GitHub Releases 的 AboutSection。
-          <EditionAboutSection
+          <LazyEditionAboutSection
             isPortable={isPortable}
             autoUpdateEnabled={settings?.autoUpdateEnabled ?? false}
             usageEnabled={isFeatureEnabled(settings ?? savedSettings, "usage")}
@@ -805,7 +835,21 @@ export function SettingsPage({
             <SettingsBody
               className={showAppConfigNav ? "app-config-body" : undefined}
             >
-              {renderSection()}
+              <Suspense
+                fallback={
+                  <div
+                    role="status"
+                    className="flex min-h-[160px] items-center justify-center"
+                  >
+                    <Loader2
+                      aria-hidden="true"
+                      className="h-6 w-6 motion-safe:animate-spin text-fg-3"
+                    />
+                  </div>
+                }
+              >
+                {renderSection()}
+              </Suspense>
             </SettingsBody>
           )}
         </div>

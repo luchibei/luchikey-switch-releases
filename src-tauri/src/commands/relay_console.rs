@@ -7,8 +7,12 @@ use tauri::{AppHandle, State};
 use crate::commands::RelayAccountState;
 
 /// 打开中转站控制台窗口（已经开着就切过去）。`path` 是站内路径，如 `/keys`；`title` 是
-/// 当前语言的窗口标题。已登录时优先通过 `StudioTarget::Console` 一次性换票免密进入，
-/// 网关不支持或申请失败时静默降级为原控制台地址。
+/// 当前语言的窗口标题。
+///
+/// 安全护栏：始终先执行 `run_pending_console_clear` 完成切号隔离清理。在确认无待清切号、
+/// 无新 `path`、代理与源站均未变更且窗口已打开时，直接 0ms `reveal` 聚焦而不发换票请求或
+/// 触发重载（避免冲毁表单/充值页）；其余场景通过 `StudioTarget::Console` 3–4s 短超时换票
+/// 免密进入，超时或不支持时静默降级直开健康镜像。
 #[tauri::command]
 pub async fn open_relay_console(
     app: AppHandle,
@@ -16,7 +20,7 @@ pub async fn open_relay_console(
     path: Option<String>,
     title: Option<String>,
 ) -> Result<(), String> {
-    let sso_url = match relay_state.0.as_ref() {
+    let expected_origin = match relay_state.0.as_ref() {
         Ok(account) => {
             let app_for_clear = app.clone();
             if let Err(e) = account
@@ -34,9 +38,38 @@ pub async fn open_relay_console(
                     "切号后清理控制台数据失败，为防止会话串号已取消打开，请关闭占用后重试: {e}"
                 ));
             }
+            Some(account.effective_origin().to_string())
+        }
+        Err(_) => None,
+    };
+
+    let has_new_path = path
+        .as_deref()
+        .is_some_and(|value| !value.trim().is_empty());
+    if !has_new_path {
+        let app_for_focus = app.clone();
+        let title_for_focus = title.clone();
+        let origin_for_focus = expected_origin.clone();
+        let focused = tauri::async_runtime::spawn_blocking(move || {
+            crate::relay_console::try_focus_existing(
+                &app_for_focus,
+                origin_for_focus.as_deref(),
+                None,
+                title_for_focus.as_deref(),
+            )
+        })
+        .await
+        .map_err(|e| format!("聚焦控制台任务失败: {e}"))?;
+        if focused {
+            return Ok(());
+        }
+    }
+
+    let sso_url = match relay_state.0.as_ref() {
+        Ok(account) => {
             let url = account.console_handoff_url(path.as_deref()).await;
             if url.is_none() {
-                // 冷启动未登录或 SSO 不可用时，先探测最优镜像域再打开控制台，避免卡在死默认域。
+                // 冷启动未登录、换票超时或 SSO 不可用时，先探测最优镜像域再打开控制台，避免卡在死默认域。
                 account.ensure_preferred_origin().await;
             }
             url

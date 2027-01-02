@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import {
@@ -260,6 +260,11 @@ export function formatUsageTrendTokenTickLabel(
 }
 
 const AXIS_TICK = { fill: "var(--text-3)", fontSize: 11 };
+const CHART_MARGIN = { top: 6, right: 0, left: 0, bottom: 0 };
+const BAR_CURSOR = { fill: "var(--bg-subtle)" };
+const AREA_CURSOR = { stroke: "var(--text-3)", strokeDasharray: "3 3" };
+const AREA_SINGLE_DOT = { r: 3 };
+const AREA_ACTIVE_DOT = { r: 4 };
 
 /**
  * 量容器宽度给图表用，不用 Recharts 的 ResponsiveContainer / responsive：它们在 ResizeObserver 回调里排一次异步渲染，
@@ -297,13 +302,24 @@ export function UsageTrendChart({
   // 柱形图 / 曲线面积图在用量「设置」里选
   const { data: settings } = useSettingsQuery();
   const chartType = resolveTrendChartType(settings?.usageDisplay);
-  const { startDate, endDate } = resolveUsageRange(range);
   const { data: trends, isLoading } = useUsageTrends(
     range,
     { appType, providerName, model },
     {
       refetchInterval: refreshIntervalMs > 0 ? refreshIntervalMs : false,
     },
+  );
+  // 稳定范围时间锚点：仅在 range 条件或 trends 刷新时重算，避免缩放/悬停重渲染每秒漂移导致 chartData 失效
+  const { startDate, endDate } = useMemo(
+    () => resolveUsageRange(range),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [
+      range.preset,
+      range.customStartDate,
+      range.customEndDate,
+      range.liveEndTime,
+      trends,
+    ],
   );
 
   const durationSeconds = Math.max(endDate - startDate, 0);
@@ -329,6 +345,22 @@ export function UsageTrendChart({
     [trends, isHourly, dateLocale, startDate, endDate],
   );
 
+  // O(1) 横轴刻度查表，替代每次绘制线性 Array.find
+  const xTickLabelMap = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const point of chartData) {
+      map.set(point.xKey, point.label);
+    }
+    return map;
+  }, [chartData]);
+  const formatXTick = useCallback(
+    (value: unknown) => {
+      const key = String(value);
+      return xTickLabelMap.get(key) ?? key;
+    },
+    [xTickLabelMap],
+  );
+
   // 单指标：图只画指标条选中的那一个，单 Y 轴，标题和 tooltip 跟着走。
   const metricLabel = {
     cost: t("usage.trend.cost"),
@@ -337,21 +369,27 @@ export function UsageTrendChart({
     hitRate: t("usage.cacheHitRate"),
   }[metric];
 
-  const formatMetric = (value: unknown) => {
-    if (metric === "cost") return money(value, 4);
-    if (metric === "hitRate") {
-      const rate = parseFiniteNumber(value);
-      return rate == null ? "—" : formatHitRatePercent(rate);
-    }
-    return fmtInt(value, dateLocale);
-  };
-  const formatYTick = (value: unknown) => {
-    if (metric === "cost") return moneyTick(value);
-    // 下限常是 95% 这类，中间刻度会落在 97.5%，留一位小数
-    if (metric === "hitRate")
-      return `${+((Number(value) || 0) * 100).toFixed(1)}%`;
-    return formatUsageTrendTokenTickLabel(value, tokenTickFormatter);
-  };
+  const formatMetric = useCallback(
+    (value: unknown) => {
+      if (metric === "cost") return money(value, 4);
+      if (metric === "hitRate") {
+        const hitRate = parseFiniteNumber(value);
+        return hitRate == null ? "—" : formatHitRatePercent(hitRate);
+      }
+      return fmtInt(value, dateLocale);
+    },
+    [metric, money, dateLocale],
+  );
+  const formatYTick = useCallback(
+    (value: unknown) => {
+      if (metric === "cost") return moneyTick(value);
+      // 下限常是 95% 这类，中间刻度会落在 97.5%，留一位小数
+      if (metric === "hitRate")
+        return `${+((Number(value) || 0) * 100).toFixed(1)}%`;
+      return formatUsageTrendTokenTickLabel(value, tokenTickFormatter);
+    },
+    [metric, moneyTick, tokenTickFormatter],
+  );
 
   const hitRateFloor = useMemo(
     () => hitRateAxisFloor(chartData.map((point) => point.hitRate)),
@@ -361,32 +399,36 @@ export function UsageTrendChart({
   const Chart = chartType === "bar" ? BarChart : AreaChart;
   const [chartBoxRef, chartWidth] = useContainerWidth();
   // 成本先换算成显示币种再画，Y 轴才会按这个币种挑整齐的刻度。
-  const dataKey =
-    metric === "cost"
-      ? (point: UsageTrendChartPoint) =>
-          point.cost == null ? null : point.cost * rate
-      : metric;
+  const costDataKey = useCallback(
+    (point: UsageTrendChartPoint) =>
+      point.cost == null ? null : point.cost * rate,
+    [rate],
+  );
+  const dataKey = metric === "cost" ? costDataKey : metric;
 
-  const renderTooltip = ({ active, payload }: any) => {
-    if (!active || !payload || payload.length === 0) return null;
-    const point = payload[0]?.payload as UsageTrendChartPoint | undefined;
-    const heading = point?.tooltipLabel ?? point?.label ?? "";
-    return (
-      <div className="rounded-[8px] border border-border bg-surface px-3 py-2 text-caption text-fg-1 shadow-v7-md">
-        <p className="mb-1 font-semibold">{heading}</p>
-        <div className="flex items-center gap-2 tabular-nums">
-          <span
-            aria-hidden="true"
-            className="h-2 w-2 rounded-[2px] bg-chart-usage"
-          />
-          <span className="text-fg-2">{metricLabel}</span>
-          <span className="ms-auto ps-3">
-            {formatMetric(point ? point[metric] : payload[0]?.value)}
-          </span>
+  const renderTooltip = useCallback(
+    ({ active, payload }: any) => {
+      if (!active || !payload || payload.length === 0) return null;
+      const point = payload[0]?.payload as UsageTrendChartPoint | undefined;
+      const heading = point?.tooltipLabel ?? point?.label ?? "";
+      return (
+        <div className="rounded-[8px] border border-border bg-surface px-3 py-2 text-caption text-fg-1 shadow-v7-md">
+          <p className="mb-1 font-semibold">{heading}</p>
+          <div className="flex items-center gap-2 tabular-nums">
+            <span
+              aria-hidden="true"
+              className="h-2 w-2 rounded-[2px] bg-chart-usage"
+            />
+            <span className="text-fg-2">{metricLabel}</span>
+            <span className="ms-auto ps-3">
+              {formatMetric(point ? point[metric] : payload[0]?.value)}
+            </span>
+          </div>
         </div>
-      </div>
-    );
-  };
+      );
+    },
+    [formatMetric, metric, metricLabel],
+  );
 
   const titleId = embedded ? "usage-heatmap-trend-title" : "usage-trend-title";
 
@@ -430,7 +472,7 @@ export function UsageTrendChart({
             width={chartWidth}
             height={132}
             data={chartData}
-            margin={{ top: 6, right: 0, left: 0, bottom: 0 }}
+            margin={CHART_MARGIN}
           >
             <CartesianGrid
               vertical={false}
@@ -445,9 +487,7 @@ export function UsageTrendChart({
               tick={AXIS_TICK}
               tickMargin={6}
               minTickGap={12}
-              tickFormatter={(value) =>
-                formatUsageTrendTickLabel(String(value), chartData)
-              }
+              tickFormatter={formatXTick}
               allowDuplicatedCategory={false}
             />
             <YAxis
@@ -461,11 +501,7 @@ export function UsageTrendChart({
             />
             <Tooltip
               content={renderTooltip}
-              cursor={
-                chartType === "bar"
-                  ? { fill: "var(--bg-subtle)" }
-                  : { stroke: "var(--text-3)", strokeDasharray: "3 3" }
-              }
+              cursor={chartType === "bar" ? BAR_CURSOR : AREA_CURSOR}
             />
             {chartType === "bar" ? (
               <Bar
@@ -485,8 +521,8 @@ export function UsageTrendChart({
                 strokeWidth={2}
                 fill="var(--chart-usage)"
                 fillOpacity={0.16}
-                dot={chartData.length === 1 ? { r: 3 } : false}
-                activeDot={{ r: 4 }}
+                dot={chartData.length === 1 ? AREA_SINGLE_DOT : false}
+                activeDot={AREA_ACTIVE_DOT}
                 isAnimationActive={false}
               />
             )}

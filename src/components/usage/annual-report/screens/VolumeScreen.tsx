@@ -66,16 +66,16 @@ export function VolumeScreen({ report, headingId }: VolumeScreenProps) {
     >
       {/* 余下的高度按 1:2 分在大数字上下 */}
       <div className="grid h-full grid-cols-1 grid-rows-[1fr_auto_2fr_auto] pt-2 group-data-[density=compact]/report:pt-3">
-        <div className="row-start-2 flex items-end justify-between gap-12 group-data-[density=compact]/report:gap-7">
+        <div className="row-start-2 flex items-end justify-between gap-12 group-data-[density=compact]/report:gap-5">
           <HeroNumber
             value={total.number}
-            className="gap-4 [--hero-size:clamp(340px,26vw,400px)] [--hero-width:clamp(530px,44vw,640px)] group-data-[density=compact]/report:gap-3 group-data-[density=compact]/report:[--hero-size:330px] group-data-[density=compact]/report:[--hero-width:390px]"
+            className="min-w-0 gap-4 [--hero-size:clamp(340px,26vw,400px)] [--hero-width:clamp(530px,44vw,640px)] group-data-[density=compact]/report:gap-3 group-data-[density=compact]/report:[--hero-size:min(330px,40vh)] group-data-[density=compact]/report:[--hero-width:min(390px,46vw)]"
           >
-            <span className="text-[64px] font-bold leading-none group-data-[density=compact]/report:text-[52px]">
+            <span className="text-[64px] font-bold leading-none group-data-[density=compact]/report:text-[clamp(36px,5.5vw,52px)]">
               {total.unit}
             </span>
           </HeroNumber>
-          <div className="flex w-[404px] shrink-0 flex-col gap-5 group-data-[density=compact]/report:w-[352px] group-data-[density=compact]/report:gap-3.5">
+          <div className="flex w-[404px] shrink-0 flex-col gap-5 group-data-[density=compact]/report:w-[min(352px,42vw)] group-data-[density=compact]/report:min-w-0 group-data-[density=compact]/report:shrink group-data-[density=compact]/report:gap-3.5">
             <p className="text-balance text-[28px] font-bold leading-[1.4] group-data-[density=compact]/report:text-[22px]">
               {outputPer100 < 1
                 ? t("usage.annualReport.volume.headlineUnderOne", { cached })

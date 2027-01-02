@@ -90,7 +90,12 @@ describe("useAppDisplayOrder during asynchronous probes", () => {
       );
       const client = createTestQueryClient();
       const view = renderHook(
-        () => useAppDisplayOrder({ appOrder: ["claude", app], language: "en" }),
+        () =>
+          useAppDisplayOrder(
+            { appOrder: ["claude", app], language: "en" },
+            undefined,
+            { liveProbe: true },
+          ),
         {
           wrapper: ({ children }) => (
             <QueryClientProvider client={client}>
@@ -165,11 +170,15 @@ describe("useAppDisplayOrder during asynchronous probes", () => {
       })),
     );
     const client = createTestQueryClient();
-    const view = renderHook(() => useAppDisplayOrder({ language: "en" }), {
-      wrapper: ({ children }) => (
-        <QueryClientProvider client={client}>{children}</QueryClientProvider>
-      ),
-    });
+    const view = renderHook(
+      () =>
+        useAppDisplayOrder({ language: "en" }, undefined, { liveProbe: true }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
     await act(async () => checkToolUpdatesInBackground());
     await waitFor(() =>
       expect(view.result.current.installedApps).toContain("grokbuild"),
@@ -192,5 +201,32 @@ describe("useAppDisplayOrder during asynchronous probes", () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it("defaults liveProbe to false: uses cached installed order with zero IPC probes", async () => {
+    const { useAppDisplayOrder, writeInstalledAppsCache } = await import(
+      "@/hooks/useAppDisplayOrder"
+    );
+    writeInstalledAppsCache(
+      Object.fromEntries(APP_IDS.map((id) => [id, id === "codex"])),
+    );
+    const client = createTestQueryClient();
+    const view = renderHook(
+      () =>
+        useAppDisplayOrder({ appOrder: ["claude", "codex"], language: "en" }),
+      {
+        wrapper: ({ children }) => (
+          <QueryClientProvider client={client}>{children}</QueryClientProvider>
+        ),
+      },
+    );
+    expect(view.result.current.hasInstalledGrouping).toBe(true);
+    expect(view.result.current.installedApps).toEqual(["codex"]);
+    expect(view.result.current.orderedApps[0]).toBe("codex");
+    expect(mocks.listToolInstallations).not.toHaveBeenCalled();
+    expect(mocks.getToolVersions).not.toHaveBeenCalled();
+    expect(client.getQueryData(["agy-desktop-status"])).toBeUndefined();
+    expect(client.getQueryData(["dsh-desktop-status"])).toBeUndefined();
+    expect(client.getQueryData(["opencode-desktop-status"])).toBeUndefined();
   });
 });

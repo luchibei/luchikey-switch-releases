@@ -103,6 +103,7 @@ fn execute_network_change_refresh_sync(app_handle: Option<tauri::AppHandle>) {
     }
     clear_mirror_race_state();
     clear_direct_no_redirect_client();
+    clear_provider_client_caches();
 
     refresh_system_proxy();
 
@@ -1099,6 +1100,7 @@ pub fn apply_proxy(proxy_url: Option<&str>) -> Result<(), String> {
     drop(previous);
 
     super::hyper_client::clear_raw_pool();
+    clear_provider_client_caches();
     reset_prewarm_cooldowns();
     clear_mirror_race_state();
     super::ws::clear_ws_filtered_network();
@@ -1175,6 +1177,7 @@ fn refresh_if_system_proxy_changed_with_capture(capture: fn() -> SystemProxySnap
     drop(state);
     drop(previous);
     super::hyper_client::clear_raw_pool();
+    clear_provider_client_caches();
     reset_prewarm_cooldowns();
     clear_mirror_race_state();
     super::forwarder::reset_luchikey_domain_health();
@@ -1201,6 +1204,8 @@ pub fn refresh_system_proxy() {
     };
     if !rebuilt {
         clear_direct_no_redirect_client();
+        super::hyper_client::clear_raw_pool();
+        clear_provider_client_caches();
         bump_network_epoch();
     }
     clear_mirror_race_state();
@@ -1384,6 +1389,11 @@ pub(crate) async fn forwarder_route_for_provider_with_connect_async(
             if !wants_pooled_client(effective_proxy.as_deref()) {
                 return Ok((effective_proxy, None));
             }
+            if let Some(client) =
+                lookup_cached_provider_forwarder_client(&proxy, pool, fast_connect)
+            {
+                return Ok((effective_proxy, Some(client)));
+            }
             let client = tokio::task::spawn_blocking(move || {
                 cached_provider_forwarder_client(&proxy, pool, fast_connect)
             })
@@ -1496,6 +1506,7 @@ pub(crate) fn adopt_system_proxy_candidate(candidate: Client, generation: u64) {
     state.https_only = None;
     drop(state);
     super::hyper_client::clear_raw_pool();
+    clear_provider_client_caches();
     reset_prewarm_cooldowns();
     clear_mirror_race_state();
     super::ws::clear_ws_filtered_network();
@@ -1537,6 +1548,7 @@ pub(crate) fn adopt_system_proxy_no_redirect_candidate(
     state.https_only = None;
     drop(state);
     super::hyper_client::clear_raw_pool();
+    clear_provider_client_caches();
     reset_prewarm_cooldowns();
     clear_mirror_race_state();
     super::ws::clear_ws_filtered_network();
@@ -2261,6 +2273,10 @@ pub(crate) fn upstream_for_provider(
 /// 供应商级代理客户端缓存容量上限：避免测速/拉取模型试错时无限累积连接池
 const MAX_CACHED_PROVIDER_CLIENTS: usize = 32;
 
+/// 供应商代理缓存代际：在网络切换/代理刷新触发 `clear_provider_client_caches()` 时递增，
+/// 防止并发在途的冷构建写回旧连接池。
+static PROVIDER_CACHE_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 /// 按供应商代理缓存的客户端：同一代理地址复用连接池
 static PROVIDER_CLIENTS: OnceLock<std::sync::Mutex<std::collections::HashMap<String, Client>>> =
     OnceLock::new();
@@ -2269,6 +2285,62 @@ static PROVIDER_CLIENTS: OnceLock<std::sync::Mutex<std::collections::HashMap<Str
 static PROVIDER_NO_REDIRECT_CLIENTS: OnceLock<
     std::sync::Mutex<std::collections::HashMap<String, Client>>,
 > = OnceLock::new();
+
+#[derive(Default)]
+struct ProviderForwarderSlots {
+    regular: Option<Client>,
+    large: Option<Client>,
+    fast_regular: Option<Client>,
+    fast_large: Option<Client>,
+}
+
+impl ProviderForwarderSlots {
+    fn get(&self, pool: UploadPool, fast_connect: bool) -> Option<&Client> {
+        match (pool, fast_connect) {
+            (UploadPool::Regular, false) => self.regular.as_ref(),
+            (UploadPool::Large, false) => self.large.as_ref(),
+            (UploadPool::Regular, true) => self.fast_regular.as_ref(),
+            (UploadPool::Large, true) => self.fast_large.as_ref(),
+        }
+    }
+
+    fn slot_mut(&mut self, pool: UploadPool, fast_connect: bool) -> &mut Option<Client> {
+        match (pool, fast_connect) {
+            (UploadPool::Regular, false) => &mut self.regular,
+            (UploadPool::Large, false) => &mut self.large,
+            (UploadPool::Regular, true) => &mut self.fast_regular,
+            (UploadPool::Large, true) => &mut self.fast_large,
+        }
+    }
+}
+
+/// 清空全部单供应商代理连接池缓存（`PROVIDER_CLIENTS` / `PROVIDER_NO_REDIRECT_CLIENTS` /
+/// `PROVIDER_FORWARDER_CLIENTS`），避免切网、休眠唤醒或代理配置变化后继续复用半开死连接。
+pub fn clear_provider_client_caches() {
+    PROVIDER_CACHE_EPOCH.fetch_add(1, std::sync::atomic::Ordering::AcqRel);
+
+    let dropped_clients = PROVIDER_CLIENTS.get().map(|lock| {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    });
+    let dropped_no_redirect = PROVIDER_NO_REDIRECT_CLIENTS.get().map(|lock| {
+        let mut guard = lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    });
+    let dropped_forwarder = PROVIDER_FORWARDER_CLIENTS.get().map(|lock| {
+        let mut guard = lock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        std::mem::take(&mut *guard)
+    });
+    drop(dropped_clients);
+    drop(dropped_no_redirect);
+    drop(dropped_forwarder);
+}
 
 /// 按目标地址和供应商代理取客户端。
 ///
@@ -2293,12 +2365,15 @@ fn cached_client_in(
         }
     }
 
+    let epoch_before = PROVIDER_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire);
     let client = build(proxy)?;
-    if let Ok(mut clients) = cache.lock() {
-        if !clients.contains_key(proxy) && clients.len() >= MAX_CACHED_PROVIDER_CLIENTS {
-            clients.clear();
+    if PROVIDER_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire) == epoch_before {
+        if let Ok(mut clients) = cache.lock() {
+            if !clients.contains_key(proxy) && clients.len() >= MAX_CACHED_PROVIDER_CLIENTS {
+                clients.clear();
+            }
+            clients.insert(proxy.to_string(), client.clone());
         }
-        clients.insert(proxy.to_string(), client.clone());
     }
     Ok(client)
 }
@@ -2315,38 +2390,55 @@ fn cached_no_redirect_provider_client(proxy: &str) -> Result<Client, String> {
     })
 }
 
-/// 转发器专用、按供应商代理 + 连接池槽位缓存的不跟随重定向客户端
+/// 转发器专用、按供应商代理 + 连接池槽位缓存的不跟随重定向客户端（读锁热命中直返，冷构建写锁落盘）
 static PROVIDER_FORWARDER_CLIENTS: OnceLock<
-    std::sync::Mutex<std::collections::HashMap<(String, bool, bool), Client>>,
+    RwLock<std::collections::HashMap<String, ProviderForwarderSlots>>,
 > = OnceLock::new();
+
+fn lookup_cached_provider_forwarder_client(
+    proxy: &str,
+    pool: UploadPool,
+    fast_connect: bool,
+) -> Option<Client> {
+    PROVIDER_FORWARDER_CLIENTS
+        .get()
+        .and_then(|cache| cache.read().ok())
+        .and_then(|clients| {
+            clients
+                .get(proxy)
+                .and_then(|slot| slot.get(pool, fast_connect))
+                .cloned()
+        })
+}
 
 fn cached_provider_forwarder_client(
     proxy: &str,
     pool: UploadPool,
     fast_connect: bool,
 ) -> Result<Client, String> {
-    let key = (
-        proxy.to_string(),
-        matches!(pool, UploadPool::Large),
-        fast_connect,
-    );
-    let cache = PROVIDER_FORWARDER_CLIENTS.get_or_init(Default::default);
-    if let Ok(clients) = cache.lock() {
-        if let Some(client) = clients.get(&key) {
-            return Ok(client.clone());
-        }
+    if let Some(client) = lookup_cached_provider_forwarder_client(proxy, pool, fast_connect) {
+        return Ok(client);
     }
+
+    let epoch_before = PROVIDER_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire);
     let builder = if fast_connect {
         forwarder_fast_builder(pool)
     } else {
         forwarder_builder(pool)
     };
     let client = build_client_from(builder, Some(proxy))?;
-    if let Ok(mut clients) = cache.lock() {
-        if !clients.contains_key(&key) && clients.len() >= MAX_CACHED_PROVIDER_CLIENTS {
-            clients.clear();
+    if PROVIDER_CACHE_EPOCH.load(std::sync::atomic::Ordering::Acquire) == epoch_before {
+        let cache = PROVIDER_FORWARDER_CLIENTS.get_or_init(Default::default);
+        if let Ok(mut clients) = cache.write() {
+            if !clients.contains_key(proxy) && clients.len() >= MAX_CACHED_PROVIDER_CLIENTS {
+                clients.clear();
+            }
+            let slots = clients.entry(proxy.to_string()).or_default();
+            return Ok(slots
+                .slot_mut(pool, fast_connect)
+                .get_or_insert(client)
+                .clone());
         }
-        clients.insert(key, client.clone());
     }
     Ok(client)
 }
@@ -4995,5 +5087,74 @@ mod tests {
         )
         .expect("global proxy should win");
         assert_eq!(global_wins.as_deref(), Some("http://127.0.0.1:7890"));
+    }
+
+    #[tokio::test]
+    #[serial_test::serial]
+    async fn clear_provider_client_caches_clears_all_three_maps_on_proxy_and_network_refresh() {
+        let _env = test_support::SystemProxyEnv::enter();
+        apply_proxy(None).expect("reset global proxy");
+
+        let proxy = "http://127.0.0.1:28888";
+        let _ = cached_provider_client(proxy).expect("populate PROVIDER_CLIENTS");
+        let _ = cached_no_redirect_provider_client(proxy)
+            .expect("populate PROVIDER_NO_REDIRECT_CLIENTS");
+        let (effective, client) = forwarder_route_for_provider_with_connect_async(
+            "https://api.example.com/v1/messages",
+            Some(proxy),
+            UploadPool::Regular,
+            false,
+            |_| true,
+        )
+        .await
+        .expect("cold build provider forwarder client");
+        assert_eq!(effective.as_deref(), Some(proxy));
+        assert!(client.is_some());
+        assert!(
+            lookup_cached_provider_forwarder_client(proxy, UploadPool::Regular, false).is_some(),
+            "warm RwLock lookup must hit after cold build"
+        );
+
+        let counts = || {
+            let c1 = PROVIDER_CLIENTS
+                .get()
+                .and_then(|m| m.lock().ok())
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let c2 = PROVIDER_NO_REDIRECT_CLIENTS
+                .get()
+                .and_then(|m| m.lock().ok())
+                .map(|m| m.len())
+                .unwrap_or(0);
+            let c3 = PROVIDER_FORWARDER_CLIENTS
+                .get()
+                .and_then(|m| m.read().ok())
+                .map(|m| m.len())
+                .unwrap_or(0);
+            (c1, c2, c3)
+        };
+        assert!(counts().0 >= 1 && counts().1 >= 1 && counts().2 >= 1);
+
+        // 1. apply_proxy must flush all 3 provider client caches.
+        apply_proxy(None).expect("apply_proxy must clear provider caches");
+        assert_eq!(counts(), (0, 0, 0));
+
+        // 2. Repopulate & verify execute_network_change_refresh_sync also flushes all 3 caches.
+        let _ = cached_provider_client(proxy).unwrap();
+        let _ = cached_no_redirect_provider_client(proxy).unwrap();
+        let _ = cached_provider_forwarder_client(proxy, UploadPool::Large, true).unwrap();
+        assert!(counts().0 >= 1 && counts().1 >= 1 && counts().2 >= 1);
+        execute_network_change_refresh_sync(None);
+        assert_eq!(counts(), (0, 0, 0));
+
+        // 3. Repopulate & verify system-proxy change refresh flushes all 3 caches.
+        let _ = cached_provider_client(proxy).unwrap();
+        let _ = cached_no_redirect_provider_client(proxy).unwrap();
+        let _ = cached_provider_forwarder_client(proxy, UploadPool::Regular, true).unwrap();
+        std::env::set_var("HTTP_PROXY", "http://127.0.0.1:28999");
+        assert!(refresh_if_system_proxy_changed_in_place());
+        assert_eq!(counts(), (0, 0, 0));
+        std::env::remove_var("HTTP_PROXY");
+        assert!(refresh_if_system_proxy_changed_in_place());
     }
 }

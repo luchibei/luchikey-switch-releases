@@ -616,8 +616,9 @@ describe("edition branding and surface guards", () => {
       "utf8",
     );
     expect(settingsPage).toContain(
-      'from "@/components/luchikey/EditionAboutSection"',
+      'import("@/components/luchikey/EditionAboutSection")',
     );
+    expect(settingsPage).toContain("<LazyEditionAboutSection");
     expect(settingsPage).not.toContain("components/settings/AboutSection");
     expect(settingsPage).not.toContain("<AboutSection");
   });

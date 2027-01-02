@@ -246,4 +246,16 @@ describe("StudioMenu", () => {
     await user.click(await screen.findByText("创作工作台"));
     await waitFor(() => expect(openExternal).toHaveBeenCalledTimes(2));
   });
+
+  it("collapses to a 36x36 icon circle below 960px while preserving its accessible name (B-09)", () => {
+    render(<StudioMenu />);
+    const trigger = screen.getByTestId("studio-menu-trigger");
+    expect(trigger).toHaveAccessibleName("工作台");
+    expect(trigger.className).toContain("h-9 w-9");
+    expect(trigger.className).toContain("px-0");
+    expect(trigger.className).toContain("min-[960px]:w-auto");
+    expect(trigger.className).toContain("min-[960px]:px-3");
+    const labelSpan = trigger.querySelector("span");
+    expect(labelSpan?.className).toContain("hidden min-[960px]:inline");
+  });
 });

@@ -173,7 +173,7 @@ describe("FirstRunNoticeDialog", () => {
         />,
       ),
     );
-    expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
+    expect(await screen.findByText("firstRunNotice.title")).toBeInTheDocument();
     // 启动时可能停在上次的页面（比如设置）：弹出时先回到供应商页，只切这一次
     expect(onBeforeOpen).toHaveBeenCalledTimes(1);
     expect(onNavigatePage).not.toHaveBeenCalled();
@@ -290,7 +290,7 @@ describe("FirstRunNoticeDialog", () => {
     await screen.findByRole("button", { name: "tutorial.next" });
     next();
     fireEvent.click(screen.getByRole("button", { name: "tutorial.back" }));
-    expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
+    expect(await screen.findByText("firstRunNotice.title")).toBeInTheDocument();
   });
 
   it("moves between steps with the arrow keys", async () => {
@@ -299,7 +299,7 @@ describe("FirstRunNoticeDialog", () => {
     fireEvent.keyDown(dialog, { key: "ArrowRight" });
     expect(screen.getByText("tutorial.setup.appsTitle")).toBeInTheDocument();
     fireEvent.keyDown(dialog, { key: "ArrowLeft" });
-    expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
+    expect(await screen.findByText("firstRunNotice.title")).toBeInTheDocument();
   });
 
   it("shows once to users who dismissed the old welcome dialog", async () => {
@@ -308,10 +308,10 @@ describe("FirstRunNoticeDialog", () => {
     expect(await screen.findByText("firstRunNotice.title")).toBeInTheDocument();
   });
 
-  it("shows once more to users who saw the tour before it had choices", () => {
+  it("shows once more to users who saw the tour before it had choices", async () => {
     mocks.settings = { onboardingTourSeen: true };
     render(withClient(<FirstRunNoticeDialog />));
-    expect(screen.getByText("firstRunNotice.title")).toBeInTheDocument();
+    expect(await screen.findByText("firstRunNotice.title")).toBeInTheDocument();
     // 和新用户一样在教程里选
     next();
     expect(screen.getByText("tutorial.setup.appsTitle")).toBeInTheDocument();
@@ -1035,6 +1035,7 @@ describe("FirstRunNoticeDialog initial setup", () => {
     props: React.ComponentProps<typeof FirstRunNoticeDialog> = {},
   ) => {
     render(withClient(<FirstRunNoticeDialog {...props} />));
+    await screen.findByRole("button", { name: "tutorial.next" });
     next();
     // 「应用」一步带上勾选
     await screen.findByText("tutorial.setup.appsTitle");
@@ -1394,6 +1395,7 @@ describe("FirstRunNoticeDialog initial setup", () => {
 
   it("turns on only the detected apps when a fresh install skips on the first step", async () => {
     render(withClient(<FirstRunNoticeDialog />));
+    await screen.findByRole("button", { name: "tutorial.skip" });
     click("tutorial.skip");
     await finished();
     expect(mocks.completeInitialSetup.mock.calls).toEqual([
@@ -1407,6 +1409,7 @@ describe("FirstRunNoticeDialog initial setup", () => {
       JSON.stringify(Object.fromEntries(APP_IDS.map((id) => [id, false]))),
     );
     render(withClient(<FirstRunNoticeDialog />));
+    await screen.findByRole("button", { name: "tutorial.skip" });
     click("tutorial.skip");
     await finished();
     expect(mocks.completeInitialSetup.mock.calls).toEqual([[[...APP_IDS], []]]);
@@ -1418,6 +1421,7 @@ describe("FirstRunNoticeDialog initial setup", () => {
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
       render(withClient(<FirstRunNoticeDialog />));
+      await screen.findByRole("button", { name: "tutorial.skip" });
       click("tutorial.skip");
       await act(() => vi.advanceTimersByTimeAsync(7000));
       expect(mocks.completeInitialSetup).not.toHaveBeenCalled();

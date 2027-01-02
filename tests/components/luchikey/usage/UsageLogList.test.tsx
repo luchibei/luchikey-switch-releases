@@ -274,4 +274,47 @@ describe("UsageLogList", () => {
     await user.click(rowButtons[1]);
     expect(rowButtons[1]).toHaveAttribute("aria-expanded", "false");
   });
+
+  it("B-02: virtualizes large log lists inside .lk-page-scroll while keeping row expansion functional", async () => {
+    const user = userEvent.setup();
+    const qc = createTestQueryClient();
+    const items = Array.from({ length: 120 }, (_, index) =>
+      baseLog({
+        id: index + 1,
+        requestId: `req-virt-${index + 1}`,
+        model: `claude-model-${index + 1}`,
+      }),
+    );
+
+    const scrollBox = document.createElement("div");
+    scrollBox.className = "lk-page-scroll";
+    Object.defineProperties(scrollBox, {
+      offsetWidth: { value: 1000, configurable: true },
+      offsetHeight: { value: 720, configurable: true },
+      clientWidth: { value: 1000, configurable: true },
+      clientHeight: { value: 720, configurable: true },
+    });
+    document.body.appendChild(scrollBox);
+
+    try {
+      const { container } = render(
+        <QueryClientProvider client={qc}>
+          <UsageLogList logs={makeQuery(items)} />
+        </QueryClientProvider>,
+        { container: scrollBox },
+      );
+
+      const list = container.querySelector("ul");
+      expect(list).toHaveAttribute("data-virtualized", "true");
+      const renderedRows = list?.querySelectorAll(":scope > li") ?? [];
+      expect(renderedRows.length).toBeGreaterThan(0);
+      expect(renderedRows.length).toBeLessThan(60);
+
+      const firstButton = renderedRows[0].querySelector("button")!;
+      await user.click(firstButton);
+      expect(firstButton).toHaveAttribute("aria-expanded", "true");
+    } finally {
+      scrollBox.remove();
+    }
+  });
 });

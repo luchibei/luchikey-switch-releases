@@ -262,7 +262,7 @@ fn extract_html_title(html: &str) -> Option<String> {
     (!cleaned.is_empty()).then_some(cleaned)
 }
 
-fn bound_error_text(text: &str, max_chars: usize) -> String {
+pub(crate) fn bound_error_text(text: &str, max_chars: usize) -> String {
     let normalized = text.split_whitespace().collect::<Vec<_>>().join(" ");
     if normalized.chars().count() <= max_chars {
         return normalized;
@@ -1219,6 +1219,56 @@ pub fn classify_reqwest_error(error: &reqwest::Error) -> NetworkErrorKind {
     classify_error_chain(error)
 }
 
+/// 本次上游请求的代理作用域（用于生成精准中文根因与一步排查指引，地址均已脱敏）。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProxyErrorScope {
+    /// 供应商专属代理（脱敏地址）
+    Provider(String),
+    /// 全局代理（脱敏地址）
+    Global(String),
+    /// 跟随系统代理（已知脱敏地址或未知/探活中）
+    System(Option<String>),
+    /// 明确直连（如本机回环地址）
+    Direct,
+}
+
+/// 按底层错误文本分类网络错误（用于 hyper raw/CONNECT 路径的字符串错误归一化）。
+pub(crate) fn classify_error_message(message: &str) -> NetworkErrorKind {
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("dns error")
+        || lower.contains("failed to lookup address")
+        || lower.contains("name resolution")
+        || lower.contains("no such host")
+    {
+        NetworkErrorKind::Dns
+    } else if lower.contains("permission denied")
+        || lower.contains("access is denied")
+        || lower.contains("os error 10013")
+    {
+        NetworkErrorKind::Blocked
+    } else if lower.contains("connect refused")
+        || lower.contains("connection refused")
+        || lower.contains("actively refused")
+        || lower.contains("os error 10061")
+    {
+        NetworkErrorKind::Refused
+    } else if lower.contains("timed out")
+        || lower.contains("timeout")
+        || lower.contains("deadline elapsed")
+        || lower.contains("请求超时")
+    {
+        NetworkErrorKind::Timeout
+    } else if lower.contains("tls")
+        || lower.contains("certificate")
+        || lower.contains("handshake")
+        || lower.contains("ssl")
+    {
+        NetworkErrorKind::Tls
+    } else {
+        NetworkErrorKind::Other
+    }
+}
+
 /// 将底层网络错误类别转换为中文根因与一步自救指引（HTTP 转发与 WebSocket 拨号共用）。
 pub(crate) fn format_network_error_hint(kind: NetworkErrorKind) -> &'static str {
     match kind {
@@ -1235,12 +1285,117 @@ pub(crate) fn format_network_error_hint(kind: NetworkErrorKind) -> &'static str 
     }
 }
 
+/// 按代理作用域输出精准的中文根因与一步排查指引（避免单供应商/全局代理报错误导去关系统代理）。
+pub(crate) fn format_scoped_network_error_hint(
+    kind: NetworkErrorKind,
+    scope: &ProxyErrorScope,
+) -> String {
+    match scope {
+        ProxyErrorScope::Provider(addr) => match kind {
+            NetworkErrorKind::Dns => format!(
+                "经供应商专属代理（{addr}）域名解析失败（DNS），请检查该代理地址拼写与网络连通性后重试"
+            ),
+            NetworkErrorKind::Blocked => format!(
+                "连接供应商专属代理（{addr}）被本地防火墙或安全软件拦截，请放行 LuchiKey 后重试"
+            ),
+            NetworkErrorKind::Refused => format!(
+                "供应商专属代理（{addr}）连接被拒绝，请确认该代理服务正在运行、端口正确，或在供应商编辑页修改/清空代理后重试"
+            ),
+            NetworkErrorKind::Timeout => format!(
+                "经供应商专属代理（{addr}）连接或响应超时，请检查该代理节点可用性，或在供应商编辑页切换/清空代理后重试"
+            ),
+            NetworkErrorKind::Tls => format!(
+                "经供应商专属代理（{addr}）TLS 安全握手失败，请检查代理协议（http/https/socks5）、证书或系统时间后重试"
+            ),
+            NetworkErrorKind::Other => format!(
+                "经供应商专属代理（{addr}）连接异常，请检查该供应商代理配置与节点状态后重试"
+            ),
+        },
+        ProxyErrorScope::Global(addr) => match kind {
+            NetworkErrorKind::Dns => format!(
+                "经全局代理（{addr}）域名解析失败（DNS），请检查全局代理地址与网络连通性后重试"
+            ),
+            NetworkErrorKind::Blocked => format!(
+                "连接全局代理（{addr}）被本地防火墙或安全软件拦截，请放行 LuchiKey 后重试"
+            ),
+            NetworkErrorKind::Refused => format!(
+                "全局代理（{addr}）连接被拒绝，请确认代理软件正在运行，或在「设置 → 代理」检查或关闭全局代理后重试"
+            ),
+            NetworkErrorKind::Timeout => format!(
+                "经全局代理（{addr}）连接或响应超时，请切换代理节点或在「设置 → 代理」调整全局代理后重试"
+            ),
+            NetworkErrorKind::Tls => format!(
+                "经全局代理（{addr}）TLS 安全握手失败，请检查系统时间、全局代理证书或协议设置后重试"
+            ),
+            NetworkErrorKind::Other => format!(
+                "经全局代理（{addr}）连接异常，请检查「设置 → 代理」配置或切换节点后重试"
+            ),
+        },
+        ProxyErrorScope::System(Some(addr)) => match kind {
+            NetworkErrorKind::Dns => format!(
+                "经系统代理（{addr}）域名解析失败（DNS），请检查网络连接或系统代理设置后重试"
+            ),
+            NetworkErrorKind::Blocked => format!(
+                "连接系统代理（{addr}）被本地防火墙或安全软件拦截，请放行 LuchiKey 后重试"
+            ),
+            NetworkErrorKind::Refused => format!(
+                "系统代理（{addr}）连接被拒绝，请确认代理软件正在运行，或关闭残留系统代理后重试"
+            ),
+            NetworkErrorKind::Timeout => format!(
+                "经系统代理（{addr}）连接或响应超时，请检查网络状况、切换系统代理节点或关闭系统代理后重试"
+            ),
+            NetworkErrorKind::Tls => format!(
+                "经系统代理（{addr}）TLS 安全握手失败，请检查系统时间、代理证书或切换直连后重试"
+            ),
+            NetworkErrorKind::Other => format!(
+                "经系统代理（{addr}）连接中断或异常，请检查网络或系统代理状态后重试"
+            ),
+        },
+        ProxyErrorScope::System(None) => format_network_error_hint(kind).to_string(),
+        ProxyErrorScope::Direct => match kind {
+            NetworkErrorKind::Dns => {
+                "直连域名解析失败（DNS），请检查网络连接或 DNS 设置后重试".to_string()
+            }
+            NetworkErrorKind::Blocked => {
+                "本地直连被防火墙或安全软件拦截，请放行 LuchiKey 后重试".to_string()
+            }
+            NetworkErrorKind::Refused => {
+                "直连目标服务连接被拒绝，请确认本地或目标服务已启动且端口正确后重试".to_string()
+            }
+            NetworkErrorKind::Timeout => {
+                "直连上游超时，请检查网络连通性或服务响应状态后重试".to_string()
+            }
+            NetworkErrorKind::Tls => {
+                "直连 TLS 安全握手失败，请检查系统时间或证书配置后重试".to_string()
+            }
+            NetworkErrorKind::Other => {
+                "直连上游网络中断或异常，请检查网络状况后重试".to_string()
+            }
+        },
+    }
+}
+
 /// 输出「中文根因+一步自救指引（精简英文尾注）」格式的传输错误说明。
 pub(crate) fn format_classified_network_error(kind: NetworkErrorKind, detail: &str) -> String {
     let hint = format_network_error_hint(kind);
     let tail = bound_error_text(detail, 140);
     if tail.is_empty() {
         hint.to_string()
+    } else {
+        format!("{hint}（{tail}）")
+    }
+}
+
+/// 按代理作用域输出「中文根因+精准一步指引（精简英文尾注）」格式的传输错误说明。
+pub(crate) fn format_classified_network_error_for_scope(
+    kind: NetworkErrorKind,
+    scope: &ProxyErrorScope,
+    detail: &str,
+) -> String {
+    let hint = format_scoped_network_error_hint(kind, scope);
+    let tail = bound_error_text(detail, 140);
+    if tail.is_empty() {
+        hint
     } else {
         format!("{hint}（{tail}）")
     }

@@ -34,15 +34,11 @@ pub async fn get_providers<R: tauri::Runtime>(
     app: String,
 ) -> Result<IndexMap<String, Provider>, String> {
     let app_type = AppType::from_str(&app)?;
-    // 启动会话同步也使用同一个数据库连接，等待它的锁不能占住 UI 线程。
-    let (accounts, _) = super::official_cards_sync::sync_saved_accounts(
-        &app_handle,
-        &state,
-        &app_type,
-        None,
-        false,
-    )
-    .await?;
+    // 启动会话同步也使用同一个数据库连接，等待它的锁不能占住 UI 线程；
+    // 若官方账号列表与供应商表未变化，快路径免抢 switch 锁并跳过重复同步扫描。
+    let accounts =
+        super::official_cards_sync::sync_saved_accounts_for_read(&app_handle, &state, &app_type)
+            .await?;
     run_db_task(&state, move |state| {
         use crate::services::provider::official_account_cards;
         let mut providers = ProviderService::list(state, app_type.clone())?;
@@ -382,6 +378,7 @@ fn switch_provider_internal(
         .then(crate::codex_history_migration::codex_live_history_bucket)
         .flatten();
     let mut result = ProviderService::switch(state, app_type.clone(), id)?;
+    super::official_cards_sync::mark_official_cards_dirty(&app_type);
     if matches!(app_type, AppType::Codex) {
         result.codex_history_split = crate::codex_history_migration::codex_history_split_hint(
             codex_bucket_before.as_deref(),

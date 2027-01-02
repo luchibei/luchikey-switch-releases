@@ -4,10 +4,12 @@ import {
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
 } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import { useTranslation } from "react-i18next";
 import {
   ArrowDown,
@@ -57,6 +59,11 @@ import { requestTypeOf, uniqueById } from "./usageText";
 import { useUsageDisplaySettings } from "./useUsageDisplaySettings";
 
 const ROW_COST_DIGITS = 6;
+/** 超过此行数且挂载于页面滚动容器内时启用虚拟滚动，避免无限分页累积上万 DOM 节点 */
+const VIRTUALIZE_MIN_ROWS = 30;
+const COLLAPSED_ROW_ESTIMATE_PX = 52;
+const EXPANDED_ROW_ESTIMATE_PX = 340;
+const VIRTUAL_INITIAL_RECT = { width: 1000, height: 720 };
 
 export function UsageLogTable({
   logs,
@@ -72,6 +79,9 @@ export function UsageLogTable({
   const [open, setOpen] = useState<number | null>(null);
   const [hidden, setHidden] = useState<UsageColumnId[]>(readHiddenUsageColumns);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const tbodyRef = useRef<HTMLTableSectionElement>(null);
+  const [scrollParent, setScrollParent] = useState<HTMLElement | null>(null);
+  const [scrollMargin, setScrollMargin] = useState(0);
   const { showCacheRate, showUpstreamResponseModel, showLongContextBadge } =
     useUsageDisplaySettings();
 
@@ -82,6 +92,52 @@ export function UsageLogTable({
   );
   const total = pages?.[0]?.total ?? 0;
   const hasRows = items.length > 0;
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const parent = el.closest<HTMLElement>(".lk-page-scroll, #main-content");
+    setScrollParent(parent);
+    if (!parent) return;
+
+    const measureOffset = () => {
+      const target = tbodyRef.current ?? el;
+      const offset =
+        target.getBoundingClientRect().top -
+        parent.getBoundingClientRect().top +
+        parent.scrollTop;
+      const rounded = Math.max(0, Math.round(offset));
+      setScrollMargin((prev) => (prev === rounded ? prev : rounded));
+    };
+    measureOffset();
+
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measureOffset);
+    observer.observe(parent);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [hasRows]);
+
+  const shouldVirtualize =
+    scrollParent !== null && items.length > VIRTUALIZE_MIN_ROWS;
+  const virtualizer = useVirtualizer({
+    count: shouldVirtualize ? items.length : 0,
+    getScrollElement: () => scrollParent,
+    estimateSize: (index) =>
+      items[index]?.id === open
+        ? EXPANDED_ROW_ESTIMATE_PX
+        : COLLAPSED_ROW_ESTIMATE_PX,
+    getItemKey: (index) => items[index]?.id ?? index,
+    overscan: 8,
+    scrollMargin,
+    initialRect: VIRTUAL_INITIAL_RECT,
+  });
+
+  useEffect(() => {
+    if (shouldVirtualize) {
+      virtualizer.measure();
+    }
+  }, [open, shouldVirtualize, virtualizer]);
 
   useEffect(() => {
     const el = scrollRef.current;
@@ -277,19 +333,77 @@ export function UsageLogTable({
               </th>
             </tr>
           </thead>
-          <tbody>
-            {items.map((log) => (
-              <UsageTableRow
-                key={log.id}
-                log={log}
-                columns={visibleColumns}
-                showCacheRate={showCacheRate}
-                showUpstreamResponseModel={showUpstreamResponseModel}
-                showLongContextBadge={showLongContextBadge}
-                expanded={open === log.id}
-                onToggle={handleToggleRow}
-              />
-            ))}
+          <tbody ref={tbodyRef}>
+            {(() => {
+              const virtualItems = shouldVirtualize
+                ? virtualizer.getVirtualItems()
+                : [];
+              if (shouldVirtualize && virtualItems.length > 0) {
+                const paddingTop = Math.max(
+                  0,
+                  virtualItems[0].start - virtualizer.options.scrollMargin,
+                );
+                const paddingBottom = Math.max(
+                  0,
+                  virtualizer.getTotalSize() -
+                    (virtualItems[virtualItems.length - 1].end -
+                      virtualizer.options.scrollMargin),
+                );
+                const colSpan = visibleColumns.length + 1;
+                return (
+                  <>
+                    {paddingTop > 0 && (
+                      <tr aria-hidden="true" data-virtual-spacer="top">
+                        <td
+                          colSpan={colSpan}
+                          style={{ height: paddingTop, padding: 0, border: 0 }}
+                        />
+                      </tr>
+                    )}
+                    {virtualItems.map((virtualRow) => {
+                      const log = items[virtualRow.index];
+                      if (!log) return null;
+                      return (
+                        <UsageTableRow
+                          key={log.id}
+                          log={log}
+                          columns={visibleColumns}
+                          showCacheRate={showCacheRate}
+                          showUpstreamResponseModel={showUpstreamResponseModel}
+                          showLongContextBadge={showLongContextBadge}
+                          expanded={open === log.id}
+                          onToggle={handleToggleRow}
+                        />
+                      );
+                    })}
+                    {paddingBottom > 0 && (
+                      <tr aria-hidden="true" data-virtual-spacer="bottom">
+                        <td
+                          colSpan={colSpan}
+                          style={{
+                            height: paddingBottom,
+                            padding: 0,
+                            border: 0,
+                          }}
+                        />
+                      </tr>
+                    )}
+                  </>
+                );
+              }
+              return items.map((log) => (
+                <UsageTableRow
+                  key={log.id}
+                  log={log}
+                  columns={visibleColumns}
+                  showCacheRate={showCacheRate}
+                  showUpstreamResponseModel={showUpstreamResponseModel}
+                  showLongContextBadge={showLongContextBadge}
+                  expanded={open === log.id}
+                  onToggle={handleToggleRow}
+                />
+              ));
+            })()}
           </tbody>
         </table>
       </div>

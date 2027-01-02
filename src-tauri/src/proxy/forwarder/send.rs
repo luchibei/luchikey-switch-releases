@@ -2030,10 +2030,23 @@ impl RequestForwarder {
         let luchikey_h2_exempt = uri.host().is_some_and(is_luchikey_gateway_host);
         let pool = crate::proxy::http_client::UploadPool::for_body_len(body.len());
         let uri_host = uri.host().map(str::to_string);
-        let has_explicit_proxy = provider_proxy_url
-            .map(str::trim)
-            .is_some_and(|s| !s.is_empty())
-            || crate::proxy::http_client::get_current_proxy_url().is_some();
+        let is_loopback = crate::proxy::http_client::is_loopback_url(url);
+        let global_proxy_url = crate::proxy::http_client::get_current_proxy_url();
+        let trimmed_provider_proxy = provider_proxy_url.map(str::trim).filter(|s| !s.is_empty());
+        let has_explicit_proxy = trimmed_provider_proxy.is_some() || global_proxy_url.is_some();
+        let initial_proxy_scope = if is_loopback {
+            crate::proxy::error::ProxyErrorScope::Direct
+        } else if let Some(ref global) = global_proxy_url {
+            crate::proxy::error::ProxyErrorScope::Global(crate::proxy::http_client::mask_url(
+                global,
+            ))
+        } else if let Some(provider_proxy) = trimmed_provider_proxy {
+            crate::proxy::error::ProxyErrorScope::Provider(crate::proxy::http_client::mask_url(
+                provider_proxy,
+            ))
+        } else {
+            crate::proxy::error::ProxyErrorScope::System(None)
+        };
         let (effective_proxy_url, pooled_client) =
             crate::proxy::http_client::forwarder_route_for_provider_with_connect_async(
                 url,
@@ -2050,7 +2063,17 @@ impl RequestForwarder {
                 },
             )
             .await
-            .map_err(ProxyError::ForwardFailed)?;
+            .map_err(|err| map_route_build_error(&err, &initial_proxy_scope))?;
+        let proxy_scope = match initial_proxy_scope {
+            crate::proxy::error::ProxyErrorScope::System(None) => {
+                crate::proxy::error::ProxyErrorScope::System(
+                    effective_proxy_url
+                        .as_deref()
+                        .map(crate::proxy::http_client::mask_url),
+                )
+            }
+            other => other,
+        };
         let is_socks_proxy = effective_proxy_url
             .as_deref()
             .map(is_socks_proxy_url)
@@ -2096,10 +2119,15 @@ impl RequestForwarder {
                 match send_awaiting_headers(send, header_deadline).await {
                     Ok(response) => break Ok(response),
                     Err(SendError::FirstByteTimeout) => {
-                        break Err(SendFailure::from(ProxyError::Timeout(format!(
-                            "流式响应首包超时: {}s（上游未返回响应头）",
-                            send_timeout.as_secs()
-                        ))));
+                        let scope = if candidate_generation.is_some() {
+                            &crate::proxy::error::ProxyErrorScope::System(None)
+                        } else {
+                            &proxy_scope
+                        };
+                        break Err(SendFailure::from(map_first_byte_timeout_error(
+                            send_timeout,
+                            scope,
+                        )));
                     }
                     Err(SendError::Transport(error)) => {
                         // 截止时间已过就不再重试，保留原始连接错误
@@ -2133,8 +2161,13 @@ impl RequestForwarder {
                             }
                             None => {
                                 let may_have_reached_upstream = !error.is_connect();
+                                let scope = if candidate_generation.is_some() {
+                                    &crate::proxy::error::ProxyErrorScope::System(None)
+                                } else {
+                                    &proxy_scope
+                                };
                                 break Err(SendFailure {
-                                    error: map_reqwest_send_error(error),
+                                    error: map_reqwest_send_error_with_scope(error, scope),
                                     may_have_reached_upstream,
                                 });
                             }
@@ -2170,17 +2203,20 @@ impl RequestForwarder {
                 !has_explicit_proxy,
             );
             let sent = if let Some(deadline) = effective_deadline {
-                tokio::time::timeout_at(deadline, send).await.map_err(|_| {
-                    ProxyError::Timeout("Upstream response header deadline elapsed".into())
-                })?
+                tokio::time::timeout_at(deadline, send)
+                    .await
+                    .map_err(|_| map_hyper_deadline_timeout_error(send_timeout, &proxy_scope))?
             } else {
                 send.await
             };
-            sent.map_err(|error| SendFailure {
-                may_have_reached_upstream: !crate::proxy::hyper_client::is_upstream_connect_failure(
-                    &error,
-                ),
-                error,
+            sent.map_err(|error| {
+                // 必须在中文映射前基于 hyper_client 原始前缀判定连接阶段，避免破坏故障转移边界。
+                let may_have_reached_upstream =
+                    !crate::proxy::hyper_client::is_upstream_connect_failure(&error);
+                SendFailure {
+                    error: map_hyper_send_error(error, &proxy_scope),
+                    may_have_reached_upstream,
+                }
             })?
         })
     }

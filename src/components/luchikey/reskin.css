@@ -528,3 +528,99 @@
   margin-top: var(--lk-reskin-scroll-inset);
   margin-bottom: var(--lk-reskin-scroll-inset);
 }
+
+/* ── 年度报告入口按钮（AnnualReportEntryButton）：与风格 D 会员卡藏青-宝蓝渐变融合，
+   纯 GPU transform/opacity 交互、去掉高频颗粒噪点，失焦窗口暂停动画并补强高对比度边框 ── */
+:root[data-lk-shell="on"] .annual-flow-btn {
+  border-radius: var(--lk-radius-pill);
+  background: linear-gradient(
+    115deg,
+    var(--lk-card-from) 0%,
+    var(--lk-card-mid) 52%,
+    var(--lk-card-to) 100%
+  );
+  color: var(--lk-card-ink);
+  box-shadow:
+    var(--tw-ring-offset-shadow, 0 0 #0000),
+    var(--tw-ring-shadow, 0 0 #0000),
+    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.14),
+    var(--lk-shadow-navy);
+}
+
+:root[data-lk-shell="on"] .annual-flow-btn:hover {
+  filter: none;
+  box-shadow:
+    var(--tw-ring-offset-shadow, 0 0 #0000),
+    var(--tw-ring-shadow, 0 0 #0000),
+    inset 0 1px 0 rgba(255, 255, 255, 0.34),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.22),
+    var(--lk-shadow-navy);
+}
+
+:root[data-lk-shell="on"] .annual-flow-btn-mesh-a {
+  background:
+    radial-gradient(
+      circle closest-side at 26% 42%,
+      #2755cc 0%,
+      transparent 100%
+    ),
+    radial-gradient(
+      circle closest-side at 68% 36%,
+      var(--lk-card-to) 0%,
+      transparent 100%
+    ),
+    radial-gradient(
+      circle closest-side at 54% 72%,
+      var(--lk-card-from) 0%,
+      transparent 100%
+    );
+}
+
+:root[data-lk-shell="on"] .annual-flow-btn-mesh-b {
+  background:
+    radial-gradient(
+      circle closest-side at 32% 68%,
+      #3b6cf0 0%,
+      transparent 100%
+    ),
+    radial-gradient(
+      circle closest-side at 76% 62%,
+      var(--lk-card-mid) 0%,
+      transparent 100%
+    ),
+    radial-gradient(
+      circle closest-side at 50% 24%,
+      #5b8cff 0%,
+      transparent 100%
+    );
+  opacity: 0.55;
+  transition: opacity var(--lk-dur-base, 200ms)
+    var(--lk-ease-out, cubic-bezier(0.2, 0, 0, 1));
+}
+
+:root[data-lk-shell="on"] .annual-flow-btn:hover .annual-flow-btn-mesh-b {
+  opacity: 0.85;
+}
+
+:root[data-lk-shell="on"] .annual-flow-btn-grain {
+  display: none;
+  animation: none;
+}
+
+:root[data-lk-shell="on"][data-keyboard] .annual-flow-btn:focus-visible {
+  outline: 2px solid hsl(var(--ring));
+  outline-offset: 2px;
+}
+
+html[data-window-active="false"] .annual-flow-btn-mesh-a,
+html[data-window-active="false"] .annual-flow-btn-mesh-b,
+html[data-window-active="false"] .annual-flow-btn-grain {
+  animation-play-state: paused;
+}
+
+@media (forced-colors: active) {
+  :root[data-lk-shell="on"] .annual-flow-btn {
+    border: 1px solid ButtonText;
+  }
+}

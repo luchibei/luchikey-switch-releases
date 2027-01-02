@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
   act,
   render,
@@ -232,10 +234,12 @@ describe("SettingsPage", () => {
     expect(screen.getByText("global-proxy-settings")).toBeInTheDocument();
   });
 
-  it("places Network self-check and IP diagnostics under Network (and not Data)", () => {
+  it("places Network self-check and IP diagnostics under Network (and not Data)", async () => {
     const { rerenderWith } = renderSettingsPage({ section: "network" });
     const proxy = screen.getByText("global-proxy-settings");
-    const selfCheck = screen.getByText("luchikey.networkSelfCheck.title");
+    const selfCheck = await screen.findByText(
+      "luchikey.networkSelfCheck.title",
+    );
     const diagnostics = screen.getByRole("heading", {
       name: "settings.ipDiagnostics.title",
     });
@@ -305,7 +309,7 @@ describe("SettingsPage", () => {
     );
   });
 
-  it("wires import, export and sync into the data section", () => {
+  it("wires import, export and sync into the data section", async () => {
     renderSettingsPage({ section: "data" });
 
     fireEvent.click(screen.getByRole("button", { name: /settings\.import/ }));
@@ -317,8 +321,8 @@ describe("SettingsPage", () => {
     fireEvent.click(screen.getByRole("button", { name: "common.clear" }));
     expect(importExportMock.clearSelection).toHaveBeenCalled();
 
-    expect(screen.getByText("webdav-sync-section")).toBeInTheDocument();
-    expect(screen.getByText("backup-list-section")).toBeInTheDocument();
+    expect(await screen.findByText("webdav-sync-section")).toBeInTheDocument();
+    expect(await screen.findByText("backup-list-section")).toBeInTheDocument();
     expect(screen.getByText("log-config-panel")).toBeInTheDocument();
   });
 
@@ -409,7 +413,7 @@ describe("SettingsPage", () => {
     expect(screen.queryByText("settings.restartRequired")).toBeNull();
   });
 
-  it("scrolls back to the top when the section changes", () => {
+  it("scrolls back to the top when the section changes", async () => {
     const { container, rerenderWith } = renderSettingsPage();
     const scrollContainer = container.querySelector(
       "#main-content",
@@ -419,7 +423,36 @@ describe("SettingsPage", () => {
     rerenderWith({ section: "about" });
 
     expect(scrollContainer.scrollTop).toBe(0);
-    expect(screen.getByText("about:false")).toBeInTheDocument();
+    expect(await screen.findByText("about:false")).toBeInTheDocument();
+  });
+
+  it("B-04/A-01: lazy-loads non-general sections, preserves EditionAboutSection, and avoids liveProbe", () => {
+    const source = readFileSync(
+      resolve(process.cwd(), "src/components/settings/SettingsPage.tsx"),
+      "utf8",
+    );
+    expect(source).toContain(
+      'import("@/components/settings/BackupListSection")',
+    );
+    expect(source).toContain(
+      'import("@/components/settings/WebdavSyncSection")',
+    );
+    expect(source).toContain(
+      'import("@/components/luchikey/EditionAboutSection")',
+    );
+    expect(source).toContain(
+      'import("@/components/luchikey/NetworkSelfCheckPanel")',
+    );
+    expect(source).toContain(
+      'import("@/components/settings/sections/RoutingSection")',
+    );
+    // 硬护栏：绝不切回已删除的上游 AboutSection
+    expect(source).not.toMatch(
+      /from\s+["']@\/components\/settings\/AboutSection["']/,
+    );
+    expect(source).not.toContain("<AboutSection");
+    // A-01：默认不传 liveProbe: true
+    expect(source).not.toContain("liveProbe: true");
   });
 
   describe("app configuration navigation", () => {

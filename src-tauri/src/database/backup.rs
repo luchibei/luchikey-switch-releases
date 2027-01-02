@@ -377,6 +377,7 @@ impl Database {
         self.read_cache.invalidate_all();
         self.advance_all_route_revisions();
         crate::services::usage_stats::bump_usage_revision();
+        crate::commands::official_cards_sync::mark_all_official_cards_dirty();
         drop(failover_reader);
         drop(read_conn_guard);
         result?;

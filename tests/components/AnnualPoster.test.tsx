@@ -14,7 +14,10 @@ import {
   vi,
 } from "vitest";
 import { buildAnnualReportData } from "@/components/usage/annual-report/annualReportModel";
-import { POSTER_PALETTES } from "@/components/usage/annual-report/annualPosterCanvas";
+import {
+  pngBlobToBase64,
+  POSTER_PALETTES,
+} from "@/components/usage/annual-report/annualPosterCanvas";
 import { PosterPanel } from "@/components/usage/annual-report/screens/PosterPanel";
 import zh from "@/i18n/locales/zh.json";
 import { toast } from "@/lib/toast";
@@ -114,61 +117,119 @@ const report = buildAnnualReportData({
 });
 
 const png = {
-  blob: new Blob(["png"]),
-  dataUrl: "data:image/png;base64,QQ==",
-  base64: "QQ==",
+  blob: new Blob(["A"], { type: "image/png" }),
 };
+const PNG_BASE64 = "QQ==";
 
 function renderPanel(onBack = () => {}) {
-  render(
+  const result = render(
     <QueryClientProvider client={createTestQueryClient()}>
       <PosterPanel report={report} headingId="poster-heading" onBack={onBack} />
     </QueryClientProvider>,
   );
-  return userEvent.setup();
+  return { user: userEvent.setup(), unmount: result.unmount };
 }
 
 const button = (name: string) => screen.getByRole("button", { name });
+
+let objectUrlSeq = 0;
+const createObjectURLMock = vi.fn();
+const revokeObjectURLMock = vi.fn();
+const originalCreateObjectURL = Object.getOwnPropertyDescriptor(
+  URL,
+  "createObjectURL",
+);
+const originalRevokeObjectURL = Object.getOwnPropertyDescriptor(
+  URL,
+  "revokeObjectURL",
+);
 
 beforeAll(() => {
   i18n.addResourceBundle("zh", "translation", zh, true, true);
 });
 
 beforeEach(() => {
-  renderPoster.mockResolvedValue(png);
-  getUsageFirstDate.mockResolvedValue("2026-02-03");
+  objectUrlSeq = 0;
+  createObjectURLMock
+    .mockReset()
+    .mockImplementation(() => `blob:poster-${++objectUrlSeq}`);
+  revokeObjectURLMock.mockReset();
+  Object.defineProperty(URL, "createObjectURL", {
+    configurable: true,
+    writable: true,
+    value: createObjectURLMock,
+  });
+  Object.defineProperty(URL, "revokeObjectURL", {
+    configurable: true,
+    writable: true,
+    value: revokeObjectURLMock,
+  });
+  renderPoster.mockReset().mockResolvedValue(png);
+  saveUsagePoster.mockReset();
+  getUsageFirstDate.mockReset().mockResolvedValue("2026-02-03");
+  vi.mocked(toast.success).mockReset();
+  vi.mocked(toast.error).mockReset();
 });
 
 afterEach(() => {
+  cleanup();
   document.documentElement.classList.remove("dark");
+  if (originalCreateObjectURL) {
+    Object.defineProperty(URL, "createObjectURL", originalCreateObjectURL);
+  } else {
+    Reflect.deleteProperty(URL, "createObjectURL");
+  }
+  if (originalRevokeObjectURL) {
+    Object.defineProperty(URL, "revokeObjectURL", originalRevokeObjectURL);
+  } else {
+    Reflect.deleteProperty(URL, "revokeObjectURL");
+  }
 });
 
 describe("poster panel", () => {
-  it("starts with the app theme and saves the colors that are selected", async () => {
+  it("starts with the app theme, previews via ObjectURL, caches renders across save, and revokes URLs on switch/unmount", async () => {
     document.documentElement.classList.add("dark");
     saveUsagePoster.mockResolvedValue("/tmp/poster.png");
-    const user = renderPanel();
-    expect(await screen.findByRole("img")).toHaveAttribute("src", png.dataUrl);
+    const { user, unmount } = renderPanel();
+    expect(await screen.findByRole("img")).toHaveAttribute(
+      "src",
+      "blob:poster-1",
+    );
+    expect(renderPoster).toHaveBeenCalledTimes(1);
     expect(renderPoster.mock.lastCall?.[0]).toMatchObject({ theme: "dark" });
     expect(button("深色")).toHaveAttribute("aria-pressed", "true");
 
     await user.click(button("浅色"));
+    await waitFor(() =>
+      expect(screen.getByRole("img")).toHaveAttribute("src", "blob:poster-2"),
+    );
+    expect(revokeObjectURLMock).toHaveBeenCalledWith("blob:poster-1");
+    expect(renderPoster).toHaveBeenCalledTimes(2);
+
+    // 保存 PNG 复用当前主题的已缓存渲染结果，不再重绘 Canvas
     await user.click(button("保存 PNG"));
 
     await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+    expect(renderPoster).toHaveBeenCalledTimes(2);
     expect(renderPoster.mock.lastCall?.[0]).toMatchObject({ theme: "light" });
     expect(saveUsagePoster).toHaveBeenCalledWith(
       "luchikey-2026-light.png",
-      png.base64,
+      PNG_BASE64,
     );
     expect(vi.mocked(toast.success).mock.calls[0][0]).toContain(
       "/tmp/poster.png",
     );
+
+    unmount();
+    expect(revokeObjectURLMock).toHaveBeenCalledWith("blob:poster-2");
   });
 
-  it("says nothing when the save dialog is cancelled, and can save again", async () => {
+  it("says nothing when the save dialog is cancelled, and can save again without redrawing", async () => {
     saveUsagePoster.mockResolvedValue(null);
-    const user = renderPanel();
+    const { user } = renderPanel();
+    await screen.findByRole("img");
+    expect(renderPoster).toHaveBeenCalledTimes(1);
+
     await user.click(button("保存 PNG"));
     await waitFor(() =>
       expect(button("保存 PNG")).toHaveAttribute("aria-busy", "false"),
@@ -177,12 +238,13 @@ describe("poster panel", () => {
     expect(toast.error).not.toHaveBeenCalled();
 
     await user.click(button("保存 PNG"));
-    expect(saveUsagePoster).toHaveBeenCalledTimes(2);
+    await waitFor(() => expect(saveUsagePoster).toHaveBeenCalledTimes(2));
+    expect(renderPoster).toHaveBeenCalledTimes(1);
   });
 
   it("reports why saving failed", async () => {
     saveUsagePoster.mockRejectedValue("disk full");
-    const user = renderPanel();
+    const { user } = renderPanel();
     await user.click(button("保存 PNG"));
     await waitFor(() =>
       expect(toast.error).toHaveBeenCalledWith(
@@ -192,9 +254,14 @@ describe("poster panel", () => {
     expect(toast.success).not.toHaveBeenCalled();
   });
 
-  it("calls clipboard.write before the poster has finished rendering", async () => {
-    const user = renderPanel();
-    await screen.findByRole("img");
+  it("calls clipboard.write synchronously with the shared render Promise before rendering finishes", async () => {
+    let finish!: (value: typeof png) => void;
+    renderPoster.mockReturnValue(
+      new Promise((resolve) => {
+        finish = resolve;
+      }),
+    );
+    const { user } = renderPanel();
     const write = vi.fn(async (_items: { data: object }[]) => {});
     vi.stubGlobal(
       "ClipboardItem",
@@ -202,37 +269,53 @@ describe("poster panel", () => {
         constructor(public data: Record<string, Promise<Blob>>) {}
       },
     );
-    vi.spyOn(navigator, "clipboard", "get").mockReturnValue({
-      write,
-    } as unknown as Clipboard);
-    let finish!: (value: typeof png) => void;
-    renderPoster.mockReturnValue(
-      new Promise((resolve) => {
-        finish = resolve;
-      }),
-    );
+    const clipboardSpy = vi
+      .spyOn(navigator, "clipboard", "get")
+      .mockReturnValue({
+        write,
+      } as unknown as Clipboard);
 
     try {
       await user.click(button("复制图片"));
-      // 等图画完再写，macOS 的 WKWebView 会拒绝
+      // 等图画完再写，macOS 的 WKWebView 会拒绝；且与预览共享同一个渲染 Promise
       expect(write).toHaveBeenCalledTimes(1);
+      expect(renderPoster).toHaveBeenCalledTimes(1);
       const [item] = write.mock.calls[0][0] as unknown as {
         data: Record<string, Promise<Blob>>;
       }[];
       finish(png);
       await expect(item.data["image/png"]).resolves.toBe(png.blob);
       await waitFor(() => expect(toast.success).toHaveBeenCalledTimes(1));
+
+      // 渲染完成后再次复制继续命中缓存，不再重绘
+      await user.click(button("复制图片"));
+      await waitFor(() => expect(write).toHaveBeenCalledTimes(2));
+      expect(renderPoster).toHaveBeenCalledTimes(1);
     } finally {
       vi.unstubAllGlobals();
-      vi.restoreAllMocks();
+      clipboardSpy.mockRestore();
     }
   });
 
   it("goes back to the report", async () => {
     const onBack = vi.fn();
-    const user = renderPanel(onBack);
+    const { user } = renderPanel(onBack);
     await user.click(button("返回报告"));
     expect(onBack).toHaveBeenCalledTimes(1);
+  });
+
+  it("encodes lossless PNG blob to base64 on demand without dual toDataURL encoding", async () => {
+    await expect(pngBlobToBase64(png.blob)).resolves.toBe(PNG_BASE64);
+    const canvasSource = readFileSync(
+      path.resolve(
+        __dirname,
+        "../../src/components/usage/annual-report/annualPosterCanvas.ts",
+      ),
+      "utf8",
+    );
+    expect(canvasSource).not.toContain("toDataURL");
+    expect(canvasSource).toContain("canvas.toBlob(");
+    expect(canvasSource).toContain('"image/png"');
   });
 });
 

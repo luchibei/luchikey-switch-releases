@@ -9,10 +9,13 @@ import type {
 import { providersApi } from "@/lib/api/providers";
 import { CLAUDE_DESKTOP_STATUS_QUERY_KEY } from "@/lib/query/queries";
 import { orderAppIds } from "@/config/appConfig";
-import { APP_IDS } from "@/config/appSpecs";
 import { qoderEdition, qoderToolId } from "@/config/qoder";
 import { workbuddyEdition, type WorkBuddyEdition } from "@/config/workbuddy";
-import { writeLocalCache } from "@/lib/localCache";
+import {
+  getInstalledAppsCacheSnapshot,
+  subscribeInstalledAppsCache,
+  writeInstalledAppsCache,
+} from "@/lib/installedAppsCache";
 import type { Settings } from "@/types";
 import {
   ensureInstallReportsLoaded,
@@ -23,6 +26,8 @@ import {
   type ToolName,
   type ToolVersion,
 } from "@/components/apps/useToolManagement";
+
+export { writeInstalledAppsCache };
 
 /**
  * WorkBuddy、ZCode 没有命令可探。「接入」看配置文件在不在；「装没装」认应用本体或配置文件：
@@ -61,48 +66,6 @@ export function useWorkbuddyStatus(
   });
 }
 
-const INSTALLED_APPS_CACHE_KEY = "installed-apps";
-const INSTALLED_APPS_STORAGE_KEY = `cc-switch-cache:${INSTALLED_APPS_CACHE_KEY}`;
-const installedAppsListeners = new Set<() => void>();
-let lastRawInstalledCache: string | null = null;
-let lastParsedInstalledCache: Partial<Record<AppId, boolean>> | undefined;
-
-function getInstalledAppsCacheSnapshot():
-  | Partial<Record<AppId, boolean>>
-  | undefined {
-  let raw: string | null = null;
-  try {
-    raw = localStorage.getItem(INSTALLED_APPS_STORAGE_KEY);
-  } catch {
-    raw = null;
-  }
-  if (raw === lastRawInstalledCache) {
-    return lastParsedInstalledCache;
-  }
-  lastRawInstalledCache = raw;
-  if (!raw) {
-    lastParsedInstalledCache = undefined;
-    return undefined;
-  }
-  try {
-    const parsed = JSON.parse(raw) as unknown;
-    lastParsedInstalledCache =
-      parsed && typeof parsed === "object"
-        ? (parsed as Partial<Record<AppId, boolean>>)
-        : undefined;
-  } catch {
-    lastParsedInstalledCache = undefined;
-  }
-  return lastParsedInstalledCache;
-}
-
-function subscribeInstalledAppsCache(listener: () => void): () => void {
-  installedAppsListeners.add(listener);
-  return () => {
-    installedAppsListeners.delete(listener);
-  };
-}
-
 const CLI_TOOL_BY_APP = Object.fromEntries(
   TOOL_NAMES.filter((tool) => tool !== "qoder" && tool !== "qodercn").map(
     (tool) => [TOOL_APP_IDS[tool], tool],
@@ -129,33 +92,6 @@ export function isToolPresent(
       info?.desktop_installation ||
       (report?.installs?.length ?? 0) > 0,
   );
-}
-
-/** 缓存最近一次完整解析到的应用安装状态，供冷启动首屏对齐「应用」页顺序并通知已挂载订阅方。 */
-export function writeInstalledAppsCache(
-  installedByApp: Partial<Record<AppId, boolean>>,
-): void {
-  const normalized: Partial<Record<AppId, boolean>> = {};
-  for (const app of APP_IDS) {
-    const value = installedByApp[app];
-    if (typeof value === "boolean") {
-      normalized[app] = value;
-    }
-  }
-  const serialized = JSON.stringify(normalized);
-  let currentRaw: string | null = null;
-  try {
-    currentRaw = localStorage.getItem(INSTALLED_APPS_STORAGE_KEY);
-  } catch {
-    currentRaw = null;
-  }
-  if (currentRaw === serialized) {
-    return;
-  }
-  writeLocalCache(INSTALLED_APPS_CACHE_KEY, normalized);
-  lastRawInstalledCache = serialized;
-  lastParsedInstalledCache = normalized;
-  installedAppsListeners.forEach((listener) => listener());
 }
 
 type CliInstallationContext = {
@@ -272,9 +208,11 @@ export function useAppDisplayOrder(
     "appOrder" | "qoderEdition" | "workbuddyEdition" | "language"
   > | null,
   language?: string,
-  options?: { workbuddyStatusEnabled?: boolean },
+  options?: { workbuddyStatusEnabled?: boolean; liveProbe?: boolean },
 ): AppDisplayOrderResult {
   const inTauri = typeof isTauri === "function" && isTauri();
+  const liveProbe = options?.liveProbe ?? false;
+  const liveProbeEnabled = inTauri && liveProbe;
   const {
     installReports,
     overviews,
@@ -283,10 +221,10 @@ export function useAppDisplayOrder(
   } = useToolInstallState();
 
   useEffect(() => {
-    if (inTauri) {
+    if (liveProbeEnabled) {
       void ensureInstallReportsLoaded();
     }
-  }, [inTauri]);
+  }, [liveProbeEnabled]);
 
   const { data: desktopStatus, isPending: isDesktopStatusPending } = useQuery({
     queryKey: CLAUDE_DESKTOP_STATUS_QUERY_KEY,
@@ -299,12 +237,12 @@ export function useAppDisplayOrder(
             configured: false,
           }),
     staleTime: 30_000,
-    enabled: inTauri,
+    enabled: liveProbeEnabled,
   });
 
   const wbEdition = workbuddyEdition(settings, language);
   const workbuddyAllowed = options?.workbuddyStatusEnabled ?? true;
-  const workbuddyStatusEnabled = inTauri && workbuddyAllowed;
+  const workbuddyStatusEnabled = liveProbeEnabled && workbuddyAllowed;
 
   const { data: workbuddyStatus, isPending: isWorkbuddyStatusPending } =
     useWorkbuddyStatus(wbEdition, workbuddyStatusEnabled);
@@ -313,7 +251,7 @@ export function useAppDisplayOrder(
     queryKey: ["config-status", "zcode"],
     queryFn: () => getDesktopAppStatus("zcode"),
     staleTime: 30_000,
-    enabled: inTauri,
+    enabled: liveProbeEnabled,
   });
 
   const { data: officialClaude, isPending: isOfficialClaudePending } = useQuery(
@@ -324,7 +262,7 @@ export function useAppDisplayOrder(
           ? settingsApi.getOfficialClaudeDesktopInstallation()
           : Promise.resolve(null),
       staleTime: 30_000,
-      enabled: inTauri,
+      enabled: liveProbeEnabled,
     },
   );
 
@@ -341,7 +279,7 @@ export function useAppDisplayOrder(
               installPath: null,
             }),
       staleTime: 30_000,
-      enabled: inTauri,
+      enabled: liveProbeEnabled,
     });
 
   const {
@@ -351,7 +289,7 @@ export function useAppDisplayOrder(
     queryKey: ["grokbuild-desktop-status"],
     queryFn: () => settingsApi.getGrokBuildDesktopStatus(),
     staleTime: 30_000,
-    enabled: inTauri,
+    enabled: liveProbeEnabled,
   });
 
   const { data: dshDesktopStatus, isPending: isDshDesktopStatusPending } =
@@ -359,7 +297,7 @@ export function useAppDisplayOrder(
       queryKey: ["dsh-desktop-status"],
       queryFn: () => settingsApi.getDshDesktopStatus(),
       staleTime: 30_000,
-      enabled: inTauri,
+      enabled: liveProbeEnabled,
     });
 
   const {
@@ -369,7 +307,7 @@ export function useAppDisplayOrder(
     queryKey: ["opencode-desktop-status"],
     queryFn: () => settingsApi.getOpencodeDesktopStatus(),
     staleTime: 30_000,
-    enabled: inTauri,
+    enabled: liveProbeEnabled,
   });
 
   const edition = qoderEdition(settings, language);
@@ -388,41 +326,41 @@ export function useAppDisplayOrder(
     ? true
     : desktopStatus !== undefined && officialClaude !== undefined
       ? Boolean(desktopStatus.installed)
-      : !inTauri || isDesktopStatusPending || isOfficialClaudePending
+      : !liveProbeEnabled || isDesktopStatusPending || isOfficialClaudePending
         ? null
         : false;
   const workbuddyInstalled = !workbuddyAllowed
     ? null
     : (workbuddyStatus?.installed ??
-      (!inTauri || isWorkbuddyStatusPending ? null : false));
+      (!liveProbeEnabled || isWorkbuddyStatusPending ? null : false));
   const zcodeInstalled =
     zcodeStatus !== undefined
       ? Boolean(zcodeStatus.installed)
-      : !inTauri || isZcodeStatusPending
+      : !liveProbeEnabled || isZcodeStatusPending
         ? null
         : false;
   const agyDesktopInstalled =
     agyDesktopStatus !== undefined
       ? Boolean(agyDesktopStatus.installed)
-      : !inTauri || isAgyDesktopStatusPending
+      : !liveProbeEnabled || isAgyDesktopStatusPending
         ? null
         : false;
   const grokBuildDesktopInstalled =
     grokBuildDesktopStatus !== undefined
       ? Boolean(grokBuildDesktopStatus.installed)
-      : !inTauri || isGrokBuildDesktopStatusPending
+      : !liveProbeEnabled || isGrokBuildDesktopStatusPending
         ? null
         : false;
   const dshDesktopInstalled =
     dshDesktopStatus !== undefined
       ? Boolean(dshDesktopStatus.installed)
-      : !inTauri || isDshDesktopStatusPending
+      : !liveProbeEnabled || isDshDesktopStatusPending
         ? null
         : false;
   const opencodeDesktopInstalled =
     opencodeDesktopStatus !== undefined
       ? Boolean(opencodeDesktopStatus.installed)
-      : !inTauri || isOpencodeDesktopStatusPending
+      : !liveProbeEnabled || isOpencodeDesktopStatusPending
         ? null
         : false;
 

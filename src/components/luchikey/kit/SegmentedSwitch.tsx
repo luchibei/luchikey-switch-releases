@@ -143,6 +143,7 @@ export function SegmentedSwitch<T extends string>({
       aria-label={ariaLabel}
       aria-busy={busyValue !== null || undefined}
       data-tone={tone}
+      data-full-width={fullWidth ? "true" : undefined}
       data-disabled={disabled ? "" : undefined}
       data-lk-seg-thumb={thumb ? "on" : undefined}
       className={cn(

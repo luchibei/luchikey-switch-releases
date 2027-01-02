@@ -127,17 +127,16 @@ export function CraftScreen({ report, headingId }: CraftScreenProps) {
         date: fullDate(activity.from),
       })}
     >
-      {/* --matrix 是 100 格的边长，右侧五行和它等高。1200×750 时 394、900×600 时 340，
-          随窗口伸缩，留出图例和页脚的高度 */}
-      <div className="flex items-start gap-16 pt-7 [--matrix:min(calc(min(100vh,900px)-356px),480px)] group-data-[density=compact]/report:gap-9 group-data-[density=compact]/report:pt-4 group-data-[density=compact]/report:[--matrix:min(calc(100vh-260px),calc(100vw-545px),440px)]">
+      {/* --matrix 是 100 格的边长，右侧五行以它为最小高度；高缩放下允许自然撑开并滚动回退防碰撞 */}
+      <div className="flex h-full min-h-0 items-start gap-16 pt-7 [--matrix:min(calc(min(100vh,900px)-356px),480px)] group-data-[density=compact]/report:gap-9 group-data-[density=compact]/report:pt-4 group-data-[density=compact]/report:[--matrix:min(calc(100vh-260px),calc(100vw-545px),440px)]">
         {commands.successRate != null && (
           <ResultMatrix failed={failedPer100(commands)} />
         )}
-        <dl className="grid h-[var(--matrix)] min-w-0 flex-1 grid-rows-5 border-b border-[var(--ar-rule)]">
+        <dl className="grid min-h-[var(--matrix)] max-h-full min-w-0 flex-1 grid-rows-5 overflow-y-auto border-b border-[var(--ar-rule)]">
           {stats.map((stat) => (
             <div
               key={stat.label}
-              className="grid grid-cols-[128px_144px_minmax(0,1fr)] items-center gap-x-4 border-t border-[var(--ar-rule)] group-data-[density=compact]/report:grid-cols-[minmax(0,1fr)_auto] group-data-[density=compact]/report:content-center group-data-[density=compact]/report:gap-y-[3px]"
+              className="grid grid-cols-[128px_144px_minmax(0,1fr)] items-center gap-x-4 border-t border-[var(--ar-rule)] py-1.5 group-data-[density=compact]/report:grid-cols-[minmax(0,1fr)_auto] group-data-[density=compact]/report:content-center group-data-[density=compact]/report:gap-y-[3px]"
             >
               <dt className="text-[16px] font-bold leading-[1.3] group-data-[density=compact]/report:leading-[1.4]">
                 {stat.label}

@@ -97,7 +97,7 @@ impl Database {
 
     /// 能读的 MCP 服务器照常返回，读不出来的单独列出。
     pub fn get_mcp_server_rows(&self) -> Result<Rows<McpServer>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let mut stmt = conn
             .prepare(&format!("{MCP_SERVER_SELECT} ORDER BY name ASC, id ASC"))
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -123,7 +123,7 @@ impl Database {
 
     /// 这一行在库里、但存的 JSON 读不出来。
     pub fn get_unreadable_mcp_server(&self, id: &str) -> Result<Option<UnreadableEntry>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let result = conn
             .query_row(
                 &format!("{MCP_SERVER_SELECT} WHERE id = ?1"),
@@ -140,7 +140,7 @@ impl Database {
         let Some(column) = mcp_flag_column(app) else {
             return Ok(Vec::new());
         };
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         // `column` comes exclusively from the fixed allow-list in `mcp_flag_column`.
         let mut stmt = conn
             .prepare(&format!("SELECT id FROM mcp_servers WHERE {column} <> 0"))

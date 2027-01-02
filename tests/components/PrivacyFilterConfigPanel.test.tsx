@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { StrictMode } from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -207,7 +209,7 @@ describe("PrivacyFilterConfigPanel", () => {
     await user.click(
       await screen.findByRole("button", { name: /manage rules/i }),
     );
-    await user.click(screen.getByRole("button", { name: /add rule/i }));
+    await user.click(await screen.findByRole("button", { name: /add rule/i }));
 
     // Empty pattern blocks save
     await user.click(screen.getByRole("button", { name: /^save$/i }));
@@ -254,10 +256,11 @@ describe("PrivacyFilterConfigPanel", () => {
     expect(hasUnsavedChanges()).toBe(false);
 
     await user.click(screen.getByRole("button", { name: /manage rules/i }));
+    const sampleInput = await screen.findByLabelText(/sample input/i);
     expect(hasUnsavedChanges()).toBe(false);
 
     // Typing in sample preview must not mark dirty
-    await user.type(screen.getByLabelText(/sample input/i), "hello world");
+    await user.type(sampleInput, "hello world");
     expect(hasUnsavedChanges()).toBe(false);
 
     // Switching tabs, searching, filtering, and expanding read-only regex must not mark dirty
@@ -285,7 +288,9 @@ describe("PrivacyFilterConfigPanel", () => {
     await user.click(
       await screen.findByRole("button", { name: /manage rules/i }),
     );
-    await user.click(screen.getByRole("tab", { name: /built-in rules/i }));
+    await user.click(
+      await screen.findByRole("tab", { name: /built-in rules/i }),
+    );
 
     // Built-in rules render and search filters them
     expect(await screen.findByText("Email address")).toBeInTheDocument();
@@ -337,5 +342,19 @@ describe("PrivacyFilterConfigPanel", () => {
         screen.queryByRole("heading", { name: /privacy filter rules/i }),
       ).not.toBeInTheDocument();
     });
+  });
+
+  it("B-04: lazy-loads PrivacyFilterRulesModal only when editor is opened", () => {
+    const source = readFileSync(
+      resolve(
+        process.cwd(),
+        "src/components/settings/PrivacyFilterConfigPanel.tsx",
+      ),
+      "utf8",
+    );
+    expect(source).not.toMatch(/^\s*import\s+.*PrivacyFilterRulesModal.*from/m);
+    expect(source).toContain(
+      'import("@/components/settings/PrivacyFilterRulesModal")',
+    );
   });
 });

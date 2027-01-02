@@ -1,5 +1,6 @@
 import {
   lazy,
+  startTransition,
   Suspense,
   useCallback,
   useEffect,
@@ -11,7 +12,7 @@ import {
 import { useTranslation } from "react-i18next";
 import { toast } from "@/lib/toast";
 import { invoke } from "@tauri-apps/api/core";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ExternalLink,
   KeyRound,
@@ -33,7 +34,6 @@ import {
 import {
   CLAUDE_DESKTOP_STATUS_QUERY_KEY,
   providersQueryOptions,
-  useProvidersQuery,
 } from "@/lib/query/queries";
 import { useSettingsQuery } from "@/lib/query/settings";
 import {
@@ -160,11 +160,37 @@ import {
   isViewAvailable,
   isViewListed,
 } from "@/config/features";
-import { EDITION, LUCHIKEY_SHELL_ENABLED } from "@/config/edition";
+import { EDITION, LUCHIKEY_SHELL_ENABLED, RELAY_APPS } from "@/config/edition";
+import { getInstalledAppsCacheSnapshot } from "@/lib/installedAppsCache";
+import {
+  loadAccountPage,
+  loadAllFeaturesPage,
+  loadAppsPage,
+  loadAuthCenterPanel,
+  loadEnvPanel,
+  loadHermesMemoryPanel,
+  loadHomePage,
+  loadInvoicesPage,
+  loadKeysPage,
+  loadLotteryPage,
+  loadPelicanPage,
+  loadPluginsPage,
+  loadPricesPage,
+  loadPromptPanel,
+  loadProvidersWorkspace,
+  loadSessionManagerPage,
+  loadSettingsPage,
+  loadStatusPage,
+  loadUnifiedMcpPanel,
+  loadUnifiedSkillsPanel,
+  loadUsagePage,
+  loadUsageSection,
+  loadWalletPage,
+  loadWorkspaceFilesPanel,
+} from "@/lib/routePreload";
 import { AfterLogin } from "@/components/luchikey/account/AfterLogin";
 import { McpDeepLinkDialog } from "@/components/luchikey/accountPage/mcp/McpDeepLinkDialog";
 import { NoticePopup } from "@/components/luchikey/notices/NoticePopup";
-import { LocalRoutingNotice } from "@/components/luchikey/LocalRoutingNotice";
 import { LuchiKeyWhatsNewDialog } from "@/components/luchikey/LuchiKeyWhatsNewDialog";
 import { LoginOverlay } from "@/components/luchikey/account/LoginOverlay";
 import {
@@ -194,116 +220,117 @@ const AddProviderDialog = lazy(() =>
   })),
 );
 const SettingsPage = lazy(() =>
-  import("@/components/settings/SettingsPage").then((m) => ({
+  loadSettingsPage().then((m) => ({
     default: m.SettingsPage,
   })),
 );
 const AuthCenterPanel = lazy(() =>
-  import("@/components/settings/AuthCenterPanel").then((m) => ({
+  loadAuthCenterPanel().then((m) => ({
     default: m.AuthCenterPanel,
   })),
 );
 const AppsPage = lazy(() =>
-  import("@/components/apps/AppsPage").then((m) => ({ default: m.AppsPage })),
+  loadAppsPage().then((m) => ({ default: m.AppsPage })),
 );
 const UsagePage = lazy(() =>
-  import("@/components/usage/UsagePage").then((m) => ({
+  loadUsagePage().then((m) => ({
     default: m.UsagePage,
   })),
 );
 // LuchiKey 版：客户端的首页、API Key、钱包、账户用量
 const UsageSection = lazy(() =>
-  import("@/components/luchikey/usage/UsageSection").then((m) => ({
+  loadUsageSection().then((m) => ({
     default: m.UsageSection,
   })),
 );
 const HomePage = lazy(() =>
-  import("@/components/luchikey/home/HomePage").then((m) => ({
+  loadHomePage().then((m) => ({
     default: m.HomePage,
   })),
 );
 const KeysPage = lazy(() =>
-  import("@/components/luchikey/keys/KeysPage").then((m) => ({
+  loadKeysPage().then((m) => ({
     default: m.KeysPage,
   })),
 );
 const PricesPage = lazy(() =>
-  import("@/components/luchikey/prices/PricesPage").then((m) => ({
+  loadPricesPage().then((m) => ({
     default: m.PricesPage,
   })),
 );
 const StatusPage = lazy(() =>
-  import("@/components/luchikey/status/StatusPage").then((m) => ({
+  loadStatusPage().then((m) => ({
     default: m.StatusPage,
   })),
 );
 const WalletPage = lazy(() =>
-  import("@/components/luchikey/wallet/WalletPage").then((m) => ({
+  loadWalletPage().then((m) => ({
     default: m.WalletPage,
   })),
 );
 const AccountPage = lazy(() =>
-  import("@/components/luchikey/accountPage/AccountPage").then((m) => ({
+  loadAccountPage().then((m) => ({
     default: m.AccountPage,
   })),
 );
 const AllFeaturesPage = lazy(() =>
-  import("@/components/luchikey/hub/AllFeaturesPage").then((m) => ({
+  loadAllFeaturesPage().then((m) => ({
     default: m.AllFeaturesPage,
   })),
 );
 const LotteryPage = lazy(() =>
-  import("@/components/luchikey/lottery/LotteryPage").then((m) => ({
+  loadLotteryPage().then((m) => ({
     default: m.LotteryPage,
   })),
 );
 const PelicanPage = lazy(() =>
-  import("@/components/luchikey/pelican/PelicanPage").then((m) => ({
+  loadPelicanPage().then((m) => ({
     default: m.PelicanPage,
   })),
 );
 const InvoicesPage = lazy(() =>
-  import("@/components/luchikey/invoices/InvoicesPage").then((m) => ({
+  loadInvoicesPage().then((m) => ({
     default: m.InvoicesPage,
   })),
 );
 const SessionManagerPage = lazy(() =>
-  import("@/components/sessions/SessionManagerPage").then((m) => ({
+  loadSessionManagerPage().then((m) => ({
     default: m.SessionManagerPage,
   })),
 );
 const UsageScriptModal = lazy(() => import("@/components/UsageScriptModal"));
-const UnifiedMcpPanel = lazy(() => import("@/components/mcp/UnifiedMcpPanel"));
-const PromptPanel = lazy(() => import("@/components/prompts/PromptPanel"));
-const UnifiedSkillsPanel = lazy(
-  () => import("@/components/skills/UnifiedSkillsPanel"),
-);
+const UnifiedMcpPanel = lazy(loadUnifiedMcpPanel);
+const PromptPanel = lazy(loadPromptPanel);
+const UnifiedSkillsPanel = lazy(loadUnifiedSkillsPanel);
 const PluginsPage = lazy(() =>
-  import("@/components/plugins/PluginsPage").then((m) => ({
+  loadPluginsPage().then((m) => ({
     default: m.PluginsPage,
   })),
 );
-const WorkspaceFilesPanel = lazy(
-  () => import("@/components/workspace/WorkspaceFilesPanel"),
-);
-const EnvPanel = lazy(() => import("@/components/openclaw/EnvPanel"));
+const WorkspaceFilesPanel = lazy(loadWorkspaceFilesPanel);
+const EnvPanel = lazy(loadEnvPanel);
 const ToolsPanel = lazy(() => import("@/components/openclaw/ToolsPanel"));
 const AgentsDefaultsPanel = lazy(
   () => import("@/components/openclaw/AgentsDefaultsPanel"),
 );
-const HermesMemoryPanel = lazy(
-  () => import("@/components/hermes/HermesMemoryPanel"),
-);
+const HermesMemoryPanel = lazy(loadHermesMemoryPanel);
 const HermesMemorySaveButton = lazy(() =>
-  import("@/components/hermes/HermesMemoryPanel").then((m) => ({
+  loadHermesMemoryPanel().then((m) => ({
     default: m.HermesMemorySaveButton,
   })),
 );
 const ProvidersWorkspace = lazy(() =>
-  import("@/components/providers/ProvidersWorkspace").then((m) => ({
+  loadProvidersWorkspace().then((m) => ({
     default: m.ProvidersWorkspace,
   })),
 );
+const LocalRoutingNotice = LUCHIKEY_SHELL_ENABLED
+  ? lazy(() =>
+      import("@/components/luchikey/LocalRoutingNotice").then((m) => ({
+        default: m.LocalRoutingNotice,
+      })),
+    )
+  : null;
 const ProfileSwitcher = lazy(() =>
   import("@/components/profiles/ProfileSwitcher").then((m) => ({
     default: m.ProfileSwitcher,
@@ -343,18 +370,6 @@ const WhatsNewNotice = EDITION.showUpstreamNotices
       })),
     )
   : null;
-
-function PageLoading() {
-  const { t } = useTranslation();
-  return (
-    <div
-      role="status"
-      className="flex flex-1 items-center justify-center text-sm text-fg-2"
-    >
-      {t("common.loading")}
-    </div>
-  );
-}
 
 interface SyncStatusUpdatedPayload {
   source?: string;
@@ -413,7 +428,9 @@ function App() {
   const [isAddOpen, setIsAddOpen] = useState(false);
   const [hasOpenedAdd, setHasOpenedAdd] = useState(false);
   const [localRoutingOpen, setLocalRoutingOpen] = useState(false);
-  const [localRoutingPending, setLocalRoutingPending] = useState(false);
+  const [localRoutingPending, setLocalRoutingPending] = useState<
+    boolean | null
+  >(null);
   const [whatsNewOpen, setWhatsNewOpen] = useState(false);
   const skipNextSettingsOpenRef = useRef(false);
   const [authScrollTarget, setAuthScrollTarget] =
@@ -428,7 +445,9 @@ function App() {
   }, [currentView]);
   const handleOpenAuthCenter = useCallback((target: AuthCenterTarget) => {
     setAuthScrollTarget(target);
-    setCurrentView("auth");
+    startTransition(() => {
+      setCurrentView("auth");
+    });
   }, []);
   // 供应商搜索面板：页头按钮和 ⌘F 都能打开；换应用或离开供应商页就收起
   const [providerSearchOpen, setProviderSearchOpen] = useState(false);
@@ -470,7 +489,23 @@ function App() {
     storeView(currentView);
   }, [currentView]);
 
-  const { data: settingsData } = useSettingsQuery();
+  const { data: settingsData, isError: isSettingsError } = useSettingsQuery();
+  const needsLocalRoutingDecision =
+    LUCHIKEY_SHELL_ENABLED &&
+    settingsData != null &&
+    settingsData.firstRunNoticeConfirmed === true &&
+    (settingsData.codexAutoLocalRoutingPending === true ||
+      settingsData.localRoutingNoticeConfirmed !== true);
+  useEffect(() => {
+    if (!needsLocalRoutingDecision) {
+      setLocalRoutingOpen(false);
+      setLocalRoutingPending(null);
+    }
+  }, [needsLocalRoutingDecision]);
+  const effectiveLocalRoutingPending =
+    settingsData == null
+      ? !isSettingsError
+      : needsLocalRoutingDecision && (localRoutingPending ?? true);
   useCopilotVscodeSyncNotifications(settingsData?.copilotVscode);
   // Windows 一律去掉系统标题栏，用页头里的应用内窗口按钮；Linux 由设置决定
   const useAppWindowControls =
@@ -523,18 +558,53 @@ function App() {
   }, [settingsData, promptsApp, promptsHomeApp]);
   const sessionsApp = featureAppFor(SESSION_APP_IDS) ?? sharedFeatureApp;
 
-  // 启动后在浏览器空闲时预取其他可见应用的供应商列表：不抢占首页冷启动 IPC 与数据库锁
+  // 启动后在浏览器空闲时错峰预取高频与已安装应用的供应商列表：避免一次性并发 19×2=38 条 IPC 抢占冷启动数据库锁
   const providersPrefetchedRef = useRef(false);
   useEffect(() => {
     if (!settingsData || providersPrefetchedRef.current) return;
+    let cancelled = false;
+    let staggerTimer: number | undefined;
     const runPrefetch = () => {
-      if (providersPrefetchedRef.current) return;
+      if (cancelled || providersPrefetchedRef.current) return;
       providersPrefetchedRef.current = true;
-      for (const app of APP_IDS) {
-        if (app !== activeApp && visibleApps[app]) {
-          void queryClient.prefetchQuery(providersQueryOptions(app));
+      const cachedInstalled = getInstalledAppsCacheSnapshot();
+      const candidates: AppId[] = [];
+      const seen = new Set<AppId>([activeApp]);
+      const pushIfEligible = (app: AppId) => {
+        if (seen.has(app) || !visibleApps[app]) return;
+        seen.add(app);
+        candidates.push(app);
+      };
+      if (LUCHIKEY_SHELL_ENABLED) {
+        for (const app of RELAY_APPS) {
+          pushIfEligible(app);
         }
       }
+      if (cachedInstalled) {
+        for (const app of orderAppIds(settingsData.appOrder)) {
+          if (cachedInstalled[app] === true) {
+            pushIfEligible(app);
+          }
+        }
+      }
+      if (candidates.length === 0) {
+        for (const app of orderAppIds(settingsData.appOrder)) {
+          pushIfEligible(app);
+          if (candidates.length >= 4) break;
+        }
+      }
+      const step = (index: number) => {
+        if (cancelled || index >= candidates.length) return;
+        const app = candidates[index];
+        void queryClient
+          .prefetchQuery(providersQueryOptions(app))
+          .catch(() => undefined)
+          .finally(() => {
+            if (cancelled || index + 1 >= candidates.length) return;
+            staggerTimer = window.setTimeout(() => step(index + 1), 80);
+          });
+      };
+      step(0);
     };
     const win = window as Window & {
       requestIdleCallback?: (
@@ -545,10 +615,18 @@ function App() {
     };
     if (typeof win.requestIdleCallback === "function") {
       const handle = win.requestIdleCallback(runPrefetch, { timeout: 1500 });
-      return () => win.cancelIdleCallback?.(handle);
+      return () => {
+        cancelled = true;
+        window.clearTimeout(staggerTimer);
+        win.cancelIdleCallback?.(handle);
+      };
     }
     const handle = window.setTimeout(runPrefetch, 1500);
-    return () => window.clearTimeout(handle);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(staggerTimer);
+      window.clearTimeout(handle);
+    };
   }, [settingsData, visibleApps, activeApp, queryClient]);
 
   // 「启动时检查应用更新」（默认关）：打开了才动态加载工具管理模块在后台查一次，查到新版本侧栏「应用」上出现圆点
@@ -650,15 +728,21 @@ function App() {
     ? takeoverStatus?.[modeAppId] || false
     : false;
 
+  const providersQueryEnabled =
+    isAppPage(currentView) || isAddOpen || Boolean(usageProvider);
   const {
     data,
     isLoading,
     isError: isProvidersError,
     error: providersError,
     refetch,
-  } = useProvidersQuery(activeApp, {
-    isProxyRunning:
-      currentView === "providers" && currentAppUsesProxy && isProxyRunning,
+  } = useQuery({
+    ...providersQueryOptions(activeApp),
+    enabled: providersQueryEnabled,
+    refetchInterval:
+      currentView === "providers" && currentAppUsesProxy && isProxyRunning
+        ? 10000
+        : false,
   });
   const { data: piCurrentState } = usePiCurrentState(
     appHas(activeApp, "piFamily"),
@@ -1280,11 +1364,13 @@ function App() {
     if (currentViewRef.current !== "settings") {
       settingsReturnViewRef.current = currentViewRef.current;
     }
-    if (section !== undefined) {
-      setSettingsSection(section);
-    }
-    setAppConfigScrollTarget(appConfigTarget);
-    setCurrentView("settings");
+    startTransition(() => {
+      if (section !== undefined) {
+        setSettingsSection(section);
+      }
+      setAppConfigScrollTarget(appConfigTarget);
+      setCurrentView("settings");
+    });
   };
 
   const exitSettings = () => {
@@ -1295,13 +1381,17 @@ function App() {
     if (
       confirmLeave(() => {
         closeProviderPanels();
-        setCurrentView(target);
+        startTransition(() => {
+          setCurrentView(target);
+        });
       })
     ) {
       return;
     }
     closeProviderPanels();
-    setCurrentView(target);
+    startTransition(() => {
+      setCurrentView(target);
+    });
   };
   const exitSettingsRef = useRef(exitSettings);
   exitSettingsRef.current = exitSettings;
@@ -1310,17 +1400,21 @@ function App() {
     if (managementBusyRef.current) return;
     if (shownSettingsSection === section && !appConfigScrollTarget) return;
     if (confirmLeave(() => selectSettingsSection(section))) return;
-    setAppConfigScrollTarget(undefined);
-    setSettingsSection(section);
+    startTransition(() => {
+      setAppConfigScrollTarget(undefined);
+      setSettingsSection(section);
+    });
   };
 
   const selectApp = (app: AppId) => {
     if (managementBusyRef.current) return;
     if (confirmLeave(() => selectApp(app))) return;
     closeProviderPanels();
-    setActiveApp(app);
     localStorage.setItem(APP_STORAGE_KEY, app);
-    setCurrentView("providers");
+    startTransition(() => {
+      setActiveApp(app);
+      setCurrentView("providers");
+    });
   };
 
   const openPage = (
@@ -1338,11 +1432,13 @@ function App() {
     if (confirmLeave(() => openPage(page, beforeEnter))) return;
     closeProviderPanels();
     beforeEnter?.();
-    if (page === "prompts" && currentViewRef.current !== "prompts") {
-      // 提示词页默认选中侧栏里最后选的那个应用
-      setPromptsApp(promptsHomeApp);
-    }
-    setCurrentView(page);
+    startTransition(() => {
+      if (page === "prompts" && currentViewRef.current !== "prompts") {
+        // 提示词页默认选中侧栏里最后选的那个应用
+        setPromptsApp(promptsHomeApp);
+      }
+      setCurrentView(page);
+    });
   };
   useTrayAppPageSeen(currentView === "providers" ? activeApp : null);
 
@@ -2042,8 +2138,18 @@ function App() {
             idPrefix="openclaw-page"
             value={currentView}
             onValueChange={(view) => {
-              if (confirmLeave(() => setCurrentView(view))) return;
-              setCurrentView(view);
+              if (
+                confirmLeave(() =>
+                  startTransition(() => {
+                    setCurrentView(view);
+                  }),
+                )
+              ) {
+                return;
+              }
+              startTransition(() => {
+                setCurrentView(view);
+              });
             }}
             items={[
               { value: "providers", label: t("appPage.providers") },
@@ -2062,8 +2168,18 @@ function App() {
             idPrefix="hermes-page"
             value={currentView}
             onValueChange={(view) => {
-              if (confirmLeave(() => setCurrentView(view))) return;
-              setCurrentView(view);
+              if (
+                confirmLeave(() =>
+                  startTransition(() => {
+                    setCurrentView(view);
+                  }),
+                )
+              ) {
+                return;
+              }
+              startTransition(() => {
+                setCurrentView(view);
+              });
             }}
             items={[
               { value: "providers", label: t("appPage.providers") },
@@ -2478,7 +2594,9 @@ function App() {
               : openPage(DEFAULT_VIEW as GlobalPage)
           }
         >
-          <Suspense fallback={<PageLoading />}>{renderContent()}</Suspense>
+          <Suspense fallback={<DelayedRouteSkeleton variant="page" />}>
+            {renderContent()}
+          </Suspense>
         </PageErrorBoundary>
       </div>
       <AutoUpdatePrompt
@@ -2711,16 +2829,20 @@ function App() {
                 setCurrentView(page);
               }}
             />
-            {/* LuchiKey 版：升级上来的老用户一次性邀请开启本地路由（大请求压缩上传） */}
-            <LocalRoutingNotice
-              deferred={whatsNewOpen}
-              onOpenChange={setLocalRoutingOpen}
-              onPendingChange={setLocalRoutingPending}
-            />
+            {/* LuchiKey 版：升级上来的老用户一次性邀请开启本地路由（大请求压缩上传），已处理时零加载 */}
+            {LocalRoutingNotice && needsLocalRoutingDecision && (
+              <Suspense fallback={null}>
+                <LocalRoutingNotice
+                  deferred={whatsNewOpen}
+                  onOpenChange={setLocalRoutingOpen}
+                  onPendingChange={setLocalRoutingPending}
+                />
+              </Suspense>
+            )}
             {!EDITION.showUpstreamNotices && (
               <LuchiKeyWhatsNewDialog
                 deferred={localRoutingOpen}
-                waitForDeferred={localRoutingPending}
+                waitForDeferred={effectiveLocalRoutingPending}
                 onOpenChange={setWhatsNewOpen}
               />
             )}

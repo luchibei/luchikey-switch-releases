@@ -1,10 +1,12 @@
 import {
   Fragment,
+  memo,
   useCallback,
   useEffect,
   useMemo,
   useRef,
   useState,
+  type MouseEvent,
 } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, Loader2, X } from "lucide-react";
@@ -468,6 +470,190 @@ export function monthLabelsOf(weeks: { date: Date }[][]): (number | null)[] {
   return labels;
 }
 
+interface HeatmapGridProps {
+  visibleSpans: readonly SpanGrid[];
+  thresholds: number[];
+  selectedRange: HeatmapDayRange | null;
+  previewRange: HeatmapDayRange | null;
+  weekdayLabels: readonly string[];
+  shortDayFormatter: Intl.DateTimeFormat;
+  fullDayFormatter: Intl.DateTimeFormat;
+  monthFormatter: Intl.DateTimeFormat;
+  language: string;
+  locale: string;
+  onCellMouseDown: (
+    cell: DayCell,
+    event: MouseEvent<HTMLButtonElement>,
+  ) => void;
+  onCellClick: (cell: DayCell, event: MouseEvent<HTMLButtonElement>) => void;
+  onCellMouseEnter: (
+    cell: DayCell,
+    event: MouseEvent<HTMLButtonElement>,
+  ) => void;
+  onCellMouseLeave: () => void;
+  onCellFocus: (cell: DayCell, target: HTMLElement) => void;
+  onCellBlur: () => void;
+}
+
+/**
+ * 热力图 53×7 网格隔离层（B-02）：
+ * 常规悬停时 `previewRange` 保持 `null`、全部回调保持稳定引用，
+ * 鼠标划过 371+ 格仅更新父组件浮层卡片，不触发整张热力图重绘与文案重算。
+ */
+const HeatmapGrid = memo(function HeatmapGrid({
+  visibleSpans,
+  thresholds,
+  selectedRange,
+  previewRange,
+  weekdayLabels,
+  shortDayFormatter,
+  fullDayFormatter,
+  monthFormatter,
+  language,
+  locale,
+  onCellMouseDown,
+  onCellClick,
+  onCellMouseEnter,
+  onCellMouseLeave,
+  onCellFocus,
+  onCellBlur,
+}: HeatmapGridProps) {
+  const { t } = useTranslation();
+  const { money } = useMoneyFormat();
+
+  // 预计算每格色阶与无障碍标签：点选或预览变化时不重复执行 371 次 Intl/i18n 格式化
+  const cellMetaByKey = useMemo(() => {
+    const map = new Map<
+      string,
+      { level: number; ariaLabel: string; style?: { backgroundColor: string } }
+    >();
+    for (const span of visibleSpans) {
+      for (const column of span.weeks) {
+        for (const cell of column) {
+          if (cell.future) continue;
+          const level = heatLevelOf(cell.value, thresholds);
+          const cellCostDigits = cell.cost > 0 && cell.cost < 0.01 ? 4 : 2;
+          map.set(cell.key, {
+            level,
+            style: cellStyle(level),
+            ariaLabel: t("usage.heatmap.cellAriaSingle", {
+              date: fullDayFormatter.format(cell.date),
+              tokens: formatTokensShort(cell.tokens, language),
+              requests: fmtInt(cell.requests, locale),
+              cost: money(cell.cost, cellCostDigits),
+            }),
+          });
+        }
+      }
+    }
+    return map;
+  }, [visibleSpans, thresholds, fullDayFormatter, language, locale, money, t]);
+
+  return (
+    <div className="mt-3 space-y-4 select-none">
+      {visibleSpans.map((span) => (
+        <div key={dayKey(span.start)}>
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <h3 className="m-0 text-body font-semibold tabular-nums text-fg-1">
+              {`${shortDayFormatter.format(span.start)} – ${shortDayFormatter.format(span.end)}`}
+            </h3>
+            <span className="text-caption tabular-nums text-fg-3">
+              {t("usage.heatmap.spanSummary", {
+                tokens: formatTokensShort(span.totals.tokens, language),
+                requests: formatTokensShort(span.totals.requests, language),
+                cost: money(span.totals.cost, 2),
+              })}
+            </span>
+          </div>
+          <div
+            className="mt-1.5 grid items-center gap-[3px]"
+            style={{
+              gridTemplateColumns: `max-content repeat(${WEEKS}, minmax(0, 1fr))`,
+            }}
+          >
+            <span />
+            {span.weeks.map((_, w) => (
+              <span
+                key={`m${w}`}
+                className="h-4 overflow-visible whitespace-nowrap text-badge leading-4 text-fg-3"
+              >
+                {span.monthLabels[w] != null
+                  ? monthFormatter.format(
+                      new Date(2024, span.monthLabels[w]! - 1, 1),
+                    )
+                  : ""}
+              </span>
+            ))}
+            {weekdayLabels.map((label, d) => (
+              <Fragment key={`r${d}`}>
+                <span className="pe-1.5 text-badge leading-none text-fg-3">
+                  {d % 2 === 0 ? label : ""}
+                </span>
+                {span.weeks.map((column) => {
+                  const cell = column[d];
+                  if (cell.future) {
+                    return (
+                      <div
+                        key={cell.key}
+                        aria-hidden="true"
+                        className="aspect-square w-full rounded-[3px]"
+                      />
+                    );
+                  }
+                  const meta = cellMetaByKey.get(cell.key);
+                  const level = meta?.level ?? 0;
+                  const isSelected = isDayInHeatmapRange(
+                    cell.date,
+                    selectedRange,
+                  );
+                  const isEndpoint = isHeatmapRangeEndpoint(
+                    cell.date,
+                    selectedRange,
+                  );
+                  const isPreview =
+                    previewRange != null &&
+                    isDayInHeatmapRange(cell.date, previewRange) &&
+                    !isSelected;
+                  return (
+                    <button
+                      key={cell.key}
+                      type="button"
+                      data-day-key={cell.key}
+                      data-preview={isPreview ? "true" : undefined}
+                      aria-pressed={isSelected}
+                      aria-label={meta?.ariaLabel}
+                      onMouseDown={(event) => onCellMouseDown(cell, event)}
+                      onClick={(event) => onCellClick(cell, event)}
+                      onMouseEnter={(event) => onCellMouseEnter(cell, event)}
+                      onMouseLeave={onCellMouseLeave}
+                      onFocus={(event) =>
+                        onCellFocus(cell, event.currentTarget)
+                      }
+                      onBlur={onCellBlur}
+                      className={cn(
+                        "relative block aspect-square w-full cursor-pointer appearance-none rounded-[3px] border-0 p-0 transition-transform duration-100 hover:scale-110 focus-visible:z-10 motion-reduce:transition-none",
+                        level === 0 && "bg-subtle",
+                        isEndpoint &&
+                          "z-10 after:pointer-events-none after:absolute after:-inset-[1px] after:rounded-[4px] after:border-2 after:border-action",
+                        isSelected &&
+                          !isEndpoint &&
+                          "after:pointer-events-none after:absolute after:inset-0 after:rounded-[3px] after:border after:border-action",
+                        isPreview &&
+                          "after:pointer-events-none after:absolute after:inset-0 after:rounded-[3px] after:border after:border-dashed after:border-action",
+                      )}
+                      style={meta?.style}
+                    />
+                  );
+                })}
+              </Fragment>
+            ))}
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+});
+
 export function UsageHeatmap({
   metric,
   appType,
@@ -496,8 +682,9 @@ export function UsageHeatmap({
   const [isShiftPressed, setIsShiftPressed] = useState(false);
 
   const syncShiftPressed = useCallback((pressed: boolean) => {
+    if (shiftPressedRef.current === pressed) return;
     shiftPressedRef.current = pressed;
-    setIsShiftPressed((prev) => (prev === pressed ? prev : pressed));
+    setIsShiftPressed(pressed);
   }, []);
 
   useEffect(() => {
@@ -541,7 +728,7 @@ export function UsageHeatmap({
     };
   }, [syncShiftPressed]);
 
-  const showTooltip = (cell: DayCell, target: HTMLElement) => {
+  const showTooltip = useCallback((cell: DayCell, target: HTMLElement) => {
     const section = sectionRef.current;
     if (!section) return;
     const box = section.getBoundingClientRect();
@@ -551,7 +738,8 @@ export function UsageHeatmap({
       x: rect.left + rect.width / 2 - box.left,
       y: rect.top - box.top,
     });
-  };
+  }, []);
+  const clearHover = useCallback(() => setHover(null), []);
   const language = i18n.resolvedLanguage || i18n.language || "en";
   const locale = getLocaleFromLanguage(language);
 
@@ -611,38 +799,89 @@ export function UsageHeatmap({
     );
   }, [locale]);
 
-  const clearSelection = () => {
-    if (selectedRange) {
-      setClosingRange(selectedRange);
+  const selectionStateRef = useRef({ selectedRange, rangeAnchor });
+  selectionStateRef.current = { selectedRange, rangeAnchor };
+
+  const clearSelection = useCallback(() => {
+    const current = selectionStateRef.current.selectedRange;
+    if (current) {
+      setClosingRange(current);
     }
     setSelectedRange(null);
     setRangeAnchor(null);
-  };
+  }, []);
 
-  const handleDayClick = (rawDate: Date, shiftKey: boolean) => {
-    const next = resolveHeatmapDayClick(
-      { selectedRange, rangeAnchor },
-      rawDate,
-      shiftKey,
-    );
-    if (next.selectedRange == null) {
-      clearSelection();
-      return;
-    }
-    setClosingRange(null);
-    setSelectedRange(next.selectedRange);
-    setRangeAnchor(next.rangeAnchor);
-  };
+  const handleDayClick = useCallback(
+    (rawDate: Date, shiftKey: boolean) => {
+      const next = resolveHeatmapDayClick(
+        selectionStateRef.current,
+        rawDate,
+        shiftKey,
+      );
+      if (next.selectedRange == null) {
+        clearSelection();
+        return;
+      }
+      setClosingRange(null);
+      setSelectedRange(next.selectedRange);
+      setRangeAnchor(next.rangeAnchor);
+    },
+    [clearSelection],
+  );
+
+  const handleCellMouseDown = useCallback(
+    (cell: DayCell, event: MouseEvent<HTMLButtonElement>) => {
+      if (event.button !== 0) return;
+      syncShiftPressed(event.shiftKey);
+      pointerDownShiftCellRef.current = event.shiftKey ? cell.key : null;
+      if (event.shiftKey) {
+        // Prevent native text-range selection on Windows/macOS/Linux WebViews
+        event.preventDefault();
+      }
+    },
+    [syncShiftPressed],
+  );
+
+  const handleCellClick = useCallback(
+    (cell: DayCell, event: MouseEvent<HTMLButtonElement>) => {
+      const fromPointerDown = pointerDownShiftCellRef.current === cell.key;
+      pointerDownShiftCellRef.current = null;
+      const shiftHeld =
+        event.shiftKey ||
+        fromPointerDown ||
+        (event.detail === 0 && shiftPressedRef.current);
+      handleDayClick(cell.date, shiftHeld);
+    },
+    [handleDayClick],
+  );
+
+  const handleCellMouseEnter = useCallback(
+    (cell: DayCell, event: MouseEvent<HTMLButtonElement>) => {
+      syncShiftPressed(event.shiftKey);
+      showTooltip(cell, event.currentTarget);
+    },
+    [showTooltip, syncShiftPressed],
+  );
 
   const earlierCount = heat.spans.length - 1;
-  const visibleSpans = showEarlier ? heat.spans : heat.spans.slice(0, 1);
+  const visibleSpans = useMemo(
+    () => (showEarlier ? heat.spans : heat.spans.slice(0, 1)),
+    [heat.spans, showEarlier],
+  );
 
   const isDrawerOpen = selectedRange != null;
   const displayedRange = selectedRange ?? closingRange;
-  const previewRange =
+  const previewTargetDate =
     isShiftPressed && rangeAnchor && hover && !hover.cell.future
-      ? normalizeHeatmapRange(rangeAnchor, hover.cell.date)
+      ? hover.cell.date
       : null;
+  const previewRange = useMemo(
+    () =>
+      rangeAnchor && previewTargetDate
+        ? normalizeHeatmapRange(rangeAnchor, previewTargetDate)
+        : null,
+    [rangeAnchor, previewTargetDate],
+  );
 
   const drawerSelection = useMemo(
     () => (displayedRange ? buildHeatmapUsageSelection(displayedRange) : null),
@@ -699,135 +938,24 @@ export function UsageHeatmap({
           <Loader2 className="h-5 w-5 animate-spin text-fg-3" />
         </div>
       ) : (
-        <div className="mt-3 space-y-4 select-none">
-          {visibleSpans.map((span) => (
-            <div key={dayKey(span.start)}>
-              <div className="flex flex-wrap items-baseline gap-x-2">
-                <h3 className="m-0 text-body font-semibold tabular-nums text-fg-1">
-                  {`${shortDayFormatter.format(span.start)} – ${shortDayFormatter.format(span.end)}`}
-                </h3>
-                <span className="text-caption tabular-nums text-fg-3">
-                  {t("usage.heatmap.spanSummary", {
-                    tokens: formatTokensShort(span.totals.tokens, language),
-                    requests: formatTokensShort(span.totals.requests, language),
-                    cost: money(span.totals.cost, 2),
-                  })}
-                </span>
-              </div>
-              <div
-                className="mt-1.5 grid items-center gap-[3px]"
-                style={{
-                  gridTemplateColumns: `max-content repeat(${WEEKS}, minmax(0, 1fr))`,
-                }}
-              >
-                <span />
-                {span.weeks.map((_, w) => (
-                  <span
-                    key={`m${w}`}
-                    className="h-4 overflow-visible whitespace-nowrap text-badge leading-4 text-fg-3"
-                  >
-                    {span.monthLabels[w] != null
-                      ? monthFormatter.format(
-                          new Date(2024, span.monthLabels[w]! - 1, 1),
-                        )
-                      : ""}
-                  </span>
-                ))}
-                {weekdayLabels.map((label, d) => (
-                  <Fragment key={`r${d}`}>
-                    <span className="pe-1.5 text-badge leading-none text-fg-3">
-                      {d % 2 === 0 ? label : ""}
-                    </span>
-                    {span.weeks.map((column) => {
-                      const cell = column[d];
-                      if (cell.future) {
-                        return (
-                          <div
-                            key={cell.key}
-                            aria-hidden="true"
-                            className="aspect-square w-full rounded-[3px]"
-                          />
-                        );
-                      }
-                      const level = heatLevelOf(cell.value, heat.thresholds);
-                      const isSelected = isDayInHeatmapRange(
-                        cell.date,
-                        selectedRange,
-                      );
-                      const isEndpoint = isHeatmapRangeEndpoint(
-                        cell.date,
-                        selectedRange,
-                      );
-                      const isPreview =
-                        previewRange != null &&
-                        isDayInHeatmapRange(cell.date, previewRange) &&
-                        !isSelected;
-                      const cellCostDigits =
-                        cell.cost > 0 && cell.cost < 0.01 ? 4 : 2;
-                      return (
-                        <button
-                          key={cell.key}
-                          type="button"
-                          data-day-key={cell.key}
-                          data-preview={isPreview ? "true" : undefined}
-                          aria-pressed={isSelected}
-                          aria-label={t("usage.heatmap.cellAriaSingle", {
-                            date: fullDayFormatter.format(cell.date),
-                            tokens: formatTokensShort(cell.tokens, language),
-                            requests: fmtInt(cell.requests, locale),
-                            cost: money(cell.cost, cellCostDigits),
-                          })}
-                          onMouseDown={(event) => {
-                            if (event.button !== 0) return;
-                            syncShiftPressed(event.shiftKey);
-                            pointerDownShiftCellRef.current = event.shiftKey
-                              ? cell.key
-                              : null;
-                            if (event.shiftKey) {
-                              // Prevent native text-range selection on Windows/macOS/Linux WebViews
-                              event.preventDefault();
-                            }
-                          }}
-                          onClick={(event) => {
-                            const fromPointerDown =
-                              pointerDownShiftCellRef.current === cell.key;
-                            pointerDownShiftCellRef.current = null;
-                            const shiftHeld =
-                              event.shiftKey ||
-                              fromPointerDown ||
-                              (event.detail === 0 && shiftPressedRef.current);
-                            handleDayClick(cell.date, shiftHeld);
-                          }}
-                          onMouseEnter={(event) => {
-                            syncShiftPressed(event.shiftKey);
-                            showTooltip(cell, event.currentTarget);
-                          }}
-                          onMouseLeave={() => setHover(null)}
-                          onFocus={(event) =>
-                            showTooltip(cell, event.currentTarget)
-                          }
-                          onBlur={() => setHover(null)}
-                          className={cn(
-                            "relative block aspect-square w-full cursor-pointer appearance-none rounded-[3px] border-0 p-0 transition-transform duration-100 hover:scale-110 focus-visible:z-10 motion-reduce:transition-none",
-                            level === 0 && "bg-subtle",
-                            isEndpoint &&
-                              "z-10 after:pointer-events-none after:absolute after:-inset-[1px] after:rounded-[4px] after:border-2 after:border-action",
-                            isSelected &&
-                              !isEndpoint &&
-                              "after:pointer-events-none after:absolute after:inset-0 after:rounded-[3px] after:border after:border-action",
-                            isPreview &&
-                              "after:pointer-events-none after:absolute after:inset-0 after:rounded-[3px] after:border after:border-dashed after:border-action",
-                          )}
-                          style={cellStyle(level)}
-                        />
-                      );
-                    })}
-                  </Fragment>
-                ))}
-              </div>
-            </div>
-          ))}
-        </div>
+        <HeatmapGrid
+          visibleSpans={visibleSpans}
+          thresholds={heat.thresholds}
+          selectedRange={selectedRange}
+          previewRange={previewRange}
+          weekdayLabels={weekdayLabels}
+          shortDayFormatter={shortDayFormatter}
+          fullDayFormatter={fullDayFormatter}
+          monthFormatter={monthFormatter}
+          language={language}
+          locale={locale}
+          onCellMouseDown={handleCellMouseDown}
+          onCellClick={handleCellClick}
+          onCellMouseEnter={handleCellMouseEnter}
+          onCellMouseLeave={clearHover}
+          onCellFocus={showTooltip}
+          onCellBlur={clearHover}
+        />
       )}
 
       {hover && (

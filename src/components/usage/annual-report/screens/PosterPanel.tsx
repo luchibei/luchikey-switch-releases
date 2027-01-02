@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ArrowLeft, Copy, Download, Loader2 } from "lucide-react";
 import { useTranslation } from "react-i18next";
 import { usageApi } from "@/lib/api/usage";
@@ -8,11 +8,13 @@ import { joinNames } from "../../format";
 import { PERSONA_HEADLINE_CLAUSES } from "../annualPersona";
 import type { AnnualReportData } from "../annualReportTypes";
 import {
+  pngBlobToBase64,
   POSTER_HEIGHT,
   POSTER_WIDTH,
   renderAnnualPosterPng,
   type AnnualPosterContent,
   type AnnualPosterTheme,
+  type RenderAnnualPosterResult,
 } from "../annualPosterCanvas";
 import { useAnnualReportYears } from "../useAnnualReport";
 import { BADGE_SEALS } from "./shared/badgeSeals";
@@ -130,13 +132,40 @@ export function PosterPanel({ report, headingId, onBack }: PosterPanelProps) {
   );
   const [preview, setPreview] = useState<{ url: string } | { error: string }>();
   const [busy, setBusy] = useState<"save" | "copy" | null>(null);
+  const posterCacheRef = useRef<{
+    content: AnnualPosterContent;
+    theme: AnnualPosterTheme;
+    promise: Promise<RenderAnnualPosterResult>;
+    base64Promise?: Promise<string>;
+  } | null>(null);
+  const activeObjectUrlRef = useRef<string | null>(null);
 
-  // 预览就是导出的图，不另画一份
+  const getPosterPromise = useCallback(() => {
+    const cached = posterCacheRef.current;
+    if (cached && cached.content === content && cached.theme === theme) {
+      return cached.promise;
+    }
+    const promise = renderAnnualPosterPng({ content, theme }).catch((error) => {
+      if (posterCacheRef.current?.promise === promise) {
+        posterCacheRef.current = null;
+      }
+      throw error;
+    });
+    posterCacheRef.current = { content, theme, promise };
+    return promise;
+  }, [content, theme]);
+
+  // 预览就是导出的无损 PNG 原件，通过 ObjectURL 展示并缓存渲染 Promise 供保存/复制直接复用
   useEffect(() => {
     let cancelled = false;
-    renderAnnualPosterPng({ content, theme }).then(
-      ({ dataUrl }) => {
-        if (!cancelled) setPreview({ url: dataUrl });
+    getPosterPromise().then(
+      ({ blob }) => {
+        if (cancelled) return;
+        const url = URL.createObjectURL(blob);
+        const prev = activeObjectUrlRef.current;
+        activeObjectUrlRef.current = url;
+        setPreview({ url });
+        if (prev) URL.revokeObjectURL?.(prev);
       },
       (error: unknown) => {
         if (!cancelled) setPreview({ error: String(error) });
@@ -145,13 +174,29 @@ export function PosterPanel({ report, headingId, onBack }: PosterPanelProps) {
     return () => {
       cancelled = true;
     };
-  }, [content, theme]);
+  }, [getPosterPromise]);
+
+  useEffect(() => {
+    return () => {
+      if (activeObjectUrlRef.current) {
+        URL.revokeObjectURL?.(activeObjectUrlRef.current);
+        activeObjectUrlRef.current = null;
+      }
+    };
+  }, []);
 
   const handleSave = async () => {
     if (busy) return;
     setBusy("save");
     try {
-      const { base64 } = await renderAnnualPosterPng({ content, theme });
+      const renderPromise = getPosterPromise();
+      const { blob } = await renderPromise;
+      const cacheEntry = posterCacheRef.current;
+      const base64Promise =
+        cacheEntry && cacheEntry.promise === renderPromise
+          ? (cacheEntry.base64Promise ??= pngBlobToBase64(blob))
+          : pngBlobToBase64(blob);
+      const base64 = await base64Promise;
       const savedPath = await usageApi.saveUsagePoster(
         `luchikey-${report.year}-${theme}.png`,
         base64,
@@ -176,9 +221,7 @@ export function PosterPanel({ report, headingId, onBack }: PosterPanelProps) {
     try {
       // 必须在点击手势内同步调用 clipboard.write 并传入 Promise，
       // 否则 macOS WKWebView 在 await canvas.toBlob 后会拒绝写入剪贴板（NotAllowedError）。
-      const blob = renderAnnualPosterPng({ content, theme }).then(
-        (result) => result.blob,
-      );
+      const blob = getPosterPromise().then((result) => result.blob);
       await navigator.clipboard.write([
         new ClipboardItem({ "image/png": blob }),
       ]);

@@ -114,18 +114,189 @@ pub(super) fn extract_json_error_message(body: &Value) -> Option<String> {
         .find_map(|value| value.as_str().map(ToString::to_string))
 }
 
+#[cfg(test)]
 pub(super) fn map_reqwest_send_error(error: reqwest::Error) -> ProxyError {
+    map_reqwest_send_error_with_scope(error, &crate::proxy::error::ProxyErrorScope::System(None))
+}
+
+pub(super) fn map_reqwest_send_error_with_scope(
+    error: reqwest::Error,
+    scope: &crate::proxy::error::ProxyErrorScope,
+) -> ProxyError {
     let is_timeout = error.is_timeout();
     let is_connect = error.is_connect();
     let kind = crate::proxy::error::classify_reqwest_error(&error);
     let detail = crate::proxy::error::describe_reqwest_error(error);
-    let formatted = crate::proxy::error::format_classified_network_error(kind, &detail);
+    let formatted =
+        crate::proxy::error::format_classified_network_error_for_scope(kind, scope, &detail);
     if is_timeout {
         ProxyError::Timeout(format!("上游请求超时：{formatted}"))
     } else if is_connect {
         ProxyError::ForwardFailed(format!("上游连接失败：{formatted}"))
     } else {
         ProxyError::ForwardFailed(format!("上游请求发送失败：{formatted}"))
+    }
+}
+
+fn format_scope_tail(detail: &str) -> String {
+    let tail = crate::proxy::error::bound_error_text(detail, 140);
+    if tail.is_empty() {
+        String::new()
+    } else {
+        format!("（{tail}）")
+    }
+}
+
+/// 代理路由构建 / 客户端初始化失败（例如单供应商或全局代理 URL 格式无效）。
+pub(super) fn map_route_build_error(
+    detail: &str,
+    scope: &crate::proxy::error::ProxyErrorScope,
+) -> ProxyError {
+    use crate::proxy::error::ProxyErrorScope;
+    let tail = format_scope_tail(detail);
+    let msg = match scope {
+        ProxyErrorScope::Provider(addr) => format!(
+            "供应商专属代理（{addr}）配置无效或初始化失败，请检查代理协议与地址格式（如 http:// 或 socks5://），或在供应商编辑页修改/清空代理{tail}"
+        ),
+        ProxyErrorScope::Global(addr) => format!(
+            "全局代理（{addr}）配置无效或初始化失败，请在「设置 → 代理」核对地址格式或关闭全局代理{tail}"
+        ),
+        ProxyErrorScope::System(Some(addr)) => format!(
+            "系统代理（{addr}）客户端初始化失败，请检查系统代理配置后重试{tail}"
+        ),
+        ProxyErrorScope::System(None) | ProxyErrorScope::Direct => {
+            format!("上游 HTTP 客户端初始化失败，请检查代理设置后重试{tail}")
+        }
+    };
+    ProxyError::ForwardFailed(msg)
+}
+
+/// 流式请求等待上游响应头首包超时。
+pub(super) fn map_first_byte_timeout_error(
+    timeout: std::time::Duration,
+    scope: &crate::proxy::error::ProxyErrorScope,
+) -> ProxyError {
+    let hint = crate::proxy::error::format_scoped_network_error_hint(
+        crate::proxy::error::NetworkErrorKind::Timeout,
+        scope,
+    );
+    ProxyError::Timeout(format!(
+        "流式响应首包超时（{}s，上游未返回响应头）：{hint}",
+        timeout.as_secs()
+    ))
+}
+
+/// Hyper 路径外层响应头截止时间超时。
+pub(super) fn map_hyper_deadline_timeout_error(
+    timeout: std::time::Duration,
+    scope: &crate::proxy::error::ProxyErrorScope,
+) -> ProxyError {
+    let formatted = crate::proxy::error::format_classified_network_error_for_scope(
+        crate::proxy::error::NetworkErrorKind::Timeout,
+        scope,
+        &format!(
+            "Upstream response header deadline elapsed ({}s)",
+            timeout.as_secs()
+        ),
+    );
+    ProxyError::Timeout(format!("上游响应头超时：{formatted}"))
+}
+
+fn format_proxy_auth_error(detail: &str, scope: &crate::proxy::error::ProxyErrorScope) -> String {
+    use crate::proxy::error::ProxyErrorScope;
+    let tail = format_scope_tail(detail);
+    match scope {
+        ProxyErrorScope::Provider(addr) => format!(
+            "供应商专属代理（{addr}）需要身份验证（HTTP 407），请在供应商编辑页核对代理用户名与密码{tail}"
+        ),
+        ProxyErrorScope::Global(addr) => format!(
+            "全局代理（{addr}）需要身份验证（HTTP 407），请在「设置 → 代理」核对代理用户名与密码{tail}"
+        ),
+        ProxyErrorScope::System(Some(addr)) => format!(
+            "系统代理（{addr}）需要身份验证（HTTP 407），请核对系统代理凭据或关闭需认证的系统代理后重试{tail}"
+        ),
+        ProxyErrorScope::System(None) | ProxyErrorScope::Direct => format!(
+            "上游代理需要身份验证（HTTP 407），请核对代理用户名与密码后重试{tail}"
+        ),
+    }
+}
+
+fn format_proxy_connect_rejected_error(
+    detail: &str,
+    scope: &crate::proxy::error::ProxyErrorScope,
+) -> String {
+    use crate::proxy::error::ProxyErrorScope;
+    let tail = format_scope_tail(detail);
+    match scope {
+        ProxyErrorScope::Provider(addr) => format!(
+            "经供应商专属代理（{addr}）建立 CONNECT 隧道失败，请确认代理支持 HTTPS 隧道且目标未被拦截，或在供应商编辑页更换/清空代理{tail}"
+        ),
+        ProxyErrorScope::Global(addr) => format!(
+            "经全局代理（{addr}）建立 CONNECT 隧道失败，请确认代理支持 HTTPS 隧道，或在「设置 → 代理」更换节点/关闭全局代理{tail}"
+        ),
+        ProxyErrorScope::System(Some(addr)) => format!(
+            "经系统代理（{addr}）建立 CONNECT 隧道失败，请检查系统代理节点是否支持 HTTPS 隧道或关闭系统代理后重试{tail}"
+        ),
+        ProxyErrorScope::System(None) | ProxyErrorScope::Direct => format!(
+            "代理建立 CONNECT 隧道失败，请检查代理节点是否支持 HTTPS 隧道后重试{tail}"
+        ),
+    }
+}
+
+/// 将 `hyper_client` 返回的底层英文/原始错误按 `scope` 映射为一致中文根因 + 精准一步指引。
+///
+/// **调用约束**：调用方必须先对原始 `error` 判定 `hyper_client::is_upstream_connect_failure(&error)`
+/// 以确定 `may_have_reached_upstream`，再调用本函数包装面向用户与日志的错误文本。
+pub(super) fn map_hyper_send_error(
+    error: ProxyError,
+    scope: &crate::proxy::error::ProxyErrorScope,
+) -> ProxyError {
+    match error {
+        ProxyError::AuthError(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if lower.contains("407") || lower.contains("proxy authentication") {
+                ProxyError::AuthError(format_proxy_auth_error(&msg, scope))
+            } else {
+                ProxyError::AuthError(msg)
+            }
+        }
+        ProxyError::Timeout(msg) => {
+            let formatted = crate::proxy::error::format_classified_network_error_for_scope(
+                crate::proxy::error::NetworkErrorKind::Timeout,
+                scope,
+                &msg,
+            );
+            ProxyError::Timeout(format!("上游请求超时：{formatted}"))
+        }
+        ProxyError::ForwardFailed(msg) => {
+            let lower = msg.to_ascii_lowercase();
+            if lower.starts_with("invalid proxy url")
+                || lower.starts_with("proxy url missing host")
+                || lower.starts_with("invalid proxy server name")
+            {
+                return map_route_build_error(&msg, scope);
+            }
+            if lower.starts_with("proxy connect rejected")
+                || lower.starts_with("proxy closed connection before")
+                || lower.starts_with("proxy connect response exceeded")
+                || lower.starts_with("connect write failed")
+                || lower.starts_with("connect flush failed")
+            {
+                return ProxyError::ForwardFailed(format_proxy_connect_rejected_error(&msg, scope));
+            }
+            let is_connect = crate::proxy::hyper_client::is_upstream_connect_failure(
+                &ProxyError::ForwardFailed(msg.clone()),
+            );
+            let kind = crate::proxy::error::classify_error_message(&msg);
+            let formatted =
+                crate::proxy::error::format_classified_network_error_for_scope(kind, scope, &msg);
+            if is_connect {
+                ProxyError::ForwardFailed(format!("上游连接失败：{formatted}"))
+            } else {
+                ProxyError::ForwardFailed(format!("上游请求失败：{formatted}"))
+            }
+        }
+        other => other,
     }
 }
 
@@ -264,5 +435,99 @@ mod tests {
         assert!(msg.contains("系统代理"), "{msg}");
         assert!(msg.contains("error sending request"), "{msg}");
         assert!(!msg.contains("sk-secret-value"), "{msg}");
+    }
+
+    #[tokio::test]
+    async fn provider_scoped_reqwest_refused_points_to_provider_proxy_not_system_proxy() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let target = format!("http://127.0.0.1:{port}/v1/messages");
+        let err = crate::proxy::http_client::get_for_url(&target)
+            .get(&target)
+            .send()
+            .await
+            .expect_err("closed port must refuse connection");
+
+        let masked = crate::proxy::http_client::mask_url("http://user:secretpass@127.0.0.1:17890");
+        let scope = crate::proxy::error::ProxyErrorScope::Provider(masked);
+        let mapped = map_reqwest_send_error_with_scope(err, &scope);
+        let msg = mapped.to_string();
+        assert!(msg.contains("供应商专属代理"), "{msg}");
+        assert!(msg.contains("127.0.0.1:17890"), "{msg}");
+        assert!(msg.contains("供应商编辑页"), "{msg}");
+        assert!(!msg.contains("系统代理"), "{msg}");
+        assert!(!msg.contains("secretpass"), "{msg}");
+    }
+
+    #[test]
+    fn hyper_send_error_maps_connect_407_rejected_and_timeout_with_scope_after_connect_check() {
+        use crate::proxy::error::ProxyErrorScope;
+
+        let provider_scope = ProxyErrorScope::Provider("http://***:***@127.0.0.1:7891".to_string());
+        let global_scope = ProxyErrorScope::Global("http://127.0.0.1:7890".to_string());
+
+        // 1. Proxy TCP connect refused -> connect failure preserved before mapping, mapped to Chinese provider hint.
+        let raw_refused =
+            ProxyError::ForwardFailed("Proxy TCP connect refused: connection refused".into());
+        assert!(crate::proxy::hyper_client::is_upstream_connect_failure(
+            &raw_refused
+        ));
+        let mapped_refused = map_hyper_send_error(raw_refused, &provider_scope);
+        let msg = mapped_refused.to_string();
+        assert!(msg.contains("上游连接失败"), "{msg}");
+        assert!(msg.contains("供应商专属代理"), "{msg}");
+        assert!(msg.contains("127.0.0.1:7891"), "{msg}");
+        assert!(!msg.contains("系统代理"), "{msg}");
+
+        // 2. Proxy TLS handshake failed -> connect failure preserved before mapping, mapped to TLS hint.
+        let raw_tls = ProxyError::ForwardFailed(
+            "Proxy TLS handshake failed: invalid peer certificate".into(),
+        );
+        assert!(crate::proxy::hyper_client::is_upstream_connect_failure(
+            &raw_tls
+        ));
+        let mapped_tls = map_hyper_send_error(raw_tls, &global_scope);
+        let msg_tls = mapped_tls.to_string();
+        assert!(msg_tls.contains("全局代理"), "{msg_tls}");
+        assert!(msg_tls.contains("TLS 安全握手失败"), "{msg_tls}");
+
+        // 3. HTTP 407 proxy auth -> AuthError with scoped guidance.
+        let raw_407 = ProxyError::AuthError(
+            "Proxy authentication required (407): HTTP/1.1 407 Proxy Authentication Required"
+                .into(),
+        );
+        let mapped_407 = map_hyper_send_error(raw_407, &provider_scope);
+        assert!(matches!(mapped_407, ProxyError::AuthError(_)));
+        let msg_407 = mapped_407.to_string();
+        assert!(msg_407.contains("HTTP 407"), "{msg_407}");
+        assert!(msg_407.contains("供应商专属代理"), "{msg_407}");
+        assert!(msg_407.contains("供应商编辑页"), "{msg_407}");
+
+        // 4. CONNECT rejected -> Chinese tunnel guidance.
+        let raw_connect =
+            ProxyError::ForwardFailed("Proxy CONNECT rejected: HTTP/1.1 403 Forbidden".into());
+        let mapped_connect = map_hyper_send_error(raw_connect, &global_scope);
+        let msg_connect = mapped_connect.to_string();
+        assert!(msg_connect.contains("CONNECT 隧道失败"), "{msg_connect}");
+        assert!(msg_connect.contains("全局代理"), "{msg_connect}");
+
+        // 5. Outer hyper header deadline timeout -> Chinese timeout guidance.
+        let deadline_err =
+            map_hyper_deadline_timeout_error(std::time::Duration::from_secs(30), &provider_scope);
+        assert!(matches!(deadline_err, ProxyError::Timeout(_)));
+        let msg_deadline = deadline_err.to_string();
+        assert!(msg_deadline.contains("上游响应头超时"), "{msg_deadline}");
+        assert!(msg_deadline.contains("供应商专属代理"), "{msg_deadline}");
+
+        // 6. Invalid route/client build error -> Chinese config guidance.
+        let route_err = map_route_build_error(
+            "Failed to build provider proxy HTTP client: invalid url",
+            &provider_scope,
+        );
+        let msg_route = route_err.to_string();
+        assert!(msg_route.contains("供应商专属代理"), "{msg_route}");
+        assert!(msg_route.contains("配置无效或初始化失败"), "{msg_route}");
     }
 }

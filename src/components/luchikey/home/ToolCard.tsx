@@ -20,7 +20,6 @@ import {
   groupTools,
   isKeyExpiredByTime,
 } from "@/lib/luchikey/keyTools";
-import { keyEditApi } from "@/lib/api/relayKeyEdit";
 import { relayErrorMessage } from "@/lib/luchikey/relayErrors";
 import { toast } from "@/lib/toast";
 import { isStudioManagedKey } from "@/lib/luchikey/studioKeys";
@@ -44,6 +43,8 @@ import {
   useToolSwitch,
   type SwitchTarget,
 } from "./useToolTile";
+
+const loadKeyEditApi = () => import("@/lib/api/relayKeyEdit");
 
 /** 44px 白圆里工具图形的边长（照效果图） */
 const MARK_GLYPH_SIZE = 24;
@@ -203,6 +204,7 @@ export const ToolCard = memo(function ToolCard({
     setReenablingKey(true);
     const sessionTarget = captureProfileTarget(queryClient);
     try {
+      const { keyEditApi } = await loadKeyEditApi();
       await keyEditApi.update(targetKey.id, { status: "active" });
       if (!isSameSessionTarget(queryClient, sessionTarget)) return;
       void queryClient.invalidateQueries({ queryKey: relayQueryKeys.keys });
@@ -272,6 +274,7 @@ export const ToolCard = memo(function ToolCard({
     setSwitchingImageGroup(true);
     const sessionTarget = captureProfileTarget(queryClient);
     try {
+      const { keyEditApi } = await loadKeyEditApi();
       await keyEditApi.update(accountKey.id, {
         groupId: next.groupId,
         groupIds: next.groupIds,

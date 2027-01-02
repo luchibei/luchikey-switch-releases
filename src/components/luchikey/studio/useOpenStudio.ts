@@ -14,47 +14,20 @@ import {
   isSameSessionTarget,
 } from "../account/accountQueries";
 import { lazyModule } from "../account/queries";
+import {
+  getOpeningSnapshot,
+  getStudioLaunchEpoch,
+  isStudioTargetInCooldown,
+  isStudioTargetOpening,
+  markStudioTargetOpened,
+  resetStudioLaunchState,
+  setTargetOpening,
+  subscribeOpening,
+} from "./studioLaunchState";
+
+export { resetStudioLaunchState };
 
 const loadRelayStudio = lazyModule(() => import("@/lib/api/relayStudio"));
-
-const COOLDOWN_MS = 2000;
-
-let launchEpoch = 0;
-let openingTargets: Record<StudioTarget, boolean> = {
-  image: false,
-  chat: false,
-};
-const lastOpenedAt: Record<StudioTarget, number> = {
-  image: 0,
-  chat: 0,
-};
-const listeners = new Set<() => void>();
-
-function setTargetOpening(target: StudioTarget, opening: boolean) {
-  if (openingTargets[target] === opening) return;
-  openingTargets = { ...openingTargets, [target]: opening };
-  listeners.forEach((listener) => listener());
-}
-
-function subscribeOpening(listener: () => void) {
-  listeners.add(listener);
-  return () => {
-    listeners.delete(listener);
-  };
-}
-
-function getOpeningSnapshot() {
-  return openingTargets;
-}
-
-/** 测试隔离 / 切号重置：递增代次使在途换票回调失效并清空防抖状态 */
-export function resetStudioLaunchState() {
-  launchEpoch += 1;
-  openingTargets = { image: false, chat: false };
-  lastOpenedAt.image = 0;
-  lastOpenedAt.chat = 0;
-  listeners.forEach((listener) => listener());
-}
 
 export function studioTargetUrl(
   target: StudioTarget,
@@ -96,36 +69,34 @@ export function useOpenStudio() {
   const isOpening = (target: StudioTarget) => opening[target];
 
   const openPlain = async (target: StudioTarget) => {
-    if (openingTargets[target]) return;
-    const now = Date.now();
-    if (now - lastOpenedAt[target] < COOLDOWN_MS) return;
+    if (isStudioTargetOpening(target)) return;
+    if (isStudioTargetInCooldown(target)) return;
 
-    const requestEpoch = launchEpoch;
+    const requestEpoch = getStudioLaunchEpoch();
     setTargetOpening(target, true);
     try {
       await settingsApi.openExternal(
         studioTargetUrl(target, status?.effectiveOrigin ?? status?.host),
       );
-      if (requestEpoch !== launchEpoch) return;
-      lastOpenedAt[target] = Date.now();
+      if (requestEpoch !== getStudioLaunchEpoch()) return;
+      markStudioTargetOpened(target);
     } catch (error) {
-      if (requestEpoch !== launchEpoch) return;
+      if (requestEpoch !== getStudioLaunchEpoch()) return;
       toast.error(
         t("luchikey.studio.openFailed", {
           error: relayErrorMessage(t, error),
         }),
       );
     } finally {
-      if (requestEpoch === launchEpoch) {
+      if (requestEpoch === getStudioLaunchEpoch()) {
         setTargetOpening(target, false);
       }
     }
   };
 
   const open = async (target: StudioTarget) => {
-    if (openingTargets[target]) return;
-    const now = Date.now();
-    if (now - lastOpenedAt[target] < COOLDOWN_MS) return;
+    if (isStudioTargetOpening(target)) return;
+    if (isStudioTargetInCooldown(target)) return;
 
     if (!signedIn) {
       toast.info(t("luchikey.studio.needSignIn"), {
@@ -137,7 +108,7 @@ export function useOpenStudio() {
       return;
     }
 
-    const requestEpoch = launchEpoch;
+    const requestEpoch = getStudioLaunchEpoch();
     const sessionTarget = queryClient
       ? captureProfileTarget(queryClient)
       : null;
@@ -146,14 +117,14 @@ export function useOpenStudio() {
       const { openRelayStudio } = await loadRelayStudio();
       const res = await openRelayStudio(target);
       if (
-        requestEpoch !== launchEpoch ||
+        requestEpoch !== getStudioLaunchEpoch() ||
         (queryClient &&
           sessionTarget &&
           !isSameSessionTarget(queryClient, sessionTarget))
       ) {
         return;
       }
-      lastOpenedAt[target] = Date.now();
+      markStudioTargetOpened(target);
       const targetName =
         target === "image"
           ? t("luchikey.studio.imageTitle")
@@ -171,7 +142,7 @@ export function useOpenStudio() {
       }
     } catch (error) {
       if (
-        requestEpoch !== launchEpoch ||
+        requestEpoch !== getStudioLaunchEpoch() ||
         (queryClient &&
           sessionTarget &&
           !isSameSessionTarget(queryClient, sessionTarget))
@@ -192,7 +163,7 @@ export function useOpenStudio() {
         );
       }
     } finally {
-      if (requestEpoch === launchEpoch) {
+      if (requestEpoch === getStudioLaunchEpoch()) {
         setTargetOpening(target, false);
       }
     }

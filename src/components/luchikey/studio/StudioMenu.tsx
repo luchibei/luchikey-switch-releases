@@ -45,7 +45,7 @@ export function StudioMenu() {
             aria-label={t("luchikey.studio.buttonLabel")}
             aria-busy={anyOpening || undefined}
             title=""
-            className="inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full border border-[color-mix(in_srgb,var(--lk-badge-purple-fg)_25%,transparent)] bg-[var(--lk-badge-purple-bg)] px-3 text-[13px] font-semibold text-[var(--lk-badge-purple-fg)] lk-shadow-chip motion-safe:transition-colors hover:brightness-[0.97] dark:hover:brightness-110"
+            className="inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full border border-[color-mix(in_srgb,var(--lk-badge-purple-fg)_25%,transparent)] bg-[var(--lk-badge-purple-bg)] px-0 text-[13px] font-semibold text-[var(--lk-badge-purple-fg)] lk-shadow-chip motion-safe:transition-colors hover:brightness-[0.97] dark:hover:brightness-110 min-[960px]:w-auto min-[960px]:px-3"
           >
             {anyOpening ? (
               <Loader2
@@ -55,9 +55,11 @@ export function StudioMenu() {
             ) : (
               <Sparkles className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             )}
-            <span>{t("luchikey.studio.buttonLabel")}</span>
+            <span className="hidden min-[960px]:inline">
+              {t("luchikey.studio.buttonLabel")}
+            </span>
             <ChevronDown
-              className="h-3 w-3 shrink-0 opacity-75"
+              className="hidden h-3 w-3 shrink-0 opacity-75 min-[960px]:inline"
               aria-hidden="true"
             />
           </button>

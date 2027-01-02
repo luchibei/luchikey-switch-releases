@@ -56,6 +56,15 @@ impl AppState {
         let xai_oauth_manager = Arc::new(tokio::sync::RwLock::new(XaiOAuthManager::new(
             crate::config::get_app_config_dir(),
         )));
+        Self::new_with_oauth_managers(db, codex_oauth_manager, xai_oauth_manager)
+    }
+
+    /// 使用后台已并行预热完成的 Codex / xAI OAuth 管理器创建应用状态，避免主线程同步读盘。
+    pub(crate) fn new_with_oauth_managers(
+        db: Arc<Database>,
+        codex_oauth_manager: Arc<CodexOAuthManager>,
+        xai_oauth_manager: Arc<tokio::sync::RwLock<XaiOAuthManager>>,
+    ) -> Self {
         let proxy_service = ProxyService::new(db.clone());
 
         let state = Self {

@@ -6,6 +6,8 @@
 //! 换票码是强凭证（45 秒内可换出一个完整的网页会话），所以走强类型命令而不是通用
 //! `relay_call`：前端拿不到 `code`，日志也绝不打印带 query 的完整链接。
 
+use std::time::Duration;
+
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use url::Url;
@@ -13,6 +15,24 @@ use url::Url;
 use super::client::ApiRequest;
 use super::error::{RelayError, RelayErrorKind};
 use super::RelayAccount;
+
+/// 内置/外置控制台一次性换票短超时上限（3–4s）：避免弱网下打开控制台卡住 15s+，超时即静默降级直开健康镜像。
+const CONSOLE_HANDOFF_TIMEOUT: Duration = Duration::from_secs(4);
+
+fn handoff_timeout_for_target(target: StudioTarget) -> Option<Duration> {
+    match target {
+        StudioTarget::Console => Some(CONSOLE_HANDOFF_TIMEOUT),
+        StudioTarget::Image | StudioTarget::Chat | StudioTarget::Shop => None,
+    }
+}
+
+fn build_handoff_request(target: StudioTarget) -> ApiRequest {
+    let request = ApiRequest::post("/auth/studio-handoff", json!({ "target": target.as_str() }));
+    match handoff_timeout_for_target(target) {
+        Some(timeout) => request.with_timeout(timeout),
+        None => request,
+    }
+}
 
 /// 生图工作台 / 对话工作台 / 网页控制台 / 官方代充商店。
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -577,14 +597,26 @@ impl RelayAccount {
     }
 
     /// 申请控制台一次性免密登录链接（`${HOME_URL}/desktop-auth/console?code=...&next=...`）。
-    /// 未登录或网关尚不支持 `console` target 时返回 `None`，由调用方静默降级为原控制台地址。
+    /// 未登录、换票超过 4s 短超时或网关尚不支持 `console` target 时返回 `None`，由调用方静默降级直开健康镜像。
     pub async fn console_handoff_url(&self, next_path: Option<&str>) -> Option<Url> {
-        let (code, session_id) = match self.mint_handoff_code(StudioTarget::Console).await {
-            Ok(pair) => pair,
-            Err(err) => {
+        let (code, session_id) = match tokio::time::timeout(
+            CONSOLE_HANDOFF_TIMEOUT,
+            self.mint_handoff_code(StudioTarget::Console),
+        )
+        .await
+        {
+            Ok(Ok(pair)) => pair,
+            Ok(Err(err)) => {
                 log::debug!(
                     "console SSO handoff unavailable, falling back to plain console URL: {}",
                     crate::error_for_log(&err.to_string())
+                );
+                return None;
+            }
+            Err(_) => {
+                log::debug!(
+                    "console SSO handoff timed out after {}s, falling back to plain console URL",
+                    CONSOLE_HANDOFF_TIMEOUT.as_secs()
                 );
                 return None;
             }
@@ -833,8 +865,7 @@ impl RelayAccount {
 
     async fn mint_handoff_code(&self, target: StudioTarget) -> Result<(String, u64), RelayError> {
         for attempt in 0..2 {
-            let request =
-                ApiRequest::post("/auth/studio-handoff", json!({ "target": target.as_str() }));
+            let request = build_handoff_request(target);
             let (handoff, session_id): (StudioHandoff, u64) =
                 self.authed_with_session(request).await?;
             match check_handoff_code(&handoff.code) {
@@ -885,6 +916,23 @@ mod unit_tests {
                 "{bad}"
             );
         }
+    }
+
+    #[test]
+    fn console_handoff_uses_short_timeout_between_three_and_four_seconds() {
+        let console_timeout = handoff_timeout_for_target(StudioTarget::Console)
+            .expect("StudioTarget::Console must have a bounded short timeout");
+        assert!(
+            console_timeout >= Duration::from_secs(3) && console_timeout <= Duration::from_secs(4),
+            "expected 3-4s console handoff timeout, got {:?}",
+            console_timeout
+        );
+        assert_eq!(handoff_timeout_for_target(StudioTarget::Image), None);
+        assert_eq!(handoff_timeout_for_target(StudioTarget::Chat), None);
+        assert_eq!(handoff_timeout_for_target(StudioTarget::Shop), None);
+        // Ensure build_handoff_request constructs cleanly for all targets.
+        let _ = build_handoff_request(StudioTarget::Console);
+        let _ = build_handoff_request(StudioTarget::Shop);
     }
 
     #[test]

@@ -147,7 +147,7 @@ describe("tray panel UsageTab", () => {
           dailyWindowStart: null,
           weeklyWindowStart: null,
           monthlyWindowStart: null,
-          expiresAt: "2027-01-01T00:00:00Z",
+          expiresAt: new Date(Date.now() + 30 * 86_400_000).toISOString(),
           group: {
             id: 2,
             name: "Claude Pro",

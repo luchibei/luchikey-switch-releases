@@ -130,6 +130,9 @@ impl Database {
             affected.push(id);
         }
         tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
+        if !affected.is_empty() {
+            crate::commands::official_cards_sync::mark_official_cards_dirty(&AppType::Codex);
+        }
         Ok(affected)
     }
 
@@ -163,7 +166,7 @@ impl Database {
         app_type: &AppType,
         id: &str,
     ) -> Result<Option<Result<Provider, UnreadableEntry>>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         conn.query_row(
             &format!("{PROVIDER_SELECT} WHERE id = ?1 AND app_type = ?2"),
             params![id, app_type],
@@ -184,7 +187,7 @@ impl Database {
     }
 
     fn provider_exists_uncached(&self, id: &str, app_type: &AppType) -> Result<bool, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM providers WHERE id = ?1 AND app_type = ?2)",
             params![id, app_type],
@@ -236,7 +239,7 @@ impl Database {
         app_type: &AppType,
         failover_only: bool,
     ) -> Result<Rows<Provider>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         Self::load_providers_on_conn(&conn, app_type, failover_only)
     }
 
@@ -345,7 +348,7 @@ impl Database {
         &self,
         app_type: &AppType,
     ) -> Result<Option<String>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let mut stmt = conn
             .prepare("SELECT id FROM providers WHERE app_type = ?1 AND is_current = 1 LIMIT 1")
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -380,7 +383,7 @@ impl Database {
         id: &str,
         app_type: &AppType,
     ) -> Result<Option<Provider>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let result = conn.query_row(
             &format!("{PROVIDER_SELECT} WHERE id = ?1 AND app_type = ?2"),
             params![id, app_type],
@@ -539,6 +542,7 @@ impl Database {
         }
 
         tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
+        crate::commands::official_cards_sync::mark_official_cards_dirty(app_type);
         Ok(())
     }
 
@@ -555,6 +559,7 @@ impl Database {
                 "DELETE FROM providers WHERE app_type = ?1 AND id IN (SELECT value FROM json_each(?2))",
                 params![app_type, ids],
             )?;
+            crate::commands::official_cards_sync::mark_official_cards_dirty(app_type);
         }
         Ok(())
     }
@@ -622,7 +627,9 @@ impl Database {
             params![original_id, app_type],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
-        tx.commit().map_err(|e| AppError::Database(e.to_string()))
+        tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
+        crate::commands::official_cards_sync::mark_official_cards_dirty(app_type);
+        Ok(())
     }
 
     pub fn delete_provider(&self, app_type: &AppType, id: &str) -> Result<(), AppError> {
@@ -632,6 +639,7 @@ impl Database {
             params![id, app_type],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+        crate::commands::official_cards_sync::mark_official_cards_dirty(app_type);
         Ok(())
     }
 
@@ -654,6 +662,7 @@ impl Database {
         .map_err(|e| AppError::Database(e.to_string()))?;
 
         tx.commit().map_err(|e| AppError::Database(e.to_string()))?;
+        crate::commands::official_cards_sync::mark_official_cards_dirty(app_type);
         Ok(())
     }
 
@@ -675,6 +684,7 @@ impl Database {
             ],
         )
         .map_err(|e| AppError::Database(e.to_string()))?;
+        crate::commands::official_cards_sync::mark_official_cards_dirty(app_type);
         Ok(())
     }
 
@@ -757,7 +767,7 @@ impl Database {
         provider_id: &str,
         category: &str,
     ) -> Result<bool, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         match conn.query_row(
             "SELECT is_current FROM providers
              WHERE id = ?1 AND app_type = ?2 AND category = ?3",
@@ -807,7 +817,7 @@ impl Database {
         app_type: &AppType,
         category: &str,
     ) -> Result<Option<String>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         match conn.query_row(
             "SELECT id FROM providers
              WHERE app_type = ?1 AND category = ?2 AND is_current = 1
@@ -826,7 +836,7 @@ impl Database {
         app_type: &AppType,
         category: &str,
     ) -> Result<Option<Provider>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let row_data: Result<OmoProviderRow, rusqlite::Error> = conn.query_row(
             "SELECT id, name, settings_config, category, created_at, sort_index, notes, meta
              FROM providers
@@ -890,7 +900,7 @@ impl Database {
     /// 用于区分"全新安装"和"升级用户"：在启动流程 import/seed 之前调用。
     /// 使用 `EXISTS` 短路查询，比 `COUNT(*)` 在将来表变大时更高效。
     pub fn is_providers_empty(&self) -> Result<bool, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let exists: bool = conn
             .query_row("SELECT EXISTS(SELECT 1 FROM providers)", [], |row| {
                 row.get(0)
@@ -904,7 +914,7 @@ impl Database {
     /// 比 `get_all_providers` 轻量得多：只读 id 列、无 endpoint 子查询。
     /// 用于只需要做存在性检查的场景（如 additive 模式的 live 同步去重）。
     pub fn get_provider_ids(&self, app_type: &AppType) -> Result<HashSet<String>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let mut stmt = conn
             .prepare("SELECT id FROM providers WHERE app_type = ?1")
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -923,7 +933,7 @@ impl Database {
     /// 启动阶段的 live import 需要使用这个更严格的判断：
     /// 只要该 app 已经有任何 provider（包括官方 seed），就不应再自动导入 `default`。
     pub fn has_any_provider_for_app(&self, app_type: &AppType) -> Result<bool, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let exists: bool = conn
             .query_row(
                 "SELECT EXISTS(SELECT 1 FROM providers WHERE app_type = ?1)",
@@ -942,7 +952,7 @@ impl Database {
         use crate::database::dao::providers_seed::{
             is_official_account_card_id, is_official_seed_id,
         };
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let mut stmt = conn
             .prepare("SELECT id FROM providers WHERE app_type = ?1")
             .map_err(|e| AppError::Database(e.to_string()))?;
@@ -960,7 +970,7 @@ impl Database {
 
     /// 计算指定 app 下一个可用的 sort_index（追加到末尾）。
     pub(crate) fn next_sort_index_for_app(&self, app_type: &AppType) -> Result<usize, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let max: Option<i64> = conn
             .query_row(
                 "SELECT MAX(sort_index) FROM providers WHERE app_type = ?1",
@@ -1193,5 +1203,60 @@ mod ensure_official_seed_tests {
         let result =
             db.ensure_official_seed_by_id(CLAUDE_DESKTOP_OFFICIAL_PROVIDER_ID, AppType::Claude);
         assert!(result.is_err(), "(id, app_type) mismatch should be Err");
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn high_frequency_dao_and_usage_reads_use_read_conn_while_writer_locked() {
+        if crate::config::sqlite_unsupported_in_temp_dir() {
+            return;
+        }
+        let _home = crate::test_support::TestHome::new();
+        let db = std::sync::Arc::new(Database::init().expect("file db"));
+        db.save_provider(
+            &AppType::Claude,
+            &crate::provider::Provider::with_id(
+                "wal-read-test".into(),
+                "WAL Read Test".into(),
+                serde_json::json!({}),
+                None,
+            ),
+        )
+        .expect("seed provider");
+        db.set_setting("wal_read_setting", "ok")
+            .expect("seed setting");
+
+        // 模拟长写事务占住主写连接 `db.conn`
+        let _writer_guard = db.conn.lock().expect("lock writer conn");
+        let worker_db = std::sync::Arc::clone(&db);
+        let (tx, rx) = std::sync::mpsc::channel();
+        let reader = std::thread::spawn(move || {
+            assert!(worker_db
+                .get_all_providers(&AppType::Claude)
+                .unwrap()
+                .contains_key("wal-read-test"));
+            assert!(worker_db.get_provider_rows(&AppType::Claude).is_ok());
+            assert!(worker_db.get_all_mcp_servers().is_ok());
+            assert!(worker_db.get_prompts(&AppType::Claude).is_ok());
+            assert!(worker_db.get_all_installed_skills().is_ok());
+            assert!(worker_db.get_skill_repos().is_ok());
+            assert!(worker_db.get_all_profiles().is_ok());
+            assert_eq!(
+                worker_db
+                    .get_setting("wal_read_setting")
+                    .unwrap()
+                    .as_deref(),
+                Some("ok")
+            );
+            assert!(worker_db.get_failover_queue(&AppType::Claude).is_ok());
+            assert!(worker_db.get_all_universal_providers().is_ok());
+            assert!(worker_db.get_usage_hour_distribution(None, None).is_ok());
+            assert!(worker_db.get_agent_activity_summary(None, None).is_ok());
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(std::time::Duration::from_secs(2))
+            .expect("read_conn DAO/usage queries must not block on writer mutex");
+        drop(_writer_guard);
+        reader.join().expect("join reader thread");
     }
 }

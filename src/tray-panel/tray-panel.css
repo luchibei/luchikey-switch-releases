@@ -286,4 +286,21 @@ html[data-layout="floating"] .tp-sub[data-side="left"] {
     border-color: HighlightText;
     background-color: HighlightText;
   }
+
+  [role="tablist"],
+  [data-tray-segmented] {
+    border: 1px solid ButtonText;
+  }
+
+  [role="tablist"] .tp-seg-thumb,
+  [data-tray-segmented] .tp-seg-thumb {
+    display: none;
+  }
+
+  [role="tab"][aria-selected="true"],
+  [data-tray-segmented] button[aria-pressed="true"],
+  [data-app-row][data-active="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }

@@ -30,7 +30,7 @@ pub struct Profile {
 impl Database {
     /// 获取所有项目（按 sort_order 优先、created_at 兜底排序）
     pub fn get_all_profiles(&self) -> Result<Vec<Profile>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, payload, sort_order, created_at, updated_at
@@ -61,7 +61,7 @@ impl Database {
 
     /// 获取单个项目
     pub fn get_profile(&self, id: &str) -> Result<Option<Profile>, AppError> {
-        let conn = lock_conn!(self.conn);
+        let conn = lock_conn!(*self.read_conn());
         let mut stmt = conn
             .prepare(
                 "SELECT id, name, payload, sort_order, created_at, updated_at

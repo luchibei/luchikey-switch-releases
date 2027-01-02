@@ -15,18 +15,7 @@ import { useSubscriptions } from "../../account/subscriptionQueries";
 import { usePaymentCenter } from "../payment/PaymentCenter";
 import { SubscriptionCheckoutDialog } from "./SubscriptionCheckoutDialog";
 import { SubscriptionItem } from "./SubscriptionItem";
-
-import { createPayloadIntent } from "../../pageIntent";
-import { navigateInApp } from "../../appNavigation";
-
-const renewGroupIntent = createPayloadIntent<number>();
-
-/** 从首页订阅到期提醒直达钱包页并打开对应分组的续费弹窗 */
-export function requestRenewSubscription(groupId: number): void {
-  if (!Number.isFinite(groupId) || groupId <= 0) return;
-  renewGroupIntent.request(groupId);
-  navigateInApp("lkWallet");
-}
+import { renewGroupIntent } from "./subscriptionIntent";
 
 const FOCUS_REFETCH_THROTTLE_MS = 15_000;
 

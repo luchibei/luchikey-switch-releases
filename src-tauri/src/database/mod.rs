@@ -224,6 +224,8 @@ fn register_db_change_hook(conn: &Connection, cache: Arc<read_cache::ProxyReadCa
                 ddl_cache.invalidate_table(table_name);
                 if table_name == "proxy_request_logs" {
                     crate::services::usage_stats::bump_usage_revision();
+                } else if table_name == "providers" {
+                    crate::commands::official_cards_sync::mark_all_official_cards_dirty();
                 }
                 dropping_table = Some(table_name.to_owned());
                 rusqlite::hooks::Authorization::Allow
@@ -251,6 +253,7 @@ fn register_db_change_hook(conn: &Connection, cache: Arc<read_cache::ProxyReadCa
     conn.rollback_hook(Some(move || {
         rollback_cache.invalidate_all();
         crate::services::usage_stats::bump_usage_revision();
+        crate::commands::official_cards_sync::mark_all_official_cards_dirty();
     }));
     conn.update_hook(Some(
         move |action: Action, _database: &str, table: &str, _row_id: i64| match action {
@@ -258,6 +261,8 @@ fn register_db_change_hook(conn: &Connection, cache: Arc<read_cache::ProxyReadCa
                 cache.invalidate_table(table);
                 if table == "proxy_request_logs" {
                     crate::services::usage_stats::bump_usage_revision();
+                } else if table == "providers" {
+                    crate::commands::official_cards_sync::mark_all_official_cards_dirty();
                 }
                 use crate::services::{auto_sync, s3_auto_sync, webdav_auto_sync};
                 auto_sync::notify_db_changed::<webdav_auto_sync::WebDavAutoSync>(table);

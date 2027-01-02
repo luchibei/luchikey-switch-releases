@@ -6,10 +6,12 @@ import {
   DISMISS_FOR_MS,
   RECHECK_AFTER_MS,
   RECHECK_TICK_MS,
+  UPDATE_DRAIN_PROGRESS_EVENT,
   UpdateProvider,
   useUpdate,
   useUpdateActiveConnections,
   useUpdateDownloadProgress,
+  useUpdateDrainProgress,
 } from "@/contexts/UpdateContext";
 
 const mocks = vi.hoisted(() => ({
@@ -58,10 +60,12 @@ vi.mock("@/lib/updater", async (importOriginal) => ({
 let ctx: ReturnType<typeof useUpdate>;
 let latestProgress: ReturnType<typeof useUpdateDownloadProgress>;
 let latestActiveConnections: ReturnType<typeof useUpdateActiveConnections>;
+let latestDrainProgress: ReturnType<typeof useUpdateDrainProgress>;
 function Probe() {
   ctx = useUpdate();
   latestProgress = useUpdateDownloadProgress();
   latestActiveConnections = useUpdateActiveConnections();
+  latestDrainProgress = useUpdateDrainProgress();
   return (
     <div data-testid="probe">
       {String(ctx.hasUpdate)}:{ctx.updateInfo?.availableVersion ?? "-"}
@@ -527,5 +531,53 @@ describe("UpdateProvider auto update", () => {
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it("streams update-drain-progress via isolated store without re-rendering UpdateContext consumers (C-03)", async () => {
+    const handlers = new Map<string, (event: { payload: unknown }) => void>();
+    vi.mocked(listen).mockImplementation(async (eventName, cb) => {
+      handlers.set(eventName, cb as (event: { payload: unknown }) => void);
+      return () => {};
+    });
+
+    let rootRenders = 0;
+    function RootConsumer() {
+      rootRenders += 1;
+      useUpdate();
+      return null;
+    }
+
+    render(
+      <UpdateProvider enabled>
+        <RootConsumer />
+        <Probe />
+      </UpdateProvider>,
+    );
+
+    await waitFor(() => {
+      expect(handlers.has(UPDATE_DRAIN_PROGRESS_EVENT)).toBe(true);
+    });
+    const rendersBeforeDrain = rootRenders;
+
+    act(() => {
+      handlers.get(UPDATE_DRAIN_PROGRESS_EVENT)?.({
+        payload: { activeRequests: 2, elapsedSecs: 5, timeoutSecs: 180 },
+      });
+    });
+
+    expect(latestDrainProgress).toEqual({
+      activeRequests: 2,
+      elapsedSecs: 5,
+      timeoutSecs: 180,
+    });
+    expect(latestActiveConnections).toBe(2);
+    // 1s drain ticks must NOT re-render RootConsumer (UpdateContext value stays referentially stable)
+    expect(rootRenders).toBe(rendersBeforeDrain);
+
+    // Clearing install state clears drainProgress automatically
+    act(() => {
+      ctx.setIsInstalling(false);
+    });
+    expect(latestDrainProgress).toBeNull();
   });
 });

@@ -30,6 +30,7 @@ import { initializeWindowActivity } from "@/lib/windowActivity";
 import { initializeInputModality } from "@/lib/inputModality";
 import { initializeInterfacePrefs } from "@/lib/interfacePrefs";
 import { disableContextMenu } from "@/lib/disableContextMenu";
+import { notifyBackgroundTaskFailed } from "@/lib/backgroundTaskNotice";
 
 installGlobalErrorHandlers();
 disableContextMenu();
@@ -186,18 +187,16 @@ async function bootstrap() {
               .catch((error) => {
                 // 离线或数据源暂时不可用不应阻塞应用启动，但要说清楚是哪个请求失败了。
                 reportFrontendError("models_dev_startup_sync", error);
-                void import("@/lib/backgroundTaskNotice")
-                  .then(({ notifyBackgroundTaskFailed }) => {
-                    notifyBackgroundTaskFailed("modelsDevSync", error, {
-                      source: getLastPricingSyncSource(),
-                    });
-                  })
-                  .catch((noticeError) => {
-                    reportFrontendError(
-                      "models_dev_startup_sync_notice",
-                      noticeError,
-                    );
+                try {
+                  notifyBackgroundTaskFailed("modelsDevSync", error, {
+                    source: getLastPricingSyncSource(),
                   });
+                } catch (noticeError) {
+                  reportFrontendError(
+                    "models_dev_startup_sync_notice",
+                    noticeError,
+                  );
+                }
                 void queryClient.invalidateQueries({
                   queryKey: MODELS_DEV_SYNC_CONFIG_QUERY_KEY,
                 });

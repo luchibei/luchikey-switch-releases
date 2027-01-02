@@ -96,7 +96,7 @@ export function NavPill({
           aria-describedby={hint ? hintId : undefined}
           className={cn(
             "relative flex h-[var(--lk-pane-nav-h,40px)] w-full shrink-0 items-center justify-center rounded-full",
-            "motion-safe:transition-[background-color,box-shadow,transform] motion-safe:[transition-duration:var(--lk-dur-fast)] motion-safe:[transition-timing-function:var(--lk-ease-out)] motion-safe:active:scale-[0.97]",
+            "motion-safe:transition-[background-color,transform] motion-safe:[transition-duration:var(--lk-dur-fast)] motion-safe:[transition-timing-function:var(--lk-ease-out)] motion-safe:active:scale-[0.97]",
             current
               ? "lk-shadow-navy bg-[var(--lk-navy)] text-[var(--lk-navy-fg)]"
               : "text-[var(--lk-ink-icon)] hover:bg-[var(--lk-window-hover)]",
@@ -153,7 +153,7 @@ export function NavPill({
       }
       className={cn(
         "flex h-[var(--lk-pane-nav-h,40px)] w-full shrink-0 items-center gap-3 rounded-full pe-3.5 ps-1.5 text-start text-[14px] leading-5",
-        "motion-safe:transition-[background-color,color,box-shadow,transform] motion-safe:[transition-duration:var(--lk-dur-fast)] motion-safe:[transition-timing-function:var(--lk-ease-out)] motion-safe:active:scale-[0.97]",
+        "motion-safe:transition-[background-color,color,transform] motion-safe:[transition-duration:var(--lk-dur-fast)] motion-safe:[transition-timing-function:var(--lk-ease-out)] motion-safe:active:scale-[0.97]",
         count !== undefined && "pe-2.5",
         current
           ? "lk-shadow-navy bg-[var(--lk-navy)] font-bold text-[var(--lk-navy-fg)]"

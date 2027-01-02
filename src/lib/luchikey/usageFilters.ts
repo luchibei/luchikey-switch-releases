@@ -1,9 +1,7 @@
 import {
   USAGE_BILLING_MODES,
   USAGE_REQUEST_TYPES,
-  type UsageBillingMode,
   type UsageQuery,
-  type UsageRequestType,
 } from "@/lib/api/relayUsage";
 import {
   USAGE_RANGES,
@@ -11,40 +9,23 @@ import {
   spanFor,
   spanProblem,
   type DateSpan,
-  type PresetRange,
-  type UsageRange,
 } from "./usageRange";
+import {
+  DEFAULT_USAGE_FILTERS,
+  USAGE_FILTERS_STORAGE_KEY,
+  focusRangeInUsage,
+  saveUsageFilters,
+  type UsageFilters,
+} from "./usageFilterIntent";
 
-/**
- * 用量页的筛选，记在本机（下次打开还是上次的时间段和筛选）。读的时候逐项检查，
- * 认不出的项回到默认值；「查看这把 Key 的明细」也是改这里再打开用量页。
- */
-export interface UsageFilters {
-  range: UsageRange;
-  /** `range` 是 `custom` 时用 */
-  custom: DateSpan | null;
-  apiKeyId: number | null;
-  groupId: number | null;
-  model: string | null;
-  requestType: UsageRequestType | null;
-  billingMode: UsageBillingMode | null;
-  billingType?: 0 | 1 | null;
-  nativeCompaction: boolean;
-}
-
-export const DEFAULT_USAGE_FILTERS: UsageFilters = {
-  range: "7d",
-  custom: null,
-  apiKeyId: null,
-  groupId: null,
-  model: null,
-  requestType: null,
-  billingMode: null,
-  billingType: null,
-  nativeCompaction: false,
+export {
+  DEFAULT_USAGE_FILTERS,
+  focusRangeInUsage,
+  saveUsageFilters,
+  type UsageFilters,
 };
 
-const STORAGE_KEY = "luchikey-usage-filters";
+const STORAGE_KEY = USAGE_FILTERS_STORAGE_KEY;
 const MAX_MODEL_CHARS = 200;
 
 const oneOf = <T extends string>(
@@ -105,14 +86,6 @@ export function readUsageFilters(): UsageFilters {
   }
 }
 
-export function saveUsageFilters(filters: UsageFilters): void {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(filters));
-  } catch {
-    // 记不住只是下次回到默认筛选
-  }
-}
-
 /** 「查看这把 Key 的明细」：只看这把 Key，其余筛选清空，时间段保留 */
 export function focusKeyInUsage(apiKeyId: number): void {
   const current = readUsageFilters();
@@ -121,14 +94,6 @@ export function focusKeyInUsage(apiKeyId: number): void {
     range: current.range,
     custom: current.custom,
     apiKeyId,
-  });
-}
-
-/** 从首页跳去用量页时切到指定预设时间段，其余筛选清空 */
-export function focusRangeInUsage(range: PresetRange): void {
-  saveUsageFilters({
-    ...DEFAULT_USAGE_FILTERS,
-    range,
   });
 }
 

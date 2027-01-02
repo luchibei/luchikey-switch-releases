@@ -998,6 +998,30 @@ impl RelayAccount {
         Ok(token)
     }
 
+    /// 冷启动后台预热（在全局 HTTP 客户端就绪后调用）：
+    /// 若本机已记住登录且尚未拥有有效访问令牌，先复用健康表或并发竞速探测可达镜像域（2.5s），
+    /// 再以软鉴权策略触发一次非阻塞预刷新（不因瞬时错误误登出），消除首屏查询撞上黑洞主域的风险。
+    pub(crate) async fn warm_cold_start_session(&self) {
+        self.ensure_loaded_async().await;
+        let should_warm = {
+            let state = self.state.lock().await;
+            state.session.as_ref().is_some_and(|session| {
+                session.refresh_token().is_some()
+                    && session.usable_access_token(Instant::now()).is_none()
+            })
+        };
+        if !should_warm {
+            return;
+        }
+        self.client.ensure_origin_ready_for_cold_refresh().await;
+        if let Err(err) = self
+            .refresh_singleflight_with_policy(None, None, false)
+            .await
+        {
+            log::debug!("relay account: background cold-start pre-refresh skipped/failed: {err}");
+        }
+    }
+
     /// 通过独立 `refresh_gate` 保证单飞刷新，仅在读出上下文或回写结果时短时持 `state` 锁。
     /// 当 `clear_on_auth_failure == false`（托盘只读软鉴权）时，任何 401/刷新被拒都不会清除内存会话或凭据库。
     async fn refresh_singleflight_with_policy(
@@ -1056,6 +1080,19 @@ impl RelayAccount {
             }
             (session_id, refresh_token, user, remembered)
         };
+
+        // 冷刷新且仍停在未固定/未验活的主域时，先复用代理健康表或跑 2.5s 并发选优，
+        // 避免非幂等 POST /auth/refresh 直接撞上黑洞主域干等 7s 超时。
+        if self.client.needs_cold_refresh_origin_probe() {
+            tokio::select! {
+                biased;
+                _ = abort_rx.changed() => {
+                    log::info!("relay account: in-flight refresh origin probe cancelled by sign-out");
+                    return Err(RelayError::session_expired());
+                }
+                () = self.client.ensure_origin_ready_for_cold_refresh() => {}
+            }
+        }
 
         let request = ApiRequest::post("/auth/refresh", json!({ "refresh_token": refresh_token }))
             .with_timeout(REFRESH_REQUEST_TIMEOUT);
@@ -2045,5 +2082,195 @@ mod tests {
         assert!(!normal.transient_snapshot);
         let normal_json = serde_json::to_value(&normal).unwrap();
         assert!(normal_json.get("transientSnapshot").is_none());
+    }
+
+    #[tokio::test]
+    async fn cold_refresh_races_past_blackholed_primary_and_warms_token() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // 主域接收连接后永久静默（模拟黑洞）
+        let blackhole = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let bh_origin = format!("http://{}", blackhole.local_addr().unwrap());
+        let bh_task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = blackhole.accept().await {
+                held.push(stream);
+            }
+        });
+
+        // 备用域正常应答 /settings/public 与 /auth/refresh
+        let healthy = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let healthy_origin = format!("http://{}", healthy.local_addr().unwrap());
+        let refresh_hits = Arc::new(AtomicUsize::new(0));
+        let refresh_hits_srv = Arc::clone(&refresh_hits);
+        let healthy_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = healthy.accept().await {
+                let refresh_hits = Arc::clone(&refresh_hits_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let body = if req.starts_with("POST /api/v1/auth/refresh ") {
+                        refresh_hits.fetch_add(1, Ordering::AcqRel);
+                        json!({
+                            "code": 0,
+                            "message": "ok",
+                            "data": {
+                                "access_token": "at_from_backup_mirror",
+                                "refresh_token": "rt_rotated_backup",
+                                "expires_in": 3600
+                            }
+                        })
+                        .to_string()
+                    } else {
+                        json!({ "code": 0, "message": "ok", "data": {} }).to_string()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let index_path = dir.path().join("relay-account.json");
+        std::fs::write(
+            &index_path,
+            serde_json::to_vec(&json!({
+                "version": INDEX_VERSION,
+                "host": "127.0.0.1",
+                "user": { "id": 42, "email": "cold@example.com", "username": "cold" },
+                "signedInAt": "2027-01-01T00:00:00Z"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let secrets = super::super::secrets::memory::MemoryStore::default();
+        secrets.write("rt_saved_cold_start").unwrap();
+        let store = SessionStore::new(
+            Some(index_path),
+            Some(Box::new(secrets) as Box<dyn SecretStore>),
+            "127.0.0.1".to_string(),
+        );
+        let client =
+            crate::relay_account::GatewayClient::new_with_fallback(&bh_origin, &healthy_origin)
+                .unwrap();
+        let account = RelayAccount::new(client, store);
+
+        let started = Instant::now();
+        account.warm_cold_start_session().await;
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "cold-start warmup must race past blackholed primary quickly, took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(account.effective_origin(), healthy_origin);
+        assert_eq!(refresh_hits.load(Ordering::Acquire), 1);
+
+        // 预刷新后访问令牌已就绪，再次取 token 不触发重复刷新
+        let (tok, _) = account.access_token_for_session(None).await.unwrap();
+        assert_eq!(tok, "at_from_backup_mirror");
+        assert_eq!(refresh_hits.load(Ordering::Acquire), 1);
+
+        bh_task.abort();
+        healthy_task.abort();
+    }
+
+    #[tokio::test]
+    async fn cold_refresh_skips_reprobe_once_primary_verified() {
+        use std::sync::atomic::AtomicUsize;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let probe_hits = Arc::new(AtomicUsize::new(0));
+        let refresh_hits = Arc::new(AtomicUsize::new(0));
+        let primary = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let primary_origin = format!("http://{}", primary.local_addr().unwrap());
+        let probe_hits_srv = Arc::clone(&probe_hits);
+        let refresh_hits_srv = Arc::clone(&refresh_hits);
+        let primary_task = tokio::spawn(async move {
+            while let Ok((mut stream, _)) = primary.accept().await {
+                let probe_hits = Arc::clone(&probe_hits_srv);
+                let refresh_hits = Arc::clone(&refresh_hits_srv);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).await.unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]);
+                    let body = if req.starts_with("POST /api/v1/auth/refresh ") {
+                        let count = refresh_hits.fetch_add(1, Ordering::AcqRel) + 1;
+                        json!({
+                            "code": 0,
+                            "message": "ok",
+                            "data": {
+                                "access_token": format!("at_primary_{count}"),
+                                "refresh_token": format!("rt_primary_{count}"),
+                                "expires_in": 3600
+                            }
+                        })
+                        .to_string()
+                    } else {
+                        probe_hits.fetch_add(1, Ordering::AcqRel);
+                        json!({ "code": 0, "message": "ok", "data": {} }).to_string()
+                    };
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = stream.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let backup = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let backup_origin = format!("http://{}", backup.local_addr().unwrap());
+        let backup_task = tokio::spawn(async move {
+            let mut held = Vec::new();
+            while let Ok((stream, _)) = backup.accept().await {
+                held.push(stream);
+            }
+        });
+
+        let dir = tempfile::tempdir().unwrap();
+        let index_path = dir.path().join("relay-account.json");
+        std::fs::write(
+            &index_path,
+            serde_json::to_vec(&json!({
+                "version": INDEX_VERSION,
+                "host": "127.0.0.1",
+                "user": { "id": 99, "email": "primary@example.com", "username": "primary" },
+                "signedInAt": "2027-01-01T00:00:00Z"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let secrets = super::super::secrets::memory::MemoryStore::default();
+        secrets.write("rt_primary_0").unwrap();
+        let store = SessionStore::new(
+            Some(index_path),
+            Some(Box::new(secrets) as Box<dyn SecretStore>),
+            "127.0.0.1".to_string(),
+        );
+        let client =
+            crate::relay_account::GatewayClient::new_with_fallback(&primary_origin, &backup_origin)
+                .unwrap();
+        let account = RelayAccount::new(client, store);
+
+        account.warm_cold_start_session().await;
+        assert_eq!(probe_hits.load(Ordering::Acquire), 1);
+        assert_eq!(refresh_hits.load(Ordering::Acquire), 1);
+
+        // 主域已验活，令牌到期后再次刷新不应重跑 /settings/public 竞速
+        account.expire_access_token_for_test().await;
+        let (tok2, _) = account.access_token_for_session(None).await.unwrap();
+        assert_eq!(tok2, "at_primary_2");
+        assert_eq!(probe_hits.load(Ordering::Acquire), 1);
+        assert_eq!(refresh_hits.load(Ordering::Acquire), 2);
+
+        primary_task.abort();
+        backup_task.abort();
     }
 }

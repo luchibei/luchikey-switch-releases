@@ -18,7 +18,7 @@ use http_body_util::BodyExt;
 use hyper_rustls::HttpsConnectorBuilder;
 use hyper_util::{client::legacy::Client, rt::TokioExecutor};
 use std::future::Future;
-use std::sync::OnceLock;
+use std::sync::{OnceLock, RwLock};
 
 /// An async action to run immediately before a protocol converter emits a
 /// successful terminal event. Errors, truncation, and client cancellation do
@@ -68,32 +68,58 @@ type HyperClient = Client<
     http_body_util::Full<Bytes>,
 >;
 
+static GLOBAL_HYPER_CLIENT: OnceLock<RwLock<Option<HyperClient>>> = OnceLock::new();
+
+fn build_global_hyper_client() -> HyperClient {
+    let mut http = hyper_util::client::legacy::connect::HttpConnector::new();
+    http.enforce_http(false);
+    http.set_nodelay(true);
+    http.set_keepalive(Some(super::http_client::TCP_KEEPALIVE));
+    http.set_connect_timeout(Some(std::time::Duration::from_secs(15)));
+
+    // 和 raw TLS 路径用同一套共享根证书（webpki + 系统 CA）：只信 webpki 时，
+    // 企业代理 / 杀软注入的、只装在系统里的 CA 会让这条路径握手失败（#6581）。
+    let config = super::http_client::rustls_client_config_with_shared_roots();
+    let connector = HttpsConnectorBuilder::new()
+        .with_tls_config(config)
+        .https_or_http()
+        .enable_http1()
+        .wrap_connector(http);
+
+    Client::builder(TokioExecutor::new())
+        .pool_idle_timeout(super::http_client::POOL_IDLE_TIMEOUT)
+        .pool_max_idle_per_host(super::http_client::POOL_MAX_IDLE_PER_HOST)
+        .http1_preserve_header_case(true)
+        .http1_title_case_headers(true)
+        .build(connector)
+}
+
 /// Lazily-initialized hyper client with header-case preservation enabled.
-fn global_hyper_client() -> &'static HyperClient {
-    static CLIENT: OnceLock<HyperClient> = OnceLock::new();
-    CLIENT.get_or_init(|| {
-        let mut http = hyper_util::client::legacy::connect::HttpConnector::new();
-        http.enforce_http(false);
-        http.set_nodelay(true);
-        http.set_keepalive(Some(super::http_client::TCP_KEEPALIVE));
-        http.set_connect_timeout(Some(std::time::Duration::from_secs(15)));
+///
+/// Stored behind a resettable `RwLock<Option<HyperClient>>` so network/proxy refreshes
+/// (`clear_raw_pool`) can drop stale idle sockets and rebuild a clean pool.
+fn global_hyper_client() -> HyperClient {
+    let lock = GLOBAL_HYPER_CLIENT.get_or_init(|| RwLock::new(None));
+    if let Ok(guard) = lock.read() {
+        if let Some(client) = guard.as_ref() {
+            return client.clone();
+        }
+    }
+    let client = build_global_hyper_client();
+    let mut guard = lock
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.get_or_insert(client).clone()
+}
 
-        // 和 raw TLS 路径用同一套共享根证书（webpki + 系统 CA）：只信 webpki 时，
-        // 企业代理 / 杀软注入的、只装在系统里的 CA 会让这条路径握手失败（#6581）。
-        let config = super::http_client::rustls_client_config_with_shared_roots();
-        let connector = HttpsConnectorBuilder::new()
-            .with_tls_config(config)
-            .https_or_http()
-            .enable_http1()
-            .wrap_connector(http);
-
-        Client::builder(TokioExecutor::new())
-            .pool_idle_timeout(super::http_client::POOL_IDLE_TIMEOUT)
-            .pool_max_idle_per_host(super::http_client::POOL_MAX_IDLE_PER_HOST)
-            .http1_preserve_header_case(true)
-            .http1_title_case_headers(true)
-            .build(connector)
-    })
+fn clear_global_hyper_client() {
+    let previous = GLOBAL_HYPER_CLIENT.get().map(|lock| {
+        let mut guard = lock
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        guard.take()
+    });
+    drop(previous);
 }
 
 /// 响应体读取上限（128 MiB）。正常非流式补全响应只有几十到几百 KiB；超过则视为
@@ -356,9 +382,11 @@ impl ProxyResponse {
     }
 }
 
-/// Clear idle raw upstream connections (called when global proxy settings change).
+/// Clear idle raw upstream connections and reset the fallback hyper client pool
+/// (called when global/system proxy settings or network state change).
 pub(crate) fn clear_raw_pool() {
     UpstreamPool::global().clear();
+    clear_global_hyper_client();
 }
 
 /// Send an HTTP request with header-case preservation.
@@ -2773,5 +2801,37 @@ mod tests {
             build_raw_request_head(&http::Method::POST, "/v1/test", &headers, &cases, 0);
         let post_text = String::from_utf8(post_head).unwrap();
         assert!(post_text.contains("Content-Length: 0\r\n"));
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn clear_raw_pool_resets_global_hyper_client_cache() {
+        let _client = global_hyper_client();
+        assert!(
+            GLOBAL_HYPER_CLIENT
+                .get()
+                .and_then(|lock| lock.read().ok())
+                .is_some_and(|guard| guard.is_some()),
+            "global_hyper_client must populate cache"
+        );
+
+        clear_raw_pool();
+        assert!(
+            GLOBAL_HYPER_CLIENT
+                .get()
+                .and_then(|lock| lock.read().ok())
+                .is_some_and(|guard| guard.is_none()),
+            "clear_raw_pool must drop cached global_hyper_client so idle sockets are flushed"
+        );
+
+        // Next call lazily rebuilds a fresh client cleanly.
+        let _rebuilt = global_hyper_client();
+        assert!(
+            GLOBAL_HYPER_CLIENT
+                .get()
+                .and_then(|lock| lock.read().ok())
+                .is_some_and(|guard| guard.is_some()),
+            "global_hyper_client must rebuild after clear_raw_pool"
+        );
     }
 }

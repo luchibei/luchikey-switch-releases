@@ -348,4 +348,15 @@ describe("DesktopGuideDialog", () => {
       window.matchMedia = origMatchMedia;
     }
   });
+
+  it("renders a visible inset keyboard focus ring on the scrollable tabpanel (C-05)", () => {
+    const handlers = makeHandlers();
+    render(<DesktopGuideDialog open {...handlers} />);
+    const panel = screen.getByTestId("lk-guide-panel-overview");
+    expect(panel).toHaveAttribute("role", "tabpanel");
+    expect(panel).toHaveAttribute("tabindex", "0");
+    expect(panel.className).toContain("focus-visible:ring-2");
+    expect(panel.className).toContain("focus-visible:ring-inset");
+    expect(panel.className).toContain("focus-visible:ring-[var(--lk-link)]");
+  });
 });

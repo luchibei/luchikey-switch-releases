@@ -105,7 +105,7 @@ export function TitleStrip({
   return (
     <header
       {...dragAttr}
-      className="lk-on-window flex shrink-0 items-center justify-between gap-4"
+      className="lk-on-window flex shrink-0 items-center justify-between gap-2 min-[840px]:gap-4"
       style={{
         height: TITLE_STRIP.height,
         paddingInlineStart: startPadding,
@@ -159,7 +159,7 @@ export function TitleStrip({
           className={
             signedIn && !gatewayOffline
               ? "hidden min-[980px]:inline-flex"
-              : "max-w-[128px] min-[980px]:max-w-[152px]"
+              : "max-w-[104px] min-[840px]:max-w-[128px] min-[980px]:max-w-[152px]"
           }
           alwaysVisible={gatewayOffline}
           testId="lk-title-mirror-badge"
@@ -202,7 +202,7 @@ export function TitleStrip({
           <>
             <span
               aria-hidden="true"
-              className="mx-2 h-5 w-px shrink-0 bg-[var(--lk-line-strong)]"
+              className="mx-1 h-5 w-px shrink-0 bg-[var(--lk-line-strong)] min-[840px]:mx-2"
             />
             <div {...STRIP_CONTROLS_ATTR} className="flex items-center gap-1">
               {windowControls}

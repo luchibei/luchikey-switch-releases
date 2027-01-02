@@ -109,6 +109,16 @@ describe("TrayPanel backgrounds stay scoped to each platform", () => {
     expect(forcedColorsBlock?.[0]).toContain(
       '[data-testid="tray-luchikey-sub-bar"]',
     );
+    expect(forcedColorsBlock?.[0]).toContain(
+      '[role="tab"][aria-selected="true"]',
+    );
+    expect(forcedColorsBlock?.[0]).toContain(
+      '[data-tray-segmented] button[aria-pressed="true"]',
+    );
+    expect(forcedColorsBlock?.[0]).toContain(
+      '[data-app-row][data-active="true"]',
+    );
+    expect(forcedColorsBlock?.[0]).toContain("outline: 2px solid Highlight;");
   });
 });
 
@@ -148,6 +158,11 @@ describe("TrayPanel & UsageTab translucent glass WCAG AA / 1.4.11 contracts (A-8
     expect(trayPanelTsx).toContain("bg-red-600 dark:bg-red-400");
     expect(trayPanelTsx).toContain("bg-blue-600 dark:bg-[#6f95ff]");
     expect(usageTabTsx).toContain("bg-blue-600 dark:bg-[#6f95ff]");
+    // B-10: Tray refresh button expands 20px icon hit target to 28px via before:-inset-1 and marks Segmented for forced-colors
+    expect(usageTabTsx).toContain("before:absolute before:-inset-1");
+    expect(usageTabTsx).toContain('data-tray-segmented=""');
+    expect(trayPanelTsx).toContain('data-active={active ? "true" : undefined}');
+    expect(trayPanelTsx).toContain('data-testid="tray-sub-search-clear"');
 
     // 1f: Tray panel imports shared bundled @font-face and keeps >=5.1:1 muted-foreground contrast tokens
     const trayEntryCss = readFileSync(

@@ -50,6 +50,14 @@ export default defineConfig(({ command }) => ({
             return "vendor-zod";
           }
           if (
+            id.includes("@codemirror/lang-markdown") ||
+            id.includes("@lezer/markdown") ||
+            id.includes("@codemirror/lang-html") ||
+            id.includes("@lezer/html")
+          ) {
+            return "vendor-markdown";
+          }
+          if (
             id.includes("@codemirror/") ||
             id.includes("/codemirror/") ||
             id.includes("\\codemirror\\") ||
@@ -82,6 +90,9 @@ export default defineConfig(({ command }) => ({
           }
           if (id.includes("i18next") || id.includes("react-i18next")) {
             return "vendor-i18n";
+          }
+          if (id.includes("@tanstack/react-virtual")) {
+            return "vendor-virtual";
           }
           if (id.includes("@tanstack/")) {
             return "vendor-tanstack";

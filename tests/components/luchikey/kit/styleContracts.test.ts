@@ -278,4 +278,30 @@ describe("A2/A3/A6/B3 shell, reskin, studio and field contracts", () => {
       expect(src, rel.join("/")).toContain("lk-progressbar-fill");
     }
   });
+
+  it("C-04: removes redundant box-shadow transitions, keeps fullWidth SegmentedSwitch thumb transform-only, and animates KeyBulkBar on GPU", () => {
+    const motionOk = mediaBlock(
+      kitCss,
+      "(prefers-reduced-motion: no-preference)",
+    );
+    expect(motionOk).toMatch(
+      /\.lk-seg\[data-full-width="true"\] > \.lk-seg-thumb\[data-ready="true"\]\s*\{\s*transition:\s*transform var\(--lk-dur-base/,
+    );
+    expect(motionOk).not.toContain("box-shadow");
+
+    for (const rel of [
+      ["kit", "PillButton.tsx"],
+      ["kit", "IconCircleButton.tsx"],
+      ["kit", "ChipGroup.tsx"],
+      ["shell", "NavPill.tsx"],
+    ] as const) {
+      const src = read(...rel);
+      expect(src, rel.join("/")).not.toContain("box-shadow,transform");
+    }
+
+    const bulkBar = read("keys", "KeyBulkBar.tsx");
+    expect(bulkBar).toContain("motion-safe:animate-in");
+    expect(bulkBar).toContain("motion-safe:fade-in-0");
+    expect(bulkBar).toContain("motion-safe:slide-in-from-bottom-2");
+  });
 });

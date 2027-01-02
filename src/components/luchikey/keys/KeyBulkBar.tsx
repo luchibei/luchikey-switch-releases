@@ -27,7 +27,7 @@ export function KeyBulkBar({
   return (
     <div
       data-testid="lk-key-bulk-bar"
-      className="lk-panel sticky bottom-3 z-20 mt-4 flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 shadow-[var(--lk-shadow-raised)]"
+      className="lk-panel sticky bottom-3 z-20 mt-4 flex flex-wrap items-center justify-between gap-2.5 px-4 py-3 shadow-[var(--lk-shadow-raised)] motion-safe:animate-in motion-safe:fade-in-0 motion-safe:slide-in-from-bottom-2 motion-safe:duration-150"
     >
       <span className="lk-num text-[13.5px] font-bold text-[var(--lk-ink-1)]">
         {t("luchikey.keyTools.bulk.selectedCount", { count })}

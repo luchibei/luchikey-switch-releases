@@ -151,6 +151,8 @@ pub(crate) fn normalize_idempotency_key(raw: &str) -> Option<String> {
 
 /// 回退到备用域后多久由单个幂等 GET 请求探测切回主域（`.cc`）。
 const FALLBACK_TTL: Duration = Duration::from_secs(300);
+/// 主域（`active_index == 0`）验活后的免重复竞速窗口。
+const PRIMARY_VERIFIED_TTL: Duration = FALLBACK_TTL;
 /// 检测到死本地代理后，短时间内直接直连，避免多域重复踩 127.0.0.1 拒绝连接。
 const DEAD_PROXY_TTL: Duration = Duration::from_secs(30);
 /// 全部候选域均传输失败时的预探测冷却窗口，避免连续点击反复卡顿。
@@ -166,6 +168,7 @@ struct RoutingState {
     pinned_index: Option<usize>,
     epoch: u64,
     switched_at: Option<Instant>,
+    primary_verified_at: Option<Instant>,
     primary_probe_inflight: bool,
     dead_proxy_until: Option<Instant>,
 }
@@ -383,6 +386,7 @@ impl GatewayClient {
                 pinned_index: None,
                 epoch: 0,
                 switched_at: (initial_index != 0).then(Instant::now),
+                primary_verified_at: None,
                 primary_probe_inflight: false,
                 dead_proxy_until: None,
             })),
@@ -616,6 +620,7 @@ impl GatewayClient {
             state.active_index = next_idx;
             state.epoch = state.epoch.saturating_add(1);
             state.switched_at = None;
+            state.primary_verified_at = None;
             state.primary_probe_inflight = false;
             state.dead_proxy_until = None;
         }
@@ -630,6 +635,46 @@ impl GatewayClient {
                 .switch_preferred_origin(target_idx.map(|_| applied.as_str()));
         }
         Ok(applied)
+    }
+
+    fn mark_primary_verified(&self, expected_epoch: Option<u64>) {
+        if let Ok(mut state) = self.routing.lock() {
+            if state.active_index == 0
+                && expected_epoch.is_none_or(|expected| state.epoch == expected)
+            {
+                state.primary_verified_at = Some(Instant::now());
+            }
+        }
+    }
+
+    fn clear_primary_verified(&self) {
+        if let Ok(mut state) = self.routing.lock() {
+            state.primary_verified_at = None;
+        }
+    }
+
+    /// 冷刷新前检查是否仍停在未固定且未验活的主域（先尝试复用代理镜像健康表）：
+    /// 仅当存在多候选域、未切换备用域、未手动固定、且主域尚未在 TTL 内验活时返回 `true`。
+    pub(super) fn needs_cold_refresh_origin_probe(&self) -> bool {
+        if self.origins.len() <= 1 {
+            return false;
+        }
+        self.pull_active_origin_from_health();
+        self.routing.lock().is_ok_and(|state| {
+            state.active_index == 0
+                && state.pinned_index.is_none()
+                && !state
+                    .primary_verified_at
+                    .is_some_and(|verified| verified.elapsed() < PRIMARY_VERIFIED_TTL)
+        })
+    }
+
+    /// 冷刷新前确保已复用健康表或完成并发镜像选优，避免非幂等 `POST /auth/refresh` 直接撞上黑洞主域。
+    pub(super) async fn ensure_origin_ready_for_cold_refresh(&self) {
+        if !self.needs_cold_refresh_origin_probe() {
+            return;
+        }
+        self.ensure_preferred_origin().await;
     }
 
     /// 冷启动或打开系统浏览器登录/下载前预探测：并发竞速全部候选域（单域 2.5s 超时），
@@ -689,6 +734,9 @@ impl GatewayClient {
                 Ok(_) => true,
                 Err(err) => {
                     if err.is_failover {
+                        if idx == 0 {
+                            self.clear_primary_verified();
+                        }
                         self.sync_failed_origin_to_health(idx);
                     }
                     !err.is_failover && err.http_status.is_some_and(Self::is_sticky_http_status)
@@ -699,6 +747,7 @@ impl GatewayClient {
                 if idx != 0 {
                     self.commit_sticky_route(expected_epoch, idx);
                 } else {
+                    self.mark_primary_verified(Some(expected_epoch));
                     self.sync_healthy_origin_to_health(0);
                 }
                 return;
@@ -756,6 +805,7 @@ impl GatewayClient {
                 state.primary_probe_inflight = false;
                 self.active_index.store(primary_idx, Ordering::Release);
             }
+            state.primary_verified_at = None;
             state.dead_proxy_until = None;
         }
         if let Ok(mut guard) = self.last_failed_probe_at.lock() {
@@ -805,6 +855,7 @@ impl GatewayClient {
                 } else if target_idx != primary_idx {
                     state.switched_at = Some(Instant::now());
                 }
+                state.primary_verified_at = (target_idx == 0).then(Instant::now);
                 true
             }
         } else {
@@ -956,16 +1007,25 @@ impl GatewayClient {
 
             match outcome {
                 Ok(data) => {
+                    if idx == 0 {
+                        self.mark_primary_verified(None);
+                    }
                     commit_on_success(idx);
                     return Ok(data);
                 }
                 Err(err) if !err.is_failover => {
                     if err.http_status.is_some_and(Self::is_sticky_http_status) {
+                        if idx == 0 {
+                            self.mark_primary_verified(None);
+                        }
                         commit_on_success(idx);
                     }
                     return Err(err.err);
                 }
                 Err(err) => {
+                    if idx == 0 {
+                        self.clear_primary_verified();
+                    }
                     if probe_primary_on_ttl && idx == configured_primary_idx {
                         self.refresh_fallback_timer();
                     } else {
@@ -1072,12 +1132,25 @@ impl GatewayClient {
         let first_req = Self::request_for_origin(request, primary_target);
         match self.send_once(primary_target, &first_req, bearer).await {
             Ok(data) => {
+                if primary_idx == 0 {
+                    self.mark_primary_verified(None);
+                }
                 if probe_primary_on_ttl {
                     self.commit_sticky_route(start_epoch, configured_primary_idx);
                 }
                 Ok(data)
             }
             Err(first_err) => {
+                if first_err.is_failover && primary_idx == 0 {
+                    self.clear_primary_verified();
+                } else if !first_err.is_failover
+                    && primary_idx == 0
+                    && first_err
+                        .http_status
+                        .is_some_and(Self::is_sticky_http_status)
+                {
+                    self.mark_primary_verified(None);
+                }
                 if probe_primary_on_ttl {
                     if !first_err.is_failover {
                         if first_err

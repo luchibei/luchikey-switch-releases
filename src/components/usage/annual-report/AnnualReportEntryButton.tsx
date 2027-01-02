@@ -3,13 +3,25 @@ import { useTranslation } from "react-i18next";
 import { cn } from "@/lib/utils";
 import { useGrainNoiseDataUrl } from "./AnnualFlowingNoiseBg";
 
+let preloadedAnnualReportModal: Promise<unknown> | null = null;
+
+/** 悬停或键盘聚焦入口按钮时提前拉取年度报告 chunk，缩短首次点击等待 */
+export function preloadAnnualReportModal(): Promise<unknown> {
+  if (!preloadedAnnualReportModal) {
+    preloadedAnnualReportModal = import("./AnnualReportModal").catch(() => {
+      preloadedAnnualReportModal = null;
+    });
+  }
+  return preloadedAnnualReportModal;
+}
+
 interface AnnualReportEntryButtonProps {
   onClick: () => void;
   className?: string;
 }
 
 /**
- * 年度报告入口按钮：主题橙的流动渐变加颗粒。
+ * 年度报告入口按钮：主题橙的流动渐变加颗粒（LuchiKey 外壳下由 reskin.css 覆写为卡包藏青渐变）。
  */
 export function AnnualReportEntryButton({
   onClick,
@@ -24,8 +36,10 @@ export function AnnualReportEntryButton({
       aria-haspopup="dialog"
       title={t("usage.annualReport.entryTip")}
       onClick={onClick}
+      onMouseEnter={() => void preloadAnnualReportModal()}
+      onFocus={() => void preloadAnnualReportModal()}
       className={cn(
-        "annual-flow-btn relative inline-flex h-control-sm shrink-0 items-center justify-center gap-1.5 overflow-hidden whitespace-nowrap rounded-control px-3 text-body font-semibold text-white transition-[filter,box-shadow,scale] duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 active:scale-[0.96]",
+        "annual-flow-btn relative inline-flex h-control-sm shrink-0 items-center justify-center gap-1.5 overflow-hidden whitespace-nowrap rounded-control px-3 text-body font-semibold text-white motion-safe:transition-[transform,opacity] motion-safe:duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1 motion-safe:active:scale-[0.96] forced-colors:border forced-colors:border-[ButtonText]",
         className,
       )}
     >

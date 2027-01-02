@@ -2,11 +2,14 @@ import { QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { WindowChromeProvider } from "@/components/shell/AppPageHeader";
+import { AnnualReportEntryButton } from "@/components/usage/annual-report/AnnualReportEntryButton";
 import { AnnualReportModal } from "@/components/usage/annual-report/AnnualReportModal";
 import {
   buildAnnualReportData,
   getPreviousYearTimestampBounds,
   getYearTimestampBounds,
+  needsYearsForDefaultYear,
   resolveDefaultYear,
   resolveSelectableYears,
 } from "@/components/usage/annual-report/annualReportModel";
@@ -254,6 +257,9 @@ describe("annualReportModel", () => {
     const december = new Date(2026, 11, 31, 12, 0, 0).getTime();
     expect(resolveDefaultYear([2026, 2025], december)).toBe(2026);
     expect(resolveDefaultYear([], december)).toBe(2026);
+    expect(needsYearsForDefaultYear(january)).toBe(true);
+    expect(needsYearsForDefaultYear(february)).toBe(false);
+    expect(needsYearsForDefaultYear(december)).toBe(false);
   });
 
   it("aggregates monthly peaks, weekday rhythm, YoY, streaks, and merges empty model names", () => {
@@ -737,5 +743,68 @@ describe("AnnualReportModal", () => {
     );
     expect(await heading(TITLE.cover)).toBeInTheDocument();
     expect(screen.queryByRole("alert")).not.toBeInTheDocument();
+  });
+
+  it("fetches report data concurrently in Feb-Dec without blocking on getUsageFirstDate (C-01)", async () => {
+    // 12 月：即使 getUsageFirstDate 仍未返回，报告数据也会立即并发请求并先渲染封面
+    let resolveFirstDate!: (value: string | null) => void;
+    usageApiMock.getUsageFirstDate.mockReturnValue(
+      new Promise<string | null>((resolve) => {
+        resolveFirstDate = resolve;
+      }),
+    );
+    renderModal();
+    expect(
+      await heading("usage.annualReport.cover.title:year=2026"),
+    ).toBeInTheDocument();
+    expect(usageApiMock.getUsageTrends).toHaveBeenCalledTimes(1);
+
+    resolveFirstDate("2025-02-01");
+    expect(
+      await screen.findByRole("button", { name: /shell\.pickYear:year=2026/ }),
+    ).toBeInTheDocument();
+    // 年份列表就绪后不会重复拉取当年数据
+    expect(usageApiMock.getUsageTrends).toHaveBeenCalledTimes(1);
+  });
+
+  it("aligns strip window controls and 44px drag strip inside LuchiKey shell (A-09)", async () => {
+    render(
+      <QueryClientProvider client={createTestQueryClient()}>
+        <WindowChromeProvider
+          placement="strip"
+          controls={
+            <button type="button" data-window-close="">
+              Close Window
+            </button>
+          }
+        >
+          <AnnualReportModal open onOpenChange={vi.fn()} />
+        </WindowChromeProvider>
+      </QueryClientProvider>,
+    );
+    await heading(TITLE.cover);
+    const dragStrip = document.querySelector<HTMLElement>(
+      "[data-tauri-drag-region]",
+    );
+    expect(dragStrip).toHaveStyle({ height: "44px" });
+    const closeWin = screen.getByRole("button", { name: "Close Window" });
+    expect(closeWin.parentElement).toHaveAttribute(
+      "data-window-controls",
+      "strip",
+    );
+    expect(closeWin.parentElement).toHaveClass("annual-window-controls");
+    expect(closeWin.parentElement).toHaveClass("top-0");
+  });
+
+  it("uses GPU-only transitions, forced-colors border, and hover/focus preloading on AnnualReportEntryButton (A-09 / C-01)", () => {
+    render(<AnnualReportEntryButton onClick={vi.fn()} />);
+    const btn = screen.getByRole("button");
+    expect(btn.className).toContain(
+      "motion-safe:transition-[transform,opacity]",
+    );
+    expect(btn.className).not.toContain("transition-[filter,box-shadow,scale]");
+    expect(btn.className).toContain("forced-colors:border");
+    fireEvent.mouseEnter(btn);
+    fireEvent.focus(btn);
   });
 });

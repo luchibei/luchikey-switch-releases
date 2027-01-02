@@ -193,4 +193,9 @@ describe("SegmentedSwitch", () => {
       window.requestAnimationFrame = originalRaf;
     }
   });
+
+  it("marks fullWidth groups with data-full-width=true so thumb skips layout width transitions (C-04)", () => {
+    const { group } = renderSwitch({ fullWidth: true });
+    expect(group).toHaveAttribute("data-full-width", "true");
+  });
 });
