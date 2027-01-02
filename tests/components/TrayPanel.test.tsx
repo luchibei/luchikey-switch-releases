@@ -2566,4 +2566,156 @@ describe("TrayPanel compact quota presentation", () => {
       screen.queryByTestId("tray-sub-search-clear"),
     ).not.toBeInTheDocument();
   });
+
+  it("D8: dismissing cold-boot read error hides banner while keeping retry fallback (never spinner-only)", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(trayPanelApi.placement).mockResolvedValue({
+      ...windows,
+      seq: 90,
+    });
+    vi.mocked(trayPanelApi.state)
+      .mockRejectedValueOnce(new Error("cold boot read failed"))
+      .mockResolvedValueOnce(state);
+
+    renderPanel();
+
+    const alert = await screen.findByTestId("tray-panel-error");
+    expect(alert).toHaveTextContent("cold boot read failed");
+    expect(screen.getByTestId("tray-panel-retry-load")).toBeInTheDocument();
+
+    // Dismissing the error banner hides the alert without collapsing to spinner-only
+    fireEvent.click(
+      screen.getByRole("button", { name: /^(Close|关闭|關閉)$/i }),
+    );
+    expect(screen.queryByTestId("tray-panel-error")).toBeNull();
+    expect(screen.queryByTestId("tray-panel-loading")).toBeNull();
+    expect(screen.getByTestId("tray-panel-empty-fallback")).toBeInTheDocument();
+    const retryBtn = screen.getByTestId("tray-panel-retry-load");
+    expect(retryBtn).toBeInTheDocument();
+
+    // Clicking retry reloads and recovers full state
+    fireEvent.click(retryBtn);
+    expect(
+      await screen.findByRole("button", {
+        name: "Claude Code default · Direct",
+      }),
+    ).toBeInTheDocument();
+    expect(screen.queryByTestId("tray-panel-error")).toBeNull();
+    expect(screen.queryByTestId("tray-panel-empty-fallback")).toBeNull();
+  });
+
+  it("D9: identical-data success refresh after a read error clears the stale error banner", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    vi.mocked(trayPanelApi.placement).mockResolvedValue({
+      ...windows,
+      seq: 91,
+    });
+    vi.mocked(trayPanelApi.state)
+      .mockResolvedValueOnce(state)
+      .mockRejectedValueOnce(new Error("transient refresh error"))
+      .mockResolvedValueOnce(state);
+
+    renderPanel();
+    await screen.findByRole("button", { name: "Claude Code default · Direct" });
+
+    // Trigger refresh that fails
+    await act(async () => {
+      emitTauriEvent(CHANGED_EVENT, undefined);
+    });
+    const alert = await screen.findByTestId("tray-panel-error");
+    expect(alert).toHaveTextContent("transient refresh error");
+
+    // Trigger refresh returning IDENTICAL snapshot -> must clear error BEFORE equality early return
+    await act(async () => {
+      emitTauriEvent(CHANGED_EVENT, undefined);
+    });
+    await waitFor(() => {
+      expect(screen.queryByTestId("tray-panel-error")).toBeNull();
+    });
+    expect(
+      screen.getByRole("button", { name: "Claude Code default · Direct" }),
+    ).toBeInTheDocument();
+  });
+
+  it("D10: out-of-order slow response never rolls back a newer faster snapshot or resurfaces stale error", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    let resolveSlow!: (value: TrayPanelState) => void;
+    let resolveFast!: (value: TrayPanelState) => void;
+    const slowPromise = new Promise<TrayPanelState>((resolve) => {
+      resolveSlow = resolve;
+    });
+    const fastPromise = new Promise<TrayPanelState>((resolve) => {
+      resolveFast = resolve;
+    });
+
+    const olderSnapshot: TrayPanelState = {
+      ...state,
+      apps: [{ ...state.apps[0], current: "older-provider" }],
+    };
+    const newerSnapshot: TrayPanelState = {
+      ...state,
+      apps: [{ ...state.apps[0], current: "newer-provider" }],
+    };
+
+    vi.mocked(trayPanelApi.placement).mockResolvedValue({
+      ...windows,
+      seq: 92,
+    });
+    vi.mocked(trayPanelApi.state)
+      .mockResolvedValueOnce(state)
+      .mockReturnValueOnce(slowPromise)
+      .mockReturnValueOnce(fastPromise);
+
+    renderPanel();
+    await screen.findByRole("button", { name: "Claude Code default · Direct" });
+
+    // Launch slow refresh #1, then fast refresh #2
+    await act(async () => {
+      emitTauriEvent(CHANGED_EVENT, undefined);
+    });
+    await act(async () => {
+      emitTauriEvent(CHANGED_EVENT, undefined);
+    });
+
+    // Fast refresh #2 finishes first -> UI displays newer-provider
+    await act(async () => {
+      resolveFast(newerSnapshot);
+    });
+    expect(
+      await screen.findByRole("button", {
+        name: "Claude Code newer-provider · Direct",
+      }),
+    ).toBeInTheDocument();
+
+    // Slow refresh #1 finishes later -> MUST NOT roll back to older-provider
+    await act(async () => {
+      resolveSlow(olderSnapshot);
+    });
+    expect(
+      screen.getByRole("button", {
+        name: "Claude Code newer-provider · Direct",
+      }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", {
+        name: "Claude Code older-provider · Direct",
+      }),
+    ).toBeNull();
+
+    // Also verify mutation action error stays independent of background read refreshes
+    vi.mocked(trayPanelApi.action).mockRejectedValueOnce(
+      new Error("switch mutation failed"),
+    );
+    vi.mocked(trayPanelApi.state).mockResolvedValueOnce(newerSnapshot);
+    fireEvent.click(screen.getByRole("switch"));
+    expect(await screen.findByTestId("tray-panel-error")).toHaveTextContent(
+      "switch mutation failed",
+    );
+    await act(async () => {
+      emitTauriEvent(CHANGED_EVENT, undefined);
+    });
+    expect(screen.getByTestId("tray-panel-error")).toHaveTextContent(
+      "switch mutation failed",
+    );
+  });
 });

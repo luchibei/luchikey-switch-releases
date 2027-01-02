@@ -1,6 +1,41 @@
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicI64, AtomicU64, AtomicUsize, Ordering};
 
+/// 本地代理当前活跃请求所处的阶段（用于诊断与进度展示，避免把思考/上传误判为卡死）。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(u8)]
+pub enum RequestPhase {
+    Uploading = 0,
+    Waiting = 1,
+    Thinking = 2,
+    Streaming = 3,
+}
+
+impl RequestPhase {
+    pub(crate) fn from_u8(raw: u8) -> Self {
+        match raw {
+            0 => Self::Uploading,
+            1 => Self::Waiting,
+            2 => Self::Thinking,
+            3 => Self::Streaming,
+            _ => Self::Waiting,
+        }
+    }
+}
+
+/// 本地代理各阶段在途请求计数与主导阶段快照。
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveRequestPhases {
+    pub uploading: usize,
+    pub waiting: usize,
+    pub thinking: usize,
+    pub streaming: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_phase: Option<RequestPhase>,
+}
+
 /// 代理服务器配置
 #[derive(Debug, Clone)]
 pub struct ProxyConfig {
@@ -56,6 +91,15 @@ pub struct ProxyStatus {
     /// 当前活跃的代理目标列表
     #[serde(default)]
     pub active_targets: Vec<ActiveTarget>,
+    /// 在途请求的阶段分布（uploading / waiting / thinking / streaming）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_phases: Option<ActiveRequestPhases>,
+    /// 上传请求体压缩诊断汇总（仅元信息，不含正文）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compression_diagnostics: Option<super::request_compression::CompressionDiagnosticsSummary>,
+    /// Codex /v1/models 目录发现诊断计数与新鲜度状态
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models_discovery: Option<super::codex_models_passthrough::ModelsDiscoveryDiagnostics>,
 }
 
 /// 代理热路径无锁原子计数器，避免每次请求对 `ProxyStatus` 加 async 写锁和格式化 RFC3339 字符串。
@@ -67,9 +111,75 @@ pub(crate) struct ProxyStatusCounters {
     pub(crate) failed_requests: AtomicU64,
     pub(crate) failover_count: AtomicU64,
     pub(crate) last_request_epoch_nanos: AtomicI64,
+    pub(crate) phase_uploading: AtomicUsize,
+    pub(crate) phase_waiting: AtomicUsize,
+    pub(crate) phase_thinking: AtomicUsize,
+    pub(crate) phase_streaming: AtomicUsize,
 }
 
 impl ProxyStatusCounters {
+    #[inline]
+    fn phase_counter(&self, phase: RequestPhase) -> &AtomicUsize {
+        match phase {
+            RequestPhase::Uploading => &self.phase_uploading,
+            RequestPhase::Waiting => &self.phase_waiting,
+            RequestPhase::Thinking => &self.phase_thinking,
+            RequestPhase::Streaming => &self.phase_streaming,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn on_phase_enter(&self, phase: RequestPhase) {
+        self.phase_counter(phase).fetch_add(1, Ordering::AcqRel);
+    }
+
+    #[inline]
+    pub(crate) fn on_phase_transition(&self, from: RequestPhase, to: RequestPhase) {
+        if from == to {
+            return;
+        }
+        self.phase_counter(to).fetch_add(1, Ordering::AcqRel);
+        let _ = self.phase_counter(from).fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |current| Some(current.saturating_sub(1)),
+        );
+    }
+
+    #[inline]
+    pub(crate) fn on_phase_exit(&self, phase: RequestPhase) {
+        let _ = self.phase_counter(phase).fetch_update(
+            Ordering::AcqRel,
+            Ordering::Acquire,
+            |current| Some(current.saturating_sub(1)),
+        );
+    }
+
+    pub(crate) fn active_phases_snapshot(&self) -> ActiveRequestPhases {
+        let uploading = self.phase_uploading.load(Ordering::Acquire);
+        let waiting = self.phase_waiting.load(Ordering::Acquire);
+        let thinking = self.phase_thinking.load(Ordering::Acquire);
+        let streaming = self.phase_streaming.load(Ordering::Acquire);
+        let current_phase = if streaming > 0 {
+            Some(RequestPhase::Streaming)
+        } else if thinking > 0 {
+            Some(RequestPhase::Thinking)
+        } else if waiting > 0 {
+            Some(RequestPhase::Waiting)
+        } else if uploading > 0 {
+            Some(RequestPhase::Uploading)
+        } else {
+            None
+        };
+        ActiveRequestPhases {
+            uploading,
+            waiting,
+            thinking,
+            streaming,
+            current_phase,
+        }
+    }
+
     #[inline]
     pub(crate) fn on_request_start(&self) {
         self.active_connections.fetch_add(1, Ordering::AcqRel);
@@ -124,6 +234,11 @@ impl ProxyStatusCounters {
             status.last_request_at =
                 Some(chrono::DateTime::from_timestamp_nanos(nanos).to_rfc3339());
         }
+        status.active_phases = Some(self.active_phases_snapshot());
+        status.compression_diagnostics =
+            Some(super::request_compression::compression_diagnostics_snapshot());
+        status.models_discovery =
+            Some(super::codex_models_passthrough::models_discovery_diagnostics_snapshot());
     }
 }
 
@@ -723,5 +838,45 @@ mod tests {
         counters.success_requests.store(3, Ordering::Release);
         counters.apply_to(&mut status);
         assert_eq!(status.success_rate, 75.0);
+    }
+
+    #[test]
+    fn proxy_status_counters_track_request_phases_without_leaks() {
+        let counters = ProxyStatusCounters::default();
+        assert_eq!(
+            counters.active_phases_snapshot(),
+            ActiveRequestPhases {
+                uploading: 0,
+                waiting: 0,
+                thinking: 0,
+                streaming: 0,
+                current_phase: None,
+            }
+        );
+
+        counters.on_phase_enter(RequestPhase::Uploading);
+        assert_eq!(
+            counters.active_phases_snapshot().current_phase,
+            Some(RequestPhase::Uploading)
+        );
+        counters.on_phase_transition(RequestPhase::Uploading, RequestPhase::Waiting);
+        assert_eq!(
+            counters.active_phases_snapshot().current_phase,
+            Some(RequestPhase::Waiting)
+        );
+        assert_eq!(counters.active_phases_snapshot().uploading, 0);
+        counters.on_phase_transition(RequestPhase::Waiting, RequestPhase::Thinking);
+        assert_eq!(
+            counters.active_phases_snapshot().current_phase,
+            Some(RequestPhase::Thinking)
+        );
+        counters.on_phase_transition(RequestPhase::Thinking, RequestPhase::Streaming);
+        assert_eq!(
+            counters.active_phases_snapshot().current_phase,
+            Some(RequestPhase::Streaming)
+        );
+        counters.on_phase_exit(RequestPhase::Streaming);
+        assert_eq!(counters.active_phases_snapshot().current_phase, None);
+        assert_eq!(counters.active_phases_snapshot().streaming, 0);
     }
 }

@@ -568,6 +568,18 @@ describe("editionTranslation", () => {
       }
     }
   });
+
+  it("D3: describes automatic large-request compression accurately without falsely claiming gzip", () => {
+    for (const lang of ["zh", "zh-TW", "en"] as const) {
+      const body = (
+        EDITION_MESSAGES[lang].luchikey as Record<string, Record<string, string>>
+      ).localRoutingNotice.body;
+      expect(body, `${lang} must not claim gzip`).not.toMatch(/gzip/i);
+      expect(body, `${lang} must describe automatic compression`).toMatch(
+        /自动压缩|自動壓縮|automatically compresses/i,
+      );
+    }
+  });
 });
 
 describe("rebrand script", () => {

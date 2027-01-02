@@ -124,20 +124,39 @@ pub struct ForwardError {
 /// 活跃连接 RAII guard
 ///
 /// 使用无锁 `ProxyStatusCounters` 在构造时把 `active_connections` / `total_requests` +1
-/// 并更新最近请求时间戳，Drop 时直接原子 -1（零 async 写锁、零 `tokio::spawn` 回退）。
+/// 并登记当前请求阶段（初始为 `uploading`），流转中按需切换阶段，Drop 时原子回收计数。
 pub(crate) struct ActiveConnectionGuard {
     counters: Arc<ProxyStatusCounters>,
+    phase: std::sync::atomic::AtomicU8,
 }
 
 impl ActiveConnectionGuard {
     pub(crate) fn acquire(counters: Arc<ProxyStatusCounters>) -> Self {
         counters.on_request_start();
-        Self { counters }
+        counters.on_phase_enter(super::types::RequestPhase::Uploading);
+        Self {
+            counters,
+            phase: std::sync::atomic::AtomicU8::new(super::types::RequestPhase::Uploading as u8),
+        }
+    }
+
+    pub(crate) fn set_phase(&self, next: super::types::RequestPhase) {
+        let prev = super::types::RequestPhase::from_u8(
+            self.phase
+                .swap(next as u8, std::sync::atomic::Ordering::AcqRel),
+        );
+        if prev != next {
+            self.counters.on_phase_transition(prev, next);
+        }
     }
 }
 
 impl Drop for ActiveConnectionGuard {
     fn drop(&mut self) {
+        let current = super::types::RequestPhase::from_u8(
+            self.phase.load(std::sync::atomic::Ordering::Acquire),
+        );
+        self.counters.on_phase_exit(current);
         self.counters.on_request_end();
     }
 }
@@ -818,6 +837,7 @@ impl RequestForwarder {
         // Err 路径：guard 在函数 scope 内随返回值落地时自动 drop。
         result.map(|mut fr| {
             if let Some(guard) = guard {
+                guard.set_phase(super::types::RequestPhase::Waiting);
                 fr.connection_guard = Some(guard);
             }
             fr

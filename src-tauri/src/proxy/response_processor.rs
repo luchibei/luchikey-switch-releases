@@ -2148,6 +2148,49 @@ pub(crate) fn create_logged_passthrough_stream_with_model_rewrite(
     )
 }
 
+fn bytes_contain(haystack: &[u8], needle: &[u8]) -> bool {
+    !needle.is_empty() && haystack.windows(needle.len()).any(|w| w == needle)
+}
+
+/// 轻量级 O(N) 字节标记检测流式阶段（无需解析整段 JSON）：区分思考/保活与可见正文流式输出。
+pub(crate) fn detect_sse_chunk_phase(bytes: &[u8]) -> Option<super::types::RequestPhase> {
+    const STREAMING_MARKERS: &[&[u8]] = &[
+        b"output_text.delta",
+        b"\"text_delta\"",
+        b"\"delta\":{\"content\":\"",
+        b"\"delta\": {\"content\": \"",
+        b"\"content_block_delta\"",
+    ];
+    const THINKING_MARKERS: &[&[u8]] = &[
+        b"thinking_delta",
+        b"reasoning_summary_text",
+        b"reasoning_text",
+        b"reasoning_content",
+        b"\"thought\":true",
+        b"\"thought\": true",
+        b"\"type\":\"tool_use\"",
+        b"function_call",
+        b"response.in_progress",
+        b"response.created",
+        b": ready",
+    ];
+    if THINKING_MARKERS
+        .iter()
+        .any(|marker| bytes_contain(bytes, marker))
+        && !bytes_contain(bytes, b"output_text.delta")
+        && !bytes_contain(bytes, b"\"text_delta\"")
+    {
+        return Some(super::types::RequestPhase::Thinking);
+    }
+    if STREAMING_MARKERS
+        .iter()
+        .any(|marker| bytes_contain(bytes, marker))
+    {
+        return Some(super::types::RequestPhase::Streaming);
+    }
+    None
+}
+
 #[allow(clippy::too_many_arguments)]
 fn create_logged_passthrough_stream_with_max_pending_bytes(
     stream: impl Stream<Item = Result<Bytes, std::io::Error>> + Send + 'static,
@@ -2161,7 +2204,11 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
     from_luchikey_gateway: bool,
 ) -> impl Stream<Item = Result<Bytes, std::io::Error>> + Send {
     async_stream::stream! {
-        let _conn_guard = connection_guard;
+        let conn_guard = connection_guard;
+        let mut current_phase = super::types::RequestPhase::Waiting;
+        if let Some(ref guard) = conn_guard {
+            guard.set_phase(current_phase);
+        }
         let mut error_sanitizer = SseErrorSanitizer::new_for_origin(
             max_pending_sse_bytes.min(MAX_PENDING_ERROR_SANITIZE_BYTES),
             from_luchikey_gateway,
@@ -2231,6 +2278,19 @@ fn create_logged_passthrough_stream_with_max_pending_bytes(
                         );
                     }
                     is_first_chunk = false;
+                    if current_phase != super::types::RequestPhase::Streaming {
+                        if let Some(detected) = detect_sse_chunk_phase(&bytes) {
+                            let should_advance = detected == super::types::RequestPhase::Streaming
+                                || (current_phase == super::types::RequestPhase::Waiting
+                                    && detected == super::types::RequestPhase::Thinking);
+                            if should_advance {
+                                current_phase = detected;
+                                if let Some(ref guard) = conn_guard {
+                                    guard.set_phase(current_phase);
+                                }
+                            }
+                        }
+                    }
                     if rewrite_active {
                         let client_model = force_model.as_deref().unwrap_or("");
                         // 仅在收到 `message_start` 前按完整 SSE event 边界缓冲改写，

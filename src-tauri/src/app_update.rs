@@ -8,8 +8,9 @@
 
 use crate::sync_utils::MutexExt;
 use base64::Engine as _;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
@@ -76,8 +77,59 @@ const UPDATE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 const UPDATE_DOWNLOAD_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// 安装包下载流停滞看门狗（连续 25s 无新字节立即中止并切换镜像）。
 const UPDATE_DOWNLOAD_STALL_TIMEOUT: Duration = Duration::from_secs(25);
+/// 下载候选镜像重定向探针超时（仅用于 HEAD 识别 302 最终落地源，避免重复命中同一已失败源）。
+const UPDATE_REDIRECT_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+/// 候选镜像重定向探针最大跳转次数。
+const UPDATE_REDIRECT_MAX_HOPS: usize = 5;
 /// 下载进度事件节流间隔。
 const PROGRESS_EMIT_INTERVAL: Duration = Duration::from_millis(100);
+
+/// 下载尝试失败分类：严格区分首连失败、传输停滞、总耗时超时与用户取消。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadFailureKind {
+    ConnectTimeout,
+    ConnectError,
+    StallTimeout,
+    TotalTimeout,
+    Cancelled,
+    Other,
+}
+
+/// 单次镜像候选的落地源解析与下载遥测记录。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadAttemptTelemetry {
+    pub candidate_host: String,
+    pub resolved_host: String,
+    pub resolved_origin: String,
+    pub redirected: bool,
+    pub skipped_same_failed_origin: bool,
+    pub succeeded: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failure_kind: Option<DownloadFailureKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_byte_ms: Option<u64>,
+    pub elapsed_ms: u64,
+    pub bytes_received: u64,
+}
+
+/// 单轮安装包下载汇总遥测（用于日志与诊断导出，不含任何敏感凭据）。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DownloadTelemetrySummary {
+    pub succeeded: bool,
+    pub cancelled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resolved_origin: Option<String>,
+    pub connect_failures: usize,
+    pub stall_failures: usize,
+    pub total_timeouts: usize,
+    pub other_failures: usize,
+    pub skipped_duplicate_origins: usize,
+    pub total_duration_ms: u64,
+    pub attempts: Vec<DownloadAttemptTelemetry>,
+}
 
 /// 应用更新下载进度（通过 `update-download-progress` 事件发给前端）。
 #[derive(Clone, Serialize)]
@@ -107,6 +159,16 @@ static UPDATER_REGISTERED: AtomicBool = AtomicBool::new(false);
 /// 记录最近一次 `check_for_update` 或下载实际命中的镜像 origin（如 `https://static.luchi.cc`），
 /// 供无登录态或故障切换后的下载优先复用已验证连通的镜像域。
 static LAST_CHECK_HIT_ORIGIN: Mutex<Option<String>> = Mutex::new(None);
+/// 最近一次更新下载的汇总遥测，供诊断导出查看（不含敏感信息）。
+static LAST_DOWNLOAD_TELEMETRY: Mutex<Option<DownloadTelemetrySummary>> = Mutex::new(None);
+
+pub fn last_download_telemetry() -> Option<DownloadTelemetrySummary> {
+    LAST_DOWNLOAD_TELEMETRY.lock_recover().clone()
+}
+
+fn record_download_telemetry(summary: &DownloadTelemetrySummary) {
+    *LAST_DOWNLOAD_TELEMETRY.lock_recover() = Some(summary.clone());
+}
 
 fn download_notify() -> &'static tokio::sync::Notify {
     DOWNLOAD_NOTIFY.get_or_init(tokio::sync::Notify::new)
@@ -1217,30 +1279,197 @@ pub async fn check_for_update(app: &AppHandle) -> Result<Option<Update>, String>
 #[derive(Clone)]
 struct DownloadProgressWatch {
     started_at: Instant,
-    received_any: std::sync::Arc<AtomicBool>,
-    last_progress_ms: std::sync::Arc<AtomicU64>,
+    received_any: Arc<AtomicBool>,
+    first_byte_ms: Arc<AtomicU64>,
+    last_progress_ms: Arc<AtomicU64>,
+    bytes_received: Arc<AtomicU64>,
 }
 
 impl DownloadProgressWatch {
     fn new() -> Self {
         Self {
             started_at: Instant::now(),
-            received_any: std::sync::Arc::new(AtomicBool::new(false)),
-            last_progress_ms: std::sync::Arc::new(AtomicU64::new(0)),
+            received_any: Arc::new(AtomicBool::new(false)),
+            first_byte_ms: Arc::new(AtomicU64::new(u64::MAX)),
+            last_progress_ms: Arc::new(AtomicU64::new(0)),
+            bytes_received: Arc::new(AtomicU64::new(0)),
         }
     }
 
     fn record_bytes(&self, chunk_len: usize) {
         if chunk_len > 0 {
-            self.received_any.store(true, Ordering::Release);
-            self.last_progress_ms.store(
-                self.started_at.elapsed().as_millis() as u64,
-                Ordering::Release,
+            let elapsed_ms = self.started_at.elapsed().as_millis() as u64;
+            self.bytes_received
+                .fetch_add(chunk_len as u64, Ordering::Relaxed);
+            let _ = self.first_byte_ms.compare_exchange(
+                u64::MAX,
+                elapsed_ms,
+                Ordering::AcqRel,
+                Ordering::Acquire,
             );
+            // 先写 last_progress_ms 再置 received_any=true，避免首字节刚到时看门狗读到旧 0 误判停滞。
+            self.last_progress_ms.store(elapsed_ms, Ordering::Release);
+            self.received_any.store(true, Ordering::Release);
         }
+    }
+
+    fn received_any(&self) -> bool {
+        self.received_any.load(Ordering::Acquire)
+    }
+
+    fn first_byte_ms(&self) -> Option<u64> {
+        let v = self.first_byte_ms.load(Ordering::Acquire);
+        (v != u64::MAX).then_some(v)
+    }
+
+    fn bytes_received(&self) -> u64 {
+        self.bytes_received.load(Ordering::Relaxed)
+    }
+
+    fn elapsed_ms(&self) -> u64 {
+        self.started_at.elapsed().as_millis() as u64
     }
 }
 
+#[derive(Debug)]
+struct DownloadAttemptSuccess<T> {
+    value: T,
+    first_byte_ms: Option<u64>,
+    elapsed_ms: u64,
+    bytes_received: u64,
+}
+
+#[derive(Debug, Clone)]
+struct DownloadAttemptError {
+    kind: DownloadFailureKind,
+    message: String,
+    first_byte_ms: Option<u64>,
+    elapsed_ms: u64,
+    bytes_received: u64,
+}
+
+fn is_cancelled(cancel: Option<&tokio::sync::watch::Receiver<bool>>) -> bool {
+    cancel.is_some_and(|rx| *rx.borrow())
+}
+
+async fn wait_for_cancel(cancel: Option<&mut tokio::sync::watch::Receiver<bool>>) {
+    let Some(rx) = cancel else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    if *rx.borrow() {
+        return;
+    }
+    while rx.changed().await.is_ok() {
+        if *rx.borrow() {
+            return;
+        }
+    }
+    std::future::pending::<()>().await;
+}
+
+async fn run_future_with_stall_watchdog_detailed<T, E, F>(
+    fut: F,
+    watch: DownloadProgressWatch,
+    connect_timeout: Duration,
+    stall_timeout: Duration,
+    total_timeout: Duration,
+    mut cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<DownloadAttemptSuccess<T>, DownloadAttemptError>
+where
+    F: std::future::Future<Output = Result<T, E>>,
+    E: std::fmt::Display,
+{
+    if is_cancelled(cancel.as_ref()) {
+        return Err(DownloadAttemptError {
+            kind: DownloadFailureKind::Cancelled,
+            message: "用户已取消下载更新".to_string(),
+            first_byte_ms: watch.first_byte_ms(),
+            elapsed_ms: watch.elapsed_ms(),
+            bytes_received: watch.bytes_received(),
+        });
+    }
+
+    let watch_for_dog = watch.clone();
+    let watchdog = async move {
+        let connect_ms = connect_timeout.as_millis() as u64;
+        let stall_ms = stall_timeout.as_millis() as u64;
+        let total_ms = total_timeout.as_millis() as u64;
+        let poll_cap = Duration::from_millis(250);
+        loop {
+            let elapsed_ms = watch_for_dog.started_at.elapsed().as_millis() as u64;
+            if elapsed_ms >= total_ms {
+                return (
+                    DownloadFailureKind::TotalTimeout,
+                    "下载更新超时，请检查网络或代理设置后重试".to_string(),
+                );
+            }
+            if !watch_for_dog.received_any.load(Ordering::Acquire) {
+                if elapsed_ms >= connect_ms {
+                    return (
+                        DownloadFailureKind::ConnectTimeout,
+                        "连接更新镜像超时，正在切换镜像或重试".to_string(),
+                    );
+                }
+                let remaining = connect_ms.saturating_sub(elapsed_ms).max(10);
+                tokio::time::sleep(Duration::from_millis(remaining).min(poll_cap)).await;
+            } else {
+                let last_ms = watch_for_dog.last_progress_ms.load(Ordering::Acquire);
+                let idle_ms = elapsed_ms.saturating_sub(last_ms);
+                if idle_ms >= stall_ms {
+                    return (
+                        DownloadFailureKind::StallTimeout,
+                        "下载更新停滞（长时间无新数据），正在切换镜像或重试".to_string(),
+                    );
+                }
+                let remaining = stall_ms.saturating_sub(idle_ms).max(10);
+                tokio::time::sleep(Duration::from_millis(remaining).min(poll_cap)).await;
+            }
+        }
+    };
+
+    tokio::select! {
+        biased;
+        _ = wait_for_cancel(cancel.as_mut()) => Err(DownloadAttemptError {
+            kind: DownloadFailureKind::Cancelled,
+            message: "用户已取消下载更新".to_string(),
+            first_byte_ms: watch.first_byte_ms(),
+            elapsed_ms: watch.elapsed_ms(),
+            bytes_received: watch.bytes_received(),
+        }),
+        res = fut => match res {
+            Ok(value) => Ok(DownloadAttemptSuccess {
+                value,
+                first_byte_ms: watch.first_byte_ms(),
+                elapsed_ms: watch.elapsed_ms(),
+                bytes_received: watch.bytes_received(),
+            }),
+            Err(e) => {
+                let kind = if watch.received_any() {
+                    DownloadFailureKind::Other
+                } else {
+                    DownloadFailureKind::ConnectError
+                };
+                Err(DownloadAttemptError {
+                    kind,
+                    message: format!("下载更新失败: {e}"),
+                    first_byte_ms: watch.first_byte_ms(),
+                    elapsed_ms: watch.elapsed_ms(),
+                    bytes_received: watch.bytes_received(),
+                })
+            }
+        },
+        (kind, message) = watchdog => Err(DownloadAttemptError {
+            kind,
+            message,
+            first_byte_ms: watch.first_byte_ms(),
+            elapsed_ms: watch.elapsed_ms(),
+            bytes_received: watch.bytes_received(),
+        }),
+    }
+}
+
+#[cfg(test)]
 async fn run_future_with_stall_watchdog<T, E, F>(
     fut: F,
     watch: DownloadProgressWatch,
@@ -1252,46 +1481,361 @@ where
     F: std::future::Future<Output = Result<T, E>>,
     E: std::fmt::Display,
 {
-    let watchdog = async move {
-        let connect_ms = connect_timeout.as_millis() as u64;
-        let stall_ms = stall_timeout.as_millis() as u64;
-        let total_ms = total_timeout.as_millis() as u64;
-        let poll_cap = Duration::from_millis(250);
-        loop {
-            let elapsed_ms = watch.started_at.elapsed().as_millis() as u64;
-            if elapsed_ms >= total_ms {
-                return "下载更新超时，请检查网络或代理设置后重试".to_string();
-            }
-            if !watch.received_any.load(Ordering::Acquire) {
-                if elapsed_ms >= connect_ms {
-                    return "连接更新镜像超时，正在切换镜像或重试".to_string();
-                }
-                let remaining = connect_ms.saturating_sub(elapsed_ms).max(10);
-                tokio::time::sleep(Duration::from_millis(remaining).min(poll_cap)).await;
-            } else {
-                let last_ms = watch.last_progress_ms.load(Ordering::Acquire);
-                let idle_ms = elapsed_ms.saturating_sub(last_ms);
-                if idle_ms >= stall_ms {
-                    return "下载更新停滞（长时间无新数据），正在切换镜像或重试".to_string();
-                }
-                let remaining = stall_ms.saturating_sub(idle_ms).max(10);
-                tokio::time::sleep(Duration::from_millis(remaining).min(poll_cap)).await;
-            }
+    run_future_with_stall_watchdog_detailed(
+        fut,
+        watch,
+        connect_timeout,
+        stall_timeout,
+        total_timeout,
+        None,
+    )
+    .await
+    .map(|ok| ok.value)
+    .map_err(|err| err.message)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ResolvedCandidateOrigin {
+    candidate_url: url::Url,
+    resolved_url: url::Url,
+    candidate_host: String,
+    resolved_host: String,
+    resolved_origin: String,
+    redirected: bool,
+}
+
+fn normalized_host(url: &url::Url) -> String {
+    url.host_str()
+        .unwrap_or_default()
+        .trim_end_matches('.')
+        .to_ascii_lowercase()
+}
+
+fn origin_string(url: &url::Url) -> String {
+    let host = normalized_host(url);
+    match url.port() {
+        Some(port) => format!("{}://{host}:{port}", url.scheme()),
+        None => format!("{}://{host}", url.scheme()),
+    }
+}
+
+fn build_redirect_probe_client(
+    proxy: Option<&url::Url>,
+    no_proxy: bool,
+) -> Result<reqwest::Client, String> {
+    let mut builder = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .connect_timeout(UPDATE_REDIRECT_PROBE_TIMEOUT)
+        .timeout(UPDATE_REDIRECT_PROBE_TIMEOUT);
+    if no_proxy {
+        builder = builder.no_proxy();
+    } else if let Some(proxy_url) = proxy {
+        if let Ok(p) = reqwest::Proxy::all(proxy_url.as_str()) {
+            builder = builder.proxy(p);
         }
+    }
+    builder
+        .build()
+        .map_err(|e| format!("构造镜像重定向探针客户端失败: {e}"))
+}
+
+/// 跟踪候选镜像的 3xx 重定向链，识别最终落地源（如 `app.luchikey.org` -> `static.luchikey.com`）。
+///
+/// 若某跳 `Location` 指向已知失败源 `failed_hosts`，立即停止继续探针并返回该落地源，
+/// 避免对已失效源浪费建连超时；非 3xx（含 200 / 405）或探针不可达时回退为候选自身源。
+async fn resolve_redirect_origin_with_validator<V>(
+    candidate_url: &url::Url,
+    proxy: Option<&url::Url>,
+    no_proxy: bool,
+    failed_hosts: &HashSet<String>,
+    validate_target: V,
+) -> ResolvedCandidateOrigin
+where
+    V: Fn(&url::Url) -> Result<(), String>,
+{
+    let candidate_host = normalized_host(candidate_url);
+    let fallback = || ResolvedCandidateOrigin {
+        candidate_url: candidate_url.clone(),
+        resolved_url: candidate_url.clone(),
+        candidate_host: candidate_host.clone(),
+        resolved_host: candidate_host.clone(),
+        resolved_origin: origin_string(candidate_url),
+        redirected: false,
     };
 
-    tokio::select! {
-        res = fut => res.map_err(|e| format!("下载更新失败: {e}")),
-        reason = watchdog => Err(reason),
+    let Ok(client) = build_redirect_probe_client(proxy, no_proxy) else {
+        return fallback();
+    };
+
+    let mut current = candidate_url.clone();
+    let mut redirected = false;
+
+    for _ in 0..UPDATE_REDIRECT_MAX_HOPS {
+        let resp = match client.head(current.as_str()).send().await {
+            Ok(resp) => resp,
+            Err(_) => break,
+        };
+        let status = resp.status();
+        if !status.is_redirection() || status == reqwest::StatusCode::NOT_MODIFIED {
+            break;
+        }
+        let Some(location) = resp
+            .headers()
+            .get(reqwest::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        else {
+            break;
+        };
+        let Ok(next_url) = current.join(location) else {
+            break;
+        };
+        if validate_target(&next_url).is_err() {
+            log::warn!(
+                "拒绝跟随非法更新镜像重定向: {} -> {}",
+                crate::url_for_log(current.as_str()),
+                crate::url_for_log(next_url.as_str())
+            );
+            break;
+        }
+        redirected = true;
+        current = next_url;
+        let next_host = normalized_host(&current);
+        if failed_hosts.contains(&next_host) {
+            break;
+        }
     }
+
+    let resolved_host = normalized_host(&current);
+    let resolved_origin = origin_string(&current);
+    ResolvedCandidateOrigin {
+        candidate_url: candidate_url.clone(),
+        resolved_url: current,
+        candidate_host,
+        resolved_host,
+        resolved_origin,
+        redirected,
+    }
+}
+
+fn build_telemetry_summary(
+    succeeded: bool,
+    cancelled: bool,
+    resolved_origin: Option<String>,
+    started_at: Instant,
+    attempts: Vec<DownloadAttemptTelemetry>,
+) -> DownloadTelemetrySummary {
+    let mut connect_failures = 0usize;
+    let mut stall_failures = 0usize;
+    let mut total_timeouts = 0usize;
+    let mut other_failures = 0usize;
+    let mut skipped_duplicate_origins = 0usize;
+
+    for attempt in &attempts {
+        if attempt.skipped_same_failed_origin {
+            skipped_duplicate_origins += 1;
+        }
+        match attempt.failure_kind {
+            Some(DownloadFailureKind::ConnectTimeout | DownloadFailureKind::ConnectError) => {
+                connect_failures += 1;
+            }
+            Some(DownloadFailureKind::StallTimeout) => {
+                stall_failures += 1;
+            }
+            Some(DownloadFailureKind::TotalTimeout) => {
+                total_timeouts += 1;
+            }
+            Some(DownloadFailureKind::Other) => {
+                other_failures += 1;
+            }
+            Some(DownloadFailureKind::Cancelled) | None => {}
+        }
+    }
+
+    DownloadTelemetrySummary {
+        succeeded,
+        cancelled,
+        resolved_origin,
+        connect_failures,
+        stall_failures,
+        total_timeouts,
+        other_failures,
+        skipped_duplicate_origins,
+        total_duration_ms: started_at.elapsed().as_millis() as u64,
+        attempts,
+    }
+}
+
+async fn download_candidates_with_origin_dedup<T, R, RFut, D, DFut>(
+    candidate_urls: &[url::Url],
+    initial_stage: &'static str,
+    fallback_stage: &'static str,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
+    resolve_origin: R,
+    download_one: D,
+) -> Result<(url::Url, T, DownloadTelemetrySummary), (DownloadFailureKind, String, DownloadTelemetrySummary)>
+where
+    R: Fn(url::Url, HashSet<String>) -> RFut,
+    RFut: std::future::Future<Output = ResolvedCandidateOrigin>,
+    D: Fn(url::Url, &'static str, Option<tokio::sync::watch::Receiver<bool>>) -> DFut,
+    DFut: std::future::Future<Output = Result<DownloadAttemptSuccess<T>, DownloadAttemptError>>,
+{
+    let started_at = Instant::now();
+    let mut failed_hosts: HashSet<String> = HashSet::new();
+    let mut attempts: Vec<DownloadAttemptTelemetry> = Vec::with_capacity(candidate_urls.len());
+    let mut last_err = "下载更新失败".to_string();
+    let mut last_kind = DownloadFailureKind::Other;
+    let mut executed_downloads = 0usize;
+
+    for url in candidate_urls {
+        if is_cancelled(cancel.as_ref()) {
+            let summary = build_telemetry_summary(false, true, None, started_at, attempts);
+            return Err((
+                DownloadFailureKind::Cancelled,
+                "用户已取消下载更新".to_string(),
+                summary,
+            ));
+        }
+
+        let candidate_host = normalized_host(url);
+        if failed_hosts.contains(&candidate_host) {
+            log::info!(
+                "跳过更新镜像 {}：其源站已在本轮失败，优先尝试其他独立镜像",
+                crate::url_for_log(url.as_str())
+            );
+            attempts.push(DownloadAttemptTelemetry {
+                candidate_host: candidate_host.clone(),
+                resolved_host: candidate_host,
+                resolved_origin: origin_string(url),
+                redirected: false,
+                skipped_same_failed_origin: true,
+                succeeded: false,
+                failure_kind: None,
+                first_byte_ms: None,
+                elapsed_ms: 0,
+                bytes_received: 0,
+            });
+            continue;
+        }
+
+        let mut cancel_for_probe = cancel.clone();
+        let resolved = tokio::select! {
+            biased;
+            _ = wait_for_cancel(cancel_for_probe.as_mut()) => {
+                let summary = build_telemetry_summary(false, true, None, started_at, attempts);
+                return Err((
+                    DownloadFailureKind::Cancelled,
+                    "用户已取消下载更新".to_string(),
+                    summary,
+                ));
+            }
+            resolved = resolve_origin(url.clone(), failed_hosts.clone()) => resolved,
+        };
+
+        if failed_hosts.contains(&resolved.resolved_host) {
+            log::info!(
+                "跳过更新镜像 {}：重定向落地源 {} 已失败，优先尝试其他独立镜像",
+                crate::url_for_log(url.as_str()),
+                resolved.resolved_origin
+            );
+            attempts.push(DownloadAttemptTelemetry {
+                candidate_host: resolved.candidate_host,
+                resolved_host: resolved.resolved_host,
+                resolved_origin: resolved.resolved_origin,
+                redirected: resolved.redirected,
+                skipped_same_failed_origin: true,
+                succeeded: false,
+                failure_kind: None,
+                first_byte_ms: None,
+                elapsed_ms: 0,
+                bytes_received: 0,
+            });
+            continue;
+        }
+
+        if executed_downloads > 0 {
+            log::warn!(
+                "上一镜像下载失败（{last_err}），切换至独立镜像 {}（落地源 {}）",
+                crate::url_for_log(url.as_str()),
+                resolved.resolved_origin
+            );
+        }
+        let stage = if executed_downloads == 0 {
+            initial_stage
+        } else {
+            fallback_stage
+        };
+        executed_downloads += 1;
+
+        match download_one(resolved.resolved_url.clone(), stage, cancel.clone()).await {
+            Ok(success) => {
+                let final_origin = resolved.resolved_origin.clone();
+                attempts.push(DownloadAttemptTelemetry {
+                    candidate_host: resolved.candidate_host,
+                    resolved_host: resolved.resolved_host,
+                    resolved_origin: final_origin.clone(),
+                    redirected: resolved.redirected,
+                    skipped_same_failed_origin: false,
+                    succeeded: true,
+                    failure_kind: None,
+                    first_byte_ms: success.first_byte_ms,
+                    elapsed_ms: success.elapsed_ms,
+                    bytes_received: success.bytes_received,
+                });
+                let summary = build_telemetry_summary(
+                    true,
+                    false,
+                    Some(final_origin),
+                    started_at,
+                    attempts,
+                );
+                return Ok((resolved.resolved_url, success.value, summary));
+            }
+            Err(err) => {
+                let cancelled = err.kind == DownloadFailureKind::Cancelled;
+                attempts.push(DownloadAttemptTelemetry {
+                    candidate_host: resolved.candidate_host,
+                    resolved_host: resolved.resolved_host.clone(),
+                    resolved_origin: resolved.resolved_origin,
+                    redirected: resolved.redirected,
+                    skipped_same_failed_origin: false,
+                    succeeded: false,
+                    failure_kind: Some(err.kind),
+                    first_byte_ms: err.first_byte_ms,
+                    elapsed_ms: err.elapsed_ms,
+                    bytes_received: err.bytes_received,
+                });
+                if cancelled {
+                    let summary = build_telemetry_summary(false, true, None, started_at, attempts);
+                    return Err((DownloadFailureKind::Cancelled, err.message, summary));
+                }
+                failed_hosts.insert(resolved.resolved_host);
+                last_kind = err.kind;
+                last_err = err.message;
+            }
+        }
+    }
+
+    let summary = build_telemetry_summary(false, false, None, started_at, attempts);
+    Err((last_kind, last_err, summary))
 }
 
 async fn run_download_with_progress(
     app: &AppHandle,
     update: &Update,
     stage: &'static str,
-) -> Result<Vec<u8>, String> {
-    validate_update_download_url(&update.download_url)?;
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
+) -> Result<DownloadAttemptSuccess<Vec<u8>>, DownloadAttemptError> {
+    if let Err(message) = validate_update_download_url(&update.download_url) {
+        return Err(DownloadAttemptError {
+            kind: DownloadFailureKind::Other,
+            message,
+            first_byte_ms: None,
+            elapsed_ms: 0,
+            bytes_received: 0,
+        });
+    }
     let progress_handle = app.clone();
     let mirror = update.download_url.host_str().map(str::to_string);
     let mirror_for_cb = mirror.clone();
@@ -1334,12 +1878,13 @@ async fn run_download_with_progress(
         || {},
     );
 
-    run_future_with_stall_watchdog(
+    run_future_with_stall_watchdog_detailed(
         download_fut,
         watch,
         UPDATE_DOWNLOAD_CONNECT_TIMEOUT,
         UPDATE_DOWNLOAD_STALL_TIMEOUT,
         UPDATE_DOWNLOAD_TIMEOUT,
+        cancel,
     )
     .await
 }
@@ -1480,59 +2025,134 @@ async fn download_update_bytes_inner(
             &candidate_urls,
             crate::proxy::http_client::effective_proxy_url_for,
         );
-    let mut last_err = "下载更新失败".to_string();
-    let mut downloaded: Option<Vec<u8>> = None;
 
-    for (idx, url) in candidate_urls.iter().enumerate() {
-        if idx > 0 {
-            log::warn!(
-                "下载更新 {} 失败（{last_err}），尝试切换镜像 {}",
-                crate::url_for_log(update.download_url.as_str()),
-                crate::url_for_log(url.as_str())
-            );
-        }
-        update.download_url = url.clone();
-        let stage = if idx == 0 {
-            "downloading"
-        } else {
-            "switching_mirror"
-        };
-        match run_download_with_progress(app, &update, stage).await {
-            Ok(bytes) => {
-                record_last_check_hit_url(url);
-                downloaded = Some(bytes);
-                break;
+    let proxy_for_probe = update.proxy.clone();
+    let no_proxy_for_probe = update.no_proxy;
+    let update_slot = Arc::new(tokio::sync::Mutex::new(update));
+    let first_wave = download_candidates_with_origin_dedup(
+        &candidate_urls,
+        "downloading",
+        "switching_mirror",
+        None,
+        |url, failed| {
+            let proxy = proxy_for_probe.clone();
+            async move {
+                resolve_redirect_origin_with_validator(
+                    &url,
+                    proxy.as_ref(),
+                    no_proxy_for_probe,
+                    &failed,
+                    validate_update_download_url,
+                )
+                .await
             }
-            Err(err) => {
-                last_err = err;
+        },
+        |resolved_url, stage, cancel| {
+            let update_slot = Arc::clone(&update_slot);
+            async move {
+                let mut guard = update_slot.lock().await;
+                guard.download_url = resolved_url;
+                run_download_with_progress(app, &guard, stage, cancel).await
             }
-        }
-    }
+        },
+    )
+    .await;
 
-    // 全部镜像经配置/系统代理失败后，显式启用 `no_proxy` 绕过系统代理并回退直连再试一轮。
-    if downloaded.is_none() && had_proxy {
-        log::warn!("通过配置或系统代理下载全部镜像失败（{last_err}），启用 no_proxy 尝试直连回退");
-        update.proxy = None;
-        update.no_proxy = true;
-        for url in &candidate_urls {
-            update.download_url = url.clone();
-            match run_download_with_progress(app, &update, "direct_fallback").await {
-                Ok(bytes) => {
-                    record_last_check_hit_url(url);
-                    downloaded = Some(bytes);
-                    break;
+    let (resolved_url, bytes, telemetry) = match first_wave {
+        Ok((resolved_url, bytes, summary)) => (resolved_url, bytes, summary),
+        Err((DownloadFailureKind::Cancelled, err, summary)) => {
+            record_download_telemetry(&summary);
+            return Err(err);
+        }
+        Err((_, first_err, mut first_summary)) => {
+            // 全部镜像经配置/系统代理失败后，显式启用 `no_proxy` 绕过系统代理并回退直连再试一轮。
+            if had_proxy {
+                log::warn!(
+                    "通过配置或系统代理下载全部镜像失败（{first_err}，connect_failures={}, stall_failures={}, skipped_dup={}），启用 no_proxy 尝试直连回退",
+                    first_summary.connect_failures,
+                    first_summary.stall_failures,
+                    first_summary.skipped_duplicate_origins
+                );
+                {
+                    let mut guard = update_slot.lock().await;
+                    guard.proxy = None;
+                    guard.no_proxy = true;
                 }
-                Err(err) => {
-                    last_err = err;
+                match download_candidates_with_origin_dedup(
+                    &candidate_urls,
+                    "direct_fallback",
+                    "direct_fallback",
+                    None,
+                    |url, failed| async move {
+                        resolve_redirect_origin_with_validator(
+                            &url,
+                            None,
+                            true,
+                            &failed,
+                            validate_update_download_url,
+                        )
+                        .await
+                    },
+                    |resolved_url, stage, cancel| {
+                        let update_slot = Arc::clone(&update_slot);
+                        async move {
+                            let mut guard = update_slot.lock().await;
+                            guard.download_url = resolved_url;
+                            run_download_with_progress(app, &guard, stage, cancel).await
+                        }
+                    },
+                )
+                .await
+                {
+                    Ok((resolved_url, bytes, mut direct_summary)) => {
+                        let mut combined_attempts = first_summary.attempts;
+                        combined_attempts.append(&mut direct_summary.attempts);
+                        direct_summary.connect_failures += first_summary.connect_failures;
+                        direct_summary.stall_failures += first_summary.stall_failures;
+                        direct_summary.total_timeouts += first_summary.total_timeouts;
+                        direct_summary.other_failures += first_summary.other_failures;
+                        direct_summary.skipped_duplicate_origins +=
+                            first_summary.skipped_duplicate_origins;
+                        direct_summary.total_duration_ms += first_summary.total_duration_ms;
+                        direct_summary.attempts = combined_attempts;
+                        (resolved_url, bytes, direct_summary)
+                    }
+                    Err((_, direct_err, mut direct_summary)) => {
+                        first_summary.connect_failures += direct_summary.connect_failures;
+                        first_summary.stall_failures += direct_summary.stall_failures;
+                        first_summary.total_timeouts += direct_summary.total_timeouts;
+                        first_summary.other_failures += direct_summary.other_failures;
+                        first_summary.skipped_duplicate_origins +=
+                            direct_summary.skipped_duplicate_origins;
+                        first_summary.total_duration_ms += direct_summary.total_duration_ms;
+                        first_summary.cancelled = direct_summary.cancelled;
+                        first_summary.attempts.append(&mut direct_summary.attempts);
+                        record_download_telemetry(&first_summary);
+                        return Err(direct_err);
+                    }
                 }
+            } else {
+                record_download_telemetry(&first_summary);
+                return Err(first_err);
             }
         }
-    }
-
-    let bytes = match downloaded {
-        Some(bytes) => bytes,
-        None => return Err(last_err),
     };
+
+    let mut update = match Arc::try_unwrap(update_slot) {
+        Ok(mutex) => mutex.into_inner(),
+        Err(_) => return Err("更新状态被意外占用，请重试".to_string()),
+    };
+    update.download_url = resolved_url.clone();
+    record_last_check_hit_url(&resolved_url);
+    record_download_telemetry(&telemetry);
+    log::info!(
+        "更新包下载完成: resolved_origin={}, total_ms={}, connect_failures={}, stall_failures={}, skipped_dup={}",
+        telemetry.resolved_origin.as_deref().unwrap_or("unknown"),
+        telemetry.total_duration_ms,
+        telemetry.connect_failures,
+        telemetry.stall_failures,
+        telemetry.skipped_duplicate_origins
+    );
 
     let total = bytes.len() as u64;
     let _ = app.emit(
@@ -2648,6 +3268,431 @@ mod tests {
             started.elapsed() < Duration::from_secs(1),
             "wait_for_any_inflight_download must wake on guard drop, elapsed={:?}",
             started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn download_skips_302_to_same_failed_origin_and_recovers_on_distinct_mirror() {
+        let candidates: Vec<url::Url> = [
+            "https://static.luchikey.com/luchikey-switch/v1.0.81/setup.exe",
+            "https://app.luchikey.org/luchikey-switch/v1.0.81/setup.exe",
+            "https://luchikeyai.com/luchikey-switch/v1.0.81/setup.exe",
+            "https://static.luchi.cc/luchikey-switch/v1.0.81/setup.exe",
+            "https://static.luchikey.cn/luchikey-switch/v1.0.81/setup.exe",
+        ]
+        .into_iter()
+        .map(|s| url::Url::parse(s).unwrap())
+        .collect();
+
+        let attempted_downloads = Arc::new(Mutex::new(Vec::<String>::new()));
+        let attempted_for_dl = Arc::clone(&attempted_downloads);
+
+        let (resolved_url, bytes, summary) = download_candidates_with_origin_dedup(
+            &candidates,
+            "downloading",
+            "switching_mirror",
+            None,
+            |url, _failed| async move {
+                let host = normalized_host(&url);
+                // 模拟线上行为：app.luchikey.org 与 luchikeyai.com 均 302 跳转至 static.luchikey.com
+                if host == "app.luchikey.org" || host == "luchikeyai.com" {
+                    let target = url::Url::parse(
+                        "https://static.luchikey.com/luchikey-switch/v1.0.81/setup.exe",
+                    )
+                    .unwrap();
+                    ResolvedCandidateOrigin {
+                        candidate_url: url,
+                        resolved_url: target.clone(),
+                        candidate_host: host,
+                        resolved_host: "static.luchikey.com".to_string(),
+                        resolved_origin: origin_string(&target),
+                        redirected: true,
+                    }
+                } else {
+                    ResolvedCandidateOrigin {
+                        candidate_url: url.clone(),
+                        resolved_url: url.clone(),
+                        candidate_host: host.clone(),
+                        resolved_host: host,
+                        resolved_origin: origin_string(&url),
+                        redirected: false,
+                    }
+                }
+            },
+            move |resolved_url, _stage, _cancel| {
+                let attempted_for_dl = Arc::clone(&attempted_for_dl);
+                async move {
+                    let host = normalized_host(&resolved_url);
+                    attempted_for_dl.lock_recover().push(host.clone());
+                    if host == "static.luchikey.com" {
+                        Err(DownloadAttemptError {
+                            kind: DownloadFailureKind::ConnectTimeout,
+                            message: "连接更新镜像超时，正在切换镜像或重试".to_string(),
+                            first_byte_ms: None,
+                            elapsed_ms: 10_000,
+                            bytes_received: 0,
+                        })
+                    } else if host == "static.luchi.cc" {
+                        Ok(DownloadAttemptSuccess {
+                            value: b"installer-payload".to_vec(),
+                            first_byte_ms: Some(120),
+                            elapsed_ms: 480,
+                            bytes_received: 17,
+                        })
+                    } else {
+                        panic!("unexpected mirror download after recovery: {host}");
+                    }
+                }
+            },
+        )
+        .await
+        .expect("distinct mirror static.luchi.cc must recover");
+
+        assert_eq!(resolved_url.host_str(), Some("static.luchi.cc"));
+        assert_eq!(bytes, b"installer-payload");
+        assert_eq!(
+            *attempted_downloads.lock_recover(),
+            vec!["static.luchikey.com", "static.luchi.cc"],
+            "302 candidates landing on already-failed static.luchikey.com must never trigger downloads"
+        );
+        assert!(summary.succeeded);
+        assert!(!summary.cancelled);
+        assert_eq!(
+            summary.resolved_origin.as_deref(),
+            Some("https://static.luchi.cc")
+        );
+        assert_eq!(summary.connect_failures, 1);
+        assert_eq!(summary.stall_failures, 0);
+        assert_eq!(summary.total_timeouts, 0);
+        assert_eq!(summary.skipped_duplicate_origins, 2);
+        assert!(summary.attempts[1].skipped_same_failed_origin);
+        assert!(summary.attempts[1].redirected);
+        assert_eq!(summary.attempts[1].resolved_host, "static.luchikey.com");
+        assert!(summary.attempts[2].skipped_same_failed_origin);
+        assert!(summary.attempts[3].succeeded);
+        assert_eq!(summary.attempts[3].first_byte_ms, Some(120));
+    }
+
+    #[tokio::test]
+    async fn download_marks_resolved_origin_failed_after_initial_302_stall_and_skips_direct_origin()
+    {
+        let candidates: Vec<url::Url> = [
+            "https://app.luchikey.org/luchikey-switch/v1.0.81/setup.exe",
+            "https://static.luchikey.com/luchikey-switch/v1.0.81/setup.exe",
+            "https://static.luchikey.cn/luchikey-switch/v1.0.81/setup.exe",
+        ]
+        .into_iter()
+        .map(|s| url::Url::parse(s).unwrap())
+        .collect();
+
+        let attempted = Arc::new(Mutex::new(Vec::<String>::new()));
+        let attempted_for_dl = Arc::clone(&attempted);
+
+        let (resolved_url, _bytes, summary) = download_candidates_with_origin_dedup(
+            &candidates,
+            "downloading",
+            "switching_mirror",
+            None,
+            |url, _failed| async move {
+                let host = normalized_host(&url);
+                if host == "app.luchikey.org" {
+                    let target = url::Url::parse(
+                        "https://static.luchikey.com/luchikey-switch/v1.0.81/setup.exe",
+                    )
+                    .unwrap();
+                    ResolvedCandidateOrigin {
+                        candidate_url: url,
+                        resolved_url: target.clone(),
+                        candidate_host: host,
+                        resolved_host: "static.luchikey.com".to_string(),
+                        resolved_origin: origin_string(&target),
+                        redirected: true,
+                    }
+                } else {
+                    ResolvedCandidateOrigin {
+                        candidate_url: url.clone(),
+                        resolved_url: url.clone(),
+                        candidate_host: host.clone(),
+                        resolved_host: host,
+                        resolved_origin: origin_string(&url),
+                        redirected: false,
+                    }
+                }
+            },
+            move |resolved_url, _stage, _cancel| {
+                let attempted_for_dl = Arc::clone(&attempted_for_dl);
+                async move {
+                    let host = normalized_host(&resolved_url);
+                    attempted_for_dl.lock_recover().push(host.clone());
+                    if host == "static.luchikey.com" {
+                        Err(DownloadAttemptError {
+                            kind: DownloadFailureKind::StallTimeout,
+                            message: "下载更新停滞（长时间无新数据），正在切换镜像或重试"
+                                .to_string(),
+                            first_byte_ms: Some(90),
+                            elapsed_ms: 25_090,
+                            bytes_received: 4096,
+                        })
+                    } else {
+                        Ok(DownloadAttemptSuccess {
+                            value: b"cn-mirror-ok".to_vec(),
+                            first_byte_ms: Some(55),
+                            elapsed_ms: 310,
+                            bytes_received: 12,
+                        })
+                    }
+                }
+            },
+        )
+        .await
+        .expect("static.luchikey.cn must recover after initial 302 origin stalled");
+
+        assert_eq!(resolved_url.host_str(), Some("static.luchikey.cn"));
+        assert_eq!(
+            *attempted.lock_recover(),
+            vec!["static.luchikey.com", "static.luchikey.cn"]
+        );
+        assert_eq!(summary.stall_failures, 1);
+        assert_eq!(summary.connect_failures, 0);
+        assert_eq!(summary.skipped_duplicate_origins, 1);
+        assert!(summary.attempts[1].skipped_same_failed_origin);
+        assert_eq!(summary.attempts[1].candidate_host, "static.luchikey.com");
+    }
+
+    #[tokio::test]
+    async fn download_user_cancel_aborts_immediately_without_trying_more_mirrors() {
+        let candidates: Vec<url::Url> = [
+            "https://static.luchikey.com/luchikey-switch/v1.0.81/setup.exe",
+            "https://static.luchi.cc/luchikey-switch/v1.0.81/setup.exe",
+        ]
+        .into_iter()
+        .map(|s| url::Url::parse(s).unwrap())
+        .collect();
+
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let attempted = Arc::new(Mutex::new(Vec::<String>::new()));
+        let attempted_for_dl = Arc::clone(&attempted);
+
+        let cancel_trigger = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(35)).await;
+            let _ = cancel_tx.send(true);
+        });
+
+        let started = Instant::now();
+        let (kind, msg, summary) = download_candidates_with_origin_dedup(
+            &candidates,
+            "downloading",
+            "switching_mirror",
+            Some(cancel_rx),
+            |url, _failed| async move {
+                let host = normalized_host(&url);
+                ResolvedCandidateOrigin {
+                    candidate_url: url.clone(),
+                    resolved_url: url.clone(),
+                    candidate_host: host.clone(),
+                    resolved_host: host,
+                    resolved_origin: origin_string(&url),
+                    redirected: false,
+                }
+            },
+            move |resolved_url, _stage, cancel| {
+                let attempted_for_dl = Arc::clone(&attempted_for_dl);
+                async move {
+                    attempted_for_dl
+                        .lock_recover()
+                        .push(normalized_host(&resolved_url));
+                    let watch = DownloadProgressWatch::new();
+                    let watch_cb = watch.clone();
+                    run_future_with_stall_watchdog_detailed(
+                        async move {
+                            watch_cb.record_bytes(1024);
+                            tokio::time::sleep(Duration::from_secs(10)).await;
+                            Ok::<Vec<u8>, &str>(vec![1, 2, 3])
+                        },
+                        watch,
+                        Duration::from_secs(2),
+                        Duration::from_secs(2),
+                        Duration::from_secs(10),
+                        cancel,
+                    )
+                    .await
+                }
+            },
+        )
+        .await
+        .expect_err("user cancel must abort download");
+
+        cancel_trigger.await.unwrap();
+        assert_eq!(kind, DownloadFailureKind::Cancelled);
+        assert!(msg.contains("取消"), "{msg}");
+        assert!(
+            started.elapsed() < Duration::from_secs(1),
+            "cancel must abort promptly, elapsed={:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            *attempted.lock_recover(),
+            vec!["static.luchikey.com"],
+            "user cancel must not advance to fallback mirrors"
+        );
+        assert!(summary.cancelled);
+        assert!(!summary.succeeded);
+        assert_eq!(summary.connect_failures, 0);
+        assert_eq!(summary.stall_failures, 0);
+        assert_eq!(summary.total_timeouts, 0);
+    }
+
+    #[tokio::test]
+    async fn watchdog_telemetry_separates_connect_stall_total_and_never_false_stalls_active_progress()
+    {
+        // 1. ConnectTimeout
+        let watch = DownloadProgressWatch::new();
+        let err = run_future_with_stall_watchdog_detailed(
+            async {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok::<Vec<u8>, &str>(Vec::new())
+            },
+            watch,
+            Duration::from_millis(45),
+            Duration::from_millis(200),
+            Duration::from_secs(5),
+            None,
+        )
+        .await
+        .expect_err("connect timeout");
+        assert_eq!(err.kind, DownloadFailureKind::ConnectTimeout);
+        assert_eq!(err.first_byte_ms, None);
+        assert_eq!(err.bytes_received, 0);
+
+        // 2. StallTimeout after initial bytes
+        let watch = DownloadProgressWatch::new();
+        let watch_cb = watch.clone();
+        let err = run_future_with_stall_watchdog_detailed(
+            async move {
+                watch_cb.record_bytes(2048);
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                Ok::<Vec<u8>, &str>(Vec::new())
+            },
+            watch,
+            Duration::from_millis(100),
+            Duration::from_millis(60),
+            Duration::from_secs(5),
+            None,
+        )
+        .await
+        .expect_err("stall timeout");
+        assert_eq!(err.kind, DownloadFailureKind::StallTimeout);
+        assert!(err.first_byte_ms.is_some());
+        assert_eq!(err.bytes_received, 2048);
+
+        // 3. TotalTimeout while still making steady progress
+        let watch = DownloadProgressWatch::new();
+        let watch_cb = watch.clone();
+        let err = run_future_with_stall_watchdog_detailed(
+            async move {
+                for _ in 0..30 {
+                    watch_cb.record_bytes(256);
+                    tokio::time::sleep(Duration::from_millis(15)).await;
+                }
+                Ok::<Vec<u8>, &str>(Vec::new())
+            },
+            watch,
+            Duration::from_millis(100),
+            Duration::from_millis(100),
+            Duration::from_millis(140),
+            None,
+        )
+        .await
+        .expect_err("total timeout");
+        assert_eq!(err.kind, DownloadFailureKind::TotalTimeout);
+        assert!(err.bytes_received >= 256);
+
+        // 4. Slow initial first byte (right before connect_timeout) + steady active progress
+        // exceeding both connect_timeout and stall_timeout must succeed cleanly without false stall.
+        let watch = DownloadProgressWatch::new();
+        let watch_cb = watch.clone();
+        let ok = run_future_with_stall_watchdog_detailed(
+            async move {
+                tokio::time::sleep(Duration::from_millis(40)).await;
+                for _ in 0..5 {
+                    watch_cb.record_bytes(512);
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+                Ok::<Vec<u8>, &str>(vec![42; 2560])
+            },
+            watch,
+            Duration::from_millis(120),
+            Duration::from_millis(90),
+            Duration::from_secs(5),
+            None,
+        )
+        .await
+        .expect("active progress must never be classified as stall");
+        assert!(ok.first_byte_ms.is_some_and(|ms| ms >= 30));
+        assert_eq!(ok.bytes_received, 2560);
+    }
+
+    #[tokio::test]
+    async fn resolve_redirect_origin_follows_302_and_short_circuits_known_failed_host() {
+        use axum::http::header::LOCATION;
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+
+        let target_hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let target_hits_srv = Arc::clone(&target_hits);
+
+        let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_port = target_listener.local_addr().unwrap().port();
+        let target_app = axum::Router::new().route(
+            "/setup.exe",
+            axum::routing::head(move || {
+                let target_hits_srv = Arc::clone(&target_hits_srv);
+                async move {
+                    target_hits_srv.fetch_add(1, Ordering::SeqCst);
+                    StatusCode::OK
+                }
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(target_listener, target_app).await;
+        });
+
+        let redirect_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let redirect_port = redirect_listener.local_addr().unwrap().port();
+        let target_url = format!("http://localhost:{target_port}/setup.exe");
+        let target_url_for_route = target_url.clone();
+        let redirect_app = axum::Router::new().route(
+            "/setup.exe",
+            axum::routing::head(move || {
+                let loc = target_url_for_route.clone();
+                async move { (StatusCode::FOUND, [(LOCATION, loc)]).into_response() }
+            }),
+        );
+        tokio::spawn(async move {
+            let _ = axum::serve(redirect_listener, redirect_app).await;
+        });
+
+        let cand = url::Url::parse(&format!("http://127.0.0.1:{redirect_port}/setup.exe")).unwrap();
+        let mut failed_hosts = HashSet::new();
+        failed_hosts.insert("localhost".to_string());
+
+        let resolved = resolve_redirect_origin_with_validator(
+            &cand,
+            None,
+            true,
+            &failed_hosts,
+            |_| Ok(()),
+        )
+        .await;
+
+        assert!(resolved.redirected);
+        assert_eq!(resolved.candidate_host, "127.0.0.1");
+        assert_eq!(resolved.resolved_host, "localhost");
+        assert_eq!(resolved.resolved_url.as_str(), target_url);
+        assert_eq!(
+            target_hits.load(Ordering::SeqCst),
+            0,
+            "probe must stop immediately on hop 1 once Location targets an already-failed host"
         );
     }
 }

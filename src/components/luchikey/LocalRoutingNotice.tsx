@@ -31,7 +31,7 @@ import { maybePromptAutostartForLocalRouting } from "./localRoutingAutostart";
 /**
  * Codex 本地路由引导（LuchiKey 版）：
  * - 全新安装用户：首次确认欢迎弹窗后会记下 `codexAutoLocalRoutingPending`，在 Codex 激活
- *   LuchiKey 中转站后自动开启一次本地路由（大请求 gzip 压缩上传，不弹窗打扰）。
+ *   LuchiKey 中转站后自动开启一次本地路由（符合条件的大请求自动压缩上传，不弹窗打扰）。
  * - 升级上来的老用户：若 Codex 正在直连 LuchiKey 中转站，只弹一次邀请框询问是否开启；
  *   已在路由 / 聚合模式则静默记成已处理。直连但已走 WebSocket 的不问：
  *   每轮只发新增内容，没有「大请求没压缩」这回事。

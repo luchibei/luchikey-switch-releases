@@ -393,7 +393,7 @@ const zh: Messages = {
     },
     localRoutingNotice: {
       title: "开启 Codex 本地路由加速上传？",
-      body: "长对话时，Codex 默认不会压缩发往中转站的大请求。开启本地路由后，本应用会在本机先把大请求 gzip 压缩再上传，可减少约 70%–90% 的上传体积，明显缩短长上下文等待时间。\n\n供应商、模型和账号都不变；退出本应用时会自动写回直连，下次启动再接上。之后随时可以在 Codex 页面的「直连 / 路由」页签里切换。",
+      body: "长对话时，Codex 默认不会压缩发往中转站的大请求。开启本地路由后，本应用会在本机自动压缩符合条件的大请求再上传，可减少约 70%–90% 的上传体积，明显缩短长上下文等待时间。\n\n供应商、模型和账号都不变；退出本应用时会自动写回直连，下次启动再接上。之后随时可以在 Codex 页面的「直连 / 路由」页签里切换。",
       later: "暂不开启",
       enable: "开启本地路由",
       enabled: "已为 Codex 开启本地路由",
@@ -754,7 +754,7 @@ const zhTW: Messages = {
     },
     localRoutingNotice: {
       title: "開啟 Codex 本地路由加速上傳？",
-      body: "長對話時，Codex 預設不會壓縮發往中轉站的大請求。開啟本地路由後，本應用程式會在本機先把大請求 gzip 壓縮再上傳，可減少約 70%–90% 的上傳體積，明顯縮短長上下文等待時間。\n\n供應商、模型和帳號都不變；退出本應用程式時會自動寫回直連，下次啟動再接上。之後隨時可以在 Codex 頁面的「直連 / 路由」頁籤裡切換。",
+      body: "長對話時，Codex 預設不會壓縮發往中轉站的大請求。開啟本地路由後，本應用程式會在本機自動壓縮符合條件的大請求再上傳，可減少約 70%–90% 的上傳體積，明顯縮短長上下文等待時間。\n\n供應商、模型和帳號都不變；退出本應用程式時會自動寫回直連，下次啟動再接上。之後隨時可以在 Codex 頁面的「直連 / 路由」頁籤裡切換。",
       later: "暫不開啟",
       enable: "開啟本地路由",
       enabled: "已為 Codex 開啟本地路由",
@@ -1154,7 +1154,7 @@ const en: Messages = {
     },
     localRoutingNotice: {
       title: "Enable Codex local routing for faster uploads?",
-      body: "During long conversations, Codex does not compress large requests sent to the relay. With local routing enabled, this app gzip-compresses large requests on your computer before uploading—cutting upload size by roughly 70%–90% and speeding up long-context turns.\n\nYour provider, model and account stay unchanged. When this app exits, Codex automatically reverts to Direct mode and reconnects on next launch. You can switch between Direct and Routing anytime on the Codex page.",
+      body: "During long conversations, Codex does not compress large requests sent to the relay. With local routing enabled, this app automatically compresses eligible large requests on your computer before uploading—cutting upload size by roughly 70%–90% and speeding up long-context turns.\n\nYour provider, model and account stay unchanged. When this app exits, Codex automatically reverts to Direct mode and reconnects on next launch. You can switch between Direct and Routing anytime on the Codex page.",
       later: "Not now",
       enable: "Enable local routing",
       enabled: "Local routing enabled for Codex",

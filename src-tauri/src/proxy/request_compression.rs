@@ -2,8 +2,10 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
+use serde::{Deserialize, Serialize};
 use tokio::sync::Semaphore;
 
 use crate::proxy::ProxyError;
@@ -12,13 +14,20 @@ use crate::proxy::ProxyError;
 ///
 /// zstd level 3 replaced gzip level 1: on 172 request bodies rebuilt from real Codex sessions it
 /// was 24% smaller below 256 KB, 18% at 256 KB-1 MB and 13% at 1-4 MB, in about 60% of the time.
-/// Its window is 2 MB, the gateway accepts up to 8 MB.
+/// Its window is pinned to 2 MB (`window_log = 21`), strictly below the gateway's 8 MB limit.
 pub(crate) const UPLOAD_ENCODING: &str = "zstd";
 const UPLOAD_ZSTD_LEVEL: i32 = 3;
+const UPLOAD_ZSTD_WINDOW_LOG: u32 = 21; // 2 MiB window <= 8 MiB gateway window_log_max(23)
 pub(crate) const MIN_COMPRESS_BYTES: usize = 24 * 1024;
 /// Above this uncompressed size, drop zstd level from 3 to 1 to avoid CPU spikes on huge prompts.
 pub(crate) const FAST_UPLOAD_ZSTD_THRESHOLD_BYTES: usize = 4 * 1024 * 1024;
 const FAST_UPLOAD_ZSTD_LEVEL: i32 = 1;
+/// Above this size, run a fast multi-window compressibility pre-probe before allocating full output.
+pub(crate) const PRE_PROBE_MIN_BYTES: usize = 1024 * 1024;
+const PRE_PROBE_WINDOW_BYTES: usize = 32 * 1024;
+/// Payloads at or above this threshold acquire multiple semaphore permits to bound peak memory.
+pub(crate) const HUGE_COMPRESS_THRESHOLD_BYTES: usize = 16 * 1024 * 1024;
+const HUGE_COMPRESS_PERMITS: u32 = 4;
 
 /// Chooses zstd compression level by uncompressed payload size (3 up to 4 MiB, 1 above 4 MiB).
 pub(crate) fn zstd_level_for_len(len: usize) -> i32 {
@@ -29,13 +38,198 @@ pub(crate) fn zstd_level_for_len(len: usize) -> i32 {
     }
 }
 pub(crate) const ASYNC_COMPRESS_THRESHOLD_BYTES: usize = 128 * 1024;
-pub(crate) const MAX_COMPRESS_INPUT_BYTES: usize = 32 * 1024 * 1024;
+/// Upper bound aligned with gateway decompression limit and online large Responses payloads (68.7 MiB median).
+pub(crate) const MAX_COMPRESS_INPUT_BYTES: usize = 96 * 1024 * 1024;
 const MAX_CONCURRENT_ASYNC_COMPRESSIONS: usize = 8;
 pub(crate) const HOST_GZIP_415_COOLDOWN: Duration = Duration::from_secs(15 * 60);
 const MAX_COOLDOWN_ENTRIES: usize = 64;
 pub(crate) static COMPRESS_SEMAPHORE: Semaphore =
     Semaphore::const_new(MAX_CONCURRENT_ASYNC_COMPRESSIONS);
 const DISABLE_GZIP_ENV: &str = "LUCHIKEY_DISABLE_REQUEST_GZIP";
+
+pub(crate) fn compression_permits_for_len(len: usize) -> u32 {
+    if len >= HUGE_COMPRESS_THRESHOLD_BYTES {
+        HUGE_COMPRESS_PERMITS
+    } else {
+        1
+    }
+}
+
+/// Structured skip reason for request-compression diagnostics (never includes payload data).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CompressionSkipReason {
+    DisabledByEnv,
+    UnsupportedMethod,
+    BelowMinBytes,
+    ExceedsMaxBytes,
+    AlreadyEncoded,
+    ChunkedTransfer,
+    NonLuchikeyHost,
+    NonJsonContentType,
+    Host415Cooldown,
+    HighEntropyProbe,
+    NotSmaller,
+    HeaderError,
+    EncodeError,
+}
+
+/// Single upload-compression diagnostic record (strictly metadata only; zero payload content).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestCompressionDiagnostic {
+    pub compressed: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub encoding: Option<String>,
+    pub original_bytes: usize,
+    pub final_bytes: usize,
+    pub duration_ms: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub skip_reason: Option<CompressionSkipReason>,
+    pub target_path: String,
+    pub recorded_at: String,
+}
+
+/// Aggregate upload-compression diagnostics exposed via `ProxyStatus` and diagnostic export.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressionDiagnosticsSummary {
+    pub compressed_requests: u64,
+    pub skipped_requests: u64,
+    pub total_original_bytes: u64,
+    pub total_compressed_bytes: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_event: Option<RequestCompressionDiagnostic>,
+}
+
+struct CompressionDiagnosticsTracker {
+    compressed_requests: AtomicU64,
+    skipped_requests: AtomicU64,
+    total_original_bytes: AtomicU64,
+    total_compressed_bytes: AtomicU64,
+    last_event: Mutex<Option<RequestCompressionDiagnostic>>,
+}
+
+impl CompressionDiagnosticsTracker {
+    fn new() -> Self {
+        Self {
+            compressed_requests: AtomicU64::new(0),
+            skipped_requests: AtomicU64::new(0),
+            total_original_bytes: AtomicU64::new(0),
+            total_compressed_bytes: AtomicU64::new(0),
+            last_event: Mutex::new(None),
+        }
+    }
+
+    fn record(
+        &self,
+        uri: &http::Uri,
+        compressed: bool,
+        original_bytes: usize,
+        final_bytes: usize,
+        duration: Duration,
+        skip_reason: Option<CompressionSkipReason>,
+    ) {
+        if compressed {
+            self.compressed_requests.fetch_add(1, Ordering::Relaxed);
+            self.total_original_bytes
+                .fetch_add(original_bytes as u64, Ordering::Relaxed);
+            self.total_compressed_bytes
+                .fetch_add(final_bytes as u64, Ordering::Relaxed);
+        } else {
+            self.skipped_requests.fetch_add(1, Ordering::Relaxed);
+        }
+        let duration_ms = duration.as_millis() as u64;
+        // Path only (no query string, no headers, no payload contents).
+        let target_path = uri.path().to_string();
+        let event = RequestCompressionDiagnostic {
+            compressed,
+            encoding: compressed.then(|| UPLOAD_ENCODING.to_string()),
+            original_bytes,
+            final_bytes,
+            duration_ms,
+            skip_reason,
+            target_path: target_path.clone(),
+            recorded_at: chrono::Utc::now().to_rfc3339(),
+        };
+        if let Ok(mut guard) = self.last_event.lock() {
+            *guard = Some(event);
+        } else if let Err(poisoned) = self.last_event.lock() {
+            *poisoned.into_inner() = Some(RequestCompressionDiagnostic {
+                compressed,
+                encoding: compressed.then(|| UPLOAD_ENCODING.to_string()),
+                original_bytes,
+                final_bytes,
+                duration_ms,
+                skip_reason,
+                target_path: target_path.clone(),
+                recorded_at: chrono::Utc::now().to_rfc3339(),
+            });
+        }
+        if compressed {
+            log::debug!(
+                "[RequestCompression] compressed=true encoding={} orig_bytes={} final_bytes={} ratio={:.1}% duration_ms={} path={}",
+                UPLOAD_ENCODING,
+                original_bytes,
+                final_bytes,
+                (final_bytes as f64 * 100.0) / (original_bytes.max(1) as f64),
+                duration_ms,
+                target_path
+            );
+        } else {
+            log::debug!(
+                "[RequestCompression] compressed=false orig_bytes={} final_bytes={} duration_ms={} skip_reason={:?} path={}",
+                original_bytes,
+                final_bytes,
+                duration_ms,
+                skip_reason,
+                target_path
+            );
+        }
+    }
+
+    fn snapshot(&self) -> CompressionDiagnosticsSummary {
+        let last_event = self
+            .last_event
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        CompressionDiagnosticsSummary {
+            compressed_requests: self.compressed_requests.load(Ordering::Relaxed),
+            skipped_requests: self.skipped_requests.load(Ordering::Relaxed),
+            total_original_bytes: self.total_original_bytes.load(Ordering::Relaxed),
+            total_compressed_bytes: self.total_compressed_bytes.load(Ordering::Relaxed),
+            last_event,
+        }
+    }
+}
+
+fn global_compression_diagnostics() -> &'static CompressionDiagnosticsTracker {
+    static TRACKER: OnceLock<CompressionDiagnosticsTracker> = OnceLock::new();
+    TRACKER.get_or_init(CompressionDiagnosticsTracker::new)
+}
+
+pub fn compression_diagnostics_snapshot() -> CompressionDiagnosticsSummary {
+    global_compression_diagnostics().snapshot()
+}
+
+pub(crate) fn record_compression_diagnostic(
+    uri: &http::Uri,
+    compressed: bool,
+    original_bytes: usize,
+    final_bytes: usize,
+    duration: Duration,
+    skip_reason: Option<CompressionSkipReason>,
+) {
+    global_compression_diagnostics().record(
+        uri,
+        compressed,
+        original_bytes,
+        final_bytes,
+        duration,
+        skip_reason,
+    );
+}
 pub(crate) const LUCHIKEY_DOMAIN_SUFFIXES: [&str; 5] = [
     ".luchikeyai.com",
     ".luchi.cc",
@@ -228,6 +422,45 @@ fn is_json_content_type(headers: &http::HeaderMap) -> bool {
     media_type == "application/json" || media_type.ends_with("+json")
 }
 
+pub(crate) fn compression_skip_reason_for_host(
+    host: Option<&str>,
+    method: &http::Method,
+    headers: &http::HeaderMap,
+    body_len: usize,
+    disabled: bool,
+    cooldown: &HostGzipCooldown,
+    now: Instant,
+) -> Option<CompressionSkipReason> {
+    if disabled {
+        return Some(CompressionSkipReason::DisabledByEnv);
+    }
+    if !is_compressible_method(method) {
+        return Some(CompressionSkipReason::UnsupportedMethod);
+    }
+    if body_len < MIN_COMPRESS_BYTES {
+        return Some(CompressionSkipReason::BelowMinBytes);
+    }
+    if body_len > MAX_COMPRESS_INPUT_BYTES {
+        return Some(CompressionSkipReason::ExceedsMaxBytes);
+    }
+    if headers.contains_key(http::header::CONTENT_ENCODING) {
+        return Some(CompressionSkipReason::AlreadyEncoded);
+    }
+    if headers.contains_key(http::header::TRANSFER_ENCODING) {
+        return Some(CompressionSkipReason::ChunkedTransfer);
+    }
+    if !is_allowed_host(host) {
+        return Some(CompressionSkipReason::NonLuchikeyHost);
+    }
+    if !is_json_content_type(headers) {
+        return Some(CompressionSkipReason::NonJsonContentType);
+    }
+    if host.is_some_and(|h| cooldown.is_cooling_down_at(h, now)) {
+        return Some(CompressionSkipReason::Host415Cooldown);
+    }
+    None
+}
+
 fn should_attempt_compression_for_host(
     host: Option<&str>,
     method: &http::Method,
@@ -237,17 +470,8 @@ fn should_attempt_compression_for_host(
     cooldown: &HostGzipCooldown,
     now: Instant,
 ) -> bool {
-    if disabled
-        || !is_compressible_method(method)
-        || !(MIN_COMPRESS_BYTES..=MAX_COMPRESS_INPUT_BYTES).contains(&body_len)
-        || headers.contains_key(http::header::CONTENT_ENCODING)
-        || headers.contains_key(http::header::TRANSFER_ENCODING)
-        || !is_allowed_host(host)
-        || !is_json_content_type(headers)
-    {
-        return false;
-    }
-    !host.is_some_and(|h| cooldown.is_cooling_down_at(h, now))
+    compression_skip_reason_for_host(host, method, headers, body_len, disabled, cooldown, now)
+        .is_none()
 }
 
 #[cfg(test)]
@@ -269,18 +493,125 @@ fn should_attempt_compression(
     )
 }
 
+/// Bounded writer that aborts compression early as soon as compressed bytes would no longer beat
+/// the original payload size, capping peak output memory strictly below `body.len()`.
+struct BoundedVecWriter {
+    buf: Vec<u8>,
+    max_len: usize,
+}
+
+impl BoundedVecWriter {
+    fn new(init_cap: usize, max_len: usize) -> Self {
+        Self {
+            buf: Vec::with_capacity(init_cap.min(max_len)),
+            max_len,
+        }
+    }
+
+    fn into_inner(self) -> Vec<u8> {
+        self.buf
+    }
+}
+
+impl Write for BoundedVecWriter {
+    fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+        if self.buf.len().saturating_add(data.len()) > self.max_len {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::WriteZero,
+                "compressed payload exceeded uncompressed length",
+            ));
+        }
+        self.buf.extend_from_slice(data);
+        Ok(data.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Multi-window compressibility pre-probe for large payloads (`>= 1 MiB`).
+///
+/// Samples three 32 KiB windows across the payload (1/6, 1/2, 5/6) and checks that zstd level 1
+/// achieves at least a 5% reduction before allocating/encoding up to 96 MiB.
+pub(crate) fn probe_compressible_multi_window(body: &[u8]) -> bool {
+    if body.len() < PRE_PROBE_MIN_BYTES {
+        return true;
+    }
+    let w = PRE_PROBE_WINDOW_BYTES.min(body.len() / 3);
+    if w == 0 {
+        return true;
+    }
+    let max_start = body.len() - w;
+    let starts = [
+        (body.len() / 6).min(max_start),
+        (body.len() / 2).saturating_sub(w / 2).min(max_start),
+        (body.len() * 5 / 6).saturating_sub(w).min(max_start),
+    ];
+    let raw_len = w * starts.len();
+    let Ok(mut encoder) = zstd::stream::write::Encoder::new(
+        Vec::with_capacity(raw_len / 2),
+        FAST_UPLOAD_ZSTD_LEVEL,
+    ) else {
+        return true;
+    };
+    let _ = encoder.window_log(19);
+    for start in starts {
+        if encoder.write_all(&body[start..start + w]).is_err() {
+            return true;
+        }
+    }
+    let Ok(compressed) = encoder.finish() else {
+        return true;
+    };
+    // Require >= 5% savings on sampled windows so high-entropy / base64 payloads skip immediately.
+    compressed.len().saturating_mul(100) <= raw_len.saturating_mul(95)
+}
+
+/// Compresses an upload as [`UPLOAD_ENCODING`], returning an explicit skip reason when skipped.
+pub(crate) fn compress_upload_detailed(body: &[u8]) -> Result<Vec<u8>, CompressionSkipReason> {
+    if body.len() >= PRE_PROBE_MIN_BYTES && !probe_compressible_multi_window(body) {
+        return Err(CompressionSkipReason::HighEntropyProbe);
+    }
+    let max_compressed = body.len().saturating_sub(1);
+    if max_compressed == 0 {
+        return Err(CompressionSkipReason::NotSmaller);
+    }
+    let init_cap = (body.len() / 8).clamp(4096, 2 * 1024 * 1024);
+    let writer = BoundedVecWriter::new(init_cap, max_compressed);
+    let mut encoder = zstd::stream::write::Encoder::new(writer, zstd_level_for_len(body.len()))
+        .map_err(|_| CompressionSkipReason::EncodeError)?;
+    encoder
+        .window_log(UPLOAD_ZSTD_WINDOW_LOG)
+        .map_err(|_| CompressionSkipReason::EncodeError)?;
+    encoder
+        .set_pledged_src_size(Some(body.len() as u64))
+        .map_err(|_| CompressionSkipReason::EncodeError)?;
+    if let Err(err) = encoder.write_all(body) {
+        return Err(if err.kind() == std::io::ErrorKind::WriteZero {
+            CompressionSkipReason::NotSmaller
+        } else {
+            CompressionSkipReason::EncodeError
+        });
+    }
+    let writer = encoder.finish().map_err(|err| {
+        if err.kind() == std::io::ErrorKind::WriteZero {
+            CompressionSkipReason::NotSmaller
+        } else {
+            CompressionSkipReason::EncodeError
+        }
+    })?;
+    let compressed = writer.into_inner();
+    if compressed.len() < body.len() {
+        Ok(compressed)
+    } else {
+        Err(CompressionSkipReason::NotSmaller)
+    }
+}
+
 /// Compresses an upload as [`UPLOAD_ENCODING`], or `None` when that does not make it smaller.
 pub(crate) fn compress_upload(body: &[u8]) -> Option<Vec<u8>> {
-    let init_cap = (body.len() / 4).clamp(4096, 1024 * 1024);
-    let mut encoder = zstd::stream::write::Encoder::new(
-        Vec::with_capacity(init_cap),
-        zstd_level_for_len(body.len()),
-    )
-    .ok()?;
-    encoder.set_pledged_src_size(Some(body.len() as u64)).ok()?;
-    encoder.write_all(body).ok()?;
-    let compressed = encoder.finish().ok()?;
-    (compressed.len() < body.len()).then_some(compressed)
+    compress_upload_detailed(body).ok()
 }
 
 fn apply_compressed_body(
@@ -289,8 +620,17 @@ fn apply_compressed_body(
     body: &mut Vec<u8>,
     orig_len: usize,
     compressed: Vec<u8>,
+    started: Instant,
 ) -> bool {
     let Ok(len_header) = http::HeaderValue::from_str(&compressed.len().to_string()) else {
+        record_compression_diagnostic(
+            uri,
+            false,
+            orig_len,
+            orig_len,
+            started.elapsed(),
+            Some(CompressionSkipReason::HeaderError),
+        );
         return false;
     };
     let comp_len = compressed.len();
@@ -300,13 +640,7 @@ fn apply_compressed_body(
     );
     headers.insert(http::header::CONTENT_LENGTH, len_header);
     *body = compressed;
-    log::debug!(
-        "[RequestCompression] compressed {} -> {} bytes ({:.1}%) for {}",
-        orig_len,
-        comp_len,
-        (comp_len as f64 * 100.0) / (orig_len as f64),
-        uri.path()
-    );
+    record_compression_diagnostic(uri, true, orig_len, comp_len, started.elapsed(), None);
     true
 }
 
@@ -376,7 +710,7 @@ pub(crate) fn is_zstd_400_rejection_body(body: &[u8]) -> bool {
 /// Conditionally compresses large (`>= 24 KiB`) JSON `POST`/`PUT`/`PATCH` request bodies
 /// targeting LuchiKey gateway hosts (`*.luchi.cc`, `*.luchikey.cn`, `*.luchikey.com`).
 ///
-/// Payloads `>= 128 KiB` (and `<= 32 MiB`) are compressed on Tokio's blocking
+/// Payloads `>= 128 KiB` (and `<= 96 MiB`) are compressed on Tokio's blocking
 /// pool under a concurrency semaphore to avoid stalling async worker threads;
 /// smaller payloads compress inline. Hosts that recently returned `415 Unsupported Media Type`
 /// are bypassed during cooldown.
@@ -398,6 +732,85 @@ pub(crate) async fn maybe_compress_request_body_for_host_async(
         Instant::now(),
     )
     .await
+}
+
+/// Compress a shared `bytes::Bytes` request body without cloning it into a `Vec<u8>`,
+/// sharing eligibility rules, huge-body semaphore permits, high-entropy skip guard, and
+/// structured diagnostics with [`maybe_compress_request_body_for_host_async`].
+pub(crate) async fn maybe_compress_shared_body_for_host_async(
+    uri: &http::Uri,
+    policy_host: Option<&str>,
+    method: &http::Method,
+    headers: &mut http::HeaderMap,
+    plain: &bytes::Bytes,
+) -> Result<(bytes::Bytes, bool), ProxyError> {
+    let started = Instant::now();
+    let orig_len = plain.len();
+    if let Some(reason) = compression_skip_reason_for_host(
+        policy_host,
+        method,
+        headers,
+        orig_len,
+        upload_compression_disabled(),
+        global_host_cooldown(),
+        started,
+    ) {
+        record_compression_diagnostic(uri, false, orig_len, orig_len, started.elapsed(), Some(reason));
+        return Ok((plain.clone(), false));
+    }
+
+    let result = if orig_len < ASYNC_COMPRESS_THRESHOLD_BYTES {
+        compress_upload_detailed(plain)
+    } else {
+        let permits = compression_permits_for_len(orig_len);
+        let _permit = COMPRESS_SEMAPHORE
+            .acquire_many(permits)
+            .await
+            .map_err(|e| {
+                ProxyError::ForwardFailed(format!("Request compression semaphore closed: {e}"))
+            })?;
+        let raw = plain.clone();
+        tokio::task::spawn_blocking(move || compress_upload_detailed(&raw))
+            .await
+            .map_err(|e| {
+                log::warn!("[RequestCompression] spawn_blocking failed: {e}");
+                ProxyError::ForwardFailed(format!("Request compression failed: {e}"))
+            })?
+    };
+
+    let compressed = match result {
+        Ok(compressed) => compressed,
+        Err(reason) => {
+            record_compression_diagnostic(
+                uri,
+                false,
+                orig_len,
+                orig_len,
+                started.elapsed(),
+                Some(reason),
+            );
+            return Ok((plain.clone(), false));
+        }
+    };
+    let Ok(len_header) = http::HeaderValue::from_str(&compressed.len().to_string()) else {
+        record_compression_diagnostic(
+            uri,
+            false,
+            orig_len,
+            orig_len,
+            started.elapsed(),
+            Some(CompressionSkipReason::HeaderError),
+        );
+        return Ok((plain.clone(), false));
+    };
+    let comp_len = compressed.len();
+    headers.insert(
+        http::header::CONTENT_ENCODING,
+        http::HeaderValue::from_static(UPLOAD_ENCODING),
+    );
+    headers.insert(http::header::CONTENT_LENGTH, len_header);
+    record_compression_diagnostic(uri, true, orig_len, comp_len, started.elapsed(), None);
+    Ok((bytes::Bytes::from(compressed), true))
 }
 
 fn restore_body_from_arc(body: &mut Vec<u8>, orig_arc: Arc<Vec<u8>>) {
@@ -429,7 +842,7 @@ async fn maybe_compress_request_body_async_with_policy(
         now,
         |raw| {
             tokio::task::spawn_blocking(move || {
-                let compressed = compress_upload(&raw);
+                let compressed = compress_upload_detailed(&raw);
                 drop(raw);
                 compressed
             })
@@ -451,40 +864,63 @@ async fn maybe_compress_request_body_async_with_runner<F>(
     spawn_compress: F,
 ) -> Result<bool, ProxyError>
 where
-    F: FnOnce(Arc<Vec<u8>>) -> tokio::task::JoinHandle<Option<Vec<u8>>>,
+    F: FnOnce(Arc<Vec<u8>>) -> tokio::task::JoinHandle<Result<Vec<u8>, CompressionSkipReason>>,
 {
-    if !should_attempt_compression_for_host(
+    let started = Instant::now();
+    let orig_len = body.len();
+    if let Some(reason) = compression_skip_reason_for_host(
         policy_host,
         method,
         headers,
-        body.len(),
+        orig_len,
         disabled,
         cooldown,
         now,
     ) {
+        record_compression_diagnostic(
+            uri,
+            false,
+            orig_len,
+            orig_len,
+            started.elapsed(),
+            Some(reason),
+        );
         return Ok(false);
     }
 
-    if body.len() < ASYNC_COMPRESS_THRESHOLD_BYTES {
-        let Some(compressed) = compress_upload(body) else {
-            return Ok(false);
+    if orig_len < ASYNC_COMPRESS_THRESHOLD_BYTES {
+        let compressed = match compress_upload_detailed(body) {
+            Ok(compressed) => compressed,
+            Err(reason) => {
+                record_compression_diagnostic(
+                    uri,
+                    false,
+                    orig_len,
+                    orig_len,
+                    started.elapsed(),
+                    Some(reason),
+                );
+                return Ok(false);
+            }
         };
-        let orig_len = body.len();
         return Ok(apply_compressed_body(
-            uri, headers, body, orig_len, compressed,
+            uri, headers, body, orig_len, compressed, started,
         ));
     }
 
-    let _permit = COMPRESS_SEMAPHORE.acquire().await.map_err(|e| {
-        ProxyError::ForwardFailed(format!("Request compression semaphore closed: {e}"))
-    })?;
+    let permits = compression_permits_for_len(orig_len);
+    let _permit = COMPRESS_SEMAPHORE
+        .acquire_many(permits)
+        .await
+        .map_err(|e| {
+            ProxyError::ForwardFailed(format!("Request compression semaphore closed: {e}"))
+        })?;
 
-    let orig_len = body.len();
     let orig_arc = Arc::new(std::mem::take(body));
     let raw_for_task = Arc::clone(&orig_arc);
     match spawn_compress(raw_for_task).await {
-        Ok(Some(compressed)) => {
-            if apply_compressed_body(uri, headers, body, orig_len, compressed) {
+        Ok(Ok(compressed)) => {
+            if apply_compressed_body(uri, headers, body, orig_len, compressed, started) {
                 drop(orig_arc);
                 Ok(true)
             } else {
@@ -492,12 +928,28 @@ where
                 Ok(false)
             }
         }
-        Ok(None) => {
+        Ok(Err(reason)) => {
             restore_body_from_arc(body, orig_arc);
+            record_compression_diagnostic(
+                uri,
+                false,
+                orig_len,
+                orig_len,
+                started.elapsed(),
+                Some(reason),
+            );
             Ok(false)
         }
         Err(e) => {
             restore_body_from_arc(body, orig_arc);
+            record_compression_diagnostic(
+                uri,
+                false,
+                orig_len,
+                orig_len,
+                started.elapsed(),
+                Some(CompressionSkipReason::EncodeError),
+            );
             log::warn!("[RequestCompression] spawn_blocking failed: {e}");
             Err(ProxyError::ForwardFailed(format!(
                 "Request compression failed: {e}"
@@ -536,22 +988,42 @@ fn maybe_compress_request_body_with_cooldown(
     cooldown: &HostGzipCooldown,
     now: Instant,
 ) -> bool {
-    if !should_attempt_compression_for_host(
+    let started = Instant::now();
+    let orig_len = body.len();
+    if let Some(reason) = compression_skip_reason_for_host(
         uri.host(),
         method,
         headers,
-        body.len(),
+        orig_len,
         disabled,
         cooldown,
         now,
     ) {
+        record_compression_diagnostic(
+            uri,
+            false,
+            orig_len,
+            orig_len,
+            started.elapsed(),
+            Some(reason),
+        );
         return false;
     }
-    let Some(compressed) = compress_upload(body) else {
-        return false;
+    let compressed = match compress_upload_detailed(body) {
+        Ok(compressed) => compressed,
+        Err(reason) => {
+            record_compression_diagnostic(
+                uri,
+                false,
+                orig_len,
+                orig_len,
+                started.elapsed(),
+                Some(reason),
+            );
+            return false;
+        }
     };
-    let orig_len = body.len();
-    apply_compressed_body(uri, headers, body, orig_len, compressed)
+    apply_compressed_body(uri, headers, body, orig_len, compressed, started)
 }
 
 #[cfg(test)]
@@ -1111,7 +1583,11 @@ mod tests {
             false,
             &cooldown,
             Instant::now(),
-            |_raw| tokio::task::spawn_blocking(|| -> Option<Vec<u8>> { panic!("boom") }),
+            |_raw| {
+                tokio::task::spawn_blocking(
+                    || -> Result<Vec<u8>, CompressionSkipReason> { panic!("boom") },
+                )
+            },
         )
         .await;
 
@@ -1121,7 +1597,11 @@ mod tests {
     }
 
     #[test]
-    fn skips_payloads_above_32mib_cap() {
+    fn enforces_96mib_cap_and_compresses_68_7mib_payload_within_gateway_window_limit() {
+        assert_eq!(MAX_COMPRESS_INPUT_BYTES, 96 * 1024 * 1024);
+        assert_eq!(compression_permits_for_len(4 * 1024 * 1024), 1);
+        assert_eq!(compression_permits_for_len(HUGE_COMPRESS_THRESHOLD_BYTES), 4);
+
         let uri: http::Uri = "https://sub2api.luchikey.com/v1/responses".parse().unwrap();
         let headers = json_headers(MAX_COMPRESS_INPUT_BYTES + 1);
         assert!(!should_attempt_compression(
@@ -1131,6 +1611,18 @@ mod tests {
             MAX_COMPRESS_INPUT_BYTES + 1,
             false
         ));
+        assert_eq!(
+            compression_skip_reason_for_host(
+                uri.host(),
+                &http::Method::POST,
+                &headers,
+                MAX_COMPRESS_INPUT_BYTES + 1,
+                false,
+                global_host_cooldown(),
+                Instant::now(),
+            ),
+            Some(CompressionSkipReason::ExceedsMaxBytes)
+        );
         assert!(should_attempt_compression(
             &uri,
             &http::Method::POST,
@@ -1138,6 +1630,126 @@ mod tests {
             MAX_COMPRESS_INPUT_BYTES,
             false
         ));
+
+        // 68.7 MiB (online median large Responses payload) must compress rapidly with level 1
+        // and stay strictly within gateway's 8 MiB zstd window_log_max(23).
+        let target_len = (68 * 1024 + 716) * 1024;
+        let orig = large_json_payload(target_len);
+        assert!(orig.len() > 32 * 1024 * 1024 && orig.len() <= MAX_COMPRESS_INPUT_BYTES);
+        assert_eq!(zstd_level_for_len(orig.len()), 1);
+
+        let compressed =
+            compress_upload_detailed(&orig).expect("68.7 MiB JSON payload must compress");
+        assert!(
+            compressed.len() < orig.len() / 10,
+            "expected >90% reduction on repetitive large JSON, got {} -> {}",
+            orig.len(),
+            compressed.len()
+        );
+        let mut decoder = zstd::stream::read::Decoder::new(&compressed[..]).unwrap();
+        decoder.window_log_max(23).unwrap();
+        let mut decoded = Vec::with_capacity(orig.len());
+        decoder.read_to_end(&mut decoded).unwrap();
+        assert_eq!(decoded.len(), orig.len());
+        assert!(decoded == orig);
+    }
+
+    #[test]
+    fn high_entropy_large_payload_skips_immediately_via_pre_probe_without_oom() {
+        // 36 MiB pseudo-random incompressible payload (> old 32 MiB cap, <= 96 MiB cap)
+        let orig = incompressible_json_payload(36 * 1024 * 1024);
+        let started = Instant::now();
+        let err = compress_upload_detailed(&orig)
+            .expect_err("high-entropy 36 MiB payload must be skipped");
+        assert_eq!(err, CompressionSkipReason::HighEntropyProbe);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "high-entropy pre-probe must reject rapidly without compressing full 36 MiB, elapsed={:?}",
+            started.elapsed()
+        );
+    }
+
+    #[test]
+    fn diagnostics_expose_compression_metrics_and_skip_reason_without_payload_or_query() {
+        let tracker = CompressionDiagnosticsTracker::new();
+
+        let uri: http::Uri =
+            "https://sub2api.luchi.cc/v1/responses?secret_token=never_log_this"
+                .parse()
+                .unwrap();
+        let mut orig = large_json_payload(MIN_COMPRESS_BYTES + 4096);
+        let secret_marker = b"SUPER_SECRET_USER_PROMPT_PAYLOAD_999";
+        orig.splice(20..20, secret_marker.iter().copied());
+        let orig_len = orig.len();
+        let mut headers = json_headers(orig_len);
+        let mut body = orig.clone();
+
+        let started = Instant::now();
+        assert!(maybe_compress_request_body_with_disabled(
+            &uri,
+            &http::Method::POST,
+            &mut headers,
+            &mut body,
+            false
+        ));
+        tracker.record(&uri, true, orig_len, body.len(), started.elapsed(), None);
+
+        let snap = tracker.snapshot();
+        assert_eq!(snap.compressed_requests, 1);
+        assert_eq!(snap.total_original_bytes, orig_len as u64);
+        assert_eq!(snap.total_compressed_bytes, body.len() as u64);
+        let event = snap.last_event.expect("last compression event");
+        assert!(event.compressed);
+        assert_eq!(event.encoding.as_deref(), Some(UPLOAD_ENCODING));
+        assert_eq!(event.original_bytes, orig_len);
+        assert_eq!(event.final_bytes, body.len());
+        assert_eq!(event.skip_reason, None);
+        assert_eq!(event.target_path, "/v1/responses");
+        let serialized = serde_json::to_string(&event).unwrap();
+        assert!(!serialized.contains("never_log_this"));
+        assert!(!serialized.contains("SUPER_SECRET_USER_PROMPT_PAYLOAD_999"));
+
+        // Verify global snapshot also recorded at least one compressed event without leaking secrets.
+        let global_snap = compression_diagnostics_snapshot();
+        assert!(global_snap.compressed_requests >= 1);
+        if let Some(ref global_ev) = global_snap.last_event {
+            let global_json = serde_json::to_string(global_ev).unwrap();
+            assert!(!global_json.contains("never_log_this"));
+            assert!(!global_json.contains("SUPER_SECRET_USER_PROMPT_PAYLOAD_999"));
+        }
+
+        // Now test a skip event records explicit skip_reason and original == final bytes.
+        let small = vec![b'x'; 1024];
+        let h_small = json_headers(small.len());
+        let skip_reason = compression_skip_reason_for_host(
+            uri.host(),
+            &http::Method::POST,
+            &h_small,
+            small.len(),
+            false,
+            global_host_cooldown(),
+            Instant::now(),
+        );
+        assert_eq!(skip_reason, Some(CompressionSkipReason::BelowMinBytes));
+        tracker.record(
+            &uri,
+            false,
+            small.len(),
+            small.len(),
+            Duration::from_millis(0),
+            skip_reason,
+        );
+        let snap2 = tracker.snapshot();
+        assert_eq!(snap2.skipped_requests, 1);
+        let skip_event = snap2.last_event.expect("last skip event");
+        assert!(!skip_event.compressed);
+        assert_eq!(skip_event.encoding, None);
+        assert_eq!(skip_event.original_bytes, 1024);
+        assert_eq!(skip_event.final_bytes, 1024);
+        assert_eq!(
+            skip_event.skip_reason,
+            Some(CompressionSkipReason::BelowMinBytes)
+        );
     }
 
     #[test]

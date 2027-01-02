@@ -3,10 +3,8 @@
 
 use super::*;
 use crate::proxy::request_compression::{
-    compress_upload, is_host_in_gzip_cooldown, is_luchikey_gateway_host,
-    luchikey_gateway_family_and_domain, luchikey_gateway_host_for_domain,
-    upload_compression_disabled, ASYNC_COMPRESS_THRESHOLD_BYTES, COMPRESS_SEMAPHORE,
-    LUCHIKEY_DOMAIN_SUFFIXES, MAX_COMPRESS_INPUT_BYTES, MIN_COMPRESS_BYTES, UPLOAD_ENCODING,
+    is_luchikey_gateway_host, luchikey_gateway_family_and_domain, luchikey_gateway_host_for_domain,
+    maybe_compress_shared_body_for_host_async, LUCHIKEY_DOMAIN_SUFFIXES, UPLOAD_ENCODING,
 };
 use std::collections::HashMap;
 use std::future::Future;
@@ -46,84 +44,6 @@ impl From<bytes::Bytes> for UpstreamBody {
     fn from(bytes: bytes::Bytes) -> Self {
         Self::Shared(bytes)
     }
-}
-
-fn is_json_media_type(headers: &http::HeaderMap) -> bool {
-    let Some(ct) = headers
-        .get(http::header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return false;
-    };
-    let media_type = ct
-        .split(';')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .to_ascii_lowercase();
-    media_type == "application/json" || media_type.ends_with("+json")
-}
-
-/// Compress a shared `Bytes` request body without cloning it into a `Vec<u8>`,
-/// sharing the concurrency semaphore, async offload threshold (`128 KiB`), and env toggle
-/// with `request_compression::maybe_compress_request_body_for_host_async`.
-async fn maybe_compress_shared_body_for_host_async(
-    uri: &http::Uri,
-    policy_host: Option<&str>,
-    method: &http::Method,
-    headers: &mut http::HeaderMap,
-    plain: &bytes::Bytes,
-) -> Result<(bytes::Bytes, bool), ProxyError> {
-    if !(MIN_COMPRESS_BYTES..=MAX_COMPRESS_INPUT_BYTES).contains(&plain.len())
-        || !matches!(
-            *method,
-            http::Method::POST | http::Method::PUT | http::Method::PATCH
-        )
-        || upload_compression_disabled()
-        || headers.contains_key(http::header::CONTENT_ENCODING)
-        || headers.contains_key(http::header::TRANSFER_ENCODING)
-        || !policy_host.is_some_and(is_luchikey_gateway_host)
-        || !is_json_media_type(headers)
-        || policy_host.is_some_and(is_host_in_gzip_cooldown)
-    {
-        return Ok((plain.clone(), false));
-    }
-
-    let compressed = if plain.len() < ASYNC_COMPRESS_THRESHOLD_BYTES {
-        compress_upload(plain)
-    } else {
-        let _permit = COMPRESS_SEMAPHORE.acquire().await.map_err(|e| {
-            ProxyError::ForwardFailed(format!("Request compression semaphore closed: {e}"))
-        })?;
-        let raw = plain.clone();
-        tokio::task::spawn_blocking(move || compress_upload(&raw))
-            .await
-            .map_err(|e| {
-                log::warn!("[RequestCompression] spawn_blocking failed: {e}");
-                ProxyError::ForwardFailed(format!("Request compression failed: {e}"))
-            })?
-    };
-
-    let Some(compressed) = compressed else {
-        return Ok((plain.clone(), false));
-    };
-    let Ok(len_header) = http::HeaderValue::from_str(&compressed.len().to_string()) else {
-        return Ok((plain.clone(), false));
-    };
-    let comp_len = compressed.len();
-    headers.insert(
-        http::header::CONTENT_ENCODING,
-        http::HeaderValue::from_static(UPLOAD_ENCODING),
-    );
-    headers.insert(http::header::CONTENT_LENGTH, len_header);
-    log::debug!(
-        "[RequestCompression] compressed {} -> {} bytes ({:.1}%) for {}",
-        plain.len(),
-        comp_len,
-        (comp_len as f64 * 100.0) / (plain.len() as f64),
-        uri.path()
-    );
-    Ok((bytes::Bytes::from(compressed), true))
 }
 
 /// Sticky fallback TTL before a single probe checks whether the configured

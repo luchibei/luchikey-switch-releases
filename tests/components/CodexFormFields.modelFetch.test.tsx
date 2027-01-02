@@ -751,4 +751,69 @@ describe("Codex model-fetch lifecycle", () => {
     );
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
+
+  it("D4: preserves last-known-good models with stale indicator on transient error, and clears on 403 or provider/format switch", async () => {
+    vi.mocked(fetchModelsForConfig)
+      .mockResolvedValueOnce([{ id: "gpt-6.3-astra", ownedBy: "luchikey" }])
+      .mockRejectedValueOnce(new Error("network timeout"))
+      .mockRejectedValueOnce(new Error("HTTP 403 Forbidden"));
+
+    const props = {
+      ...makeProps("config"),
+      providerId: "prov-a",
+      apiFormat: "openai_responses" as const,
+      catalogModels: [{ model: "gpt-6.3-astra" }],
+    };
+    const { rerender } = render(<Harness {...props} />);
+
+    // 1. Fresh fetch populates model options and opens the model picker dialog
+    fireEvent.click(fetchButton());
+    const dialog = await screen.findByRole("dialog");
+    await waitFor(() =>
+      expect(screen.getByTestId("model-options")).toHaveTextContent(
+        "gpt-6.3-astra",
+      ),
+    );
+    expect(
+      screen.queryByTestId("codex-models-stale-indicator"),
+    ).not.toBeInTheDocument();
+
+    // 2. Transient refresh error via dialog refresh button preserves last-known-good models and shows stale indicator
+    fireEvent.click(
+      within(dialog).getByRole("button", {
+        name: "providerForm.modelPicker.refresh",
+      }),
+    );
+    const staleNotice = await screen.findByTestId(
+      "codex-models-stale-indicator",
+    );
+    expect(staleNotice).toBeInTheDocument();
+    expect(screen.getByTestId("model-options")).toHaveTextContent(
+      "gpt-6.3-astra",
+    );
+
+    // 3. 403 permission error via stale refresh immediately clears stale models
+    fireEvent.click(screen.getByTestId("codex-models-stale-refresh"));
+    await waitFor(() =>
+      expect(
+        screen.queryByTestId("codex-models-stale-indicator"),
+      ).not.toBeInTheDocument(),
+    );
+    expect(screen.queryByTestId("model-options")).not.toBeInTheDocument();
+
+    // 4. Re-populate then switch providerId -> clears fetched models immediately
+    vi.mocked(fetchModelsForConfig).mockResolvedValueOnce([
+      { id: "gpt-6.2-sol", ownedBy: "luchikey" },
+    ]);
+    fireEvent.click(fetchButton());
+    await waitFor(() =>
+      expect(screen.getByTestId("model-options")).toHaveTextContent(
+        "gpt-6.2-sol",
+      ),
+    );
+    rerender(<Harness {...props} providerId="prov-b" />);
+    await waitFor(() =>
+      expect(screen.queryByTestId("model-options")).not.toBeInTheDocument(),
+    );
+  });
 });

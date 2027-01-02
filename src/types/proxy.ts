@@ -1,3 +1,56 @@
+export type ProxyRequestPhase =
+  | "uploading"
+  | "waiting"
+  | "thinking"
+  | "streaming";
+
+export interface ActiveRequestPhases {
+  uploading: number;
+  waiting: number;
+  thinking: number;
+  streaming: number;
+  currentPhase?: ProxyRequestPhase;
+}
+
+export interface RequestCompressionDiagnostic {
+  compressed: boolean;
+  encoding?: string;
+  originalBytes: number;
+  finalBytes: number;
+  durationMs: number;
+  skipReason?: string;
+  targetPath: string;
+  recordedAt: string;
+}
+
+export interface CompressionDiagnosticsSummary {
+  compressedRequests: number;
+  skippedRequests: number;
+  totalOriginalBytes: number;
+  totalCompressedBytes: number;
+  lastEvent?: RequestCompressionDiagnostic;
+}
+
+export interface ModelsDiscoveryDiagnostics {
+  localCatalogHits: number;
+  localCatalogEmpty: number;
+  localCatalogReadErrors: number;
+  localCatalogParseErrors: number;
+  localCatalogMissing: number;
+  upstreamHits: number;
+  upstreamNotModified: number;
+  upstreamEmptyLists: number;
+  upstreamAuthOrPermissionErrors: number;
+  upstreamErrors: number;
+  upstreamNoRoute: number;
+  staleCacheHits: number;
+  lastOutcome?: string;
+  lastSource?: string;
+  lastUpdatedAt?: string;
+  lastStale: boolean;
+  lastError?: string;
+}
+
 export interface ProxyStatus {
   running: boolean;
   address: string;
@@ -14,6 +67,9 @@ export interface ProxyStatus {
   last_error: string | null;
   failover_count: number;
   active_targets?: ActiveTarget[];
+  active_phases?: ActiveRequestPhases;
+  compression_diagnostics?: CompressionDiagnosticsSummary;
+  models_discovery?: ModelsDiscoveryDiagnostics;
 }
 
 export interface ActiveTarget {

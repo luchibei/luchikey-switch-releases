@@ -538,19 +538,33 @@ export function CodexFormFields({
   const { t } = useTranslation();
 
   const [fetchedModels, setFetchedModels] = useState<FetchedModel[]>([]);
+  const fetchedModelsRef = useRef<FetchedModel[]>([]);
+  fetchedModelsRef.current = fetchedModels;
   const [isFetchingModels, setIsFetchingModels] = useState(false);
-  // 拉取请求序号：请求身份（Base URL / 完整地址开关 / API Key / 自定义 UA /
-  // Header 覆盖）一变即自增，清空旧列表并作废在途响应——/models 结果可能按
-  // Key 的模型授权或请求头身份返回，换号/换 Header 后残留旧列表会误导选择
+  const [modelsFetchMeta, setModelsFetchMeta] = useState<{
+    status: "idle" | "fresh" | "empty" | "stale" | "error";
+    updatedAt: number | null;
+  }>({ status: "idle", updatedAt: null });
+  // 拉取请求序号：请求身份（供应商 / Base URL / 完整地址开关 / API Key / 上游格式 / 自定义 UA /
+  // Header 覆盖 / 账号）一变即自增，清空旧列表并作废在途响应——/models 结果可能按
+  // Key 的模型授权或请求头身份返回，换号/换供应商/改权限后残留旧列表会误导选择
   const fetchModelsSeqRef = useRef(0);
 
   useEffect(() => {
     fetchModelsSeqRef.current += 1;
+    setIsFetchingModels(false);
     setFetchedModels((prev) => (prev.length === 0 ? prev : []));
+    setModelsFetchMeta((prev) =>
+      prev.status === "idle" && prev.updatedAt === null
+        ? prev
+        : { status: "idle", updatedAt: null },
+    );
   }, [
+    providerId,
     codexBaseUrl,
     isFullUrl,
     codexApiKey,
+    apiFormat,
     customUserAgent,
     proxyUrl,
     isCopilotPreset,
@@ -742,6 +756,10 @@ export function CodexFormFields({
         .then((models) => {
           if (seq !== fetchModelsSeqRef.current) return;
           const count = receiveModels(models);
+          setModelsFetchMeta({
+            status: count === 0 ? "empty" : "fresh",
+            updatedAt: Date.now(),
+          });
           if (count === 0) {
             toast.info(
               getEmptyMessage?.(models) ?? t("providerForm.fetchModelsEmpty"),
@@ -754,9 +772,26 @@ export function CodexFormFields({
         .catch((err) => {
           if (seq !== fetchModelsSeqRef.current) return;
           reportFrontendError(errorLogMessage, err);
+          const msg = err instanceof Error ? err.message : String(err);
+          const isAuthOrPermissionError =
+            /\b(401|403)\b|API_KEY_INVALID|unauthorized|forbidden/i.test(msg);
+          if (isAuthOrPermissionError) {
+            // 鉴权/权限失效时立即清空旧列表，绝不把过期本地可见性当作服务端可调用。
+            setFetchedModels([]);
+            setModelsFetchMeta({ status: "error", updatedAt: null });
+          } else {
+            setModelsFetchMeta((prev) => ({
+              status: fetchedModelsRef.current.length > 0 ? "stale" : "error",
+              updatedAt: prev.updatedAt,
+            }));
+          }
           showFetchModelsError(err, t);
         })
-        .finally(() => setIsFetchingModels(false));
+        .finally(() => {
+          if (seq === fetchModelsSeqRef.current) {
+            setIsFetchingModels(false);
+          }
+        });
     },
     [canEditCatalog, t],
   );
@@ -1296,7 +1331,29 @@ export function CodexFormFields({
   ]);
 
   const renderCatalogActionButtons = (onAdd: () => void, addLabel: string) => (
-    <div className="flex gap-1">
+    <div className="flex flex-wrap items-center gap-1.5">
+      {modelsFetchMeta.status === "stale" && fetchedModels.length > 0 && (
+        <span
+          role="status"
+          data-testid="codex-models-stale-indicator"
+          className="inline-flex items-center gap-1.5 rounded-md bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-800 dark:text-amber-300"
+        >
+          <span>
+            {t("providerForm.modelsStaleHint", {
+              defaultValue: "模型列表已过期（仅保留上次结果）",
+            })}
+          </span>
+          <button
+            type="button"
+            data-testid="codex-models-stale-refresh"
+            disabled={isFetchingModels}
+            onClick={handleFetchModels}
+            className="font-medium underline underline-offset-2 hover:opacity-80 disabled:opacity-50"
+          >
+            {t("common.refresh", { defaultValue: "刷新" })}
+          </button>
+        </span>
+      )}
       <FetchedModelPicker
         models={fetchedModels}
         configuredModelIds={catalogRows.map((row) => row.model)}

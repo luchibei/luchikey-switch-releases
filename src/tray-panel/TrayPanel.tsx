@@ -1223,6 +1223,7 @@ export function TrayPanel() {
     [nativePlacement, coordinateScale],
   );
   const [state, setState] = useState<TrayPanelState | null>(null);
+  const [isLoadingState, setIsLoadingState] = useState(true);
   const [storedTab, setTab] = useState<Tab>(readTab);
   // 用量统计功能关着（设置 → 通用）：没有「用量」页，标签条也不用显示
   const usageTabOn = state?.usageEnabled !== false;
@@ -1231,9 +1232,12 @@ export function TrayPanel() {
   /** 子面板是从另一个应用换过来的（不是刚展开）：内容做一次很短的淡入 */
   const [swapped, setSwapped] = useState(false);
   const [query, setQuery] = useState("");
-  const [panelError, setPanelError] = useState<{
+  /** 读取错误与变更操作错误严格分离：关闭读取错误仅收起横幅，冷启动无数据时保留显式重试入口 */
+  const [readError, setReadError] = useState<string | null>(null);
+  const [readErrorDismissed, setReadErrorDismissed] = useState(false);
+  const [actionError, setActionError] = useState<{
     message: string;
-    retryActionId?: string;
+    retryActionId: string;
   } | null>(null);
   const [retryingQuota, setRetryingQuota] = useState(false);
   const [relaySessionExpired, setRelaySessionExpired] = useState(false);
@@ -1266,9 +1270,12 @@ export function TrayPanel() {
   const shownSeq = useRef(0);
   /** 显示/隐藏代数：begin() 异步等待期间若收到 HIDE_EVENT/blur，不把 panelVisible 写回 true */
   const visibilityGenRef = useRef(0);
+  /** 单调递增的读取请求序号：忽略乱序迟到的旧响应，防止把新快照回退为旧值 */
+  const refreshSeqRef = useRef(0);
   const prevAccountLabelRef = useRef<string | null>(null);
   const prevAccountBalanceRef = useRef<number | null | undefined>(undefined);
   const [relayAccountEpoch, setRelayAccountEpoch] = useState(0);
+  const relayAccountEpochRef = useRef(0);
   const [pendingActionId, setPendingActionId] = useState<string | null>(null);
   const pendingActionRef = useRef<string | null>(null);
   const [confirmingUpdate, setConfirmingUpdate] = useState(false);
@@ -1294,9 +1301,19 @@ export function TrayPanel() {
 
   const load = useCallback(
     async (options?: { invalidateRelay?: boolean }) => {
-      window.clearTimeout(errorTimerRef.current);
+      const seq = ++refreshSeqRef.current;
+      const startVisGen = visibilityGenRef.current;
+      const startAccountEpoch = relayAccountEpochRef.current;
+      setIsLoadingState(true);
       try {
         const next = await trayPanelApi.state();
+        if (
+          seq !== refreshSeqRef.current ||
+          startVisGen !== visibilityGenRef.current ||
+          startAccountEpoch !== relayAccountEpochRef.current
+        ) {
+          return;
+        }
         const prevLabel = prevAccountLabelRef.current;
         const prevBalance = prevAccountBalanceRef.current;
         const nextLabel = next.luchikey?.signedIn
@@ -1317,7 +1334,8 @@ export function TrayPanel() {
         if (nextLabel === null) {
           setRelaySessionExpired(false);
           if (prevLabel !== null) {
-            setRelayAccountEpoch((epoch) => epoch + 1);
+            relayAccountEpochRef.current += 1;
+            setRelayAccountEpoch(relayAccountEpochRef.current);
           }
           queryClient.removeQueries({ queryKey: ["tray-panel-relay-status"] });
           queryClient.removeQueries({
@@ -1329,7 +1347,8 @@ export function TrayPanel() {
         } else if (labelChanged) {
           // 账号已切换：先移除旧账号缓存并递增代次，随后 setState 会按新 key 拉取新账号数据，不再误重拉旧账号
           setRelaySessionExpired(false);
-          setRelayAccountEpoch((epoch) => epoch + 1);
+          relayAccountEpochRef.current += 1;
+          setRelayAccountEpoch(relayAccountEpochRef.current);
           queryClient.removeQueries({ queryKey: ["tray-panel-relay-status"] });
           queryClient.removeQueries({
             queryKey: ["tray-panel-relay-dashboard"],
@@ -1355,18 +1374,30 @@ export function TrayPanel() {
             queryKey: ["tray-panel-relay-subscriptions"],
           });
         }
+        // 收到有效成功响应即解除读取错误（必须在快照相等提前返回之前执行，避免同值刷新后旧错误残留）
+        setReadError(null);
+        setReadErrorDismissed(false);
         // 额度刷新会连着通知好几次，内容没变就不重新渲染
         const key = JSON.stringify(next);
         if (key === lastState.current) return;
         lastState.current = key;
         setState(next);
-        setPanelError(null);
       } catch (error) {
+        if (
+          seq !== refreshSeqRef.current ||
+          startVisGen !== visibilityGenRef.current ||
+          startAccountEpoch !== relayAccountEpochRef.current
+        ) {
+          return;
+        }
         reportFrontendError("TrayPanel.load", error);
         const fallback = getFallbackPanelTexts(placementRef.current?.texts);
-        setPanelError({
-          message: extractErrorMessage(error) || fallback.loadFailed,
-        });
+        setReadError(extractErrorMessage(error) || fallback.loadFailed);
+        setReadErrorDismissed(false);
+      } finally {
+        if (seq === refreshSeqRef.current) {
+          setIsLoadingState(false);
+        }
       }
     },
     [queryClient],
@@ -1756,10 +1787,13 @@ export function TrayPanel() {
     relayout,
     placement,
     state,
+    isLoadingState,
     tab,
     openEntry,
     panelVisible,
-    panelError,
+    readError,
+    readErrorDismissed,
+    actionError,
     query,
     confirmingUpdate,
   ]);
@@ -1784,9 +1818,7 @@ export function TrayPanel() {
     window.clearTimeout(errorTimerRef.current);
     void Promise.resolve(trayPanelApi.action(id))
       .then(() => {
-        setPanelError((current) =>
-          current?.retryActionId !== undefined ? null : current,
-        );
+        setActionError(null);
       })
       .catch((error) => {
         reportTrayInvokeError("action")(error);
@@ -1802,7 +1834,7 @@ export function TrayPanel() {
                 },
               )
           : undefined;
-        setPanelError({
+        setActionError({
           message:
             formatLocalSwitchError(error, t) ||
             extractErrorMessage(error) ||
@@ -1811,7 +1843,7 @@ export function TrayPanel() {
         });
         window.clearTimeout(errorTimerRef.current);
         errorTimerRef.current = window.setTimeout(() => {
-          setPanelError(null);
+          setActionError(null);
         }, 8000);
       })
       .finally(() => {
@@ -2167,34 +2199,57 @@ export function TrayPanel() {
           className="tp-scroll min-h-0 flex-1"
           onScroll={handleScroll}
         >
-          {panelError && (
+          {actionError && (
             <div
               role="alert"
               data-testid="tray-panel-error"
               className="mx-2.5 mb-1.5 flex items-start justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-[var(--danger-text)]"
             >
               <span className="min-w-0 flex-1 break-words">
-                {panelError.message}
+                {actionError.message}
               </span>
               <div className="flex shrink-0 items-center gap-1">
-                {panelError.retryActionId && (
-                  <button
-                    type="button"
-                    data-nav="error"
-                    data-testid="tray-panel-error-retry"
-                    onClick={() => action(panelError.retryActionId!)}
-                    className={cn(
-                      "rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-black/10 dark:hover:bg-white/10",
-                      FOCUS_RING,
-                    )}
-                  >
-                    {fallbackTexts.retry}
-                  </button>
-                )}
                 <button
                   type="button"
                   data-nav="error"
-                  onClick={() => setPanelError(null)}
+                  data-testid="tray-panel-error-retry"
+                  onClick={() => action(actionError.retryActionId)}
+                  className={cn(
+                    "rounded px-1.5 py-0.5 text-[11px] font-medium hover:bg-black/10 dark:hover:bg-white/10",
+                    FOCUS_RING,
+                  )}
+                >
+                  {fallbackTexts.retry}
+                </button>
+                <button
+                  type="button"
+                  data-nav="error"
+                  onClick={() => setActionError(null)}
+                  aria-label={fallbackTexts.close}
+                  className={cn(
+                    "shrink-0 rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10",
+                    FOCUS_RING,
+                  )}
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+          {readError && !readErrorDismissed && (
+            <div
+              role="alert"
+              data-testid={
+                actionError ? "tray-panel-read-error" : "tray-panel-error"
+              }
+              className="mx-2.5 mb-1.5 flex items-start justify-between gap-2 rounded-lg border border-red-500/30 bg-red-500/10 px-2.5 py-1.5 text-xs text-red-700 dark:text-[var(--danger-text)]"
+            >
+              <span className="min-w-0 flex-1 break-words">{readError}</span>
+              <div className="flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  data-nav="error"
+                  onClick={() => setReadErrorDismissed(true)}
                   aria-label={fallbackTexts.close}
                   className={cn(
                     "shrink-0 rounded p-0.5 hover:bg-black/10 dark:hover:bg-white/10",
@@ -2208,13 +2263,29 @@ export function TrayPanel() {
           )}
           {tab === "config" ? (
             <div className="flex flex-col gap-0.5 px-1.5 pb-1.5">
-              {/* 数据没到：列表区先转圈；冷启失败时提供重试按钮，避免死转圈 */}
+              {/* 仅在读取进行中显示加载动画；冷启失败（含关闭横幅后）保留显式空态/重试按钮，避免死转圈 */}
               {!state &&
-                (panelError ? (
-                  <div className="flex justify-center py-4">
+                (isLoadingState ? (
+                  <div
+                    className="flex justify-center py-6"
+                    data-testid="tray-panel-loading"
+                  >
+                    <Loader2 className="h-4 w-4 motion-safe:animate-spin text-muted-foreground" />
+                  </div>
+                ) : (
+                  <div
+                    className="flex flex-col items-center justify-center gap-2 py-4"
+                    data-testid="tray-panel-empty-fallback"
+                  >
+                    {readError && readErrorDismissed && (
+                      <span className="px-3 text-center text-xs text-muted-foreground">
+                        {fallbackTexts.loadFailed}
+                      </span>
+                    )}
                     <button
                       type="button"
                       data-nav="error"
+                      data-testid="tray-panel-retry-load"
                       onClick={() => void load()}
                       className={cn(
                         "rounded-md bg-white px-3 py-1 text-xs font-medium text-foreground shadow-sm hover:bg-white/90 dark:bg-white/[0.16] dark:hover:bg-white/[0.24]",
@@ -2223,10 +2294,6 @@ export function TrayPanel() {
                     >
                       {fallbackTexts.retry}
                     </button>
-                  </div>
-                ) : (
-                  <div className="flex justify-center py-6">
-                    <Loader2 className="h-4 w-4 motion-safe:animate-spin text-muted-foreground" />
                   </div>
                 ))}
               {state?.update && (

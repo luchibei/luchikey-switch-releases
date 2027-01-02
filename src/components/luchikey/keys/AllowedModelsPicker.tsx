@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { useQuery } from "@tanstack/react-query";
 import { Plus, RotateCw, Search, TriangleAlert, X } from "lucide-react";
@@ -99,6 +99,7 @@ export function AllowedModelsPicker({
       ].sort((a, b) => a - b),
     [groupIds],
   );
+  const groupScopeKey = normalizedGroupIds.join(",");
 
   const modelsQuery = useQuery({
     queryKey: groupModelsQueryKey(normalizedGroupIds),
@@ -108,13 +109,50 @@ export function AllowedModelsPicker({
     retry: false,
   });
 
-  const fetchedModels = modelsQuery.data?.models ?? EMPTY_MODELS;
+  // 严格按当前分组权限作用域保留上一次有效模型列表；分组切换后立即清空，绝不把旧分组模型显示为可用。
+  const lastGoodScopedRef = useRef<{
+    scopeKey: string;
+    models: string[];
+    updatedAt: number;
+  } | null>(null);
+  if (
+    lastGoodScopedRef.current &&
+    lastGoodScopedRef.current.scopeKey !== groupScopeKey
+  ) {
+    lastGoodScopedRef.current = null;
+  }
+
+  const rawFetchedModels = modelsQuery.data?.models ?? EMPTY_MODELS;
   const failedGroupIds = modelsQuery.data?.failedGroupIds ?? [];
   const allFailed = modelsQuery.isError || Boolean(modelsQuery.data?.allFailed);
   const partialFailed = !allFailed && failedGroupIds.length > 0;
 
+  if (modelsQuery.isSuccess && modelsQuery.data?.supported && !allFailed) {
+    if (rawFetchedModels.length > 0) {
+      lastGoodScopedRef.current = {
+        scopeKey: groupScopeKey,
+        models: rawFetchedModels,
+        updatedAt: modelsQuery.dataUpdatedAt || Date.now(),
+      };
+    } else if (failedGroupIds.length === 0) {
+      // 权威空列表：立即清掉旧缓存，不掩盖真实空集合。
+      lastGoodScopedRef.current = null;
+    }
+  }
+
+  const stalePreserved = Boolean(
+    allFailed &&
+      lastGoodScopedRef.current &&
+      lastGoodScopedRef.current.scopeKey === groupScopeKey &&
+      lastGoodScopedRef.current.models.length > 0,
+  );
+  const fetchedModels = stalePreserved
+    ? lastGoodScopedRef.current!.models
+    : rawFetchedModels;
+
   const modelsAuthoritative = Boolean(
-    modelsQuery.isSuccess &&
+    !stalePreserved &&
+      modelsQuery.isSuccess &&
       modelsQuery.data?.supported &&
       !modelsQuery.data.allFailed &&
       modelsQuery.data.failedGroupIds.length === 0 &&
@@ -449,16 +487,22 @@ export function AllowedModelsPicker({
             <div
               role="status"
               data-testid="lk-allowed-models-fetch-error"
+              data-stale={stalePreserved ? "true" : undefined}
               className="flex flex-wrap items-center justify-between gap-2 rounded-[12px] bg-[var(--lk-fill)] px-2.5 py-2 text-[12px] leading-4 text-[var(--lk-ink-2)]"
             >
               <span className="min-w-0 flex-1">
-                {allFailed
-                  ? t("luchikey.keyTools.allowedModels.unavailable")
-                  : t("luchikey.keyTools.allowedModels.partialUnavailable", {
-                      count: failedGroupIds.length,
+                {stalePreserved
+                  ? t("luchikey.keyTools.allowedModels.staleUnavailable", {
                       defaultValue:
-                        "有 {{count}} 个分组的模型列表未能加载，已展示其余分组的模型。",
-                    })}
+                        "刷新模型列表失败，当前展示为上次缓存结果（已过期，不代表服务端仍可调用）。",
+                    })
+                  : allFailed
+                    ? t("luchikey.keyTools.allowedModels.unavailable")
+                    : t("luchikey.keyTools.allowedModels.partialUnavailable", {
+                        count: failedGroupIds.length,
+                        defaultValue:
+                          "有 {{count}} 个分组的模型列表未能加载，已展示其余分组的模型。",
+                      })}
               </span>
               <span className="flex shrink-0 items-center gap-2">
                 <button

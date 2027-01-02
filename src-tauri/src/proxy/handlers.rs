@@ -147,44 +147,285 @@ pub async fn handle_models(
         Err(_) => None,
     };
 
-    let catalog = if let Some(catalog_path) =
-        active_catalog_path.as_ref().filter(|path| path.exists())
-    {
+    Ok(handle_codex_models_with_store(
+        &state,
+        &uri,
+        &headers,
+        active_catalog_path,
+        super::codex_models_passthrough::global_models_discovery_store(),
+    )
+    .await)
+}
+
+fn json_models_response(
+    body: bytes::Bytes,
+    source: &'static str,
+    outcome: super::codex_models_passthrough::ModelsDiscoveryOutcome,
+    updated_at: Option<&str>,
+    stale: bool,
+) -> axum::response::Response {
+    let mut response = axum::response::Response::new(axum::body::Body::from(body));
+    response.headers_mut().insert(
+        axum::http::header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("application/json"),
+    );
+    super::codex_models_passthrough::stamp_models_response_headers(
+        response.headers_mut(),
+        source,
+        outcome,
+        updated_at,
+        stale,
+    );
+    response
+}
+
+async fn handle_codex_models_with_store(
+    state: &ProxyState,
+    uri: &axum::http::Uri,
+    headers: &axum::http::HeaderMap,
+    active_catalog_path: Option<std::path::PathBuf>,
+    store: &super::codex_models_passthrough::CodexModelsCacheStore,
+) -> axum::response::Response {
+    use super::codex_models_passthrough::{
+        compute_models_cache_scope, forward_codex_models_detailed, stamp_models_response_headers,
+        ModelsDiscoveryOutcome, ModelsForwardResult,
+    };
+
+    let active_route = crate::mode::current::provider_in_use(&state.db, &AppType::Codex)
+        .ok()
+        .flatten();
+    let catalog_hint = active_catalog_path
+        .as_ref()
+        .map(|p| p.to_string_lossy().into_owned());
+    let scope = compute_models_cache_scope(active_route.as_ref(), headers, catalog_hint.as_deref());
+
+    if let Some(catalog_path) = active_catalog_path.as_ref().filter(|path| path.exists()) {
         match crate::codex_config::read_codex_model_catalog_text(catalog_path) {
-            Ok(text) => serde_json::from_str(&text).unwrap_or_else(|error| {
-                log::warn!("[models] 目录文件不是合法 JSON，返回空目录: {error}");
-                json!({"models": []})
-            }),
+            Ok(text) => match serde_json::from_str::<Value>(&text) {
+                Ok(parsed) if parsed.get("models").is_some_and(Value::is_array) => {
+                    let is_empty = parsed
+                        .get("models")
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty);
+                    let raw = Bytes::from(
+                        serde_json::to_vec(&parsed)
+                            .unwrap_or_else(|_| br#"{"models":[]}"#.to_vec()),
+                    );
+                    if is_empty {
+                        let ts = store.record_fresh_catalog(
+                            scope,
+                            ModelsDiscoveryOutcome::LocalCatalogEmpty,
+                            "local_catalog",
+                            None,
+                        );
+                        return json_models_response(
+                            raw,
+                            "local_catalog",
+                            ModelsDiscoveryOutcome::LocalCatalogEmpty,
+                            Some(&ts),
+                            false,
+                        );
+                    }
+                    let ts = store.record_fresh_catalog(
+                        scope,
+                        ModelsDiscoveryOutcome::LocalCatalogHit,
+                        "local_catalog",
+                        Some(raw.clone()),
+                    );
+                    return json_models_response(
+                        raw,
+                        "local_catalog",
+                        ModelsDiscoveryOutcome::LocalCatalogHit,
+                        Some(&ts),
+                        false,
+                    );
+                }
+                Ok(_) => {
+                    log::warn!("[models] 目录文件缺少合法 models 数组");
+                    if let Some((stale_body, stale_ts)) = store.record_error_and_try_stale(
+                        &scope,
+                        ModelsDiscoveryOutcome::LocalCatalogParseError,
+                        "missing models array".to_string(),
+                    ) {
+                        return json_models_response(
+                            stale_body,
+                            "stale_cache",
+                            ModelsDiscoveryOutcome::LocalCatalogParseError,
+                            Some(&stale_ts),
+                            true,
+                        );
+                    }
+                    return json_models_response(
+                        Bytes::from_static(br#"{"models":[]}"#),
+                        "fallback_empty",
+                        ModelsDiscoveryOutcome::LocalCatalogParseError,
+                        None,
+                        false,
+                    );
+                }
+                Err(error) => {
+                    log::warn!("[models] 目录文件不是合法 JSON: {error}");
+                    if let Some((stale_body, stale_ts)) = store.record_error_and_try_stale(
+                        &scope,
+                        ModelsDiscoveryOutcome::LocalCatalogParseError,
+                        error.to_string(),
+                    ) {
+                        return json_models_response(
+                            stale_body,
+                            "stale_cache",
+                            ModelsDiscoveryOutcome::LocalCatalogParseError,
+                            Some(&stale_ts),
+                            true,
+                        );
+                    }
+                    return json_models_response(
+                        Bytes::from_static(br#"{"models":[]}"#),
+                        "fallback_empty",
+                        ModelsDiscoveryOutcome::LocalCatalogParseError,
+                        None,
+                        false,
+                    );
+                }
+            },
             Err(error) => {
                 log::warn!("[models] 拒绝读取越界或过大的目录文件: {error}");
-                json!({"models": []})
+                if let Some((stale_body, stale_ts)) = store.record_error_and_try_stale(
+                    &scope,
+                    ModelsDiscoveryOutcome::LocalCatalogReadError,
+                    error.to_string(),
+                ) {
+                    return json_models_response(
+                        stale_body,
+                        "stale_cache",
+                        ModelsDiscoveryOutcome::LocalCatalogReadError,
+                        Some(&stale_ts),
+                        true,
+                    );
+                }
+                return json_models_response(
+                    Bytes::from_static(br#"{"models":[]}"#),
+                    "fallback_empty",
+                    ModelsDiscoveryOutcome::LocalCatalogReadError,
+                    None,
+                    false,
+                );
             }
         }
-    } else {
-        let (listen_address, listen_port) = {
-            let status = state.status.read().await;
-            (status.address.clone(), status.port)
-        };
-        let listen = (listen_port > 0).then_some((listen_address.as_str(), listen_port));
-        if let Some(response) =
-            super::codex_models_passthrough::forward_codex_models(&state.db, &uri, &headers, listen)
-                .await
-        {
-            return Ok(response);
-        }
-        if let Some(catalog_path) = active_catalog_path.as_ref() {
-            log::warn!(
-                "[models] 目录文件不存在，返回空目录: {}",
-                catalog_path.display()
-            );
-        } else {
-            log::info!(
-                "[models] stale guard: catalog not served (model_catalog_json not set to cc-switch catalog)"
-            );
-        }
-        json!({"models": []})
+    }
+
+    let (listen_address, listen_port) = {
+        let status = state.status.read().await;
+        (status.address.clone(), status.port)
     };
-    Ok(Json(catalog).into_response())
+    let listen = (listen_port > 0).then_some((listen_address.as_str(), listen_port));
+    match forward_codex_models_detailed(&state.db, uri, headers, listen).await {
+        ModelsForwardResult::Success {
+            mut response,
+            empty_list,
+            not_modified,
+            cacheable_body,
+        } => {
+            let (source, outcome) = if not_modified {
+                ("upstream", ModelsDiscoveryOutcome::UpstreamNotModified)
+            } else if empty_list {
+                ("upstream_empty", ModelsDiscoveryOutcome::UpstreamEmptyList)
+            } else {
+                ("upstream", ModelsDiscoveryOutcome::UpstreamHit)
+            };
+            let ts = store.record_fresh_catalog(scope, outcome, source, cacheable_body);
+            stamp_models_response_headers(response.headers_mut(), source, outcome, Some(&ts), false);
+            return response;
+        }
+        ModelsForwardResult::AuthOrPermissionError {
+            status,
+            passthrough_response,
+        } => {
+            store.record_auth_or_permission_error(status);
+            if let Some(mut response) = passthrough_response {
+                stamp_models_response_headers(
+                    response.headers_mut(),
+                    "upstream",
+                    ModelsDiscoveryOutcome::UpstreamAuthOrPermissionError,
+                    None,
+                    false,
+                );
+                return response;
+            }
+            return json_models_response(
+                Bytes::from_static(br#"{"models":[]}"#),
+                "fallback_empty",
+                ModelsDiscoveryOutcome::UpstreamAuthOrPermissionError,
+                None,
+                false,
+            );
+        }
+        ModelsForwardResult::UpstreamError { reason } => {
+            if let Some((stale_body, stale_ts)) = store.record_error_and_try_stale(
+                &scope,
+                ModelsDiscoveryOutcome::UpstreamError,
+                reason,
+            ) {
+                return json_models_response(
+                    stale_body,
+                    "stale_cache",
+                    ModelsDiscoveryOutcome::UpstreamError,
+                    Some(&stale_ts),
+                    true,
+                );
+            }
+            return json_models_response(
+                Bytes::from_static(br#"{"models":[]}"#),
+                "fallback_empty",
+                ModelsDiscoveryOutcome::UpstreamError,
+                None,
+                false,
+            );
+        }
+        ModelsForwardResult::NotApplicable => {}
+    }
+
+    if let Some(catalog_path) = active_catalog_path.as_ref() {
+        log::warn!(
+            "[models] 目录文件不存在，返回空目录: {}",
+            catalog_path.display()
+        );
+        if let Some((stale_body, stale_ts)) = store.record_error_and_try_stale(
+            &scope,
+            ModelsDiscoveryOutcome::LocalCatalogMissing,
+            format!("missing catalog: {}", catalog_path.display()),
+        ) {
+            return json_models_response(
+                stale_body,
+                "stale_cache",
+                ModelsDiscoveryOutcome::LocalCatalogMissing,
+                Some(&stale_ts),
+                true,
+            );
+        }
+        return json_models_response(
+            Bytes::from_static(br#"{"models":[]}"#),
+            "fallback_empty",
+            ModelsDiscoveryOutcome::LocalCatalogMissing,
+            None,
+            false,
+        );
+    }
+
+    log::info!(
+        "[models] stale guard: catalog not served (model_catalog_json not set to cc-switch catalog)"
+    );
+    let _ = store.record_error_and_try_stale(
+        &scope,
+        ModelsDiscoveryOutcome::UpstreamNoRoute,
+        "no active catalog or upstream models route".to_string(),
+    );
+    json_models_response(
+        Bytes::from_static(br#"{"models":[]}"#),
+        "fallback_empty",
+        ModelsDiscoveryOutcome::UpstreamNoRoute,
+        None,
+        false,
+    )
 }
 
 // ============================================================================
@@ -8599,6 +8840,122 @@ mod stack_tests {
         .expect("models");
         let (_, body) = json_of(response).await;
         assert_eq!(body, json!({ "data": [], "has_more": false }));
+    }
+
+    #[tokio::test]
+    async fn handle_codex_models_separates_outcomes_preserves_stale_and_clears_on_account_switch() {
+        use crate::proxy::codex_models_passthrough::{
+            CodexModelsCacheStore, HEADER_MODELS_OUTCOME, HEADER_MODELS_SOURCE,
+            HEADER_MODELS_STALE, HEADER_MODELS_UPDATED_AT,
+        };
+
+        let temp = tempfile::tempdir().unwrap();
+        let catalog_path = temp.path().join("cc-switch-model-catalog.json");
+        std::fs::write(
+            &catalog_path,
+            r#"{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3 Astra"}]}"#,
+        )
+        .unwrap();
+
+        let state = proxy_state();
+        let store = CodexModelsCacheStore::new();
+        let uri: axum::http::Uri = "/v1/models?client_version=0.177.3".parse().unwrap();
+        let mut acct1_headers = axum::http::HeaderMap::new();
+        acct1_headers.insert("authorization", "Bearer token-account-1".parse().unwrap());
+
+        // 1. Fresh local catalog hit
+        let resp = handle_codex_models_with_store(
+            &state,
+            &uri,
+            &acct1_headers,
+            Some(catalog_path.clone()),
+            &store,
+        )
+        .await;
+        assert_eq!(
+            resp.headers().get(HEADER_MODELS_SOURCE).unwrap(),
+            "local_catalog"
+        );
+        assert_eq!(
+            resp.headers().get(HEADER_MODELS_OUTCOME).unwrap(),
+            "local_catalog_hit"
+        );
+        assert!(resp.headers().get(HEADER_MODELS_STALE).is_none());
+        assert!(resp.headers().get(HEADER_MODELS_UPDATED_AT).is_some());
+        let (_, body) = json_of(resp).await;
+        assert_eq!(body["models"][0]["slug"], "gpt-6.3-astra");
+
+        // 2. Corrupt JSON in local catalog -> preserves last-known-good as stale for SAME account
+        std::fs::write(&catalog_path, "{broken json").unwrap();
+        let resp_corrupt = handle_codex_models_with_store(
+            &state,
+            &uri,
+            &acct1_headers,
+            Some(catalog_path.clone()),
+            &store,
+        )
+        .await;
+        assert_eq!(
+            resp_corrupt.headers().get(HEADER_MODELS_SOURCE).unwrap(),
+            "stale_cache"
+        );
+        assert_eq!(
+            resp_corrupt.headers().get(HEADER_MODELS_OUTCOME).unwrap(),
+            "local_catalog_parse_error"
+        );
+        assert_eq!(resp_corrupt.headers().get(HEADER_MODELS_STALE).unwrap(), "true");
+        let (_, stale_body) = json_of(resp_corrupt).await;
+        assert_eq!(stale_body["models"][0]["slug"], "gpt-6.3-astra");
+
+        // 3. Account switch with same broken catalog -> MUST NOT return account 1's stale models
+        let mut acct2_headers = axum::http::HeaderMap::new();
+        acct2_headers.insert("authorization", "Bearer token-account-2".parse().unwrap());
+        let resp_acct2 = handle_codex_models_with_store(
+            &state,
+            &uri,
+            &acct2_headers,
+            Some(catalog_path.clone()),
+            &store,
+        )
+        .await;
+        assert_eq!(
+            resp_acct2.headers().get(HEADER_MODELS_SOURCE).unwrap(),
+            "fallback_empty"
+        );
+        assert_eq!(
+            resp_acct2.headers().get(HEADER_MODELS_OUTCOME).unwrap(),
+            "local_catalog_parse_error"
+        );
+        assert!(resp_acct2.headers().get(HEADER_MODELS_STALE).is_none());
+        let (_, empty_body) = json_of(resp_acct2).await;
+        assert_eq!(empty_body, json!({ "models": [] }));
+
+        // 4. Genuine empty local catalog -> cleared & reported as local_catalog_empty (not stale)
+        std::fs::write(&catalog_path, r#"{"models":[]}"#).unwrap();
+        let resp_empty = handle_codex_models_with_store(
+            &state,
+            &uri,
+            &acct2_headers,
+            Some(catalog_path.clone()),
+            &store,
+        )
+        .await;
+        assert_eq!(
+            resp_empty.headers().get(HEADER_MODELS_SOURCE).unwrap(),
+            "local_catalog"
+        );
+        assert_eq!(
+            resp_empty.headers().get(HEADER_MODELS_OUTCOME).unwrap(),
+            "local_catalog_empty"
+        );
+        let (_, genuine_empty) = json_of(resp_empty).await;
+        assert_eq!(genuine_empty, json!({ "models": [] }));
+
+        let snap = store.snapshot();
+        assert_eq!(snap.local_catalog_hits, 1);
+        assert_eq!(snap.local_catalog_parse_errors, 2);
+        assert_eq!(snap.local_catalog_empty, 1);
+        assert_eq!(snap.stale_cache_hits, 1);
     }
 
     #[tokio::test]

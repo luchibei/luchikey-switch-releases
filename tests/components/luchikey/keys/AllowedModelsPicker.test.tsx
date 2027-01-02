@@ -160,4 +160,46 @@ describe("AllowedModelsPicker", () => {
     );
     expect(onChange).not.toHaveBeenCalled();
   });
+
+  it("D4: preserves last-known-good models with stale indicator on refetch error for same group, and clears immediately on group switch", async () => {
+    keyEditApi.groupModels
+      .mockResolvedValueOnce(["gpt-6.3-astra", "claude-sonnet-4-6"])
+      .mockRejectedValueOnce(new Error("upstream timeout"))
+      .mockRejectedValueOnce(new Error("group 9 unreachable"));
+    const user = userEvent.setup();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+    const { rerender } = render(
+      <QueryClientProvider client={client}>
+        <AllowedModelsPicker groupIds={[3]} value={[]} onChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("gpt-6.3-astra")).toBeInTheDocument();
+
+    // Refetch on the SAME group fails -> preserves last-known-good models with explicit stale marker
+    await client.refetchQueries({
+      queryKey: ["luchikey-relay", "group-models", [3]],
+    });
+    const staleBanner = await screen.findByTestId(
+      "lk-allowed-models-fetch-error",
+    );
+    expect(staleBanner).toHaveAttribute("data-stale", "true");
+    expect(screen.getByText("gpt-6.3-astra")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "重试" })).toBeInTheDocument();
+
+    // Switching permission/group scope ([3] -> [9]) immediately clears old group's stale models
+    rerender(
+      <QueryClientProvider client={client}>
+        <AllowedModelsPicker groupIds={[9]} value={[]} onChange={vi.fn()} />
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId("lk-allowed-models-fetch-error");
+    expect(screen.queryByText("gpt-6.3-astra")).toBeNull();
+    expect(
+      screen.getByTestId("lk-allowed-models-fetch-error"),
+    ).not.toHaveAttribute("data-stale", "true");
+    void user;
+  });
 });

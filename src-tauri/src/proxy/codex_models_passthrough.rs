@@ -15,17 +15,20 @@
 //! 这时由本地路由向上游要 gzip（约 130 KB），收到后解开再交给 Codex，Codex 拿到的仍是
 //! 它要的明文。Codex 自己带了 `Accept-Encoding` 时照旧原样转发、原样交回。
 
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use axum::body::Body;
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
 use axum::response::Response;
+use serde::{Deserialize, Serialize};
 
 use super::forwarder::{
     global_luchikey_domain_health, is_luchikey_non_gateway_hijack_or_edge_response,
     is_luchikey_sticky_healthy_response, LuchiKeyDomainHealth,
 };
 use super::hyper_client::ProxyResponse;
+use super::json_canonical::short_sha256_hex;
 use super::providers::{
     is_codex_official_provider, should_convert_codex_responses_to_anthropic,
     should_convert_codex_responses_to_chat, should_convert_codex_responses_to_gemini_native,
@@ -38,12 +41,387 @@ use super::response_processor::prepare_downstream_response_headers;
 
 /// Codex 自己等 5 秒左右就放弃，这里不必更长。
 const UPSTREAM_TIMEOUT: Duration = Duration::from_secs(10);
-/// 5 镜像轮转时非末候选的单域超时预算，确保整体不超 Codex 等待上限。
-const MIRROR_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(4);
+/// 5 镜像轮转时非末候选的单域超时上下界，按剩余候选均分预算，确保 5 域都能获得尝试机会。
+const MIRROR_ATTEMPT_MIN_TIMEOUT: Duration = Duration::from_millis(1500);
+const MIRROR_ATTEMPT_MAX_TIMEOUT: Duration = Duration::from_secs(3);
 /// 官方列表几百 KB，留足余量。
 const MAX_BODY_BYTES: usize = 8 * 1024 * 1024;
 /// 占位凭据：路由暂停使用官方登录、或进程还没重载配置时 Codex 带的是它。
 const PROXY_AUTH_PLACEHOLDER: &str = "PROXY_MANAGED";
+
+pub(crate) const HEADER_MODELS_SOURCE: &str = "x-luchikey-models-source";
+pub(crate) const HEADER_MODELS_OUTCOME: &str = "x-luchikey-models-outcome";
+pub(crate) const HEADER_MODELS_STALE: &str = "x-luchikey-models-stale";
+pub(crate) const HEADER_MODELS_UPDATED_AT: &str = "x-luchikey-models-updated-at";
+
+/// `/v1/models` 发现结果分类：严格区分本地命中、读取/解析错误、上游无结果、鉴权失败与真实空列表。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ModelsDiscoveryOutcome {
+    LocalCatalogHit,
+    LocalCatalogEmpty,
+    LocalCatalogReadError,
+    LocalCatalogParseError,
+    LocalCatalogMissing,
+    UpstreamHit,
+    UpstreamNotModified,
+    UpstreamEmptyList,
+    UpstreamAuthOrPermissionError,
+    UpstreamError,
+    UpstreamNoRoute,
+}
+
+impl ModelsDiscoveryOutcome {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::LocalCatalogHit => "local_catalog_hit",
+            Self::LocalCatalogEmpty => "local_catalog_empty",
+            Self::LocalCatalogReadError => "local_catalog_read_error",
+            Self::LocalCatalogParseError => "local_catalog_parse_error",
+            Self::LocalCatalogMissing => "local_catalog_missing",
+            Self::UpstreamHit => "upstream_hit",
+            Self::UpstreamNotModified => "upstream_not_modified",
+            Self::UpstreamEmptyList => "upstream_empty_list",
+            Self::UpstreamAuthOrPermissionError => "upstream_auth_or_permission_error",
+            Self::UpstreamError => "upstream_error",
+            Self::UpstreamNoRoute => "upstream_no_route",
+        }
+    }
+}
+
+/// 模型目录发现诊断统计（暴露于 `ProxyStatus` 与诊断包，不含凭据或响应正文）。
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelsDiscoveryDiagnostics {
+    pub local_catalog_hits: u64,
+    pub local_catalog_empty: u64,
+    pub local_catalog_read_errors: u64,
+    pub local_catalog_parse_errors: u64,
+    pub local_catalog_missing: u64,
+    pub upstream_hits: u64,
+    pub upstream_not_modified: u64,
+    pub upstream_empty_lists: u64,
+    pub upstream_auth_or_permission_errors: u64,
+    pub upstream_errors: u64,
+    pub upstream_no_route: u64,
+    pub stale_cache_hits: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_outcome: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_updated_at: Option<String>,
+    pub last_stale: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+/// 上一次有效模型目录的作用域键：严格绑定 `(account, provider, permissions/group)`，
+/// 任意维度变化立即失效，绝不跨账号/供应商/权限复用旧可见性。
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) struct ModelsCacheScope {
+    pub account_fingerprint: String,
+    pub provider_id: String,
+    pub permissions_fingerprint: String,
+}
+
+#[derive(Debug, Clone)]
+struct CachedModelsEntry {
+    scope: ModelsCacheScope,
+    body: bytes::Bytes,
+    updated_at: String,
+}
+
+#[derive(Debug, Default)]
+struct CodexModelsStoreInner {
+    cached: Option<CachedModelsEntry>,
+    diagnostics: ModelsDiscoveryDiagnostics,
+}
+
+/// 进程级（及测试隔离用）Codex `/v1/models` 发现计数与作用域隔离的最近有效缓存。
+#[derive(Debug, Default)]
+pub(crate) struct CodexModelsCacheStore {
+    inner: Mutex<CodexModelsStoreInner>,
+}
+
+impl CodexModelsCacheStore {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn increment_outcome(diag: &mut ModelsDiscoveryDiagnostics, outcome: ModelsDiscoveryOutcome) {
+        match outcome {
+            ModelsDiscoveryOutcome::LocalCatalogHit => diag.local_catalog_hits += 1,
+            ModelsDiscoveryOutcome::LocalCatalogEmpty => diag.local_catalog_empty += 1,
+            ModelsDiscoveryOutcome::LocalCatalogReadError => diag.local_catalog_read_errors += 1,
+            ModelsDiscoveryOutcome::LocalCatalogParseError => diag.local_catalog_parse_errors += 1,
+            ModelsDiscoveryOutcome::LocalCatalogMissing => diag.local_catalog_missing += 1,
+            ModelsDiscoveryOutcome::UpstreamHit => diag.upstream_hits += 1,
+            ModelsDiscoveryOutcome::UpstreamNotModified => diag.upstream_not_modified += 1,
+            ModelsDiscoveryOutcome::UpstreamEmptyList => diag.upstream_empty_lists += 1,
+            ModelsDiscoveryOutcome::UpstreamAuthOrPermissionError => {
+                diag.upstream_auth_or_permission_errors += 1
+            }
+            ModelsDiscoveryOutcome::UpstreamError => diag.upstream_errors += 1,
+            ModelsDiscoveryOutcome::UpstreamNoRoute => diag.upstream_no_route += 1,
+        }
+    }
+
+    pub(crate) fn record_fresh_catalog(
+        &self,
+        scope: ModelsCacheScope,
+        outcome: ModelsDiscoveryOutcome,
+        source: &'static str,
+        body: Option<bytes::Bytes>,
+    ) -> String {
+        let updated_at = chrono::Utc::now().to_rfc3339();
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::increment_outcome(&mut guard.diagnostics, outcome);
+        guard.diagnostics.last_outcome = Some(outcome.as_str().to_string());
+        guard.diagnostics.last_source = Some(source.to_string());
+        guard.diagnostics.last_stale = false;
+        guard.diagnostics.last_error = None;
+
+        match outcome {
+            // 权威空列表：立即清掉旧缓存，绝不用旧模型遮盖真实空列表。
+            ModelsDiscoveryOutcome::LocalCatalogEmpty
+            | ModelsDiscoveryOutcome::UpstreamEmptyList => {
+                guard.cached = None;
+                guard.diagnostics.last_updated_at = Some(updated_at.clone());
+            }
+            // 304 Not Modified：仅当作用域一致时保留缓存；切换账号/供应商/权限后必须清空。
+            ModelsDiscoveryOutcome::UpstreamNotModified => {
+                if guard
+                    .cached
+                    .as_ref()
+                    .is_some_and(|entry| entry.scope != scope)
+                {
+                    guard.cached = None;
+                }
+                if let Some(entry) = guard.cached.as_ref() {
+                    guard.diagnostics.last_updated_at = Some(entry.updated_at.clone());
+                } else {
+                    guard.diagnostics.last_updated_at = Some(updated_at.clone());
+                }
+            }
+            _ => {
+                if let Some(bytes) = body {
+                    guard.cached = Some(CachedModelsEntry {
+                        scope,
+                        body: bytes,
+                        updated_at: updated_at.clone(),
+                    });
+                }
+                guard.diagnostics.last_updated_at = Some(updated_at.clone());
+            }
+        }
+        updated_at
+    }
+
+    /// 上游明确返回 401/403（凭据失效或权限变更）：立即清除旧缓存，绝不把过期本地可见性当作可调用。
+    pub(crate) fn record_auth_or_permission_error(&self, status: u16) {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::increment_outcome(
+            &mut guard.diagnostics,
+            ModelsDiscoveryOutcome::UpstreamAuthOrPermissionError,
+        );
+        guard.cached = None;
+        guard.diagnostics.last_outcome =
+            Some(ModelsDiscoveryOutcome::UpstreamAuthOrPermissionError.as_str().to_string());
+        guard.diagnostics.last_source = Some("fallback_empty".to_string());
+        guard.diagnostics.last_stale = false;
+        guard.diagnostics.last_error = Some(format!("HTTP {status}"));
+    }
+
+    /// 记录临时读取/解析/上游失败；仅当现有缓存严格命中同一 `(account, provider, permissions)`
+    /// 时返回过期备份，否则立即清空旧缓存并返回 `None`。
+    pub(crate) fn record_error_and_try_stale(
+        &self,
+        scope: &ModelsCacheScope,
+        outcome: ModelsDiscoveryOutcome,
+        error: String,
+    ) -> Option<(bytes::Bytes, String)> {
+        let mut guard = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Self::increment_outcome(&mut guard.diagnostics, outcome);
+        guard.diagnostics.last_outcome = Some(outcome.as_str().to_string());
+        guard.diagnostics.last_error = Some(error);
+
+        if let Some(entry) = guard.cached.as_ref() {
+            if entry.scope == *scope {
+                let body = entry.body.clone();
+                let updated_at = entry.updated_at.clone();
+                guard.diagnostics.stale_cache_hits += 1;
+                guard.diagnostics.last_source = Some("stale_cache".to_string());
+                guard.diagnostics.last_updated_at = Some(updated_at.clone());
+                guard.diagnostics.last_stale = true;
+                return Some((body, updated_at));
+            }
+            // 作用域已变（切号/切供应商/改权限）：立即清空旧作用域缓存。
+            guard.cached = None;
+        }
+        guard.diagnostics.last_source = Some("fallback_empty".to_string());
+        guard.diagnostics.last_stale = false;
+        None
+    }
+
+    pub(crate) fn snapshot(&self) -> ModelsDiscoveryDiagnostics {
+        self.inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .diagnostics
+            .clone()
+    }
+}
+
+pub(crate) fn global_models_discovery_store() -> &'static CodexModelsCacheStore {
+    static STORE: OnceLock<CodexModelsCacheStore> = OnceLock::new();
+    STORE.get_or_init(CodexModelsCacheStore::new)
+}
+
+pub fn models_discovery_diagnostics_snapshot() -> ModelsDiscoveryDiagnostics {
+    global_models_discovery_store().snapshot()
+}
+
+pub(crate) fn stamp_models_response_headers(
+    headers: &mut HeaderMap,
+    source: &'static str,
+    outcome: ModelsDiscoveryOutcome,
+    updated_at: Option<&str>,
+    stale: bool,
+) {
+    headers.insert(
+        HeaderName::from_static(HEADER_MODELS_SOURCE),
+        HeaderValue::from_static(source),
+    );
+    headers.insert(
+        HeaderName::from_static(HEADER_MODELS_OUTCOME),
+        HeaderValue::from_static(outcome.as_str()),
+    );
+    if stale {
+        headers.insert(
+            HeaderName::from_static(HEADER_MODELS_STALE),
+            HeaderValue::from_static("true"),
+        );
+    } else {
+        headers.remove(HEADER_MODELS_STALE);
+    }
+    if let Some(ts) = updated_at {
+        if let Ok(val) = HeaderValue::from_str(ts) {
+            headers.insert(HeaderName::from_static(HEADER_MODELS_UPDATED_AT), val);
+        }
+    }
+}
+
+/// 根据当前活跃 Codex 供应商、请求头与可选目录提示构造 `(account, provider, permissions/group)` 作用域键。
+/// 仅保存 SHA-256 短指纹，绝不落内存或日志明文凭据。
+pub(crate) fn compute_models_cache_scope(
+    route: Option<&crate::provider::Provider>,
+    headers: &HeaderMap,
+    catalog_hint: Option<&str>,
+) -> ModelsCacheScope {
+    let hint = catalog_hint.unwrap_or("");
+    let Some(route) = route else {
+        let auth = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let acct = headers
+            .get("chatgpt-account-id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        return ModelsCacheScope {
+            account_fingerprint: short_sha256_hex(format!("none|{acct}|{auth}").as_bytes()),
+            provider_id: "none".to_string(),
+            permissions_fingerprint: short_sha256_hex(format!("none|{hint}").as_bytes()),
+        };
+    };
+
+    if is_codex_official_provider(route) {
+        let auth = headers
+            .get(header::AUTHORIZATION)
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let acct = headers
+            .get("chatgpt-account-id")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        let perms_raw = format!(
+            "official|{hint}|{:?}|{}|{:?}",
+            route.category, route.settings_config, route.meta
+        );
+        return ModelsCacheScope {
+            account_fingerprint: short_sha256_hex(format!("official|{acct}|{auth}").as_bytes()),
+            provider_id: route.id.clone(),
+            permissions_fingerprint: short_sha256_hex(perms_raw.as_bytes()),
+        };
+    }
+
+    let adapter = CodexAdapter::new();
+    let base_url = adapter.extract_base_url(route).unwrap_or_default();
+    let api_key = adapter
+        .extract_auth(route)
+        .map(|a| a.api_key)
+        .unwrap_or_default();
+    let account_raw = format!("relay|{}|{}", base_url.trim(), api_key.trim());
+    let perms_raw = format!(
+        "relay|{hint}|{:?}|{}|{:?}",
+        route.category, route.settings_config, route.meta
+    );
+    ModelsCacheScope {
+        account_fingerprint: short_sha256_hex(account_raw.as_bytes()),
+        provider_id: route.id.clone(),
+        permissions_fingerprint: short_sha256_hex(perms_raw.as_bytes()),
+    }
+}
+
+pub(crate) fn mirror_attempt_timeout_for(
+    remaining: Duration,
+    remaining_candidates: usize,
+) -> Duration {
+    if remaining_candidates <= 1 {
+        return remaining;
+    }
+    let fair_share = remaining / (remaining_candidates as u32);
+    fair_share
+        .clamp(MIRROR_ATTEMPT_MIN_TIMEOUT, MIRROR_ATTEMPT_MAX_TIMEOUT)
+        .min(remaining)
+}
+
+/// 透传上游 `/v1/models` 的结构化结果。
+pub(crate) enum ModelsForwardResult {
+    Success {
+        response: Response,
+        empty_list: bool,
+        not_modified: bool,
+        cacheable_body: Option<bytes::Bytes>,
+    },
+    AuthOrPermissionError {
+        status: u16,
+        /// 官方路线需原样交回 401/403 响应以便 Codex 触发刷新登录，同时立即清掉过期缓存。
+        passthrough_response: Option<Response>,
+    },
+    UpstreamError {
+        reason: String,
+    },
+    NotApplicable,
+}
+
+fn inspect_models_array_len(headers: &HeaderMap, body: &[u8]) -> Option<usize> {
+    if super::content_encoding::get_content_encoding(headers).is_some() {
+        return None;
+    }
+    serde_json::from_slice::<serde_json::Value>(body)
+        .ok()
+        .and_then(|v| v.get("models").and_then(serde_json::Value::as_array).map(Vec::len))
+}
 
 /// 不转给上游的请求头：逐跳头、`Host`、`Content-Length`。
 const SKIPPED_REQUEST_HEADERS: &[&str] = &[
@@ -96,16 +474,36 @@ pub(crate) async fn forward_if_official_route(
 /// - 官方路由：沿用原有行为，带 Codex 自身登录透传给官方列表地址；
 /// - LuchiKey 网关路由，或显式声明了同源 `model_catalog_url` 的原生 Responses 自定义供应商：
 ///   注入供应商 Bearer Key 并复用 5 镜像健康选路透传至上游 `/v1/models?format=codex`（`TP-M1-01` / `M3-11`）。
+#[allow(dead_code)]
 pub(crate) async fn forward_codex_models(
     db: &crate::database::Database,
     uri: &Uri,
     headers: &HeaderMap,
     listen: Option<(&str, u16)>,
 ) -> Option<Response> {
-    let route = crate::mode::current::provider_in_use(db, &crate::app_config::AppType::Codex)
+    match forward_codex_models_detailed(db, uri, headers, listen).await {
+        ModelsForwardResult::Success { response, .. } => Some(response),
+        ModelsForwardResult::AuthOrPermissionError {
+            passthrough_response,
+            ..
+        } => passthrough_response,
+        ModelsForwardResult::UpstreamError { .. } | ModelsForwardResult::NotApplicable => None,
+    }
+}
+
+pub(crate) async fn forward_codex_models_detailed(
+    db: &crate::database::Database,
+    uri: &Uri,
+    headers: &HeaderMap,
+    listen: Option<(&str, u16)>,
+) -> ModelsForwardResult {
+    let Some(route) = crate::mode::current::provider_in_use(db, &crate::app_config::AppType::Codex)
         .ok()
-        .flatten()?;
-    forward_codex_models_for_provider(
+        .flatten()
+    else {
+        return ModelsForwardResult::NotApplicable;
+    };
+    forward_codex_models_for_provider_detailed(
         &route,
         uri,
         headers,
@@ -115,6 +513,7 @@ pub(crate) async fn forward_codex_models(
     .await
 }
 
+#[cfg(test)]
 async fn forward_codex_models_for_provider(
     route: &crate::provider::Provider,
     uri: &Uri,
@@ -122,11 +521,28 @@ async fn forward_codex_models_for_provider(
     listen: Option<(&str, u16)>,
     health: &LuchiKeyDomainHealth,
 ) -> Option<Response> {
+    match forward_codex_models_for_provider_detailed(route, uri, headers, listen, health).await {
+        ModelsForwardResult::Success { response, .. } => Some(response),
+        ModelsForwardResult::AuthOrPermissionError {
+            passthrough_response,
+            ..
+        } => passthrough_response,
+        ModelsForwardResult::UpstreamError { .. } | ModelsForwardResult::NotApplicable => None,
+    }
+}
+
+async fn forward_codex_models_for_provider_detailed(
+    route: &crate::provider::Provider,
+    uri: &Uri,
+    headers: &HeaderMap,
+    listen: Option<(&str, u16)>,
+    health: &LuchiKeyDomainHealth,
+) -> ModelsForwardResult {
     if is_codex_official_provider(route) {
         if crate::settings::codex_proxy_without_official_login() || !has_codex_login(headers) {
-            return None;
+            return ModelsForwardResult::NotApplicable;
         }
-        return forward(
+        return forward_detailed(
             crate::services::codex_oauth_models::CODEX_OAUTH_MODELS_URL,
             uri,
             headers,
@@ -139,25 +555,33 @@ async fn forward_codex_models_for_provider(
         || should_convert_codex_responses_to_anthropic(route, "/responses")
         || should_convert_codex_responses_to_gemini_native(route, "/responses")
     {
-        return None;
+        return ModelsForwardResult::NotApplicable;
     }
 
     let adapter = CodexAdapter::new();
-    let base_url = adapter.extract_base_url(route).ok()?;
-    let auth = adapter.extract_auth(route)?;
+    let Ok(base_url) = adapter.extract_base_url(route) else {
+        return ModelsForwardResult::NotApplicable;
+    };
+    let Some(auth) = adapter.extract_auth(route) else {
+        return ModelsForwardResult::NotApplicable;
+    };
     let api_key = auth.api_key.trim();
     if api_key.is_empty() || api_key.contains(PROXY_AUTH_PLACEHOLDER) {
-        return None;
+        return ModelsForwardResult::NotApplicable;
     }
 
-    let target_url = resolve_relay_models_url(route, &base_url, uri.query())?;
+    let Some(target_url) = resolve_relay_models_url(route, &base_url, uri.query()) else {
+        return ModelsForwardResult::NotApplicable;
+    };
     if let Some((listen_addr, listen_port)) = listen {
         if let Err(err) =
             super::upstream_guard::reject_self_forwarding(&target_url, listen_addr, listen_port)
                 .await
         {
             log::warn!("[Codex] 阻止 /v1/models 自环转发: {err}");
-            return None;
+            return ModelsForwardResult::UpstreamError {
+                reason: format!("self-forwarding blocked: {err}"),
+            };
         }
     }
 
@@ -258,9 +682,17 @@ async fn forward_relay_models(
     inbound_headers: &HeaderMap,
     api_key: &str,
     health: &LuchiKeyDomainHealth,
-) -> Option<Response> {
-    let parsed = url::Url::parse(target_url).ok()?;
-    let host = parsed.host_str()?;
+) -> ModelsForwardResult {
+    let Ok(parsed) = url::Url::parse(target_url) else {
+        return ModelsForwardResult::UpstreamError {
+            reason: "invalid relay models URL".to_string(),
+        };
+    };
+    let Some(host) = parsed.host_str() else {
+        return ModelsForwardResult::UpstreamError {
+            reason: "missing relay models host".to_string(),
+        };
+    };
 
     if let Some((family_key, configured_idx)) = luchikey_gateway_family_and_domain(host) {
         let plan = health.plan_order_at(&family_key, configured_idx, Instant::now());
@@ -273,22 +705,24 @@ async fn forward_relay_models(
         }
         if candidates.len() > 1 {
             let total_deadline = Instant::now() + UPSTREAM_TIMEOUT;
+            let mut last_reason = "all relay mirrors failed".to_string();
             for (pos, (cand_url, domain_idx)) in candidates.iter().enumerate() {
                 let remaining = total_deadline.saturating_duration_since(Instant::now());
                 if remaining.is_zero() {
+                    last_reason = "models discovery total timeout exhausted".to_string();
                     break;
                 }
-                let has_more = pos + 1 < candidates.len();
-                let attempt_timeout = if has_more {
-                    remaining.min(MIRROR_ATTEMPT_TIMEOUT)
-                } else {
-                    remaining
-                };
+                let remaining_candidates = candidates.len() - pos;
+                let has_more = remaining_candidates > 1;
+                let attempt_timeout = mirror_attempt_timeout_for(remaining, remaining_candidates);
                 match send_relay_models_once(cand_url, inbound_headers, api_key, attempt_timeout)
                     .await
                 {
                     RelayModelsAttempt::Success {
                         response,
+                        empty_list,
+                        not_modified,
+                        cacheable_body,
                         sticky_healthy,
                     } => {
                         if (pos > 0 || plan.probe_primary || plan.pending_healthy_notify)
@@ -302,9 +736,15 @@ async fn forward_relay_models(
                                 Instant::now(),
                             );
                         }
-                        return Some(response);
+                        return ModelsForwardResult::Success {
+                            response,
+                            empty_list,
+                            not_modified,
+                            cacheable_body,
+                        };
                     }
-                    RelayModelsAttempt::RetryMirror => {
+                    RelayModelsAttempt::RetryMirror { reason } => {
+                        last_reason = reason;
                         if plan.probe_primary && pos == 0 {
                             health.refresh_fallback_timer_at(
                                 &family_key,
@@ -315,9 +755,14 @@ async fn forward_relay_models(
                         if has_more {
                             continue;
                         }
-                        return None;
+                        return ModelsForwardResult::UpstreamError {
+                            reason: last_reason,
+                        };
                     }
-                    RelayModelsAttempt::TerminalFailure { sticky_healthy } => {
+                    RelayModelsAttempt::AuthOrPermissionFailure {
+                        status,
+                        sticky_healthy,
+                    } => {
                         if (pos > 0 || plan.probe_primary || plan.pending_healthy_notify)
                             && sticky_healthy
                         {
@@ -329,27 +774,79 @@ async fn forward_relay_models(
                                 Instant::now(),
                             );
                         }
-                        return None;
+                        return ModelsForwardResult::AuthOrPermissionError {
+                            status,
+                            passthrough_response: None,
+                        };
+                    }
+                    RelayModelsAttempt::TerminalFailure {
+                        reason,
+                        sticky_healthy,
+                    } => {
+                        if (pos > 0 || plan.probe_primary || plan.pending_healthy_notify)
+                            && sticky_healthy
+                        {
+                            health.commit_healthy_at(
+                                &family_key,
+                                configured_idx,
+                                plan.start_epoch,
+                                *domain_idx,
+                                Instant::now(),
+                            );
+                        }
+                        return ModelsForwardResult::UpstreamError { reason };
                     }
                 }
             }
-            return None;
+            return ModelsForwardResult::UpstreamError {
+                reason: last_reason,
+            };
         }
     }
 
     match send_relay_models_once(target_url, inbound_headers, api_key, UPSTREAM_TIMEOUT).await {
-        RelayModelsAttempt::Success { response, .. } => Some(response),
-        RelayModelsAttempt::RetryMirror | RelayModelsAttempt::TerminalFailure { .. } => None,
+        RelayModelsAttempt::Success {
+            response,
+            empty_list,
+            not_modified,
+            cacheable_body,
+            ..
+        } => ModelsForwardResult::Success {
+            response,
+            empty_list,
+            not_modified,
+            cacheable_body,
+        },
+        RelayModelsAttempt::AuthOrPermissionFailure { status, .. } => {
+            ModelsForwardResult::AuthOrPermissionError {
+                status,
+                passthrough_response: None,
+            }
+        }
+        RelayModelsAttempt::RetryMirror { reason }
+        | RelayModelsAttempt::TerminalFailure { reason, .. } => {
+            ModelsForwardResult::UpstreamError { reason }
+        }
     }
 }
 
 enum RelayModelsAttempt {
     Success {
         response: Response,
+        empty_list: bool,
+        not_modified: bool,
+        cacheable_body: Option<bytes::Bytes>,
         sticky_healthy: bool,
     },
-    RetryMirror,
+    RetryMirror {
+        reason: String,
+    },
+    AuthOrPermissionFailure {
+        status: u16,
+        sticky_healthy: bool,
+    },
     TerminalFailure {
+        reason: String,
         sticky_healthy: bool,
     },
 }
@@ -387,11 +884,13 @@ async fn send_relay_models_once(
         .and_then(|u| u.host_str().map(str::to_string))
     else {
         return RelayModelsAttempt::TerminalFailure {
+            reason: "invalid target URL".to_string(),
             sticky_healthy: false,
         };
     };
     let Ok(bearer) = HeaderValue::from_str(&format!("Bearer {api_key}")) else {
         return RelayModelsAttempt::TerminalFailure {
+            reason: "invalid API key header".to_string(),
             sticky_healthy: false,
         };
     };
@@ -400,6 +899,7 @@ async fn send_relay_models_once(
         Err(error) => {
             log::warn!("[Codex] 代理模型列表构建 HTTP 客户端失败，降级返回空目录: {error}");
             return RelayModelsAttempt::TerminalFailure {
+                reason: error,
                 sticky_healthy: false,
             };
         }
@@ -433,24 +933,28 @@ async fn send_relay_models_once(
                     match build_request(&direct).send().await {
                         Ok(resp) => resp,
                         Err(direct_err) => {
+                            let reason = super::error::describe_reqwest_error(direct_err);
                             log::warn!(
                                 "[Codex] 代理模型列表直连回退失败 ({}): {}",
                                 crate::url_for_log(url),
-                                super::error::describe_reqwest_error(direct_err)
+                                reason
                             );
-                            return RelayModelsAttempt::RetryMirror;
+                            return RelayModelsAttempt::RetryMirror { reason };
                         }
                     }
                 } else {
-                    return RelayModelsAttempt::RetryMirror;
+                    return RelayModelsAttempt::RetryMirror {
+                        reason: super::error::describe_reqwest_error(error),
+                    };
                 }
             } else {
+                let reason = super::error::describe_reqwest_error(error);
                 log::warn!(
                     "[Codex] 代理模型列表转发失败 ({}): {}",
                     crate::url_for_log(url),
-                    super::error::describe_reqwest_error(error)
+                    reason
                 );
-                return RelayModelsAttempt::RetryMirror;
+                return RelayModelsAttempt::RetryMirror { reason };
             }
         }
     };
@@ -469,17 +973,33 @@ async fn send_relay_models_once(
             crate::url_for_log(url),
             status.as_u16()
         );
-        return RelayModelsAttempt::RetryMirror;
+        return RelayModelsAttempt::RetryMirror {
+            reason: format!("edge/redirect HTTP {}", status.as_u16()),
+        };
     }
 
     let sticky_healthy = is_luchikey_sticky_healthy_response(status, &resp_headers);
-    if status != StatusCode::NOT_MODIFIED && !status.is_success() {
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
         log::warn!(
-            "[Codex] 代理模型列表上游返回 HTTP {} ({})，降级返回空目录",
+            "[Codex] 代理模型列表上游鉴权/权限拒绝 HTTP {} ({})，清空旧作用域缓存",
             status.as_u16(),
             crate::url_for_log(url)
         );
-        return RelayModelsAttempt::TerminalFailure { sticky_healthy };
+        return RelayModelsAttempt::AuthOrPermissionFailure {
+            status: status.as_u16(),
+            sticky_healthy,
+        };
+    }
+    if status != StatusCode::NOT_MODIFIED && !status.is_success() {
+        log::warn!(
+            "[Codex] 代理模型列表上游返回 HTTP {} ({})，降级处理",
+            status.as_u16(),
+            crate::url_for_log(url)
+        );
+        return RelayModelsAttempt::TerminalFailure {
+            reason: format!("HTTP {}", status.as_u16()),
+            sticky_healthy,
+        };
     }
 
     let mut response_headers = resp_headers;
@@ -489,41 +1009,54 @@ async fn send_relay_models_once(
     {
         Ok(body) => body,
         Err(error) => {
-            log::warn!("[Codex] 读取代理模型列表失败，降级返回空目录: {error}");
-            return RelayModelsAttempt::RetryMirror;
+            log::warn!("[Codex] 读取代理模型列表失败，降级处理: {error}");
+            return RelayModelsAttempt::RetryMirror {
+                reason: error.to_string(),
+            };
         }
     };
 
     let body = if decode_for_codex {
         let Some(decoded) = decode_body(&mut response_headers, body) else {
-            return RelayModelsAttempt::TerminalFailure { sticky_healthy };
+            return RelayModelsAttempt::TerminalFailure {
+                reason: "failed to decode compressed models response".to_string(),
+                sticky_healthy,
+            };
         };
         decoded
     } else {
         body
     };
 
+    let mut empty_list = false;
+    let mut cacheable_body = None;
+    let not_modified = status == StatusCode::NOT_MODIFIED;
+
     // 非 304 响应必须是合法的 Codex 模型目录 JSON（包含 `models` 数组），避免把异常页面交回 Codex。
-    if status != StatusCode::NOT_MODIFIED {
+    if !not_modified {
+        let parsed_len = inspect_models_array_len(&response_headers, &body);
         let valid_catalog = if decode_for_codex {
-            serde_json::from_slice::<serde_json::Value>(&body)
-                .ok()
-                .is_some_and(|v| v.get("models").is_some_and(serde_json::Value::is_array))
+            parsed_len.is_some()
         } else {
-            // Codex 自己带了 Accept-Encoding：若未压缩则直接校验，否则按非 HTML 放行。
             match super::content_encoding::get_content_encoding(&response_headers) {
-                None => serde_json::from_slice::<serde_json::Value>(&body)
-                    .ok()
-                    .is_some_and(|v| v.get("models").is_some_and(serde_json::Value::is_array)),
+                None => parsed_len.is_some(),
                 Some(_) => !super::forwarder::is_html_content_type(&response_headers),
             }
         };
         if !valid_catalog {
             log::warn!(
-                "[Codex] 代理模型列表响应不是合法 Codex 目录 JSON ({})，降级返回空目录",
+                "[Codex] 代理模型列表响应不是合法 Codex 目录 JSON ({})，尝试切换镜像或降级",
                 crate::url_for_log(url)
             );
-            return RelayModelsAttempt::RetryMirror;
+            return RelayModelsAttempt::RetryMirror {
+                reason: "invalid models catalog JSON".to_string(),
+            };
+        }
+        if let Some(len) = parsed_len {
+            empty_list = len == 0;
+            if !empty_list {
+                cacheable_body = Some(body.clone());
+            }
         }
     }
 
@@ -534,6 +1067,9 @@ async fn send_relay_models_once(
     *response.headers_mut() = response_headers;
     RelayModelsAttempt::Success {
         response,
+        empty_list,
+        not_modified,
+        cacheable_body,
         sticky_healthy,
     }
 }
@@ -563,18 +1099,37 @@ fn connection_listed(headers: &HeaderMap) -> Vec<HeaderName> {
         .collect()
 }
 
+#[cfg(test)]
 async fn forward(upstream: &str, uri: &Uri, headers: &HeaderMap) -> Option<Response> {
+    match forward_detailed(upstream, uri, headers).await {
+        ModelsForwardResult::Success { response, .. } => Some(response),
+        ModelsForwardResult::AuthOrPermissionError {
+            passthrough_response,
+            ..
+        } => passthrough_response,
+        ModelsForwardResult::UpstreamError { .. } | ModelsForwardResult::NotApplicable => None,
+    }
+}
+
+async fn forward_detailed(upstream: &str, uri: &Uri, headers: &HeaderMap) -> ModelsForwardResult {
     let url = match uri.query() {
         Some(query) => format!("{upstream}?{query}"),
         None => upstream.to_string(),
     };
-    let expected_host = reqwest::Url::parse(upstream).ok()?.host_str()?.to_string();
+    let Some(expected_host) = reqwest::Url::parse(upstream)
+        .ok()
+        .and_then(|u| u.host_str().map(str::to_string))
+    else {
+        return ModelsForwardResult::UpstreamError {
+            reason: "invalid official models URL".to_string(),
+        };
+    };
     let listed = connection_listed(headers);
     let client = match super::http_client::no_redirect_for_url(&url) {
         Ok(client) => client,
         Err(error) => {
             log::warn!("[Codex] 官方模型列表构建 HTTP 客户端失败，交给 Codex 用自带列表: {error}");
-            return None;
+            return ModelsForwardResult::UpstreamError { reason: error };
         }
     };
     let mut request = client.get(&url).timeout(UPSTREAM_TIMEOUT);
@@ -592,11 +1147,12 @@ async fn forward(upstream: &str, uri: &Uri, headers: &HeaderMap) -> Option<Respo
     let upstream_response = match request.send().await {
         Ok(response) => response,
         Err(error) => {
+            let reason = super::error::describe_reqwest_error(error);
             log::warn!(
                 "[Codex] 官方模型列表转发失败，交给 Codex 用自带列表: {}",
-                super::error::describe_reqwest_error(error)
+                reason
             );
-            return None;
+            return ModelsForwardResult::UpstreamError { reason };
         }
     };
     // 禁止跟随或接受跳转回包（登录页之类）交给 Codex；304 Not Modified 需透传给客户端。
@@ -609,7 +1165,9 @@ async fn forward(upstream: &str, uri: &Uri, headers: &HeaderMap) -> Option<Respo
             crate::url_for_log(upstream_response.url().as_str()),
             upstream_response.status()
         );
-        return None;
+        return ModelsForwardResult::UpstreamError {
+            reason: format!("unexpected redirect HTTP {}", upstream_response.status().as_u16()),
+        };
     }
     let status = upstream_response.status();
     let mut response_headers = upstream_response.headers().clone();
@@ -621,21 +1179,49 @@ async fn forward(upstream: &str, uri: &Uri, headers: &HeaderMap) -> Option<Respo
         Ok(body) => body,
         Err(error) => {
             log::warn!("[Codex] 读取官方模型列表失败，交给 Codex 用自带列表: {error}");
-            return None;
+            return ModelsForwardResult::UpstreamError {
+                reason: error.to_string(),
+            };
         }
     };
     // Codex 自己要了压缩时，字节原样交回（照旧带着 Content-Encoding）；长度一律重新算。
     let body = if decode_for_codex {
-        decode_body(&mut response_headers, body)?
+        let Some(decoded) = decode_body(&mut response_headers, body) else {
+            return ModelsForwardResult::UpstreamError {
+                reason: "failed to decode official models response".to_string(),
+            };
+        };
+        decoded
     } else {
         body
     };
     prepare_downstream_response_headers(&mut response_headers, false);
     response_headers.remove(axum::http::header::CONTENT_LENGTH);
+
+    let not_modified = status == StatusCode::NOT_MODIFIED;
+    let parsed_len = (!not_modified)
+        .then(|| inspect_models_array_len(&response_headers, &body))
+        .flatten();
+    let empty_list = parsed_len == Some(0);
+    let cacheable_body = (status.is_success() && !empty_list && parsed_len.is_some())
+        .then(|| body.clone());
+
     let mut response = Response::new(Body::from(body));
     *response.status_mut() = status;
     *response.headers_mut() = response_headers;
-    Some(response)
+
+    if matches!(status, StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN) {
+        return ModelsForwardResult::AuthOrPermissionError {
+            status: status.as_u16(),
+            passthrough_response: Some(response),
+        };
+    }
+    ModelsForwardResult::Success {
+        response,
+        empty_list,
+        not_modified,
+        cacheable_body,
+    }
 }
 
 /// 把这边替 Codex 要来的压缩回包解成明文，并去掉 `Content-Encoding`。解出来超过上限、
@@ -1005,5 +1591,188 @@ mod tests {
         assert!(forward_if_official_route(&db, &uri, &codex_headers())
             .await
             .is_none());
+    }
+
+    #[test]
+    fn mirror_attempt_timeout_distributes_budget_across_all_five_mirrors() {
+        let total = UPSTREAM_TIMEOUT; // 10s
+        let mut remaining = total;
+        let mut attempts = 0usize;
+        for left in (1..=5).rev() {
+            let budget = mirror_attempt_timeout_for(remaining, left);
+            assert!(budget > Duration::ZERO, "mirror {left} must get non-zero budget");
+            remaining = remaining.saturating_sub(budget);
+            attempts += 1;
+        }
+        assert_eq!(attempts, 5);
+    }
+
+    #[test]
+    fn models_cache_store_preserves_stale_within_same_scope_and_clears_on_switch_empty_or_auth() {
+        let store = CodexModelsCacheStore::new();
+        let scope_a = ModelsCacheScope {
+            account_fingerprint: "acct-a".to_string(),
+            provider_id: "prov-1".to_string(),
+            permissions_fingerprint: "perm-1".to_string(),
+        };
+        let scope_b_account = ModelsCacheScope {
+            account_fingerprint: "acct-b".to_string(),
+            provider_id: "prov-1".to_string(),
+            permissions_fingerprint: "perm-1".to_string(),
+        };
+        let scope_b_perm = ModelsCacheScope {
+            account_fingerprint: "acct-a".to_string(),
+            provider_id: "prov-1".to_string(),
+            permissions_fingerprint: "perm-2".to_string(),
+        };
+        let body = bytes::Bytes::from_static(br#"{"models":[{"slug":"gpt-6.3-astra"}]}"#);
+
+        // 1. Fresh hit populates scoped cache
+        let ts = store.record_fresh_catalog(
+            scope_a.clone(),
+            ModelsDiscoveryOutcome::UpstreamHit,
+            "upstream",
+            Some(body.clone()),
+        );
+        assert!(!ts.is_empty());
+
+        // 2. Transient error within SAME scope serves stale cache and counts both error & stale hit
+        let (stale_body, stale_ts) = store
+            .record_error_and_try_stale(
+                &scope_a,
+                ModelsDiscoveryOutcome::UpstreamError,
+                "timeout".to_string(),
+            )
+            .expect("same scope must preserve last-known-good as stale");
+        assert_eq!(stale_body, body);
+        assert_eq!(stale_ts, ts);
+        let snap = store.snapshot();
+        assert_eq!(snap.upstream_hits, 1);
+        assert_eq!(snap.upstream_errors, 1);
+        assert_eq!(snap.stale_cache_hits, 1);
+        assert!(snap.last_stale);
+
+        // 3. Account switch clears stale cache immediately (never leaks across accounts)
+        assert!(
+            store
+                .record_error_and_try_stale(
+                    &scope_b_account,
+                    ModelsDiscoveryOutcome::UpstreamError,
+                    "timeout".to_string(),
+                )
+                .is_none(),
+            "account switch must clear cached models immediately"
+        );
+        assert!(!store.snapshot().last_stale);
+
+        // 4. Re-populate scope_a -> genuine empty list clears cache (must not hide empty list)
+        store.record_fresh_catalog(
+            scope_a.clone(),
+            ModelsDiscoveryOutcome::UpstreamHit,
+            "upstream",
+            Some(body.clone()),
+        );
+        store.record_fresh_catalog(
+            scope_a.clone(),
+            ModelsDiscoveryOutcome::UpstreamEmptyList,
+            "upstream_empty",
+            None,
+        );
+        assert!(
+            store
+                .record_error_and_try_stale(
+                    &scope_a,
+                    ModelsDiscoveryOutcome::UpstreamError,
+                    "timeout".to_string(),
+                )
+                .is_none(),
+            "authoritative empty list must clear previous cache"
+        );
+        assert_eq!(store.snapshot().upstream_empty_lists, 1);
+
+        // 5. Re-populate scope_a -> permission switch clears cache immediately
+        store.record_fresh_catalog(
+            scope_a.clone(),
+            ModelsDiscoveryOutcome::LocalCatalogHit,
+            "local_catalog",
+            Some(body.clone()),
+        );
+        assert!(
+            store
+                .record_error_and_try_stale(
+                    &scope_b_perm,
+                    ModelsDiscoveryOutcome::LocalCatalogReadError,
+                    "io error".to_string(),
+                )
+                .is_none(),
+            "permission/group change must clear cached models immediately"
+        );
+
+        // 6. Re-populate scope_a -> 401/403 auth/permission error clears cache immediately
+        store.record_fresh_catalog(
+            scope_a.clone(),
+            ModelsDiscoveryOutcome::UpstreamHit,
+            "upstream",
+            Some(body),
+        );
+        store.record_auth_or_permission_error(403);
+        assert_eq!(store.snapshot().upstream_auth_or_permission_errors, 1);
+        assert!(
+            store
+                .record_error_and_try_stale(
+                    &scope_a,
+                    ModelsDiscoveryOutcome::UpstreamError,
+                    "later transient error".to_string(),
+                )
+                .is_none(),
+            "403 permission revocation must purge cached models"
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_models_distinguishes_genuine_empty_list_and_403_permission_error() {
+        async fn empty_models() -> Response {
+            let mut resp = Response::new(Body::from(r#"{"models":[]}"#));
+            resp.headers_mut()
+                .insert("content-type", "application/json".parse().unwrap());
+            resp
+        }
+        async fn forbidden_models() -> Response {
+            let mut resp = Response::new(Body::from(r#"{"error":"forbidden"}"#));
+            *resp.status_mut() = StatusCode::FORBIDDEN;
+            resp
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let app = axum::Router::new()
+            .route("/empty", axum::routing::get(empty_models))
+            .route("/forbidden", axum::routing::get(forbidden_models));
+        tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let health = LuchiKeyDomainHealth::new();
+        let empty_url = format!("http://127.0.0.1:{port}/empty");
+        match forward_relay_models(&empty_url, &HeaderMap::new(), "sk-test", &health).await {
+            ModelsForwardResult::Success {
+                empty_list,
+                not_modified,
+                cacheable_body,
+                ..
+            } => {
+                assert!(empty_list, "genuine empty list must be flagged empty_list=true");
+                assert!(!not_modified);
+                assert!(cacheable_body.is_none());
+            }
+            _ => panic!("expected Success(empty_list=true)"),
+        }
+
+        let forbidden_url = format!("http://127.0.0.1:{port}/forbidden");
+        match forward_relay_models(&forbidden_url, &HeaderMap::new(), "sk-test", &health).await {
+            ModelsForwardResult::AuthOrPermissionError { status, .. } => {
+                assert_eq!(status, 403);
+            }
+            _ => panic!("expected AuthOrPermissionError(403)"),
+        }
     }
 }
